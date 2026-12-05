@@ -347,10 +347,11 @@ fn open_server_setup(app: &AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Mostrar", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Ocultar", true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload", "Recargar página", true, None::<&str>)?;
     let server = MenuItem::with_id(app, "server", "Cambiar servidor…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &server, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &hide, &reload, &server, &sep, &quit])?;
 
     let mut tray = TrayIconBuilder::with_id("main-tray")
         .tooltip("Discord 2")
@@ -361,6 +362,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "hide" => {
                 if let Some(win) = app.get_webview_window(MAIN_WINDOW) {
                     let _ = win.hide();
+                }
+            }
+            "reload" => {
+                if let Some(win) = app.get_webview_window(MAIN_WINDOW) {
+                    let _ = win.eval("window.location.reload()");
                 }
             }
             "server" => open_server_setup(app),
@@ -412,6 +418,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![native_ipc_request])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "linux")]
+            if let Some(win) = handle.get_webview_window(MAIN_WINDOW) {
+                let _ = win.with_webview(|webview| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(settings) = WebViewExt::settings(&webview.inner()) {
+                        settings.set_enable_webrtc(true);
+                    }
+                });
+            }
             start_sidecar(&handle);
             tauri::async_runtime::spawn(bridge_loop(handle.clone(), bridge_rx));
             build_tray(&handle)?;
