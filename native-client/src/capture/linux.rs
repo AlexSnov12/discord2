@@ -351,6 +351,8 @@ struct StreamData {
     last_frame: Option<Instant>,
     dropped: u64,
     consumer_gone: Rc<Cell<bool>>,
+    repeats: crate::capture::FrameRepeatDetector,
+    repeats_logged_at: Instant,
 }
 
 fn layout_for(format: VideoFormat) -> Option<PixelLayout> {
@@ -489,6 +491,8 @@ fn run_pipewire(
         min_frame_interval: Duration::from_micros(900_000 / u64::from(fps)),
         last_frame: None,
         dropped: 0,
+        repeats: Default::default(),
+        repeats_logged_at: Instant::now(),
         consumer_gone: Rc::clone(&consumer_gone),
     };
 
@@ -739,6 +743,12 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
             packed_rgb_to_i420_scaled(pixels, src_w, src_h, stride, layout, dst_w, dst_h)
         });
     data.last_frame = Some(now);
+    data.repeats.push(crate::capture::FrameRepeatDetector::fingerprint(&y));
+    if now.duration_since(data.repeats_logged_at) >= Duration::from_secs(5) {
+        let (frames, same, back) = data.repeats.take();
+        info!(frames, same, back, "screen capture frame content (back = stale A-B-A frames)");
+        data.repeats_logged_at = now;
+    }
 
     let timestamp_us = SystemTime::now()
         .duration_since(UNIX_EPOCH)

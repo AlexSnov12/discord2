@@ -36,10 +36,13 @@
 
 #define BITSTREAM_ALLOCATE_STEPPING 4096
 
-static const uint32_t MaxFrameNum = (2 << 16);
-static const uint32_t MaxPicOrderCntLsb = (2 << 8);
+// Discord 2: upstream used (2 << 16) and (2 << 8), i.e. twice the range the SPS
+// declares with the log2 values below, so frame_num / pic_order_cnt_lsb were
+// truncated in the bitstream and disagreed with the encoder's own bookkeeping.
 static const uint32_t Log2MaxFrameNum = 16;
 static const uint32_t Log2MaxPicOrderCntLsb = 8;
+static const uint32_t MaxFrameNum = (1u << Log2MaxFrameNum);
+static const uint32_t MaxPicOrderCntLsb = (1u << Log2MaxPicOrderCntLsb);
 static const uint32_t num_ref_frames = 2;
 static const int srcyuv_fourcc = VA_FOURCC_NV12;
 static const uint32_t frame_slices = 1;
@@ -1147,7 +1150,7 @@ static int update_ReferenceFrames(VA264Context* context) {
 
   if (context->current_frame_type != FRAME_B)
     context->current_frame_num++;
-  if (context->current_frame_num > MaxFrameNum)
+  if (context->current_frame_num >= MaxFrameNum)
     context->current_frame_num = 0;
 
   return 0;
@@ -1443,7 +1446,11 @@ static std::string frametype_to_string(int ftype) {
 }
 
 static int calc_poc(VA264Context* context, int pic_order_cnt_lsb) {
-  static int PicOrderCntMsb_ref = 0, pic_order_cnt_lsb_ref = 0;
+  // Discord 2: upstream kept this state in function-level statics shared by every
+  // encoder instance; simulcast runs two (one per layer) that corrupted each
+  // other's picture order counts. It now lives in the per-encoder context.
+  int& PicOrderCntMsb_ref = context->poc_msb_ref;
+  int& pic_order_cnt_lsb_ref = context->poc_lsb_ref;
   int prevPicOrderCntMsb, prevPicOrderCntLsb;
   int PicOrderCntMsb, TopFieldOrderCnt;
 

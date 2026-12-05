@@ -76,6 +76,9 @@ typedef struct {
   VA264Config config;
   // Discord 2: rate control parameters changed since they were last rendered.
   bool rates_dirty;
+  // Discord 2: calc_poc() state, per encoder instance (was function-static).
+  int poc_msb_ref;
+  int poc_lsb_ref;
   // Discord 2: misc parameter buffers rendered for the current picture, destroyed
   // after vaEndPicture() so frequent rate updates do not leak VA buffers.
   VABufferID misc_bufs[4];

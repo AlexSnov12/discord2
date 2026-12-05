@@ -959,3 +959,69 @@ mod tests {
         assert!(cfg.show_cursor);
     }
 }
+
+/// Detects captured frames whose content goes back to an older frame (A, B, A, B...).
+/// The compositor/PipeWire handing out stale buffers shows up as `back` > 0 even though
+/// frames keep flowing; a static screen shows up as `same` instead.
+#[derive(Debug, Default)]
+pub struct FrameRepeatDetector {
+    prev: [Option<u64>; 2],
+    pub frames: u64,
+    pub same: u64,
+    pub back: u64,
+}
+
+impl FrameRepeatDetector {
+    /// Cheap content fingerprint of a luma plane (samples every 61st byte).
+    pub fn fingerprint(y: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in y.iter().step_by(61) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    pub fn push(&mut self, fingerprint: u64) {
+        self.frames += 1;
+        match self.prev {
+            [Some(p1), _] if p1 == fingerprint => self.same += 1,
+            [_, Some(p2)] if p2 == fingerprint => self.back += 1,
+            _ => {}
+        }
+        self.prev = [Some(fingerprint), self.prev[0]];
+    }
+
+    /// Returns `(frames, same, back)` since the last call and resets the counters.
+    pub fn take(&mut self) -> (u64, u64, u64) {
+        let out = (self.frames, self.same, self.back);
+        self.frames = 0;
+        self.same = 0;
+        self.back = 0;
+        out
+    }
+}
+
+#[cfg(test)]
+mod repeat_detector_tests {
+    use super::FrameRepeatDetector;
+
+    #[test]
+    fn counts_static_and_stale_frames() {
+        let mut d = FrameRepeatDetector::default();
+        for h in [1, 2, 3, 3, 4, 3, 4, 5] {
+            d.push(h);
+        }
+        // 3,3 -> same; 4,3 (3 two back) -> back; 3,4 (4 two back) -> back.
+        assert_eq!(d.take(), (8, 1, 2));
+        assert_eq!(d.take(), (0, 0, 0));
+    }
+
+    #[test]
+    fn fingerprint_changes_with_content() {
+        let a = vec![0u8; 4096];
+        let mut b = a.clone();
+        b[61 * 3] = 9;
+        assert_ne!(FrameRepeatDetector::fingerprint(&a), FrameRepeatDetector::fingerprint(&b));
+    }
+}
