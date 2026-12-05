@@ -181,6 +181,12 @@ static void bitstream_put_ui(bitstream* bs, uint32_t val, int size_in_bits) {
   if (!size_in_bits)
     return;
 
+  // Discord 2: keep only the low size_in_bits bits. Upstream ORed wider values
+  // straight into the buffer, so an oversized field corrupted the previous one
+  // (POC >= 256 in an 8-bit pic_order_cnt_lsb set the low bit of frame_num).
+  if (size_in_bits < 32)
+    val &= (1u << size_in_bits) - 1;
+
   bs->bit_offset += size_in_bits;
 
   if (bit_left > size_in_bits) {
@@ -452,8 +458,10 @@ static void slice_header(VA264Context* context, bitstream* bs) {
     bitstream_put_ue(bs, context->slice_param.idr_pic_id); /* idr_pic_id: 0 */
 
   if (context->seq_param.seq_fields.bits.pic_order_cnt_type == 0) {
+    // Discord 2: pic_order_cnt_lsb, not the full POC (which exceeds the field
+    // width after 256 frames in a GOP; IDRs come every 300 frames).
     bitstream_put_ui(
-        bs, context->pic_param.CurrPic.TopFieldOrderCnt,
+        bs, context->slice_param.pic_order_cnt_lsb,
         context->seq_param.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 +
             4);
     /* pic_order_present_flag == 0 */
