@@ -74,6 +74,12 @@ typedef struct {
 
   uint8_t* encoded_buffer;
   VA264Config config;
+  // Discord 2: rate control parameters changed since they were last rendered.
+  bool rates_dirty;
+  // Discord 2: misc parameter buffers rendered for the current picture, destroyed
+  // after vaEndPicture() so frequent rate updates do not leak VA buffers.
+  VABufferID misc_bufs[4];
+  int num_misc_bufs;
 } VA264Context;
 
 namespace livekit_ffi {
@@ -102,8 +108,15 @@ class VaapiH264EncoderWrapper {
               bool forceIDR,
               std::vector<uint8_t>& output);
 
+  // Discord 2: remember that the rates changed so Encode() re-sends the rate
+  // control parameters with the next frame. Upstream only stored them, so a new
+  // bitrate/frame rate took effect at the next IDR (up to 5 s later).
   void UpdateRates(int frame_rate, int bitrate) {
     if (context_) {
+      if (context_->config.frame_rate != frame_rate ||
+          context_->config.bitrate != static_cast<uint32_t>(bitrate)) {
+        context_->rates_dirty = true;
+      }
       context_->config.frame_rate = frame_rate;
       context_->config.bitrate = bitrate;
     }

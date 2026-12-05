@@ -1245,6 +1245,26 @@ void CreateVAEncRateControlParams(uint32_t bps,
   hrd_param.initial_buffer_fullness = buffer_size / 2;
 }
 
+static int render_frame_rate(VA264Context* context);
+
+// Discord 2: remember a misc buffer to destroy once the picture is submitted.
+static void track_misc_buffer(VA264Context* context, VABufferID buf) {
+  const int capacity =
+      static_cast<int>(sizeof(context->misc_bufs) / sizeof(context->misc_bufs[0]));
+  if (context->num_misc_bufs < capacity) {
+    context->misc_bufs[context->num_misc_bufs++] = buf;
+  } else {
+    vaDestroyBuffer(context->va_dpy, buf);
+  }
+}
+
+static void destroy_misc_buffers(VA264Context* context) {
+  for (int i = 0; i < context->num_misc_bufs; ++i) {
+    vaDestroyBuffer(context->va_dpy, context->misc_bufs[i]);
+  }
+  context->num_misc_bufs = 0;
+}
+
 static int render_sequence(VA264Context* context) {
   VABufferID seq_param_buf, rc_param_buf, misc_param_tmpbuf, render_id[2];
   VAStatus va_status;
@@ -1263,9 +1283,14 @@ static int render_sequence(VA264Context* context) {
 
   context->seq_param.max_num_ref_frames = num_ref_frames;
   context->seq_param.seq_fields.bits.frame_mbs_only_flag = 1;
-  context->seq_param.time_scale = 900;
-  context->seq_param.num_units_in_tick =
-      15; /* Tc = num_units_in_tick / time_sacle */
+  // Discord 2: drivers (Mesa radeonsi, iHD) derive the rate-control frame rate
+  // from these fields as time_scale / (2 * num_units_in_tick). Upstream hard-coded
+  // 900/15 = 30 fps, so at 60 fps the bit budget per frame was doubled and the
+  // stream overshot its target ~2x (and WebRTC's frame dropper then dropped frames).
+  context->seq_param.num_units_in_tick = 1;
+  context->seq_param.time_scale =
+      2 * static_cast<uint32_t>(
+              context->config.frame_rate > 0 ? context->config.frame_rate : 30);
   context->seq_param.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 =
       Log2MaxPicOrderCntLsb - 4;
   context->seq_param.seq_fields.bits.log2_max_frame_num_minus4 =
@@ -1326,6 +1351,81 @@ static int render_sequence(VA264Context* context) {
     return -1;
   }
 
+  // Discord 2: also send VAEncMiscParameterFrameRate (see render_rate_control).
+  if (render_frame_rate(context) != 0) {
+    return -1;
+  }
+  context->rates_dirty = false;
+
+  return 0;
+}
+
+// Discord 2: VAEncMiscParameterFrameRate for the current config.frame_rate.
+static int render_frame_rate(VA264Context* context) {
+  VABufferID buf;
+  VAStatus va_status = vaCreateBuffer(
+      context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
+      sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterFrameRate),
+      1, NULL, &buf);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
+    return -1;
+  }
+  VAEncMiscParameterBuffer* misc_param = nullptr;
+  vaMapBuffer(context->va_dpy, buf, (void**)&misc_param);
+  misc_param->type = VAEncMiscParameterTypeFrameRate;
+  auto* frame_rate = (VAEncMiscParameterFrameRate*)misc_param->data;
+  memset(frame_rate, 0, sizeof(*frame_rate));
+  frame_rate->framerate =
+      context->config.frame_rate > 0 ? context->config.frame_rate : 30;
+  vaUnmapBuffer(context->va_dpy, buf);
+
+  va_status = vaRenderPicture(context->va_dpy, context->context_id, &buf, 1);
+  track_misc_buffer(context, buf);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
+    return -1;
+  }
+  return 0;
+}
+
+// Discord 2: re-send rate control + frame rate with a non-IDR picture after
+// WebRTC changed the target (SetRates). Upstream applied new rates only in
+// render_sequence(), i.e. at the next IDR, up to 5 s later, so the encoder kept
+// overshooting a lowered bandwidth estimate in the meantime.
+static int render_rate_control(VA264Context* context) {
+  VABufferID buf;
+  VAStatus va_status = vaCreateBuffer(
+      context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
+      sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterRateControl),
+      1, NULL, &buf);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
+    return -1;
+  }
+  VAEncMiscParameterBuffer* misc_param = nullptr;
+  vaMapBuffer(context->va_dpy, buf, (void**)&misc_param);
+  misc_param->type = VAEncMiscParameterTypeRateControl;
+  auto* rc = (VAEncMiscParameterRateControl*)misc_param->data;
+  memset(rc, 0, sizeof(*rc));
+  rc->bits_per_second = context->config.bitrate;
+  rc->target_percentage = 66;
+  rc->window_size = 1000;
+  rc->initial_qp = context->config.initial_qp;
+  rc->min_qp = context->config.minimal_qp;
+  rc->basic_unit_size = 0;
+  vaUnmapBuffer(context->va_dpy, buf);
+
+  va_status = vaRenderPicture(context->va_dpy, context->context_id, &buf, 1);
+  track_misc_buffer(context, buf);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
+    return -1;
+  }
+  if (render_frame_rate(context) != 0) {
+    return -1;
+  }
+  context->rates_dirty = false;
   return 0;
 }
 
@@ -1830,11 +1930,15 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
       render_packedpicture(context_.get());
     }
   } else {
+    if (context_->rates_dirty) {
+      render_rate_control(context_.get());
+    }
     render_picture(context_.get());
   }
   render_slice(context_.get());
 
   va_status = vaEndPicture(context_->va_dpy, context_->context_id);
+  destroy_misc_buffers(context_.get());
 
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaEndPicture failed va_status = " << va_status;

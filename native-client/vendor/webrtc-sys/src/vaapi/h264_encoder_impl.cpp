@@ -1,6 +1,7 @@
 #include "h264_encoder_impl.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -267,6 +268,13 @@ VideoEncoder::EncoderInfo VAAPIH264EncoderWrapper::GetEncoderInfo() const {
   info.implementation_name = "VAAPI H264 Encoder";
   info.scaling_settings = VideoEncoder::ScalingSettings::kOff;
   info.is_hardware_accelerated = true;
+  // Discord 2: DISCORD2_VAAPI_TRUSTED_RC=1 tells WebRTC to trust the VAAPI CBR
+  // rate controller and skip its own frame dropper (A/B testing; off by default).
+  {
+    const char* trusted = std::getenv("DISCORD2_VAAPI_TRUSTED_RC");
+    info.has_trusted_rate_controller =
+        trusted != nullptr && std::string(trusted) == "1";
+  }
   info.supports_simulcast = false;
   info.preferred_pixel_formats = {VideoFrameBuffer::Type::kI420};
   return info;
