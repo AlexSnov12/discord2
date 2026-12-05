@@ -1,0 +1,270 @@
+//! Periodic sender-side statistics for the native screen-share track.
+//!
+//! Logs one line per simulcast layer every [`STATS_INTERVAL`]: capture fps (frames that
+//! reached WebRTC), encoded and sent fps, bitrate vs. the target WebRTC asked for,
+//! average QP, and why WebRTC is limiting quality (`bandwidth`, `cpu`, ...). Comparing
+//! capture fps with encoded fps shows frames dropped before the encoder; comparing
+//! target and actual bitrate shows the encoder over- or undershooting.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use livekit::prelude::LocalVideoTrack;
+use livekit::webrtc::stats::RtcStats;
+use tracing::{debug, info};
+
+pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Cumulative counters of one outbound RTP stream (one simulcast layer).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayerCounters {
+    pub rid: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames_encoded: u32,
+    pub frames_sent: u32,
+    pub key_frames_encoded: u32,
+    pub bytes_sent: u64,
+    pub qp_sum: u64,
+    pub total_encode_time: f64,
+    pub target_bitrate: f64,
+    pub quality_limitation: String,
+    pub encoder: String,
+    pub nack_count: u32,
+    pub pli_count: u32,
+    pub active: bool,
+}
+
+/// Cumulative counters of the whole video track at one instant.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// Frames delivered by the capturer to WebRTC (`media-source.frames`).
+    pub source_frames: u32,
+    pub layers: Vec<LayerCounters>,
+    /// Bandwidth estimate of the publisher transport, bits/s.
+    pub available_outgoing_bitrate: f64,
+    pub rtt_ms: f64,
+}
+
+/// Rates for one layer over one interval.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerRates {
+    pub rid: String,
+    pub width: u32,
+    pub height: u32,
+    pub encoded_fps: f64,
+    pub sent_fps: f64,
+    pub kbps: f64,
+    pub target_kbps: f64,
+    pub avg_qp: Option<f64>,
+    pub avg_encode_ms: Option<f64>,
+    pub key_frames: u32,
+    pub nacks: u32,
+    pub plis: u32,
+    pub quality_limitation: String,
+    pub encoder: String,
+    pub active: bool,
+}
+
+pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
+    let mut snap = Snapshot::default();
+    for stat in stats {
+        match stat {
+            RtcStats::MediaSource(src) if src.source.kind == "video" => {
+                snap.source_frames = snap.source_frames.max(src.video.frames);
+            }
+            RtcStats::OutboundRtp(out) if out.stream.kind == "video" => {
+                let o = &out.outbound;
+                snap.layers.push(LayerCounters {
+                    rid: o.rid.clone(),
+                    width: o.frame_width,
+                    height: o.frame_height,
+                    frames_encoded: o.frames_encoded,
+                    frames_sent: o.frames_sent,
+                    key_frames_encoded: o.key_frames_encoded,
+                    bytes_sent: out.sent.bytes_sent,
+                    qp_sum: o.qp_sum,
+                    total_encode_time: o.total_encode_time,
+                    target_bitrate: o.target_bitrate,
+                    quality_limitation: format!("{:?}", o.quality_limitation_reason)
+                        .to_lowercase(),
+                    encoder: o.encoder_implementation.clone(),
+                    nack_count: o.nack_count,
+                    pli_count: o.pli_count,
+                    active: o.active,
+                });
+            }
+            RtcStats::CandidatePair(pair) if pair.candidate_pair.nominated => {
+                let p = &pair.candidate_pair;
+                snap.available_outgoing_bitrate = p.available_outgoing_bitrate;
+                snap.rtt_ms = p.current_round_trip_time * 1000.0;
+            }
+            _ => {}
+        }
+    }
+    // Highest layer first, like the publish encodings.
+    snap.layers
+        .sort_by(|a, b| (b.width * b.height).cmp(&(a.width * a.height)));
+    snap
+}
+
+/// Per-layer rates between two snapshots taken `elapsed` apart. Layers missing from
+/// `prev` (just started) are skipped.
+pub fn layer_rates(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> Vec<LayerRates> {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 0.0 {
+        return Vec::new();
+    }
+    let prev_by_rid: HashMap<&str, &LayerCounters> =
+        prev.layers.iter().map(|l| (l.rid.as_str(), l)).collect();
+    cur.layers
+        .iter()
+        .filter_map(|l| {
+            let p = prev_by_rid.get(l.rid.as_str())?;
+            let encoded = l.frames_encoded.saturating_sub(p.frames_encoded);
+            let sent = l.frames_sent.saturating_sub(p.frames_sent);
+            let bytes = l.bytes_sent.saturating_sub(p.bytes_sent);
+            let qp = l.qp_sum.saturating_sub(p.qp_sum);
+            let encode_time = (l.total_encode_time - p.total_encode_time).max(0.0);
+            Some(LayerRates {
+                rid: l.rid.clone(),
+                width: l.width,
+                height: l.height,
+                encoded_fps: encoded as f64 / secs,
+                sent_fps: sent as f64 / secs,
+                kbps: bytes as f64 * 8.0 / secs / 1000.0,
+                target_kbps: l.target_bitrate / 1000.0,
+                avg_qp: (encoded > 0 && l.qp_sum > 0).then(|| qp as f64 / encoded as f64),
+                avg_encode_ms: (encoded > 0).then(|| encode_time * 1000.0 / encoded as f64),
+                key_frames: l.key_frames_encoded.saturating_sub(p.key_frames_encoded),
+                nacks: l.nack_count.saturating_sub(p.nack_count),
+                plis: l.pli_count.saturating_sub(p.pli_count),
+                quality_limitation: l.quality_limitation.clone(),
+                encoder: l.encoder.clone(),
+                active: l.active,
+            })
+        })
+        .collect()
+}
+
+/// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted.
+pub async fn run_screen_share_stats(track: LocalVideoTrack) {
+    let mut prev: Option<(Snapshot, tokio::time::Instant)> = None;
+    let mut ticker = tokio::time::interval(STATS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let stats = match track.get_stats().await {
+            Ok(s) => s,
+            Err(err) => {
+                debug!(error = %err, "screen-share get_stats failed");
+                continue;
+            }
+        };
+        let now = tokio::time::Instant::now();
+        let snap = snapshot_from_stats(&stats);
+        if let Some((prev_snap, prev_at)) = &prev {
+            let elapsed = now - *prev_at;
+            let capture_fps = snap.source_frames.saturating_sub(prev_snap.source_frames) as f64
+                / elapsed.as_secs_f64();
+            for l in layer_rates(prev_snap, &snap, elapsed) {
+                info!(
+                    target: "discord2_native_client::screen_stats",
+                    rid = %l.rid,
+                    res = %format!("{}x{}", l.width, l.height),
+                    capture_fps = format!("{capture_fps:.1}"),
+                    encoded_fps = format!("{:.1}", l.encoded_fps),
+                    sent_fps = format!("{:.1}", l.sent_fps),
+                    kbps = format!("{:.0}", l.kbps),
+                    target_kbps = format!("{:.0}", l.target_kbps),
+                    bwe_kbps = format!("{:.0}", snap.available_outgoing_bitrate / 1000.0),
+                    rtt_ms = format!("{:.0}", snap.rtt_ms),
+                    qp = l.avg_qp.map(|q| format!("{q:.1}")).unwrap_or_default(),
+                    encode_ms = l.avg_encode_ms.map(|t| format!("{t:.1}")).unwrap_or_default(),
+                    keyframes = l.key_frames,
+                    nacks = l.nacks,
+                    plis = l.plis,
+                    limited_by = %l.quality_limitation,
+                    encoder = %l.encoder,
+                    active = l.active,
+                    "screen-share sender stats"
+                );
+            }
+        }
+        prev = Some((snap, now));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(rid: &str, w: u32, frames: u32, bytes: u64, qp_sum: u64) -> LayerCounters {
+        LayerCounters {
+            rid: rid.into(),
+            width: w,
+            height: w * 9 / 16,
+            frames_encoded: frames,
+            frames_sent: frames,
+            bytes_sent: bytes,
+            qp_sum,
+            total_encode_time: frames as f64 * 0.004,
+            target_bitrate: 6_000_000.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rates_are_computed_per_layer_over_the_interval() {
+        let prev = Snapshot {
+            layers: vec![layer("f", 1920, 100, 1_000_000, 2_500), layer("q", 640, 50, 100_000, 0)],
+            ..Default::default()
+        };
+        let cur = Snapshot {
+            layers: vec![
+                layer("f", 1920, 100 + 300, 1_000_000 + 3_750_000, 2_500 + 9_000),
+                layer("q", 640, 50 + 150, 100_000 + 312_500, 0),
+            ],
+            ..Default::default()
+        };
+        let rates = layer_rates(&prev, &cur, Duration::from_secs(5));
+        assert_eq!(rates.len(), 2);
+        let f = &rates[0];
+        assert_eq!(f.rid, "f");
+        assert!((f.encoded_fps - 60.0).abs() < 1e-9);
+        assert!((f.kbps - 6000.0).abs() < 1e-9);
+        assert!((f.target_kbps - 6000.0).abs() < 1e-9);
+        assert_eq!(f.avg_qp, Some(30.0));
+        assert!((f.avg_encode_ms.unwrap() - 4.0).abs() < 1e-9);
+        let q = &rates[1];
+        assert!((q.encoded_fps - 30.0).abs() < 1e-9);
+        assert_eq!(q.avg_qp, None, "no QP reported for this layer");
+    }
+
+    #[test]
+    fn new_layers_and_zero_intervals_are_skipped() {
+        let prev = Snapshot::default();
+        let cur = Snapshot {
+            layers: vec![layer("f", 1920, 10, 10, 10)],
+            ..Default::default()
+        };
+        assert!(layer_rates(&prev, &cur, Duration::from_secs(5)).is_empty());
+        assert!(layer_rates(&cur, &cur, Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn counter_resets_do_not_underflow() {
+        let prev = Snapshot {
+            layers: vec![layer("f", 1920, 500, 5_000, 100)],
+            ..Default::default()
+        };
+        let cur = Snapshot {
+            layers: vec![layer("f", 1920, 10, 100, 5)],
+            ..Default::default()
+        };
+        let r = &layer_rates(&prev, &cur, Duration::from_secs(5))[0];
+        assert_eq!(r.encoded_fps, 0.0);
+        assert_eq!(r.kbps, 0.0);
+        assert_eq!(r.avg_qp, None);
+    }
+}

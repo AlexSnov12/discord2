@@ -14,6 +14,7 @@ mod capture;
 mod ipc;
 mod livekit_client;
 mod mixer;
+mod screen_stats;
 mod system_audio;
 
 use std::net::SocketAddr;

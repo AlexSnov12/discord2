@@ -272,6 +272,8 @@ struct ActiveRoom {
 struct ActiveScreenShare {
     capture_session: ScreenCaptureSession,
     video_pump_task: JoinHandle<()>,
+    /// Logs sender-side encoder/bitrate stats (see `screen_stats`).
+    stats_task: JoinHandle<()>,
     track_sid: TrackSid,
     audio: Option<ScreenShareAudio>,
 }
@@ -671,7 +673,7 @@ impl LiveKitClient {
         let publication = match active
             .room
             .local_participant()
-            .publish_track(LocalTrack::Video(local_video_track), publish_opts)
+            .publish_track(LocalTrack::Video(local_video_track.clone()), publish_opts)
             .await
         {
             Ok(p) => p,
@@ -685,6 +687,9 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
+        let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
+            local_video_track,
+        ));
 
         // --- Optional system audio track (non-fatal) -------------------------
         let audio = match system_audio {
@@ -711,6 +716,7 @@ impl LiveKitClient {
         active.screen_share = Some(ActiveScreenShare {
             capture_session,
             video_pump_task,
+            stats_task,
             track_sid,
             audio,
         });
@@ -881,6 +887,7 @@ async fn publish_screen_audio(
 
 async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     share.video_pump_task.abort();
+    share.stats_task.abort();
     share.capture_session.stop();
     if let Err(err) = room
         .local_participant()
