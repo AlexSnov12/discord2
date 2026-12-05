@@ -82,6 +82,7 @@ export type ClientWsMessage =
   | { type: 'playlist:remove'; itemId: string | number }
   | { type: 'playlist:clear' }
   | { type: 'playlist:ended'; itemId: string | number }
+  | { type: 'playlist:move'; itemId: string | number; toIndex: number }
   | {
       type: 'playlist:control';
       action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select';

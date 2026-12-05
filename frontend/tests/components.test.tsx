@@ -157,6 +157,7 @@ describe('Frontend UI components', () => {
         onAdd={onAdd}
         onControl={onControl}
         onRemove={onRemove}
+        onMove={vi.fn()}
       />,
     );
 

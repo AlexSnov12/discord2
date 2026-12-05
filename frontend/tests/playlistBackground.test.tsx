@@ -51,6 +51,7 @@ function Harness({
           onAdd={vi.fn()}
           onControl={vi.fn()}
           onRemove={vi.fn()}
+          onMove={vi.fn()}
           onEnded={onEnded}
           joined={joined}
           onJoin={() => setJoined(true)}

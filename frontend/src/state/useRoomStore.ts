@@ -519,6 +519,13 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  const movePlaylistItem = useCallback(
+    (itemId: string | number, toIndex: number) => {
+      sendWs({ type: 'playlist:move', itemId, toIndex });
+    },
+    [sendWs],
+  );
+
   const clearPlaylist = useCallback(() => {
     sendWs({ type: 'playlist:clear' });
   }, [sendWs]);
@@ -584,6 +591,7 @@ export function useRoomStore() {
     addPlaylistItem,
     controlPlaylist,
     removePlaylistItem,
+    movePlaylistItem,
     clearPlaylist,
     notifyTrackEnded,
   };

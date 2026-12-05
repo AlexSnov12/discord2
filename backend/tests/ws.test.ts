@@ -281,6 +281,136 @@ describe('WebSocket hub', () => {
     expect(queueRows()).toBe(0);
   });
 
+  type QueueState = {
+    queue: { id: number; title: string }[];
+    currentIndex: number;
+    isPlaying: boolean;
+    positionSec: number;
+    updatedAtMs: number;
+  };
+  const titles = (s: unknown) => (s as QueueState).queue.map((q) => q.title);
+
+  const addTracks = async (c: TestClient, names: string[]) => {
+    let last!: Msg;
+    for (const [i, title] of names.entries()) {
+      last = await c.request(
+        { type: 'playlist:add', url: `https://example.com/${title}.mp3`, title },
+        (m) => m.type === 'playlist:state' && (m.state as QueueState).queue.length === i + 1,
+      );
+    }
+    return last.state as QueueState;
+  };
+  const idOf = (s: QueueState, title: string) => s.queue.find((q) => q.title === title)!.id;
+  const dbOrder = () =>
+    (db.prepare('SELECT title FROM playlist_items ORDER BY position, id').all() as { title: string }[]).map((r) => r.title);
+
+  it('playlist:move reorders before/after the current track keeping currentIndex on the same track', async () => {
+    const ana = await connectReady(anaCookie);
+    const s = await addTracks(ana, ['A', 'B', 'C', 'D']);
+    // Current = A (index 0). Move D to the front: current follows A to index 1.
+    const m1 = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'D'), toIndex: 0 }, (m) => m.type === 'playlist:state');
+    expect(titles(m1.state)).toEqual(['D', 'A', 'B', 'C']);
+    expect((m1.state as QueueState).currentIndex).toBe(1);
+    expect(dbOrder()).toEqual(['D', 'A', 'B', 'C']);
+    // Move D (before current) to the end: current goes back to index 0.
+    const m2 = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'D'), toIndex: 3 }, (m) => m.type === 'playlist:state');
+    expect(titles(m2.state)).toEqual(['A', 'B', 'C', 'D']);
+    expect((m2.state as QueueState).currentIndex).toBe(0);
+    // Move C (after current) to the front position 0: A shifts to index 1.
+    const m3 = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'C'), toIndex: 0 }, (m) => m.type === 'playlist:state');
+    expect(titles(m3.state)).toEqual(['C', 'A', 'B', 'D']);
+    expect((m3.state as QueueState).currentIndex).toBe(1);
+    // Move B (after current) to after D: current stays at index 1.
+    const m4 = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'B'), toIndex: 3 }, (m) => m.type === 'playlist:state');
+    expect(titles(m4.state)).toEqual(['C', 'A', 'D', 'B']);
+    expect((m4.state as QueueState).currentIndex).toBe(1);
+    expect(dbOrder()).toEqual(['C', 'A', 'D', 'B']);
+  });
+
+  it('playlist:move of the current track makes currentIndex follow it', async () => {
+    const ana = await connectReady(anaCookie);
+    const s = await addTracks(ana, ['A', 'B', 'C']);
+    const moved = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'A'), toIndex: 2 }, (m) => m.type === 'playlist:state');
+    expect(titles(moved.state)).toEqual(['B', 'C', 'A']);
+    expect((moved.state as QueueState).currentIndex).toBe(2);
+  });
+
+  it('playlist:move is allowed for a member who is neither admin nor owner', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const s = await addTracks(ana, ['A', 'B']);
+    const moved = await beto.request({ type: 'playlist:move', itemId: idOf(s, 'B'), toIndex: 0 }, (m) => m.type === 'error' || (m.type === 'playlist:state' && titles(m.state)[0] === 'B'));
+    expect(moved.type).toBe('playlist:state');
+    expect(titles(moved.state)).toEqual(['B', 'A']);
+  });
+
+  it('playlist:move to the same position changes nothing', async () => {
+    const ana = await connectReady(anaCookie);
+    const s = await addTracks(ana, ['A', 'B', 'C']);
+    const same = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'B'), toIndex: 1 }, (m) => m.type === 'error' || m.type === 'playlist:state');
+    expect(same.type).toBe('playlist:state');
+    expect(titles(same.state)).toEqual(['A', 'B', 'C']);
+    expect(dbOrder()).toEqual(['A', 'B', 'C']);
+  });
+
+  it('playlist:move rejects unknown items and invalid indexes', async () => {
+    const ana = await connectReady(anaCookie);
+    const s = await addTracks(ana, ['A', 'B']);
+    const err = (payload: unknown) => ana.request(payload, (m) => m.type === 'error');
+    expect((await err({ type: 'playlist:move', itemId: 99999, toIndex: 0 })).code).toBe('NOT_FOUND');
+    expect((await err({ type: 'playlist:move', toIndex: 0 })).code).toBe('NOT_FOUND');
+    const itemId = idOf(s, 'A');
+    for (const toIndex of [-1, 2, 0.5, '1', null, undefined, Number.NaN]) {
+      expect((await err({ type: 'playlist:move', itemId, toIndex })).code).toBe('INVALID_ACTION');
+    }
+    expect(dbOrder()).toEqual(['A', 'B']);
+    expect(app.hub.getPlaylistState().queue.map((q) => q.title)).toEqual(['A', 'B']);
+  });
+
+  it('playlist:move keeps the real playback position and add still appends at the end', async () => {
+    const ana = await connectReady(anaCookie);
+    const s = await addTracks(ana, ['A', 'B', 'C']);
+    const played = await ana.request({ type: 'playlist:control', action: 'play', positionSec: 42 }, (m) => m.type === 'playlist:state');
+    const before = played.state as QueueState;
+    const moved = await ana.request({ type: 'playlist:move', itemId: idOf(s, 'C'), toIndex: 0 }, (m) => m.type === 'playlist:state');
+    const after = moved.state as QueueState;
+    expect(after.currentIndex).toBe(1);
+    expect(after.isPlaying).toBe(true);
+    expect(after.positionSec).toBe(before.positionSec);
+    expect(after.updatedAtMs).toBe(before.updatedAtMs);
+
+    const added = await ana.request(
+      { type: 'playlist:add', url: 'https://example.com/D.mp3', title: 'D' },
+      (m) => m.type === 'playlist:state' && (m.state as QueueState).queue.length === 4,
+    );
+    expect(titles(added.state)).toEqual(['C', 'A', 'B', 'D']);
+    expect(dbOrder()).toEqual(['C', 'A', 'B', 'D']);
+  });
+
+  it('playlist:move order survives recreating the hub with the same database', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-test-'));
+    const dbFile = join(dir, 'sub', 'test.db');
+    try {
+      const first = buildApp(testConfig(), dbFile);
+      await first.listen({ port: 0, host: '127.0.0.1' });
+      const port = (first.server.address() as { port: number }).port;
+      const cookie = await registerAndGetCookie(first, 'carla');
+      const c = new TestClient(`ws://127.0.0.1:${port}/ws`, { cookie });
+      clients.push(c);
+      await c.opened;
+      const s = await addTracks(c, ['A', 'B', 'C']);
+      await c.request({ type: 'playlist:move', itemId: idOf(s, 'C'), toIndex: 0 }, (m) => m.type === 'playlist:state' && titles(m.state)[0] === 'C');
+      await first.close();
+
+      const second = buildApp(testConfig(), dbFile);
+      await second.ready();
+      expect(second.hub.getPlaylistState().queue.map((q) => q.title)).toEqual(['C', 'A', 'B']);
+      await second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('returns errors for malformed JSON and unknown message types', async () => {
     const ana = await connectReady(anaCookie);
     const mark = ana.messages.length;

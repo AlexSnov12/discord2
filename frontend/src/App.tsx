@@ -122,6 +122,7 @@ export function App() {
               onAdd={store.addPlaylistItem}
               onControl={store.controlPlaylist}
               onRemove={store.removePlaylistItem}
+              onMove={store.movePlaylistItem}
               onClear={store.clearPlaylist}
               onEnded={store.notifyTrackEnded}
               joined={store.playlistJoined}

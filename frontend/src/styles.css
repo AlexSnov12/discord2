@@ -1294,6 +1294,71 @@ input {
   background: var(--bg-elevated);
 }
 
+.queue-item {
+  position: relative;
+}
+
+.queue-item.dragging {
+  opacity: 0.45;
+}
+
+.queue-item.drop-before::before,
+.queue-item.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0.25rem;
+  right: 0.25rem;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.queue-item.drop-before::before {
+  top: -3px;
+}
+
+.queue-item.drop-after::after {
+  bottom: -3px;
+}
+
+.queue-handle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  cursor: grab;
+}
+
+.queue-item:active .queue-handle {
+  cursor: grabbing;
+}
+
+.queue-move {
+  flex: 0 0 auto;
+  display: inline-flex;
+  flex-direction: column;
+}
+
+.queue-move .icon-btn-sm {
+  width: 28px;
+  height: 20px;
+  min-width: 28px;
+  padding: 0;
+}
+
+.queue-move .icon-btn-sm:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .queue-move .icon-btn-sm {
+    width: 36px;
+    height: 24px;
+  }
+}
+
 .queue-select {
   flex: 1;
   min-width: 0;

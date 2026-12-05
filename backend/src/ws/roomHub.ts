@@ -132,6 +132,10 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   const getItemOwner = db.prepare('SELECT added_by AS addedBy FROM playlist_items WHERE id = ?');
   const deleteItem = db.prepare('DELETE FROM playlist_items WHERE id = ?');
   const clearItems = db.prepare('DELETE FROM playlist_items');
+  const setItemPosition = db.prepare('UPDATE playlist_items SET position = ? WHERE id = ?');
+  const persistOrder = db.transaction((ids: number[]) => {
+    ids.forEach((id, position) => setItemPosition.run(position, id));
+  });
 
   // ---- playlist state ------------------------------------------------------
   const initialQueue = loadQueue.all() as PlaylistItem[];
@@ -307,6 +311,29 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
           setPlayback({ currentIndex: playlist.queue.length - 1, isPlaying: false, positionSec: 0 });
         } else {
           setPlayback({ positionSec: 0 });
+        }
+      }
+      broadcastPlaylist();
+    },
+
+    'playlist:move': (_client, msg) => {
+      const itemId = msg.itemId;
+      const from = playlist.queue.findIndex((item) => item.id === itemId);
+      if (from === -1) throw new HubError('NOT_FOUND', 'Playlist item not found');
+      const toIndex = msg.toIndex;
+      if (!Number.isInteger(toIndex) || (toIndex as number) < 0 || (toIndex as number) >= playlist.queue.length) {
+        throw new HubError('INVALID_ACTION', 'Invalid index');
+      }
+      const to = toIndex as number;
+      if (to !== from) {
+        const currentId = playlist.queue[playlist.currentIndex]?.id;
+        const [moved] = playlist.queue.splice(from, 1);
+        playlist.queue.splice(to, 0, moved!);
+        persistOrder(playlist.queue.map((item) => item.id));
+        // Keep pointing at the same track; position/isPlaying/updatedAtMs stay untouched
+        // so playback keeps representing the same real position.
+        if (currentId !== undefined) {
+          playlist.currentIndex = playlist.queue.findIndex((item) => item.id === currentId);
         }
       }
       broadcastPlaylist();

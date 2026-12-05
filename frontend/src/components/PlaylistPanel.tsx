@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import {
@@ -24,6 +25,9 @@ import {
   LogIn,
   LogOut,
   ExternalLink,
+  GripVertical,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistState } from '../types/discord.js';
@@ -46,6 +50,8 @@ interface PlaylistPanelProps {
     opts?: { positionSec?: number; index?: number },
   ) => void;
   onRemove: (itemId: string | number) => void;
+  /** Mueve una pista de la cola; `toIndex` es el índice final tras moverla. */
+  onMove: (itemId: string | number, toIndex: number) => void;
   onClear?: () => void;
   onEnded?: (itemId: string | number) => void;
   /** El usuario participa en la reproducción compartida (solo entonces se crea el reproductor). */
@@ -122,6 +128,7 @@ export function PlaylistPanel({
   onAdd,
   onControl,
   onRemove,
+  onMove,
   onClear,
   onEnded,
   joined,
@@ -160,14 +167,16 @@ export function PlaylistPanel({
   const ytGenerationRef = useRef(0);
 
   const currentItem = playlist.queue[playlist.currentIndex] ?? null;
+  const [dragId, setDragId] = useState<string | number | null>(null);
+  const [dropSlot, setDropSlot] = useState<number | null>(null);
   const currentItemIdRef = useRef<string | number | null>(null);
   currentItemIdRef.current = currentItem ? currentItem.id : null;
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
-  const mediaInfo = useMemo(
-    () => (currentItem ? classifyMediaUrl(currentItem.url) : null),
-    [currentItem],
-  );
+  // Depende solo de la URL: reordenar la cola (objeto nuevo, misma pista) no recalcula nada.
+  const currentUrl = currentItem ? currentItem.url : null;
+  const hasCurrentItem = currentItem !== null;
+  const mediaInfo = useMemo(() => (currentUrl ? classifyMediaUrl(currentUrl) : null), [currentUrl]);
 
   const useDirectRelay = Boolean(currentItem && audioOnlyRelay);
   const isYouTubeClientMode = Boolean(!useDirectRelay && mediaInfo?.kind === 'youtube');
@@ -175,7 +184,7 @@ export function PlaylistPanel({
   const syncDirectMedia = useCallback(
     (forceSeek = false) => {
       const el = mediaRef.current;
-      if (!el || !currentItem) return;
+      if (!el || !hasCurrentItem) return;
 
       const expected = computeExpectedPosition(
         playlist.positionSec,
@@ -203,7 +212,7 @@ export function PlaylistPanel({
         el.pause?.();
       }
     },
-    [currentItem, playlist.isPlaying, playlist.positionSec, playlist.updatedAtMs, clockOffsetMs],
+    [hasCurrentItem, playlist.isPlaying, playlist.positionSec, playlist.updatedAtMs, clockOffsetMs],
   );
 
   const syncYouTubePlayer = useCallback(
@@ -472,6 +481,54 @@ export function PlaylistPanel({
       }
     }
     handleResync();
+  };
+
+  // ---- Reordenar la cola (drag and drop nativo) ----
+  // `slot` es el hueco entre pistas (0..n) donde caería la pista arrastrada.
+  // Al arrastrar hacia abajo, el índice final es slot - 1 (la pista deja su sitio antes).
+  const finalIndexFor = (slot: number): number | null => {
+    if (dragId === null) return null;
+    const from = playlist.queue.findIndex((q) => q.id === dragId);
+    if (from === -1) return null;
+    const finalIndex = slot > from ? slot - 1 : slot;
+    return finalIndex === from ? null : finalIndex;
+  };
+  const activeSlot = dropSlot !== null && finalIndexFor(dropSlot) !== null ? dropSlot : null;
+  const showBefore = (idx: number) => activeSlot === idx;
+  const showAfter = (idx: number) => activeSlot === playlist.queue.length && idx === playlist.queue.length - 1;
+
+  const resetDrag = () => {
+    setDragId(null);
+    setDropSlot(null);
+  };
+  const slotFor = (e: DragEvent<HTMLElement>, idx: number) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return e.clientY > rect.top + rect.height / 2 ? idx + 1 : idx;
+  };
+  const handleDragStart = (e: DragEvent<HTMLElement>, itemId: string | number) => {
+    setDragId(itemId);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      try {
+        e.dataTransfer.setData('text/plain', String(itemId));
+      } catch {
+        // Algunos navegadores restringen setData fuera de dragstart real
+      }
+    }
+  };
+  const handleDragOver = (e: DragEvent<HTMLElement>, idx: number) => {
+    if (dragId === null) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const slot = slotFor(e, idx);
+    if (slot !== dropSlot) setDropSlot(slot);
+  };
+  const handleDrop = (e: DragEvent<HTMLElement>, idx: number) => {
+    if (dragId === null) return;
+    e.preventDefault();
+    const finalIndex = finalIndexFor(slotFor(e, idx));
+    if (finalIndex !== null) onMove(dragId, finalIndex);
+    resetDrag();
   };
 
   const audioProxySrc = currentItem
@@ -790,11 +847,47 @@ export function PlaylistPanel({
           {playlist.queue.length === 0 ? (
             <p className="muted-text">La cola está vacía.</p>
           ) : (
-            <ul className="queue-list">
+            <ul
+              className="queue-list"
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropSlot(null);
+              }}
+            >
               {playlist.queue.map((item, idx) => {
                 const isCurrent = idx === playlist.currentIndex;
                 return (
-                  <li key={String(item.id)} className={`queue-item ${isCurrent ? 'active' : ''}`}>
+                  <li
+                    key={String(item.id)}
+                    className={`queue-item${isCurrent ? ' active' : ''}${dragId === item.id ? ' dragging' : ''}${showBefore(idx) ? ' drop-before' : ''}${showAfter(idx) ? ' drop-after' : ''}`}
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, item.id)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    onDragEnd={resetDrag}
+                  >
+                    <span className="queue-handle" aria-hidden="true" title="Arrastra para reordenar">
+                      <GripVertical size={14} />
+                    </span>
+                    <span className="queue-move">
+                      <button
+                        type="button"
+                        className="icon-btn-sm"
+                        aria-label={`Subir ${item.title}`}
+                        disabled={idx === 0}
+                        onClick={() => onMove(item.id, idx - 1)}
+                      >
+                        <ChevronUp size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn-sm"
+                        aria-label={`Bajar ${item.title}`}
+                        disabled={idx === playlist.queue.length - 1}
+                        onClick={() => onMove(item.id, idx + 1)}
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                    </span>
                     <button
                       type="button"
                       className="queue-select"
