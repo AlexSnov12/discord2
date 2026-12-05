@@ -151,6 +151,9 @@ describe('Frontend UI components', () => {
           updatedAtMs: Date.now(),
         }}
         error={null}
+        joined
+        onJoin={vi.fn()}
+        onLeave={vi.fn()}
         onAdd={onAdd}
         onControl={onControl}
         onRemove={onRemove}

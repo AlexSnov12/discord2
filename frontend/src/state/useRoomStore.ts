@@ -113,6 +113,7 @@ export function useRoomStore() {
   const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
+  const [playlistJoined, setPlaylistJoined] = useState(false);
 
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
@@ -184,6 +185,7 @@ export function useRoomStore() {
       setMessagesByChannel({});
       setOnlineUsers([]);
       setPlaylist(INITIAL_PLAYLIST);
+      setPlaylistJoined(false);
       loadedChannelsRef.current.clear();
       return;
     }
@@ -406,6 +408,7 @@ export function useRoomStore() {
     } finally {
       setWsStatus('disconnected');
       setUser(null);
+      setPlaylistJoined(false);
       setActiveVoiceChannelId(null);
       setAuthError(null);
     }
@@ -520,6 +523,14 @@ export function useRoomStore() {
     sendWs({ type: 'playlist:clear' });
   }, [sendWs]);
 
+  const joinPlaylist = useCallback(() => {
+    setPlaylistJoined(true);
+  }, []);
+
+  const leavePlaylist = useCallback(() => {
+    setPlaylistJoined(false);
+  }, []);
+
   const notifyTrackEnded = useCallback(
     (itemId: string | number) => {
       sendWs({ type: 'playlist:ended', itemId });
@@ -540,6 +551,9 @@ export function useRoomStore() {
     messagesByChannel,
     onlineUsers,
     playlist,
+    playlistJoined,
+    joinPlaylist,
+    leavePlaylist,
     wsStatus,
     serverClockOffsetMs,
     incomingRing,

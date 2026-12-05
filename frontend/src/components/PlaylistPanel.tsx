@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import {
   ListMusic,
   Play,
@@ -13,6 +21,9 @@ import {
   Volume2,
   VolumeX,
   X,
+  LogIn,
+  LogOut,
+  ExternalLink,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistState } from '../types/discord.js';
@@ -37,6 +48,14 @@ interface PlaylistPanelProps {
   onRemove: (itemId: string | number) => void;
   onClear?: () => void;
   onEnded?: (itemId: string | number) => void;
+  /** El usuario participa en la reproducción compartida (solo entonces se crea el reproductor). */
+  joined: boolean;
+  onJoin: () => void;
+  onLeave: () => void;
+  /** Panel montado pero fuera de pantalla (otra vista activa): el reproductor sigue vivo. */
+  background?: boolean;
+  /** Pide volver a la vista Playlist (botón de la barra en segundo plano). */
+  onOpen?: () => void;
 }
 
 interface YTPlayerInstance {
@@ -64,6 +83,7 @@ declare global {
           events?: {
             onReady?: () => void;
             onStateChange?: (e: { data: number }) => void;
+            onAutoplayBlocked?: () => void;
           };
         },
       ) => YTPlayerInstance;
@@ -104,6 +124,11 @@ export function PlaylistPanel({
   onRemove,
   onClear,
   onEnded,
+  joined,
+  onJoin,
+  onLeave,
+  background = false,
+  onOpen,
 }: PlaylistPanelProps) {
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
@@ -125,11 +150,14 @@ export function PlaylistPanel({
   );
   const [durationSec, setDurationSec] = useState(0);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const lastLoadedVideoIdRef = useRef<string | null>(null);
+  // Se incrementa al destruir el player: invalida callbacks tardíos (onReady) de players viejos.
+  const ytGenerationRef = useRef(0);
 
   const currentItem = playlist.queue[playlist.currentIndex] ?? null;
   const currentItemIdRef = useRef<string | number | null>(null);
@@ -214,90 +242,11 @@ export function PlaylistPanel({
     [mediaInfo?.youtubeId, playlist.isPlaying, playlist.positionSec, playlist.updatedAtMs, clockOffsetMs],
   );
 
-  // Initialize YouTube IFrame Player when in client YouTube mode
-  useEffect(() => {
-    const destroyPlayer = () => {
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // Ignore if React already unmounted the host DOM node
-        }
-        ytPlayerRef.current = null;
-        ytReadyRef.current = false;
-        lastLoadedVideoIdRef.current = null;
-      }
-      if (ytHostRef.current) {
-        ytHostRef.current.innerHTML = '';
-      }
-    };
+  // Siempre la última versión: los callbacks del player de YouTube (onReady) viven más que un render.
+  const syncYouTubePlayerRef = useRef(syncYouTubePlayer);
+  syncYouTubePlayerRef.current = syncYouTubePlayer;
 
-    if (!isYouTubeClientMode || !mediaInfo?.youtubeId) {
-      destroyPlayer();
-      return;
-    }
-
-    let cancelled = false;
-    void ensureYouTubeIframeApi().then(() => {
-      if (cancelled || !ytHostRef.current || !window.YT?.Player) return;
-      if (ytPlayerRef.current) {
-        syncYouTubePlayer();
-        return;
-      }
-
-      const mountNode = document.createElement('div');
-      mountNode.className = 'yt-player-box';
-      ytHostRef.current.replaceChildren(mountNode);
-
-      const targetId = mediaInfo.youtubeId!;
-      lastLoadedVideoIdRef.current = targetId;
-      ytPlayerRef.current = new window.YT.Player(mountNode, {
-        videoId: targetId,
-        playerVars: {
-          rel: 0,
-          modestbranding: 1,
-          playsinline: 1,
-        },
-        events: {
-          onReady: () => {
-            ytReadyRef.current = true;
-            syncYouTubePlayer(true);
-          },
-          onStateChange: (ev) => {
-            if (ev.data === 0 && currentItemIdRef.current !== null) {
-              onEndedRef.current?.(currentItemIdRef.current);
-            }
-          },
-        },
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isYouTubeClientMode, mediaInfo?.youtubeId, syncYouTubePlayer]);
-
-  // Destroy YT player cleanly on unmount
-  useEffect(() => {
-    return () => {
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // Ignore DOM cleanup errors on unmount
-        }
-        ytPlayerRef.current = null;
-        ytReadyRef.current = false;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    setDurationSec(0);
-    setRelayError(null);
-  }, [currentItem?.id, audioOnlyRelay]);
-
-  useEffect(() => {
+  const applyVolume = useCallback(() => {
     const el = mediaRef.current;
     if (el) {
       el.volume = Math.min(1, Math.max(0, volume));
@@ -316,7 +265,122 @@ export function PlaylistPanel({
         // Ignore if YT player is tearing down
       }
     }
-  }, [volume, muted, currentItem?.id, audioOnlyRelay]);
+  }, [volume, muted]);
+  const applyVolumeRef = useRef(applyVolume);
+  applyVolumeRef.current = applyVolume;
+
+  // En segundo plano la sección sigue montada pero fuera de pantalla: inert + aria-hidden
+  // (React 18 no soporta el atributo `inert` de forma nativa, se aplica por DOM).
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    if (background) {
+      section.setAttribute('inert', '');
+    } else {
+      section.removeAttribute('inert');
+    }
+  }, [background]);
+
+  // Initialize YouTube IFrame Player when joined and in client YouTube mode
+  useEffect(() => {
+    const destroyPlayer = () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // Ignore if React already unmounted the host DOM node
+        }
+        ytGenerationRef.current += 1;
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+        lastLoadedVideoIdRef.current = null;
+      }
+      if (ytHostRef.current) {
+        ytHostRef.current.innerHTML = '';
+      }
+    };
+
+    if (!joined || !isYouTubeClientMode || !mediaInfo?.youtubeId) {
+      destroyPlayer();
+      return;
+    }
+
+    let cancelled = false;
+    void ensureYouTubeIframeApi().then(() => {
+      // Si entretanto se desconectó (o cambió el modo), no se crea nada.
+      if (cancelled || !ytHostRef.current || !window.YT?.Player) return;
+      if (ytPlayerRef.current) {
+        syncYouTubePlayerRef.current();
+        return;
+      }
+
+      const mountNode = document.createElement('div');
+      mountNode.className = 'yt-player-box';
+      ytHostRef.current.replaceChildren(mountNode);
+
+      const targetId = mediaInfo.youtubeId!;
+      const generation = ytGenerationRef.current;
+      lastLoadedVideoIdRef.current = targetId;
+      ytPlayerRef.current = new window.YT.Player(mountNode, {
+        videoId: targetId,
+        playerVars: {
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            // Ignora un onReady tardío de un player ya destruido (desconexión).
+            if (generation !== ytGenerationRef.current) return;
+            ytReadyRef.current = true;
+            applyVolumeRef.current();
+            syncYouTubePlayerRef.current(true);
+          },
+          onAutoplayBlocked: () => {
+            setAutoplayBlocked(true);
+          },
+          onStateChange: (ev) => {
+            if (ev.data === 0 && currentItemIdRef.current !== null) {
+              onEndedRef.current?.(currentItemIdRef.current);
+            }
+          },
+        },
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [joined, isYouTubeClientMode, mediaInfo?.youtubeId]);
+
+  // Destroy YT player cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // Ignore DOM cleanup errors on unmount
+        }
+        ytGenerationRef.current += 1;
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setDurationSec(0);
+    setRelayError(null);
+  }, [currentItem?.id, audioOnlyRelay, joined]);
+
+  useEffect(() => {
+    if (!joined) setAutoplayBlocked(false);
+  }, [joined]);
+
+  useEffect(() => {
+    applyVolume();
+  }, [applyVolume, joined, currentItem?.id, audioOnlyRelay, mediaInfo?.youtubeId]);
 
   // Periodic drift correction and live timer readout
   useEffect(() => {
@@ -328,6 +392,7 @@ export function PlaylistPanel({
         Date.now() + clockOffsetMs,
       );
       setDisplayPosSec(expected);
+      if (!joined) return;
       if (isYouTubeClientMode) {
         const ytDur = ytPlayerRef.current?.getDuration?.() ?? 0;
         if (Number.isFinite(ytDur) && ytDur > 0) {
@@ -347,6 +412,7 @@ export function PlaylistPanel({
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [
+    joined,
     isYouTubeClientMode,
     playlist.isPlaying,
     playlist.positionSec,
@@ -395,12 +461,39 @@ export function PlaylistPanel({
     }
   };
 
+  // Reactivar tras autoplay bloqueado o fallo del relay (se ejecuta dentro de un gesto del usuario).
+  const handleReactivate = () => {
+    if (relayError) {
+      setRelayError(null);
+      try {
+        mediaRef.current?.load?.();
+      } catch {
+        // Ignore: el elemento puede estar reiniciándose
+      }
+    }
+    handleResync();
+  };
+
   const audioProxySrc = currentItem
     ? `/api/media/audio-proxy?url=${encodeURIComponent(currentItem.url)}`
     : '';
 
+  const attachMedia = (el: HTMLVideoElement | HTMLAudioElement | null) => {
+    mediaRef.current = el;
+    if (el) {
+      el.volume = Math.min(1, Math.max(0, volume));
+      el.muted = muted;
+    }
+  };
+
   return (
-    <section className="panel-stage" aria-label="Playlist sincronizada">
+    <>
+    <section
+      ref={sectionRef}
+      className={`panel-stage${background ? ' is-background' : ''}`}
+      aria-label="Playlist sincronizada"
+      aria-hidden={background ? true : undefined}
+    >
       <header className="stage-header">
         <div className="stage-title">
           <ListMusic size={20} className="accent-icon" />
@@ -419,15 +512,22 @@ export function PlaylistPanel({
           <Headphones size={15} />
           Modo solo audio (servidor, sin anuncios)
         </label>
+
+        {joined && (
+          <button type="button" className="btn-ghost btn-sm" onClick={onLeave}>
+            <LogOut size={14} />
+            Desconectar de la playlist
+          </button>
+        )}
       </header>
 
-      {(error || relayError || searchError) && (
+      {(error || (joined && relayError) || searchError) && (
         <div className="alert-banner" role="alert">
-          {error ?? relayError ?? searchError}
+          {error ?? (joined ? relayError : null) ?? searchError}
         </div>
       )}
 
-      {autoplayBlocked && (
+      {joined && autoplayBlocked && (
         <div className="warn-banner" role="status">
           El navegador bloqueó la reproducción automática.
           <button type="button" className="btn-ghost btn-xs" onClick={handleResync}>
@@ -503,7 +603,19 @@ export function PlaylistPanel({
       <div className="playlist-body">
         <div className="player-column">
           <div className="player-frame">
-            {!currentItem ? (
+            {!joined ? (
+              <div key="join" className="player-join">
+                <Headphones size={36} className="accent-icon" />
+                <p>
+                  Únete para escuchar la playlist en sincronía con el resto. Mientras no te unas, no
+                  se reproduce nada en este dispositivo.
+                </p>
+                <button type="button" className="btn-primary" onClick={onJoin}>
+                  <LogIn size={16} />
+                  Unirse a la reproducción
+                </button>
+              </div>
+            ) : !currentItem ? (
               <div className="stage-empty">
                 Añade un enlace de YouTube o audio directo para reproducir en sincronía con todos.
               </div>
@@ -531,13 +643,7 @@ export function PlaylistPanel({
                   </>
                 )}
                 <audio
-                  ref={(el) => {
-                    mediaRef.current = el;
-                    if (el) {
-                      el.volume = volume;
-                      el.muted = muted;
-                    }
-                  }}
+                  ref={attachMedia}
                   src={audioProxySrc}
                   preload="auto"
                   onLoadedMetadata={() => syncDirectMedia(true)}
@@ -550,15 +656,13 @@ export function PlaylistPanel({
                 />
               </div>
             ) : isYouTubeClientMode ? (
-              <div ref={ytHostRef} className="yt-player-host" />
+              <div key="yt" ref={ytHostRef} className="yt-player-host" />
             ) : mediaInfo?.kind === 'audio' ? (
               <div className="audio-relay-card">
                 <Headphones size={36} className="accent-icon" />
                 <h3>{currentItem.title}</h3>
                 <audio
-                  ref={(el) => {
-                    mediaRef.current = el;
-                  }}
+                  ref={attachMedia}
                   src={currentItem.url}
                   controls
                   onLoadedMetadata={() => syncDirectMedia(true)}
@@ -567,9 +671,7 @@ export function PlaylistPanel({
               </div>
             ) : (
               <video
-                ref={(el) => {
-                  mediaRef.current = el;
-                }}
+                ref={attachMedia}
                 src={currentItem.url}
                 controls
                 className="direct-video"
@@ -613,16 +715,18 @@ export function PlaylistPanel({
               >
                 <SkipForward size={16} />
               </button>
-              <button
-                type="button"
-                className="btn-ghost btn-sm"
-                onClick={handleResync}
-                disabled={!currentItem}
-                title="Forzar resincronización con el servidor"
-              >
-                <RefreshCw size={14} />
-                Resincronizar
-              </button>
+              {joined && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={handleResync}
+                  disabled={!currentItem}
+                  title="Forzar resincronización con el servidor"
+                >
+                  <RefreshCw size={14} />
+                  Resincronizar
+                </button>
+              )}
             </div>
 
             <div className="transport-seek">
@@ -645,6 +749,7 @@ export function PlaylistPanel({
               )}
             </div>
 
+            {joined && (
             <div className="transport-volume">
               <button
                 type="button"
@@ -669,6 +774,7 @@ export function PlaylistPanel({
                 }}
               />
             </div>
+            )}
           </div>
         </div>
 
@@ -716,5 +822,67 @@ export function PlaylistPanel({
         </aside>
       </div>
     </section>
+
+    {/* Barra en segundo plano: hermana de la sección (fuera del contenedor oculto). */}
+    {background && joined && (
+      <div className="playlist-mini-bar" role="region" aria-label="Reproducción compartida en segundo plano">
+        <ListMusic size={16} className="accent-icon" />
+        <span className="playlist-mini-title" title={currentItem?.title ?? undefined}>
+          {currentItem ? currentItem.title : 'Nada en reproducción'}
+        </span>
+
+        {autoplayBlocked && (
+          <span className="playlist-mini-warn" role="status">
+            Audio bloqueado por el navegador
+            <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
+              Reactivar audio
+            </button>
+          </span>
+        )}
+        {relayError && (
+          <span className="playlist-mini-warn" role="alert">
+            Falló el relay de audio
+            <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
+              Reintentar
+            </button>
+          </span>
+        )}
+
+        <div className="playlist-mini-volume">
+          <button
+            type="button"
+            className={`icon-btn-sm ${muted || volume === 0 ? 'is-off' : ''}`}
+            aria-label={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
+            title={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
+            onClick={() => setMuted((m) => !m)}
+          >
+            {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+          <input
+            type="range"
+            aria-label="Volumen de la playlist"
+            min={0}
+            max={1}
+            step={0.05}
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              setVolume(next);
+              if (next > 0 && muted) setMuted(false);
+            }}
+          />
+        </div>
+
+        <button type="button" className="btn-ghost btn-xs" onClick={() => onOpen?.()}>
+          <ExternalLink size={13} />
+          Abrir playlist
+        </button>
+        <button type="button" className="btn-ghost btn-xs" onClick={onLeave}>
+          <LogOut size={13} />
+          Desconectar de la playlist
+        </button>
+      </div>
+    )}
+    </>
   );
 }

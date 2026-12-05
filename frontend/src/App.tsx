@@ -111,7 +111,9 @@ export function App() {
             />
           )}
 
-          {store.activeView === 'playlist' && (
+          {/* Posición estable en el árbol: al cambiar de vista el panel (y su reproductor)
+              no se remonta mientras el usuario siga unido a la reproducción. */}
+          {(store.activeView === 'playlist' || store.playlistJoined) && (
             <PlaylistPanel
               playlist={store.playlist}
               error={store.playlistError}
@@ -122,6 +124,11 @@ export function App() {
               onRemove={store.removePlaylistItem}
               onClear={store.clearPlaylist}
               onEnded={store.notifyTrackEnded}
+              joined={store.playlistJoined}
+              onJoin={store.joinPlaylist}
+              onLeave={store.leavePlaylist}
+              background={store.activeView !== 'playlist'}
+              onOpen={() => store.setActiveView('playlist')}
             />
           )}
 
