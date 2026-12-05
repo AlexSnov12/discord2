@@ -57,3 +57,4 @@ strip = false
 # immediate bitrate updates). See vendor/webrtc-sys/DISCORD2_PATCHES.md.
 [patch.crates-io]
 webrtc-sys = { path = "vendor/webrtc-sys" }
+livekit = { path = "vendor/livekit" }
