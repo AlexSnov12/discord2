@@ -42,7 +42,10 @@ use pw::stream::{StreamFlags, StreamRef, StreamState};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use super::{fit_target_dimensions, packed_rgb_to_i420_scaled, CaptureConfig, CapturedI420Frame, PixelLayout};
+use super::{
+    fit_target_dimensions, packed_rgb_to_i420_scaled, packed_rgb_to_i420_scaled_simd, CaptureConfig,
+    CapturedI420Frame, PixelLayout,
+};
 
 const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -724,7 +727,17 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     };
 
     let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, data.max_w, data.max_h);
-    let (y, u, v) = packed_rgb_to_i420_scaled(pixels, src_w, src_h, stride, layout, dst_w, dst_h);
+    // libyuv needs whole rows (`stride * height`); fall back to the scalar path otherwise.
+    let full_rows = offset
+        .checked_add(stride * src_h as usize)
+        .and_then(|end| bytes.get(offset..end));
+    let (y, u, v) = full_rows
+        .and_then(|px| {
+            packed_rgb_to_i420_scaled_simd(px, src_w, src_h, stride, layout, dst_w, dst_h)
+        })
+        .unwrap_or_else(|| {
+            packed_rgb_to_i420_scaled(pixels, src_w, src_h, stride, layout, dst_w, dst_h)
+        });
     data.last_frame = Some(now);
 
     let timestamp_us = SystemTime::now()

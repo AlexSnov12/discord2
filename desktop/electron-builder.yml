@@ -1,0 +1,38 @@
+# electron-builder config for the Discord 2 desktop shell.
+#
+# Linux: `scripts/build-linux-desktop.sh` builds the unpacked app (`--linux dir`) and wraps it
+# into `releases/discord2.AppImage` with our own AppRun (`linux/AppRun`, sandbox detection) via
+# appimagetool, so electron-builder's AppImage target is not used.
+appId: app.discord2.desktop
+productName: Discord2
+executableName: discord2
+copyright: Discord 2
+directories:
+  output: dist
+files:
+  - src/**/*
+  - ui/**/*
+  - icons/**/*
+  - package.json
+  - "!test/**"
+# The native media engine is copied here by the build script before packaging.
+extraResources:
+  - from: binaries/
+    to: bin/
+    filter:
+      - "discord2-native-client*"
+asar: true
+electronLanguages:
+  - es
+  - en-US
+linux:
+  target: dir
+  category: Network
+  icon: icons/icon.png
+  executableArgs: []
+win:
+  target: nsis
+  icon: icons/icon.ico
+nsis:
+  oneClick: true
+  perMachine: false

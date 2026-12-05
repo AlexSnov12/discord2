@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Grants the remote Discord 2 web UI (any HTTPS server chosen by the user) access to event listening and the native media IPC fallback.","remote":{"urls":["https://*","https://*:*"]},"local":true,"windows":["main"],"permissions":["core:default","core:event:default","allow-native-ipc-request"]}}

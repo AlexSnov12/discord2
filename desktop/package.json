@@ -1,16 +1,22 @@
 {
   "name": "discord2-desktop",
   "private": true,
-  "version": "0.1.0",
-  "description": "Tauri v2 desktop wrapper for Discord 2 (WebView UI + native media sidecar).",
+  "version": "0.2.0",
+  "description": "Electron desktop shell for Discord 2 (Chromium UI with full WebRTC + native media sidecar).",
+  "author": "Discord 2",
+  "license": "MIT",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
-    "tauri": "tauri",
-    "dev": "tauri dev",
-    "build": "tauri build",
-    "build:windows": "tauri build --bundles nsis",
-    "build:linux": "tauri build --bundles appimage"
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "build:dir": "electron-builder --linux dir --publish never",
+    "build:windows": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.1.0"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   }
 }

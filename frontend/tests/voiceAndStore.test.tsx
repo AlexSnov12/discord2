@@ -301,16 +301,22 @@ describe('VoiceStage and useRoomStore integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /^ensordecer$/i }));
     await waitFor(() => expect(bridgeMocks.setDeafened).toHaveBeenCalledWith(true));
 
+    // Game mode favours framerate; with a working viewer session the preview comes from the
+    // SFU, so the engine skips the still preview frames.
+    fireEvent.click(screen.getByLabelText('Modo juego'));
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
     await waitFor(() =>
       expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith({
         fps: 30,
         width: 1280,
         height: 720,
-        bitrate_bps: 1_500_000,
+        bitrate_bps: 2_500_000,
         include_system_audio: true,
+        content_hint: 'motion',
+        preview_frames: false,
       }),
     );
+    expect(screen.getByLabelText('Modo juego')).toBeDisabled();
     expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
     // Footer toggle + the local broadcast tile's quick stop button.
     expect(await screen.findAllByRole('button', { name: /dejar de compartir/i })).toHaveLength(2);
@@ -409,7 +415,11 @@ describe('VoiceStage and useRoomStore integration', () => {
     // Own native broadcast is shown as a local tile with a quick stop button.
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
     expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
-    expect(screen.getByText(/720p · 30 fps · 1\.5 Mbps/)).toBeInTheDocument();
+    expect(screen.getByText(/720p · 30 fps · 2\.5 Mbps/)).toBeInTheDocument();
+    // Without WebRTC in the WebView the engine must keep sending still preview frames.
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith(
+      expect.objectContaining({ content_hint: 'detail', preview_frames: true }),
+    );
     expect(screen.getByText('Audio del sistema')).toBeInTheDocument();
     expect(card('Alex (Tú)')).toHaveTextContent('Transmitiendo');
 
@@ -437,6 +447,67 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() =>
       expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument(),
     );
+  });
+
+  it('VoiceStage previews your native screen share from the SFU low layer inside the broadcast tile', async () => {
+    const { Track, VideoQuality } = await import('livekit-client');
+    resetBridgeMocks(true);
+    bridgeMocks.onEvent.mockImplementation(() => () => undefined);
+    const attach = vi.fn();
+    const detach = vi.fn();
+    const setVideoQuality = vi.fn();
+    const audioSetSubscribed = vi.fn();
+    const self = makeRemote('user-1');
+    self.trackPublications.set('TR_screen', {
+      kind: Track.Kind.Video,
+      source: Track.Source.ScreenShare,
+      trackSid: 'TR_screen',
+      isMuted: false,
+      isSubscribed: true,
+      track: { attach, detach },
+      setVideoQuality,
+      setSubscribed: vi.fn(),
+    });
+    self.trackPublications.set('TR_screen_audio', {
+      kind: Track.Kind.Audio,
+      source: Track.Source.ScreenShareAudio,
+      trackSid: 'TR_screen_audio',
+      isMuted: false,
+      isSubscribed: true,
+      track: { attach: vi.fn(), detach: vi.fn() },
+      setSubscribed: audioSetSubscribed,
+    });
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [self, makeRemote('user-2')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledWith(expect.any(String), 'lk-viewer'));
+
+    // Own screen share is capped to the low simulcast layer; its audio is never downloaded.
+    await waitFor(() => expect(setVideoQuality).toHaveBeenCalledWith(VideoQuality.LOW));
+    expect(audioSetSubscribed).toHaveBeenCalledWith(false);
+    // It is not rendered as a separate remote-style tile.
+    expect(screen.queryByText(/\(Tú\) · Pantalla/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    const tile = await screen.findByRole('status', { name: /tu transmisión/i });
+    const video = within(tile).getByLabelText('Vista previa de tu transmisión');
+    expect(video.tagName).toBe('VIDEO');
+    expect(attach).toHaveBeenCalledWith(video);
+    expect(within(tile).getByRole('button', { name: /dejar de compartir/i })).toBeInTheDocument();
+    expect(tile).toHaveClass('has-preview');
   });
 
   it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {

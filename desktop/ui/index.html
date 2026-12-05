@@ -115,7 +115,7 @@
           if (!value) throw new Error('Introduce una URL.');
           if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = 'https://' + value;
           var url = new URL(value);
-          // The native IPC capability is only granted to HTTPS origins.
+          // Only HTTPS servers get media permissions and the native-engine IPC (see src/policy.js).
           if (url.protocol !== 'https:') throw new Error('El servidor debe usar HTTPS.');
           if (!url.hostname) throw new Error('URL no válida.');
           url.hash = '';

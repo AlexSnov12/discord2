@@ -127,6 +127,11 @@ struct StartScreenShareParams {
     show_cursor: Option<bool>,
     #[serde(default)]
     include_system_audio: Option<bool>,
+    /// `"motion"` (games/video) or `"detail"` (text/UI, default).
+    #[serde(default)]
+    content_hint: Option<String>,
+    #[serde(default)]
+    preview_frames: Option<bool>,
 }
 
 impl StartScreenShareParams {
@@ -150,6 +155,12 @@ impl StartScreenShareParams {
                 .clamp(MIN_BITRATE_BPS, MAX_BITRATE_BPS),
             source_id: self.source_id.filter(|s| !s.is_empty()),
             show_cursor: self.show_cursor.unwrap_or(d.show_cursor),
+            motion: self
+                .content_hint
+                .as_deref()
+                .map(|h| h.eq_ignore_ascii_case("motion"))
+                .unwrap_or(d.motion),
+            preview_frames: self.preview_frames.unwrap_or(d.preview_frames),
         };
         (cfg, self.include_system_audio.unwrap_or(false))
     }
@@ -424,7 +435,9 @@ mod tests {
             "bitrate_bps": 2_500_000u64,
             "source_id": "display:1",
             "show_cursor": false,
-            "include_system_audio": true
+            "include_system_audio": true,
+            "content_hint": "motion",
+            "preview_frames": false
         }))
         .unwrap();
         let (cfg, audio) = p.into_config();
@@ -438,6 +451,8 @@ mod tests {
                 bitrate_bps: 2_500_000,
                 source_id: Some("display:1".into()),
                 show_cursor: false,
+                motion: true,
+                preview_frames: false,
             }
         );
     }

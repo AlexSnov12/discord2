@@ -3,15 +3,18 @@
  * media engine.
  *
  * Transport priority:
- *  1. JSON-RPC 2.0 over `ws://127.0.0.1:47821` (works for external browsers and Tauri).
- *  2. Tauri v2 IPC fallback (`__TAURI_INTERNALS__.invoke('native_ipc_request', ...)`) for
- *     WebViews (e.g. WebKitGTK) that block `ws://` from an HTTPS origin.
+ *  1. JSON-RPC 2.0 over `ws://127.0.0.1:47821` (desktop app and opted-in external browsers).
+ *  2. Desktop IPC fallback when the page refuses the loopback WebSocket:
+ *     - Electron shell: `window.discord2Desktop.nativeRequest()` (see `desktop/src/preload.js`).
+ *     - Legacy Tauri shell: `__TAURI_INTERNALS__.invoke('native_ipc_request', ...)`, kept so
+ *       older installed AppImages keep working against an updated server.
  *
  * If neither transport answers within a short timeout, `connect()` resolves `false` and the
  * UI keeps using the regular browser WebRTC flow.
  */
 
 export const NATIVE_BRIDGE_URL = 'ws://127.0.0.1:47821';
+/** Legacy Tauri shell command / event (pre-Electron AppImages). */
 export const NATIVE_TAURI_COMMAND = 'native_ipc_request';
 export const NATIVE_TAURI_EVENT = 'native_media_event';
 /** Timeout for `start_screen_share`: covers the OS portal source picker (native side gives up at 60 s). */
@@ -42,6 +45,10 @@ export interface NativeScreenShareOptions {
   source_id?: string;
   show_cursor?: boolean;
   include_system_audio?: boolean;
+  /** `motion` favours framerate (games), `detail` favours sharpness (text/UI). */
+  content_hint?: 'motion' | 'detail';
+  /** Still preview frames over the bridge; not needed when the UI receives WebRTC video. */
+  preview_frames?: boolean;
 }
 
 export interface NativeAudioSettings {
@@ -116,19 +123,47 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-type Transport = 'ws' | 'tauri' | null;
+/** API exposed by the Electron shell's preload script (`desktop/src/preload.js`). */
+export interface DesktopShellApi {
+  isDesktop?: boolean;
+  shell?: string;
+  platform?: string;
+  nativeRequest?: (request: unknown) => Promise<unknown>;
+  onNativeEvent?: (cb: (payload: unknown) => void) => () => void;
+  openServerSetup?: () => void;
+}
+
+/** Desktop-shell IPC transport (Electron preload or legacy Tauri). */
+interface HostIpc {
+  invoke: (request: Record<string, unknown>) => Promise<unknown>;
+  /** Subscribes to native media events; resolves an unsubscribe function (or null). */
+  listen: (cb: (payload: unknown) => void) => Promise<(() => void) | null>;
+}
+
+type Transport = 'ws' | 'ipc' | null;
 
 export interface NativeBridgeOptions {
   url?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   /**
-   * When true, only connect when running inside Tauri (`__TAURI_INTERNALS__`) or
-   * explicitly opted in (`?native=1` / `localStorage.discord2_native_bridge=1`),
-   * preventing an external browser on the same host from hijacking the desktop
-   * app's sidecar on `ws://127.0.0.1:47821`.
+   * When true, only connect when running inside the desktop app (Electron preload API or
+   * legacy Tauri) or explicitly opted in (`?native=1` / `localStorage.discord2_native_bridge=1`),
+   * preventing an external browser on the same host from hijacking the desktop app's
+   * engine on `ws://127.0.0.1:47821`.
    */
-  requireTauri?: boolean;
+  requireDesktop?: boolean;
+}
+
+function getDesktopApi(): DesktopShellApi | null {
+  if (typeof window === 'undefined') return null;
+  const api = (window as unknown as { discord2Desktop?: DesktopShellApi }).discord2Desktop;
+  return api && api.isDesktop === true ? api : null;
+}
+
+/** True when the UI runs inside the Discord 2 desktop app (Electron, or legacy Tauri). */
+export function isDesktopApp(): boolean {
+  return getDesktopApi() !== null || getTauriInternals() !== null;
 }
 
 function getTauriInternals(): TauriInternals | null {
@@ -136,6 +171,39 @@ function getTauriInternals(): TauriInternals | null {
   const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
     .__TAURI_INTERNALS__;
   return internals && typeof internals.invoke === 'function' ? internals : null;
+}
+
+function getHostIpc(): HostIpc | null {
+  const desktop = getDesktopApi();
+  if (desktop && typeof desktop.nativeRequest === 'function') {
+    const nativeRequest = desktop.nativeRequest;
+    return {
+      invoke: (request) => nativeRequest(request),
+      listen: async (cb) =>
+        typeof desktop.onNativeEvent === 'function' ? desktop.onNativeEvent(cb) : null,
+    };
+  }
+  const tauri = getTauriInternals();
+  if (tauri) {
+    return {
+      invoke: (request) => tauri.invoke(NATIVE_TAURI_COMMAND, { request }),
+      listen: async (cb) => {
+        if (typeof tauri.transformCallback !== 'function') return null;
+        const handler = tauri.transformCallback(cb);
+        const eventId = await tauri.invoke('plugin:event|listen', {
+          event: NATIVE_TAURI_EVENT,
+          target: { kind: 'Any' },
+          handler,
+        });
+        return () => {
+          void tauri
+            .invoke('plugin:event|unlisten', { event: NATIVE_TAURI_EVENT, eventId })
+            .catch(() => undefined);
+        };
+      },
+    };
+  }
+  return null;
 }
 
 function isNativeBridgeOptIn(): boolean {
@@ -173,20 +241,20 @@ export class NativeBridgeClient {
   private readonly url: string;
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
-  private readonly requireTauri: boolean;
+  private readonly requireDesktop: boolean;
   private socket: WebSocket | null = null;
   private transport: Transport = null;
   private connecting: Promise<boolean> | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
   private handlers = new Set<NativeBridgeEventHandler>();
-  private tauriUnlisten: (() => void) | null = null;
+  private ipcUnlisten: (() => void) | null = null;
 
   constructor(opts: NativeBridgeOptions = {}) {
     this.url = opts.url ?? NATIVE_BRIDGE_URL;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? 600;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 15_000;
-    this.requireTauri = opts.requireTauri ?? false;
+    this.requireDesktop = opts.requireDesktop ?? false;
   }
 
   isConnected(): boolean {
@@ -200,7 +268,7 @@ export class NativeBridgeClient {
   /** Attempts to reach the native client. Never rejects; resolves `false` if unavailable. */
   connect(): Promise<boolean> {
     if (this.transport) return Promise.resolve(true);
-    if (this.requireTauri && !getTauriInternals() && !isNativeBridgeOptIn()) {
+    if (this.requireDesktop && !isDesktopApp() && !isNativeBridgeOptIn()) {
       return Promise.resolve(false);
     }
     if (this.connecting) return this.connecting;
@@ -210,8 +278,8 @@ export class NativeBridgeClient {
           this.transport = 'ws';
           return true;
         }
-        if (await this.connectTauri()) {
-          this.transport = 'tauri';
+        if (await this.connectHostIpc()) {
+          this.transport = 'ipc';
           return true;
         }
         return false;
@@ -227,8 +295,8 @@ export class NativeBridgeClient {
     const sock = this.socket;
     this.socket = null;
     this.transport = null;
-    this.tauriUnlisten?.();
-    this.tauriUnlisten = null;
+    this.ipcUnlisten?.();
+    this.ipcUnlisten = null;
     this.rejectAllPending(new Error('Puente nativo cerrado'));
     if (sock) {
       sock.onclose = null;
@@ -318,13 +386,13 @@ export class NativeBridgeClient {
     const id = this.nextId++;
     const payload = { jsonrpc: '2.0', id, method, params };
 
-    if (this.transport === 'tauri') {
-      const internals = getTauriInternals();
-      if (!internals) {
+    if (this.transport === 'ipc') {
+      const host = getHostIpc();
+      if (!host) {
         this.handleTransportLost();
         throw new Error('Cliente nativo no conectado');
       }
-      const raw = await internals.invoke(NATIVE_TAURI_COMMAND, { request: payload });
+      const raw = await host.invoke(payload);
       return this.unwrapResponse<T>(typeof raw === 'string' ? safeParse(raw) : raw);
     }
 
@@ -413,14 +481,12 @@ export class NativeBridgeClient {
     });
   }
 
-  private async connectTauri(): Promise<boolean> {
-    const internals = getTauriInternals();
-    if (!internals) return false;
+  private async connectHostIpc(): Promise<boolean> {
+    const host = getHostIpc();
+    if (!host) return false;
     try {
       const raw = await withTimeout(
-        internals.invoke(NATIVE_TAURI_COMMAND, {
-          request: { jsonrpc: '2.0', id: this.nextId++, method: 'get_status', params: {} },
-        }),
+        host.invoke({ jsonrpc: '2.0', id: this.nextId++, method: 'get_status', params: {} }),
         this.connectTimeoutMs * 3,
       );
       this.unwrapResponse(typeof raw === 'string' ? safeParse(raw) : raw);
@@ -428,22 +494,17 @@ export class NativeBridgeClient {
       return false;
     }
 
-    if (typeof internals.transformCallback === 'function') {
-      try {
-        const handlerId = internals.transformCallback((payload) => this.emit(normalizeEvent(payload)));
-        const eventId = await internals.invoke('plugin:event|listen', {
-          event: NATIVE_TAURI_EVENT,
-          target: { kind: 'Any' },
-          handler: handlerId,
-        });
-        this.tauriUnlisten = () => {
-          void internals
-            .invoke('plugin:event|unlisten', { event: NATIVE_TAURI_EVENT, eventId })
-            .catch(() => undefined);
-        };
-      } catch {
-        // Events are optional; control commands still work.
-      }
+    try {
+      this.ipcUnlisten = await host.listen((payload) => {
+        const ev = normalizeEvent(payload);
+        if (ev?.event === 'bridge_disconnected') {
+          this.handleTransportLost();
+          return;
+        }
+        this.emit(ev);
+      });
+    } catch {
+      // Events are optional; control commands still work.
     }
     return true;
   }
@@ -483,8 +544,8 @@ export class NativeBridgeClient {
     if (!this.transport && !this.socket) return;
     this.socket = null;
     this.transport = null;
-    this.tauriUnlisten?.();
-    this.tauriUnlisten = null;
+    this.ipcUnlisten?.();
+    this.ipcUnlisten = null;
     this.rejectAllPending(new Error('Se perdió la conexión con el cliente nativo'));
     this.emit({ event: 'bridge_disconnected' });
   }
@@ -537,4 +598,4 @@ export function isViewerParticipant(p: { identity?: string; metadata?: string | 
 }
 
 /** Shared singleton used by the UI. */
-export const nativeBridge = new NativeBridgeClient({ requireTauri: true });
+export const nativeBridge = new NativeBridgeClient({ requireDesktop: true });

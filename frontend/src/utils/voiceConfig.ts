@@ -6,16 +6,32 @@ import {
 } from 'livekit-client';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from './audioSettings.js';
 
-export type ScreenShareQuality = '720p30' | '1080p30' | '1080p60';
+export type ScreenShareQuality = '720p30' | '720p60' | '1080p30' | '1080p60' | '1080p60hq';
 
 const SCREEN_SHARE_PROFILES: Record<
   ScreenShareQuality,
   { width: number; height: number; frameRate: number; maxBitrate: number }
 > = {
-  '720p30': { width: 1280, height: 720, frameRate: 30, maxBitrate: 1_500_000 },
-  '1080p30': { width: 1920, height: 1080, frameRate: 30, maxBitrate: 2_500_000 },
-  '1080p60': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 3_800_000 },
+  // Measured with game content: 1.5 Mbps at 720p30 made VP8 drop to ~24 fps.
+  '720p30': { width: 1280, height: 720, frameRate: 30, maxBitrate: 2_500_000 },
+  // Games: 60 fps fits in less bandwidth at 720p (1080p60 at 6 Mbps settled around 30 fps).
+  '720p60': { width: 1280, height: 720, frameRate: 60, maxBitrate: 4_500_000 },
+  '1080p30': { width: 1920, height: 1080, frameRate: 30, maxBitrate: 4_000_000 },
+  '1080p60': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 6_000_000 },
+  // Needs ~10 Mbps of server egress per viewer (the VPN tunnel measured ~12 Mbps in total).
+  '1080p60hq': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 10_000_000 },
 };
+
+/** `motion` (games/video: keep fps) or `detail` (text/UI: keep sharpness). */
+export type ScreenShareContentHint = 'motion' | 'detail';
+
+/** Game mode always means motion; 60 fps profiles imply motion too. */
+export function resolveScreenContentHint(
+  gameMode: boolean,
+  screenQuality: ScreenShareQuality = '720p30',
+): ScreenShareContentHint {
+  return gameMode || SCREEN_SHARE_PROFILES[screenQuality].frameRate >= 60 ? 'motion' : 'detail';
+}
 
 export function getScreenShareProfile(screenQuality: ScreenShareQuality = '720p30'): {
   width: number;
@@ -81,13 +97,14 @@ export function createVoiceRoomOptions(
 export function buildScreenShareOptions(
   includeSystemAudio: boolean,
   screenQuality: ScreenShareQuality = '720p30',
+  gameMode = false,
 ): ScreenShareCaptureOptions {
   const profile = SCREEN_SHARE_PROFILES[screenQuality];
   return {
     audio: includeSystemAudio,
     systemAudio: includeSystemAudio ? 'include' : 'exclude',
     selfBrowserSurface: 'exclude',
-    contentHint: screenQuality === '1080p60' ? 'motion' : 'detail',
+    contentHint: resolveScreenContentHint(gameMode, screenQuality),
     resolution: {
       width: profile.width,
       height: profile.height,

@@ -4,6 +4,7 @@ import {
   RoomEvent,
   Track,
   ConnectionState,
+  VideoQuality,
   type LocalTrackPublication,
   type Participant,
   type RemoteParticipant,
@@ -38,6 +39,7 @@ import {
   createVoiceRoomOptions,
   getScreenShareProfile,
   resolveLiveKitServerUrl,
+  resolveScreenContentHint,
   type ScreenShareQuality,
 } from '../utils/voiceConfig.js';
 import { playVoiceCue } from '../utils/soundEffects.js';
@@ -88,71 +90,86 @@ function screenShareQualityLabel(quality: ScreenShareQuality): string {
 }
 
 /**
- * Shown in native mode while *you* broadcast: renders the throttled local preview
- * frames emitted by the native engine (or a status card until the first frame arrives).
+ * Shown in native mode while *you* broadcast. Preview sources, best first:
+ *  1. `previewTrack`: your own screen share received back from LiveKit through the viewer
+ *     session, capped to the native engine's low simulcast layer (needs WebRTC, e.g. Electron).
+ *  2. `previewUrl`: throttled still frames sent by the native engine over the bridge.
+ *  3. A status card until either arrives.
  */
 function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
+  previewTrack,
   previewUrl,
   onStop,
 }: {
   qualityLabel: string;
   systemAudio: boolean;
+  previewTrack: Track | null;
   previewUrl: string | null;
   onStop: () => void;
 }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !previewTrack) return;
+    previewTrack.attach(el);
+    return () => {
+      previewTrack.detach(el);
+    };
+  }, [previewTrack]);
+
+  const hasPreview = Boolean(previewTrack || previewUrl);
+  const systemAudioLabel = systemAudio ? 'Audio del sistema' : 'Sin audio del sistema';
+
   return (
     <div
-      className={`video-tile video-tile-screen local-broadcast-tile${previewUrl ? ' has-preview' : ''}`}
+      className={`video-tile video-tile-screen local-broadcast-tile${hasPreview ? ' has-preview' : ''}`}
       role="status"
       aria-label="Tu transmisión de pantalla está activa"
     >
-      {previewUrl ? (
-        <>
-          <img
-            className="local-broadcast-preview"
-            src={previewUrl}
-            alt="Vista previa de tu transmisión"
-          />
-          <span className="local-broadcast-live">
-            <span className="live-dot" aria-hidden="true" />
-            En directo
-          </span>
-          <div className="video-tile-overlay">
-            <span className="video-tile-label">Tu transmisión · Pantalla (Motor nativo)</span>
-            <div className="video-tile-actions">
-              <span className="pill-quality">{qualityLabel}</span>
-              <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
-                {systemAudio ? 'Audio del sistema' : 'Sin audio del sistema'}
-              </span>
-              <button type="button" className="btn-danger btn-sm" onClick={onStop}>
-                <MonitorOff size={14} aria-hidden="true" />
-                Dejar de compartir
-              </button>
-            </div>
+      {previewTrack ? (
+        <video
+          ref={videoRef}
+          className="local-broadcast-preview"
+          autoPlay
+          playsInline
+          muted
+          aria-label="Vista previa de tu transmisión"
+        />
+      ) : previewUrl ? (
+        <img className="local-broadcast-preview" src={previewUrl} alt="Vista previa de tu transmisión" />
+      ) : null}
+      <span className="local-broadcast-live">
+        <span className="live-dot" aria-hidden="true" />
+        En directo
+      </span>
+      {hasPreview ? (
+        <div className="local-broadcast-overlay">
+          <span className="local-broadcast-label">Tu transmisión · Pantalla (Motor nativo)</span>
+          <div className="local-broadcast-actions">
+            <span className="pill-quality">{qualityLabel}</span>
+            <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>{systemAudioLabel}</span>
+            <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+              <MonitorOff size={14} aria-hidden="true" />
+              Dejar de compartir
+            </button>
           </div>
-        </>
+        </div>
       ) : (
         <div className="local-broadcast-body">
-          <span className="local-broadcast-live">
-            <span className="live-dot" aria-hidden="true" />
-            En directo
-          </span>
           <MonitorUp size={34} className="local-broadcast-icon" aria-hidden="true" />
           <strong className="local-broadcast-title">Tu transmisión · Pantalla (Motor nativo)</strong>
           <div className="local-broadcast-badges">
             <span className="pill-quality">{qualityLabel}</span>
             <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
               {systemAudio ? (
-                <>
-                  <Volume2 size={12} aria-hidden="true" /> Audio del sistema
-                </>
+                <Volume2 size={12} aria-hidden="true" />
               ) : (
-                <>
-                  <VolumeX size={12} aria-hidden="true" /> Sin audio del sistema
-                </>
-              )}
+                <VolumeX size={12} aria-hidden="true" />
+              )}{' '}
+              {systemAudioLabel}
             </span>
           </div>
           <button type="button" className="btn-danger btn-sm" onClick={onStop}>
@@ -366,6 +383,7 @@ export function VoiceStage({
   const [screenSharing, setScreenSharing] = useState(false);
   const [shareSystemAudio, setShareSystemAudio] = useState(true);
   const [screenQuality, setScreenQuality] = useState<ScreenShareQuality>('720p30');
+  const [gameMode, setGameMode] = useState(false);
 
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [videoTracks, setVideoTracks] = useState<TrackEntry[]>([]);
@@ -425,6 +443,19 @@ export function VoiceStage({
             remotePub.setSubscribed(false);
           }
           return;
+        }
+        if (
+          native &&
+          isLocal &&
+          pub.kind === Track.Kind.Video &&
+          pub.source === Track.Source.ScreenShare
+        ) {
+          // Our own native broadcast, received back only as a local preview: ask the SFU for
+          // the native engine's low simulcast layer instead of the full-bitrate stream.
+          const remotePub = pub as RemoteTrackPublication;
+          if (typeof remotePub.setVideoQuality === 'function') {
+            remotePub.setVideoQuality(VideoQuality.LOW);
+          }
         }
         if (!isLocal && pub.kind === Track.Kind.Video && !pub.isMuted) {
           const remotePub = pub as RemoteTrackPublication;
@@ -848,6 +879,9 @@ export function VoiceStage({
               height: profile.height,
               bitrate_bps: profile.maxBitrate,
               include_system_audio: shareSystemAudio,
+              content_hint: resolveScreenContentHint(gameMode, screenQuality),
+              // With a working viewer session the preview comes from the SFU.
+              preview_frames: !viewerConnected,
             });
           } catch (err) {
             setActiveShare(null);
@@ -875,7 +909,7 @@ export function VoiceStage({
     try {
       await room.localParticipant.setScreenShareEnabled(
         !screenSharing,
-        buildScreenShareOptions(shareSystemAudio, screenQuality),
+        buildScreenShareOptions(shareSystemAudio, screenQuality, gameMode),
       );
       syncRoomSnapshot(room);
     } catch {
@@ -966,11 +1000,15 @@ export function VoiceStage({
     }));
   }, [useNativeRoster, nativeParticipants, participants, selfIdentity, micEnabled, screenSharing]);
 
-  const visibleVideoTracks = videoTracks.filter((t) => !hiddenTrackKeys[t.key]);
-  const showLocalBroadcast =
-    nativeMode &&
-    screenSharing &&
-    !videoTracks.some((t) => t.isLocal && t.source === Track.Source.ScreenShare);
+  // Native mode: your own screen share comes back from the SFU and is shown inside the
+  // local broadcast tile (with its controls), never as a separate remote-style tile.
+  const nativeSelfScreen = nativeMode
+    ? (videoTracks.find((t) => t.isLocal && t.source === Track.Source.ScreenShare) ?? null)
+    : null;
+  const visibleVideoTracks = videoTracks.filter(
+    (t) => !hiddenTrackKeys[t.key] && t !== nativeSelfScreen,
+  );
+  const showLocalBroadcast = nativeMode && screenSharing;
 
   const statusLabel = useMemo(() => {
     switch (connState) {
@@ -1089,10 +1127,24 @@ export function VoiceStage({
                 disabled={screenSharing}
                 className="screen-quality-select"
               >
-                <option value="720p30">720p 30fps (1.5 Mbps)</option>
-                <option value="1080p30">1080p 30fps (2.5 Mbps)</option>
-                <option value="1080p60">1080p 60fps (3.8 Mbps)</option>
+                <option value="720p30">720p 30fps (2.5 Mbps)</option>
+                <option value="720p60">720p 60fps (4.5 Mbps) · juegos</option>
+                <option value="1080p30">1080p 30fps (4 Mbps)</option>
+                <option value="1080p60">1080p 60fps (6 Mbps)</option>
+                <option value="1080p60hq">1080p 60fps alta (10 Mbps) · 1 espectador</option>
               </select>
+              <label
+                className="checkbox-inline"
+                title="Prioriza la fluidez (juegos, vídeo) sobre la nitidez del texto"
+              >
+                <input
+                  type="checkbox"
+                  checked={gameMode}
+                  onChange={(e) => setGameMode(e.target.checked)}
+                  disabled={screenSharing}
+                />
+                Modo juego
+              </label>
               <label className="checkbox-inline" title="Capturar audio del sistema/pestaña al compartir">
                 <input
                   type="checkbox"
@@ -1168,6 +1220,7 @@ export function VoiceStage({
                   <LocalNativeBroadcastTile
                     qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                     systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                    previewTrack={nativeSelfScreen?.track ?? null}
                     previewUrl={nativePreviewUrl}
                     onStop={() => void toggleScreenShare()}
                   />

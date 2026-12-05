@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   NativeBridgeClient,
+  isDesktopApp,
   NATIVE_BRIDGE_URL,
   isViewerParticipant,
   parseNativeParticipants,
@@ -62,6 +63,7 @@ describe('NativeBridgeClient', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    delete (window as unknown as { discord2Desktop?: unknown }).discord2Desktop;
   });
 
   it('resolves JSON-RPC joinRoom / setMicMuted over the local WebSocket', async () => {
@@ -122,7 +124,7 @@ describe('NativeBridgeClient', () => {
     expect(bridge.isConnected()).toBe(false);
   });
 
-  it('falls back to Tauri native_ipc_request when the WebSocket is unavailable', async () => {
+  it('falls back to legacy Tauri native_ipc_request when the WebSocket is unavailable', async () => {
     installMockWebSocket({ open: false });
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd !== 'native_ipc_request') return 1;
@@ -136,7 +138,7 @@ describe('NativeBridgeClient', () => {
 
     const bridge = new NativeBridgeClient({ connectTimeoutMs: 20 });
     await expect(bridge.connect()).resolves.toBe(true);
-    expect(bridge.getTransport()).toBe('tauri');
+    expect(bridge.getTransport()).toBe('ipc');
 
     await expect(bridge.setDeafened(true)).resolves.toEqual({ ok: true, method: 'set_deafened' });
     expect(invoke).toHaveBeenLastCalledWith('native_ipc_request', {
@@ -169,24 +171,104 @@ describe('NativeBridgeClient', () => {
     expect(isViewerParticipant({ identity: 'user-1', metadata: 'not json' })).toBe(false);
   });
 
-  it('skips ws:// probing outside Tauri when requireTauri is enabled', async () => {
+  it('skips ws:// probing outside the desktop app when requireDesktop is enabled', async () => {
     const sockets = installMockWebSocket({ open: true });
-    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireTauri: true });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
 
     await expect(bridge.connect()).resolves.toBe(false);
     expect(bridge.isConnected()).toBe(false);
     expect(sockets).toHaveLength(0);
   });
 
-  it('allows connecting when requireTauri is enabled inside a Tauri runtime', async () => {
+  it('allows connecting when requireDesktop is enabled inside a legacy Tauri runtime', async () => {
     const sockets = installMockWebSocket({ open: true });
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       invoke: vi.fn(),
     };
-    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireTauri: true });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
 
     await expect(bridge.connect()).resolves.toBe(true);
     expect(bridge.isConnected()).toBe(true);
     expect(sockets).toHaveLength(1);
+  });
+
+  it('detects the Electron shell through window.discord2Desktop and connects over ws://', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    expect(isDesktopApp()).toBe(false);
+    (window as unknown as { discord2Desktop: unknown }).discord2Desktop = {
+      isDesktop: true,
+      shell: 'electron',
+      nativeRequest: vi.fn(),
+      onNativeEvent: vi.fn(() => () => undefined),
+    };
+    expect(isDesktopApp()).toBe(true);
+
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
+    await expect(bridge.connect()).resolves.toBe(true);
+    expect(bridge.getTransport()).toBe('ws');
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('ignores a spoofed discord2Desktop object without isDesktop', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    (window as unknown as { discord2Desktop: unknown }).discord2Desktop = { nativeRequest: vi.fn() };
+    expect(isDesktopApp()).toBe(false);
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
+    await expect(bridge.connect()).resolves.toBe(false);
+    expect(sockets).toHaveLength(0);
+  });
+
+  it('falls back to the Electron IPC bridge and relays its media events', async () => {
+    installMockWebSocket({ open: false });
+    let push: ((payload: unknown) => void) | null = null;
+    const unsubscribe = vi.fn();
+    const nativeRequest = vi.fn(async (req: { id: number; method: string }) => ({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: req.method === 'get_status' ? { connected: false } : { ok: true, method: req.method },
+    }));
+    (window as unknown as { discord2Desktop: unknown }).discord2Desktop = {
+      isDesktop: true,
+      shell: 'electron',
+      nativeRequest,
+      onNativeEvent: (cb: (payload: unknown) => void) => {
+        push = cb;
+        return unsubscribe;
+      },
+    };
+
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 20, requireDesktop: true });
+    await expect(bridge.connect()).resolves.toBe(true);
+    expect(bridge.getTransport()).toBe('ipc');
+
+    await expect(bridge.setMicMuted(true)).resolves.toEqual({ ok: true, method: 'set_mic_muted' });
+    expect(nativeRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({ jsonrpc: '2.0', method: 'set_mic_muted', params: { muted: true } }),
+    );
+
+    const events: Array<{ event: string; data?: Record<string, unknown> }> = [];
+    bridge.onEvent((ev) => events.push(ev));
+    push!({ event: 'deafened_changed', data: { deafened: true } });
+    push!({ event: 'bridge_disconnected' });
+    expect(events).toEqual([
+      { event: 'deafened_changed', data: { deafened: true } },
+      { event: 'bridge_disconnected' },
+    ]);
+    expect(bridge.isConnected()).toBe(false);
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
+  it('rejects IPC requests that return a JSON-RPC error', async () => {
+    installMockWebSocket({ open: false });
+    (window as unknown as { discord2Desktop: unknown }).discord2Desktop = {
+      isDesktop: true,
+      nativeRequest: async (req: { id: number; method: string }) =>
+        req.method === 'get_status'
+          ? { jsonrpc: '2.0', id: req.id, result: {} }
+          : { jsonrpc: '2.0', id: req.id, error: { code: -1, message: 'sin micrófono' } },
+    };
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 20 });
+    await bridge.connect();
+    await expect(bridge.leaveRoom()).rejects.toThrow('sin micrófono');
   });
 });
