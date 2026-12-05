@@ -4,7 +4,7 @@
 //! notifications (`{"jsonrpc":"2.0","method":"media_event","params":{"event":..,"data":..}}`)
 //! without ever touching raw audio/video frames.
 //!
-//! Methods: `get_status`, `join_room`, `leave_room`, `set_mic_muted`,
+//! Methods: `get_status` (includes the participant roster), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
 //! `list_devices`, `set_audio_settings`, `list_capture_sources`,
 //! `start_screen_share`, `stop_screen_share`.
@@ -534,7 +534,9 @@ mod tests {
                 "room": null,
                 "mic_muted": true,
                 "deafened": true,
-                "screen_sharing": false
+                "screen_sharing": false,
+                "local_identity": null,
+                "participants": []
             })
         );
     }

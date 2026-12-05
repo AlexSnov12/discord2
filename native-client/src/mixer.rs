@@ -55,6 +55,10 @@ struct MixerState {
     recent: VecDeque<i16>,
     /// Fractional internal-frame carry so non-integer rate ratios don't drift.
     frac_carry: f64,
+    /// Total internal frames ever mixed (absolute stream position of the
+    /// end of `recent`). Lets consumers align against the playback stream
+    /// without depending on *when* the bursty output callback ran.
+    total_frames: u64,
 }
 
 /// Mixes remote participants' audio for local playback.
@@ -246,6 +250,7 @@ impl AudioMixer {
 
         // Keep the recent-output history (zeros while deafened).
         state.recent.extend(state.mixed.iter().copied());
+        state.total_frames += in_frames as u64;
         if state.recent.len() > self.snapshot_capacity {
             let excess = state.recent.len() - self.snapshot_capacity;
             state.recent.drain(..excess);
@@ -262,6 +267,7 @@ impl AudioMixer {
 
     /// Returns the last `len` interleaved samples sent to the output (internal
     /// format), left-padded with zeros when less history is available.
+    #[cfg(test)]
     pub fn recent_output_snapshot(&self, len: usize) -> Vec<i16> {
         let state = self.lock();
         let available = state.recent.len().min(len);
@@ -274,6 +280,20 @@ impl AudioMixer {
                 .copied(),
         );
         snapshot
+    }
+
+    /// Returns `(start_frame, samples)`: the mixed output (internal format)
+    /// from absolute frame `from_frame` up to the newest mixed frame. When
+    /// `from_frame` is older than the retained history, `start_frame` is the
+    /// oldest frame still available (callers detect the gap by comparing).
+    pub fn output_since(&self, from_frame: u64) -> (u64, Vec<i16>) {
+        let state = self.lock();
+        let ch = self.channels as usize;
+        let retained = (state.recent.len() / ch) as u64;
+        let oldest = state.total_frames - retained;
+        let start = from_frame.clamp(oldest, state.total_frames);
+        let skip = ((start - oldest) as usize) * ch;
+        (start, state.recent.iter().skip(skip).copied().collect())
     }
 }
 
@@ -571,6 +591,32 @@ mod tests {
         mixer.remove_participant("a");
         mixer.mix_into(&mut out, 48_000, 1);
         assert!(out.iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn output_since_tracks_absolute_positions() {
+        let mixer = AudioMixer::new(48_000, 1);
+        let mut out = vec![0i16; 480];
+        assert_eq!(mixer.output_since(0), (0, Vec::new()));
+        mixer.push_remote_samples("a", &[7; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        mixer.push_remote_samples("a", &[9; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert_eq!(mixer.output_since(u64::MAX), (960, Vec::new()));
+        let (start, tail) = mixer.output_since(470);
+        assert_eq!(start, 470);
+        assert_eq!(tail.len(), 490);
+        assert!(tail[..10].iter().all(|&s| s == 7));
+        assert!(tail[10..].iter().all(|&s| s == 9));
+        // Beyond the end: empty, clamped to the end.
+        assert_eq!(mixer.output_since(5000), (960, Vec::new()));
+        // Older than the retained 1 s history: clamped to the oldest frame.
+        for _ in 0..200 {
+            mixer.mix_into(&mut out, 48_000, 1);
+        }
+        let (start, tail) = mixer.output_since(0);
+        assert_eq!(start, 202 * 480 - 48_000);
+        assert_eq!(tail.len(), 48_000);
     }
 
     #[test]

@@ -36,6 +36,9 @@ const MAIN_WINDOW: &str = "main";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// `start_screen_share` waits for the user to pick a source in the OS portal
+/// dialog (the native client itself gives up after 60 s).
+const SCREEN_SHARE_REQUEST_TIMEOUT: Duration = Duration::from_secs(65);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_SIDECAR_RESTARTS: u32 = 5;
 const SIDECAR_STABLE_AFTER: Duration = Duration::from_secs(30);
@@ -73,6 +76,15 @@ fn start_sidecar(app: &AppHandle) {
             let spawned = app
                 .shell()
                 .sidecar(SIDECAR_NAME)
+                .map(|cmd| {
+                    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+                        // AppRun's LD_LIBRARY_PATH forces host PipeWire plugins to load bundled
+                        // Ubuntu libdbus/libsystemd, which can SIGSEGV on Fedora/Arch hosts.
+                        cmd.env("LD_LIBRARY_PATH", "")
+                    } else {
+                        cmd
+                    }
+                })
                 .and_then(|cmd| cmd.spawn());
             let (mut rx, child) = match spawned {
                 Ok(pair) => pair,
@@ -290,19 +302,27 @@ fn handle_incoming(app: &AppHandle, text: &str, pending: &mut HashMap<u64, (Valu
     }
 }
 
+fn request_timeout_for(method: Option<&str>) -> Duration {
+    match method {
+        Some("start_screen_share") => SCREEN_SHARE_REQUEST_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
+}
+
 /// Tauri IPC fallback for the JSON-RPC bridge. Resolves with the raw JSON-RPC response.
 #[tauri::command]
 async fn native_ipc_request(request: Value, bridge: State<'_, NativeBridge>) -> Result<Value, String> {
     if !request.is_object() || request.get("method").and_then(Value::as_str).is_none() {
         return Err("Solicitud JSON-RPC inválida".into());
     }
+    let timeout = request_timeout_for(request.get("method").and_then(Value::as_str));
     let (reply, rx) = oneshot::channel();
     bridge
         .tx
         .send(BridgeCmd { request, reply })
         .await
         .map_err(|_| "Puente nativo cerrado".to_string())?;
-    match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+    match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("Puente nativo cerrado".into()),
         Err(_) => Err("Tiempo de espera agotado en el cliente nativo".into()),

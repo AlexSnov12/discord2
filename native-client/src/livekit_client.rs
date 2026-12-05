@@ -9,7 +9,9 @@
 //!   [`ScreenCaptureSession`] (I420 frames, explicit `VideoEncoding`) and,
 //!   optionally, a `TrackSource::ScreenshareAudio` track fed by
 //!   [`SystemAudioCapture`] (which excludes/subtracts Discord 2 voices).
-//! * Forwards active-speaker updates (ignoring `*-viewer` sessions).
+//! * Forwards active-speaker updates and the participant roster (identity,
+//!   name, mic / screen-share state), ignoring `*-viewer` sessions, so the UI
+//!   can render participant cards even when its WebView has no WebRTC.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +54,22 @@ pub enum MediaEvent {
     DeafenedChanged { deafened: bool },
     ScreenShareStateChanged { active: bool },
     ActiveSpeakersChanged { speaker_ids: Vec<String> },
+    /// Full roster (local participant first), sent on join and whenever a
+    /// participant joins/leaves, (un)mutes or (un)publishes a track.
+    ParticipantsChanged { participants: Vec<ParticipantInfo> },
     Error { message: String },
+}
+
+/// One (non-viewer) room participant as seen by the native engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParticipantInfo {
+    pub identity: String,
+    pub name: String,
+    /// `true` for this native client's own participant.
+    pub is_local: bool,
+    /// No unmuted microphone publication (or, for us, the native mic is muted).
+    pub mic_muted: bool,
+    pub screen_sharing: bool,
 }
 
 /// Snapshot returned by the `get_status` RPC.
@@ -63,6 +80,10 @@ pub struct ClientStatus {
     pub mic_muted: bool,
     pub deafened: bool,
     pub screen_sharing: bool,
+    /// Identity of the native participant while connected.
+    pub local_identity: Option<String>,
+    /// Current roster (same content as the last `participants_changed`).
+    pub participants: Vec<ParticipantInfo>,
 }
 
 /// Partial update of [`RuntimeAudioSettings`] (only `Some` fields change).
@@ -102,6 +123,117 @@ pub fn is_viewer_participant(identity: &str, metadata: &str) -> bool {
         .ok()
         .and_then(|m| m.get("isViewer").and_then(serde_json::Value::as_bool))
         .unwrap_or(false)
+}
+
+/// Display name, falling back to the identity when the token carries none.
+fn display_name(name: &str, identity: &str) -> String {
+    if name.trim().is_empty() {
+        identity.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Orders remote participants by display name (case-insensitive), then identity.
+fn sort_remote_participants(list: &mut [ParticipantInfo]) {
+    list.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.identity.cmp(&b.identity))
+    });
+}
+
+/// Builds the roster: local participant first, then every non-viewer remote.
+fn participants_snapshot(room: &Room, local_mic_muted: bool) -> Vec<ParticipantInfo> {
+    let local = room.local_participant();
+    let local_identity = local.identity().to_string();
+    let local_screen = local
+        .track_publications()
+        .values()
+        .any(|p| p.source() == TrackSource::Screenshare);
+    let mut remotes: Vec<ParticipantInfo> = room
+        .remote_participants()
+        .into_values()
+        .filter_map(|p| {
+            let identity = p.identity().to_string();
+            if is_viewer_participant(&identity, &p.metadata()) {
+                return None;
+            }
+            let pubs = p.track_publications();
+            let has = |source: TrackSource| {
+                pubs.values()
+                    .any(|t| t.source() == source && !t.is_muted())
+            };
+            Some(ParticipantInfo {
+                name: display_name(&p.name(), &identity),
+                mic_muted: !has(TrackSource::Microphone),
+                screen_sharing: has(TrackSource::Screenshare),
+                is_local: false,
+                identity,
+            })
+        })
+        .collect();
+    sort_remote_participants(&mut remotes);
+
+    let mut list = Vec::with_capacity(remotes.len() + 1);
+    list.push(ParticipantInfo {
+        name: display_name(&local.name(), &local_identity),
+        identity: local_identity,
+        is_local: true,
+        mic_muted: local_mic_muted,
+        screen_sharing: local_screen,
+    });
+    list.extend(remotes);
+    list
+}
+
+/// Recomputes the roster and emits `participants_changed` if it changed.
+fn refresh_participants(
+    room: &Room,
+    status: &StdMutex<ClientStatus>,
+    events_tx: &broadcast::Sender<MediaEvent>,
+) {
+    let mic_muted = lock_std(status).mic_muted;
+    let participants = participants_snapshot(room, mic_muted);
+    {
+        let mut st = lock_std(status);
+        st.local_identity = participants.first().map(|p| p.identity.clone());
+        if st.participants == participants {
+            return;
+        }
+        st.participants = participants.clone();
+    }
+    let _ = events_tx.send(MediaEvent::ParticipantsChanged { participants });
+}
+
+/// Clears the roster (on leave/disconnect) and tells the UI.
+fn clear_participants(status: &StdMutex<ClientStatus>, events_tx: &broadcast::Sender<MediaEvent>) {
+    {
+        let mut st = lock_std(status);
+        st.local_identity = None;
+        if st.participants.is_empty() {
+            return;
+        }
+        st.participants.clear();
+    }
+    let _ = events_tx.send(MediaEvent::ParticipantsChanged {
+        participants: Vec::new(),
+    });
+}
+
+/// Mirrors the native mute state on the LiveKit publication so other clients
+/// (cards, mute icons) see it; the pipeline itself also sends silence.
+fn set_mic_publication_muted(room: &Room, track_sid: &TrackSid, muted: bool) {
+    if let Some(publication) = room.local_participant().track_publications().get(track_sid) {
+        if publication.is_muted() != muted {
+            if muted {
+                publication.mute();
+            } else {
+                publication.unmute();
+            }
+        }
+    }
 }
 
 /// Mixer key for a remote audio track. Microphones use the bare identity so
@@ -209,17 +341,21 @@ impl LiveKitClient {
         match self.connect_and_publish(url, token).await {
             Ok(active) => {
                 let room_name = active.room.name().to_string();
+                let room = Arc::clone(&active.room);
                 *guard = Some(active);
                 {
                     let mut st = lock_std(&self.status);
                     st.connected = true;
                     st.room = Some(room_name.clone());
                     st.screen_sharing = false;
+                    st.participants.clear();
                 }
                 self.emit(MediaEvent::ConnectionStateChanged {
                     state: "connected".to_string(),
                     room: Some(room_name),
                 });
+                // Initial roster (participants already in the room).
+                refresh_participants(&room, &self.status, &self.events_tx);
                 Ok(())
             }
             Err(err) => {
@@ -247,6 +383,7 @@ impl LiveKitClient {
         let alive = Arc::new(AtomicBool::new(true));
         let room_events_task = tokio::spawn(run_room_events(
             room_events,
+            Arc::clone(&room),
             room_name,
             Arc::clone(&self.mixer),
             self.events_tx.clone(),
@@ -263,7 +400,9 @@ impl LiveKitClient {
                 return Err(err);
             }
         };
-        mic.pipeline.set_muted(self.status().mic_muted);
+        let muted = self.status().mic_muted;
+        mic.pipeline.set_muted(muted);
+        set_mic_publication_muted(&room, &mic.track_sid, muted);
 
         Ok(ActiveRoom {
             room,
@@ -310,6 +449,7 @@ impl LiveKitClient {
             st.room = None;
             st.screen_sharing = false;
         }
+        clear_participants(&self.status, &self.events_tx);
     }
 
     /// Atomically mutes or unmutes the local microphone. The preference is
@@ -317,10 +457,16 @@ impl LiveKitClient {
     pub async fn set_mic_muted(&self, muted: bool) -> Result<()> {
         lock_std(&self.status).mic_muted = muted;
         let guard = self.state.lock().await;
-        if let Some(mic) = guard.as_ref().and_then(|a| a.mic.as_ref()) {
-            mic.pipeline.set_muted(muted);
+        if let Some(active) = guard.as_ref() {
+            if let Some(mic) = active.mic.as_ref() {
+                mic.pipeline.set_muted(muted);
+                set_mic_publication_muted(&active.room, &mic.track_sid, muted);
+            }
         }
         self.emit(MediaEvent::MicMutedChanged { muted });
+        if let Some(active) = guard.as_ref() {
+            refresh_participants(&active.room, &self.status, &self.events_tx);
+        }
         Ok(())
     }
 
@@ -384,6 +530,7 @@ impl LiveKitClient {
         match start_mic_chain(&active.room, &next, &self.mixer, reuse.clone()).await {
             Ok(mic) => {
                 mic.pipeline.set_muted(muted);
+                set_mic_publication_muted(&active.room, &mic.track_sid, muted);
                 active.mic = Some(mic);
                 Ok(next)
             }
@@ -393,6 +540,7 @@ impl LiveKitClient {
                 match start_mic_chain(&active.room, &previous, &self.mixer, reuse).await {
                     Ok(mic) => {
                         mic.pipeline.set_muted(muted);
+                        set_mic_publication_muted(&active.room, &mic.track_sid, muted);
                         active.mic = Some(mic);
                     }
                     Err(revert_err) => {
@@ -558,6 +706,7 @@ impl LiveKitClient {
         lock_std(&self.status).screen_sharing = true;
 
         self.emit(MediaEvent::ScreenShareStateChanged { active: true });
+        refresh_participants(&active.room, &self.status, &self.events_tx);
         info!(
             fps = config.fps,
             bitrate_bps = config.bitrate_bps,
@@ -579,6 +728,7 @@ impl LiveKitClient {
             stop_screen_share_chain(&active.room, share).await;
             lock_std(&self.status).screen_sharing = false;
             self.emit(MediaEvent::ScreenShareStateChanged { active: false });
+            refresh_participants(&active.room, &self.status, &self.events_tx);
             info!("Stopped native screen-share track");
         }
 
@@ -829,9 +979,10 @@ fn copy_plane(src: &[u8], width: usize, rows: usize, dst: &mut [u8], dst_stride:
 }
 
 /// Room event loop: remote audio subscription → mixer, active speakers,
-/// participant cleanup and disconnect detection.
+/// participant roster, participant cleanup and disconnect detection.
 async fn run_room_events(
     mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
+    room: Arc<Room>,
     room_name: String,
     mixer: Arc<AudioMixer>,
     events_tx: broadcast::Sender<MediaEvent>,
@@ -842,6 +993,20 @@ async fn run_room_events(
     let mut remote_audio: HashMap<TrackSid, (String, JoinHandle<()>)> = HashMap::new();
 
     while let Some(event) = room_events.recv().await {
+        let roster_changed = matches!(
+            event,
+            RoomEvent::ParticipantConnected(_)
+                | RoomEvent::ParticipantDisconnected(_)
+                | RoomEvent::TrackPublished { .. }
+                | RoomEvent::TrackUnpublished { .. }
+                | RoomEvent::TrackMuted { .. }
+                | RoomEvent::TrackUnmuted { .. }
+                | RoomEvent::LocalTrackPublished { .. }
+                | RoomEvent::LocalTrackUnpublished { .. }
+                | RoomEvent::ParticipantNameChanged { .. }
+                | RoomEvent::ParticipantMetadataChanged { .. }
+                | RoomEvent::Reconnected
+        );
         match event {
             RoomEvent::TrackSubscribed {
                 track,
@@ -918,9 +1083,13 @@ async fn run_room_events(
                     state: "disconnected".to_string(),
                     room: Some(room_name.clone()),
                 });
+                clear_participants(&status, &events_tx);
                 break;
             }
             _ => {}
+        }
+        if roster_changed {
+            refresh_participants(&room, &status, &events_tx);
         }
     }
 
@@ -958,6 +1127,61 @@ mod tests {
         ));
         assert!(!is_viewer_participant("user-1", "not json"));
         assert!(!is_viewer_participant("user-1", ""));
+    }
+
+    #[test]
+    fn participants_event_and_status_serialize_for_the_ui() {
+        let alice = ParticipantInfo {
+            identity: "user-1".into(),
+            name: "Alice".into(),
+            is_local: true,
+            mic_muted: false,
+            screen_sharing: true,
+        };
+        let v = serde_json::to_value(MediaEvent::ParticipantsChanged {
+            participants: vec![alice.clone()],
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "event": "participants_changed",
+                "data": { "participants": [{
+                    "identity": "user-1",
+                    "name": "Alice",
+                    "is_local": true,
+                    "mic_muted": false,
+                    "screen_sharing": true
+                }]}
+            })
+        );
+
+        let status = ClientStatus {
+            connected: true,
+            local_identity: Some("user-1".into()),
+            participants: vec![alice],
+            ..Default::default()
+        };
+        let v = serde_json::to_value(status).unwrap();
+        assert_eq!(v["local_identity"], "user-1");
+        assert_eq!(v["participants"][0]["name"], "Alice");
+    }
+
+    #[test]
+    fn roster_names_fall_back_to_identity_and_sort() {
+        assert_eq!(display_name("  ", "user-9"), "user-9");
+        assert_eq!(display_name("Bob", "user-9"), "Bob");
+        let p = |id: &str, name: &str| ParticipantInfo {
+            identity: id.into(),
+            name: name.into(),
+            is_local: false,
+            mic_muted: true,
+            screen_sharing: false,
+        };
+        let mut list = vec![p("user-3", "carol"), p("user-2", "Bob"), p("user-1", "bob")];
+        sort_remote_participants(&mut list);
+        let ids: Vec<_> = list.iter().map(|p| p.identity.as_str()).collect();
+        assert_eq!(ids, ["user-1", "user-2", "user-3"]);
     }
 
     #[test]

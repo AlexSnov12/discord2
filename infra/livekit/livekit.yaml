@@ -8,6 +8,13 @@ port: 7880
 rtc:
   # Single-port WebRTC muxing for AirVPN forwarded port (udp_port and tcp_port injected via docker-compose.yml)
   use_external_ip: true
+  # AirVPN WireGuard does not hairpin packets from tun0 back to its own public IP,
+  # and binding Docker eth0 (172.18.x.x) causes Pion NAT1To1IP candidate deduplication
+  # to randomly shadow tun0 and drop remote WebRTC peers.
+  skip_external_ip_validation: true
+  interfaces:
+    includes:
+      - tun0
 
 room:
   max_participants: 20

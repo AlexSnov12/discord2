@@ -7,7 +7,8 @@
 //! * Input: opens the selected (or default) microphone in a format the device
 //!   actually supports (preferring 48 kHz), converts to `i16`, resamples to the
 //!   LiveKit format, optionally denoises with `nnnoiseless` (480-sample / 10 ms
-//!   frames at 48 kHz mono) and forwards 10 ms frames on `pcm_tx`.
+//!   frames at 48 kHz mono), applies a speech AGC + soft peak limiter (mono
+//!   speech mode only, see [`SpeechAgc`]) and forwards 10 ms frames on `pcm_tx`.
 //! * Output: opens the selected (or default) speaker and renders
 //!   [`AudioMixer::mix_into`] in the device's native format.
 
@@ -33,6 +34,8 @@ pub const RNNOISE_FRAME_SIZE: usize = 480;
 const RNNOISE_SAMPLE_RATE: u32 = 48_000;
 /// Log one warning per this many dropped frames to avoid spamming from the RT thread.
 const DROP_WARN_INTERVAL: u64 = 100;
+/// Environment variable that disables the speech AGC when set to `0`/`false`/`off`.
+const AGC_ENV_VAR: &str = "DISCORD2_NATIVE_AGC";
 
 /// Audio stream parameters expected by LiveKit's `NativeAudioSource` (48 kHz, 10 ms frames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,6 +467,8 @@ fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::S
         "Opening audio input device"
     );
 
+    let agc_enabled = !params.settings.stereo_music_mode && agc_allowed_by_env();
+    info!(agc_enabled, "Microphone speech AGC");
     let processor = CaptureProcessor::new(
         &params.config,
         neg.sample_rate,
@@ -471,6 +476,7 @@ fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::S
         Arc::clone(&params.muted),
         Arc::clone(&params.rnnoise_enabled),
         params.pcm_tx.clone(),
+        agc_enabled,
     );
     let cfg = stream_config(&neg);
 
@@ -502,6 +508,123 @@ where
         |err| error!(error = %err, "cpal input stream error"),
         None,
     )
+}
+
+fn agc_allowed_by_env() -> bool {
+    match std::env::var(AGC_ENV_VAR) {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Speech AGC + soft limiter
+// ---------------------------------------------------------------------------
+
+/// Frames below this RMS (~-55 dBFS) are treated as silence/noise and never boosted.
+const AGC_NOISE_GATE_RMS: f32 = 0.0018;
+/// Speech target level (~-18 dBFS RMS), close to browser WebRTC `autoGainControl`.
+const AGC_TARGET_RMS: f32 = 0.12;
+/// Maximum boost (+15.5 dB).
+const AGC_MAX_GAIN: f32 = 6.0;
+/// Maximum attenuation (-6 dB); the limiter handles anything louder.
+const AGC_MIN_GAIN: f32 = 0.5;
+/// Per-10 ms smoothing when the gain must go *down* (fast attack, ~25 ms).
+const AGC_ATTACK_COEFF: f32 = 0.35;
+/// Per-10 ms smoothing when the gain may go *up* (smooth release, ~0.5 s).
+const AGC_RELEASE_COEFF: f32 = 0.02;
+/// Per-10 ms decay toward unity gain during silence (~2.5 s), so pauses
+/// between words keep their gain but long silences don't stay boosted.
+const AGC_SILENCE_DECAY_COEFF: f32 = 0.004;
+/// Hard ceiling of the output (never reached thanks to the soft knee).
+const LIMITER_CEILING: f32 = 0.95;
+/// Below this level samples pass untouched; above it they are soft-compressed.
+const LIMITER_KNEE: f32 = 0.80;
+
+/// Real-time speech automatic gain control with a soft peak limiter.
+///
+/// Works on whole 10 ms frames: measures RMS, moves the gain toward
+/// `target / rms` (bounded to `[0.5, 6.0]`), immediately pulls the gain down
+/// if the frame peak would exceed the ceiling, ramps the gain linearly across
+/// the frame (no zipper noise) and finally soft-clips with a `tanh` knee so
+/// output can never reach full scale. Allocation-free and RT-safe.
+#[derive(Debug, Clone)]
+pub(crate) struct SpeechAgc {
+    gain: f32,
+}
+
+impl SpeechAgc {
+    pub(crate) fn new() -> Self {
+        Self { gain: 1.0 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gain(&self) -> f32 {
+        self.gain
+    }
+
+    /// Processes one frame in place.
+    pub(crate) fn process(&mut self, frame: &mut [i16]) {
+        if frame.is_empty() {
+            return;
+        }
+        const SCALE: f32 = 1.0 / 32768.0;
+
+        let mut sum_sq = 0.0f64;
+        let mut peak = 0.0f32;
+        for &s in frame.iter() {
+            let x = s as f32 * SCALE;
+            sum_sq += (x as f64) * (x as f64);
+            peak = peak.max(x.abs());
+        }
+        let rms = (sum_sq / frame.len() as f64).sqrt() as f32;
+
+        let prev = if self.gain.is_finite() { self.gain } else { 1.0 };
+        let mut next = if !rms.is_finite() || rms < AGC_NOISE_GATE_RMS {
+            prev + (1.0 - prev) * AGC_SILENCE_DECAY_COEFF
+        } else {
+            let desired = (AGC_TARGET_RMS / rms).clamp(AGC_MIN_GAIN, AGC_MAX_GAIN);
+            let coeff = if desired < prev {
+                AGC_ATTACK_COEFF
+            } else {
+                AGC_RELEASE_COEFF
+            };
+            prev + (desired - prev) * coeff
+        };
+        // Instant peak protection: never plan a gain that pushes the peak past the ceiling.
+        if peak > 0.0 && peak * next > LIMITER_CEILING {
+            next = LIMITER_CEILING / peak;
+        }
+        next = next.clamp(AGC_MIN_GAIN.min(LIMITER_CEILING), AGC_MAX_GAIN);
+        if !next.is_finite() {
+            next = 1.0;
+        }
+
+        let n = frame.len() as f32;
+        let step = (next - prev) / n;
+        for (i, s) in frame.iter_mut().enumerate() {
+            let g = prev + step * (i as f32 + 1.0);
+            let y = soft_limit(*s as f32 * SCALE * g);
+            *s = (y * 32768.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
+        self.gain = next;
+    }
+}
+
+/// Identity below [`LIMITER_KNEE`]; above it, smoothly approaches (and never
+/// exceeds) [`LIMITER_CEILING`] with unit slope at the knee.
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let a = x.abs();
+    if a <= LIMITER_KNEE {
+        return x;
+    }
+    let range = LIMITER_CEILING - LIMITER_KNEE;
+    let y = LIMITER_KNEE + range * ((a - LIMITER_KNEE) / range).tanh();
+    y.copysign(x)
 }
 
 /// `nnnoiseless` wrapper that regroups arbitrary chunks into 480-sample frames.
@@ -560,6 +683,7 @@ struct CaptureProcessor {
     staged: Vec<i16>,
     pcm_tx: mpsc::Sender<Vec<i16>>,
     dropped_frames: u64,
+    agc: Option<SpeechAgc>,
 }
 
 impl CaptureProcessor {
@@ -570,6 +694,7 @@ impl CaptureProcessor {
         muted: Arc<AtomicBool>,
         rnnoise_enabled: Arc<AtomicBool>,
         pcm_tx: mpsc::Sender<Vec<i16>>,
+        agc_enabled: bool,
     ) -> Self {
         let denoise_capable = target.sample_rate == RNNOISE_SAMPLE_RATE && target.channels == 1;
         if !denoise_capable {
@@ -596,6 +721,8 @@ impl CaptureProcessor {
             staged: Vec::with_capacity(frame_len * 4),
             pcm_tx,
             dropped_frames: 0,
+            // AGC targets speech: only for mono capture (stereo = music mode).
+            agc: (agc_enabled && target.channels == 1).then(SpeechAgc::new),
         }
     }
 
@@ -634,7 +761,10 @@ impl CaptureProcessor {
         }
 
         while self.staged.len() >= self.frame_len {
-            let frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
+            let mut frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
+            if let Some(agc) = self.agc.as_mut() {
+                agc.process(&mut frame);
+            }
             if let Err(mpsc::error::TrySendError::Full(_)) = self.pcm_tx.try_send(frame) {
                 self.dropped_frames += 1;
                 if self.dropped_frames % DROP_WARN_INTERVAL == 1 {
@@ -779,8 +909,148 @@ mod tests {
             Arc::clone(&muted),
             Arc::clone(&rn),
             tx,
+            false,
         );
         (p, muted, rn, rx)
+    }
+
+    /// 10 ms frame of a 440 Hz sine with the given peak amplitude (0..1), starting at `offset`.
+    fn sine_frame(amplitude: f32, offset: usize) -> Vec<i16> {
+        (0..RNNOISE_FRAME_SIZE)
+            .map(|i| {
+                let t = (offset + i) as f32 / 48_000.0;
+                (amplitude * (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 32767.0) as i16
+            })
+            .collect()
+    }
+
+    fn rms(frame: &[i16]) -> f32 {
+        let sum: f64 = frame.iter().map(|&s| (s as f64 / 32768.0).powi(2)).sum();
+        (sum / frame.len() as f64).sqrt() as f32
+    }
+
+    const LIMIT_I16: i16 = (LIMITER_CEILING * 32768.0) as i16 + 1;
+
+    #[test]
+    fn agc_boosts_quiet_speech_toward_target() {
+        let mut agc = SpeechAgc::new();
+        // 2 s of quiet speech-level tone (~-37 dBFS RMS).
+        for n in 0..199 {
+            agc.process(&mut sine_frame(0.02, n * RNNOISE_FRAME_SIZE));
+        }
+        let mut last = sine_frame(0.02, 199 * RNNOISE_FRAME_SIZE);
+        agc.process(&mut last);
+        let in_rms = rms(&sine_frame(0.02, 0));
+        let out_rms = rms(&last);
+        assert!(agc.gain().is_finite());
+        assert!(agc.gain() <= AGC_MAX_GAIN + 1e-4, "gain {}", agc.gain());
+        assert!(agc.gain() > 5.0, "gain {}", agc.gain());
+        assert!(out_rms > in_rms * 4.0, "in {in_rms} out {out_rms}");
+    }
+
+    #[test]
+    fn agc_limits_loud_signals_without_clipping() {
+        let mut agc = SpeechAgc::new();
+        // Full-scale square wave: worst case for clipping.
+        for n in 0..100 {
+            let mut f: Vec<i16> = (0..RNNOISE_FRAME_SIZE)
+                .map(|i| if (n * RNNOISE_FRAME_SIZE + i) / 55 % 2 == 0 { i16::MAX } else { i16::MIN })
+                .collect();
+            agc.process(&mut f);
+            assert!(agc.gain().is_finite());
+            assert!(
+                f.iter().all(|&s| s.unsigned_abs() <= LIMIT_I16 as u16),
+                "frame {n} exceeds ceiling: {:?}",
+                f.iter().map(|s| s.unsigned_abs()).max()
+            );
+        }
+        assert!(agc.gain() <= LIMITER_CEILING + 1e-4, "gain {}", agc.gain());
+    }
+
+    #[test]
+    fn agc_never_clips_after_boost_when_speech_gets_loud() {
+        let mut agc = SpeechAgc::new();
+        for n in 0..200 {
+            let mut f = sine_frame(0.02, n * RNNOISE_FRAME_SIZE);
+            agc.process(&mut f);
+        }
+        assert!(agc.gain() > 5.0);
+        // Sudden shout at near full scale while the gain is still high.
+        let mut f = sine_frame(0.99, 0);
+        agc.process(&mut f);
+        assert!(f.iter().all(|&s| s.unsigned_abs() <= LIMIT_I16 as u16));
+        assert!(agc.gain() * 0.99 <= LIMITER_CEILING + 1e-4);
+    }
+
+    #[test]
+    fn agc_does_not_boost_noise_floor_and_decays_in_silence() {
+        let mut agc = SpeechAgc::new();
+        for n in 0..300 {
+            let mut f = sine_frame(0.001, n * RNNOISE_FRAME_SIZE); // ~-63 dBFS
+            let before = f.clone();
+            agc.process(&mut f);
+            assert_eq!(f, before, "noise below the gate must pass unchanged");
+        }
+        assert!((agc.gain() - 1.0).abs() < 1e-6);
+
+        // Boost, then silence: the gain must move back toward unity.
+        for n in 0..200 {
+            let mut f = sine_frame(0.02, n * RNNOISE_FRAME_SIZE);
+            agc.process(&mut f);
+        }
+        let boosted = agc.gain();
+        for _ in 0..500 {
+            agc.process(&mut [0i16; RNNOISE_FRAME_SIZE]);
+        }
+        assert!(agc.gain() < boosted && agc.gain() >= 1.0, "{boosted} -> {}", agc.gain());
+        assert!(agc.gain() < 1.0 + (boosted - 1.0) * 0.2);
+    }
+
+    #[test]
+    fn soft_limit_is_monotonic_bounded_and_nan_safe() {
+        let mut prev = -f32::INFINITY;
+        for i in -400..=400 {
+            let x = i as f32 / 100.0;
+            let y = soft_limit(x);
+            assert!(y.is_finite() && y.abs() <= LIMITER_CEILING, "{x} -> {y}");
+            assert!(y >= prev, "not monotonic at {x}");
+            prev = y;
+        }
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert_eq!(soft_limit(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn capture_processor_applies_agc_for_mono_speech_only() {
+        let muted = Arc::new(AtomicBool::new(false));
+        let rn = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = mpsc::channel(512);
+        let mut p =
+            CaptureProcessor::new(&AudioConfig::default(), 48_000, 1, muted, rn, tx, true);
+        assert!(p.agc.is_some());
+        for n in 0..200 {
+            p.process_i16(&sine_frame(0.02, n * RNNOISE_FRAME_SIZE));
+        }
+        let frames = drain(&mut rx);
+        let last = frames.last().expect("frames");
+        assert!(rms(last) > rms(&sine_frame(0.02, 0)) * 4.0);
+
+        let stereo = AudioConfig {
+            channels: 2,
+            ..AudioConfig::default()
+        };
+        let (tx, _rx) = mpsc::channel(4);
+        let p = CaptureProcessor::new(
+            &stereo,
+            48_000,
+            2,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            true,
+        );
+        assert!(p.agc.is_none(), "music mode must bypass AGC");
     }
 
     fn drain(rx: &mut mpsc::Receiver<Vec<i16>>) -> Vec<Vec<i16>> {

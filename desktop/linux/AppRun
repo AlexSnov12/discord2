@@ -11,12 +11,22 @@ HERE="$(dirname "$(readlink -f "$0")")"
 # WebKitGTK's DMA-BUF renderer causes blank or flickering windows on many Wayland
 # compositors / GPU drivers (notably NVIDIA). Disable it on Wayland unless the user
 # explicitly chose a value (e.g. WEBKIT_DISABLE_DMABUF_RENDERER=0 to opt back in).
+#
+# Disabling DMA-BUF alone still leaves the accelerated compositing path, which glitches
+# (stale / torn frames) on KDE Plasma Wayland + AMD when focus moves to or from another
+# window such as a browser. Also disable compositing mode there, again only when the user
+# hasn't set it (WEBKIT_DISABLE_COMPOSITING_MODE=0 re-enables it).
 is_wayland=0
 if [ -n "${WAYLAND_DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then
     is_wayland=1
 fi
-if [ "$is_wayland" = "1" ] && [ -z "${WEBKIT_DISABLE_DMABUF_RENDERER+x}" ]; then
-    export WEBKIT_DISABLE_DMABUF_RENDERER=1
+if [ "$is_wayland" = "1" ]; then
+    if [ -z "${WEBKIT_DISABLE_DMABUF_RENDERER+x}" ]; then
+        export WEBKIT_DISABLE_DMABUF_RENDERER=1
+    fi
+    if [ -z "${WEBKIT_DISABLE_COMPOSITING_MODE+x}" ]; then
+        export WEBKIT_DISABLE_COMPOSITING_MODE=1
+    fi
 fi
 
 if [ -x "$HERE/AppRun.linuxdeploy" ]; then

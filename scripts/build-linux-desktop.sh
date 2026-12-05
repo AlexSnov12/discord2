@@ -59,7 +59,7 @@ podman run --rm \
     if [ -d "${CARGO_TARGET_DIR}/release/bundle/appimage" ]; then
       chmod -R u+rwX "${CARGO_TARGET_DIR}/release/bundle/appimage" 2>/dev/null || true
       rm -rf "${CARGO_TARGET_DIR}/release/bundle/appimage" 2>/dev/null || \
-        mv "${CARGO_TARGET_DIR}/release/bundle/appimage" "${CARGO_TARGET_DIR}/release/bundle/appimage.stale.$$"
+        mv "${CARGO_TARGET_DIR}/release/bundle/appimage" "${CARGO_TARGET_DIR}/release/bundle/appimage.stale.$(date +%s)"
     fi
     export APPIMAGE_EXTRACT_AND_RUN=1
     npm run tauri -- build --bundles appimage
@@ -74,8 +74,9 @@ podman run --rm \
 
     echo "Repacking AppImage (compressing squashfs, ~30s)..."
     ARCH=x86_64 appimagetool --appimage-extract-and-run \
-      "$WORK/squashfs-root" /src/releases/discord2.AppImage
-    chmod +x /src/releases/discord2.AppImage
+      "$WORK/squashfs-root" /src/releases/discord2.AppImage.tmp
+    chmod +x /src/releases/discord2.AppImage.tmp
+    mv -f /src/releases/discord2.AppImage.tmp /src/releases/discord2.AppImage
     rm -rf "$WORK" /src/desktop/src-tauri/binaries/discord2-native-client-*
   '
 

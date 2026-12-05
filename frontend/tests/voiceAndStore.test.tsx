@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { api } from '../src/api/client.js';
 import { VoiceStage } from '../src/components/VoiceStage.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
@@ -312,7 +312,9 @@ describe('VoiceStage and useRoomStore integration', () => {
       }),
     );
     expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
-    expect(await screen.findByRole('button', { name: /dejar de compartir/i })).toBeInTheDocument();
+    // Footer toggle + the local broadcast tile's quick stop button.
+    expect(await screen.findAllByRole('button', { name: /dejar de compartir/i })).toHaveLength(2);
+    expect(screen.getByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole('slider'), { target: { value: '0.5' } });
     expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.5);
@@ -324,6 +326,107 @@ describe('VoiceStage and useRoomStore integration', () => {
 
     unmount();
     expect(bridgeMocks.leaveRoom).toHaveBeenCalled();
+  });
+
+  it('VoiceStage builds participant cards from the native roster when the WebView lacks WebRTC', async () => {
+    resetBridgeMocks(true);
+    let bridgeHandler: ((ev: { event: string; data?: Record<string, unknown> }) => void) | null =
+      null;
+    bridgeMocks.onEvent.mockImplementation((cb: typeof bridgeHandler) => {
+      bridgeHandler = cb;
+      return () => undefined;
+    });
+    const alex = { identity: 'user-1', name: 'Alex', is_local: true, mic_muted: false, screen_sharing: false };
+    const marta = { identity: 'user-2', name: 'Marta', is_local: false, mic_muted: false, screen_sharing: false };
+    bridgeMocks.getStatus.mockResolvedValue({
+      connected: true,
+      mic_muted: false,
+      deafened: false,
+      screen_sharing: false,
+      local_identity: 'user-1',
+      participants: [alex, marta],
+    });
+    // WebKitGTK without WebRTC: the viewer room can't connect.
+    mockRoomConnect.mockRejectedValueOnce(new Error('RTCPeerConnection is not defined'));
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/solo-audio/i)).toBeInTheDocument();
+    expect(await screen.findByText('Alex (Tú)')).toBeInTheDocument();
+    expect(screen.getByText('Marta')).toBeInTheDocument();
+    expect(screen.getAllByRole('slider')).toHaveLength(1);
+    expect(bridgeHandler).not.toBeNull();
+
+    // Live roster updates from the native engine (viewer sessions ignored).
+    act(() => {
+      bridgeHandler!({
+        event: 'participants_changed',
+        data: {
+          participants: [
+            alex,
+            { ...marta, mic_muted: true },
+            { identity: 'user-3', name: 'Leo', is_local: false, mic_muted: false, screen_sharing: true },
+            { identity: 'user-3-viewer', name: 'Leo', is_local: false, mic_muted: true, screen_sharing: false },
+          ],
+        },
+      });
+    });
+    const card = (text: string) => screen.getByText(text).closest('.participant-card') as HTMLElement;
+    expect(card('Leo')).toHaveTextContent('Transmitiendo');
+    expect(card('Marta')).toHaveTextContent('Silenciado');
+    expect(screen.getAllByText(/^Leo/)).toHaveLength(1);
+    expect(screen.getAllByRole('slider')).toHaveLength(2);
+
+    // Speaking indicators come from native active-speaker events.
+    act(() => {
+      bridgeHandler!({ event: 'active_speakers_changed', data: { speaker_ids: ['user-2', 'user-1'] } });
+    });
+    expect(card('Marta')).toHaveClass('speaking');
+    expect(card('Alex (Tú)')).toHaveClass('speaking');
+    expect(card('Leo')).not.toHaveClass('speaking');
+
+    // Per-user volume / mute go to the native mixer.
+    fireEvent.change(screen.getByLabelText('Volumen de Marta'), { target: { value: '0.3' } });
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.3);
+    fireEvent.click(within(card('Leo')).getByTitle('Mutear usuario localmente'));
+    expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-3', true);
+    expect(card('Leo')).toHaveTextContent('Muteado por ti');
+
+    // Own native broadcast is shown as a local tile with a quick stop button.
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
+    expect(screen.getByText(/720p · 30 fps · 1\.5 Mbps/)).toBeInTheDocument();
+    expect(screen.getByText('Audio del sistema')).toBeInTheDocument();
+    expect(card('Alex (Tú)')).toHaveTextContent('Transmitiendo');
+
+    act(() => {
+      bridgeHandler!({
+        event: 'error',
+        data: { message: 'System audio unavailable, sharing video only: no monitor' },
+      });
+    });
+    expect(screen.getByText('Sin audio del sistema')).toBeInTheDocument();
+
+    const tile = screen.getByRole('status', { name: /tu transmisión/i });
+    fireEvent.click(within(tile).getByRole('button', { name: /dejar de compartir/i }));
+    await waitFor(() => expect(bridgeMocks.stopScreenShare).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument(),
+    );
   });
 
   it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {

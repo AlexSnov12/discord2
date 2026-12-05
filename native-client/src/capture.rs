@@ -1,10 +1,13 @@
 //! Cross-platform OS screen and window capture abstraction.
 //!
-//! Uses `scap` to interface with native GPU-backed capture APIs:
-//! - **Windows**: Windows Graphics Capture (WGC) / DXGI Desktop Duplication.
-//! - **Linux**: xdg-desktop-portal + PipeWire (Wayland & X11).
+//! - **Windows / macOS**: `scap` (Windows Graphics Capture / DXGI Desktop
+//!   Duplication, ScreenCaptureKit).
+//! - **Linux**: own panic-free xdg-desktop-portal ScreenCast + PipeWire
+//!   implementation in [`linux`] (Wayland & X11). `scap` is not used on Linux
+//!   because it panics on portal/PipeWire failures and takes the whole
+//!   process (including voice) down with it.
 //!
-//! Captured BGRA frames are scaled and converted **directly** to I420
+//! Captured packed-RGB frames are scaled and converted **directly** to I420
 //! (BT.601, limited range) on the capture thread in a single pass, so no
 //! intermediate RGBA buffer is ever allocated. The resulting
 //! [`CapturedI420Frame`] can be copied straight into a LiveKit `I420Buffer`
@@ -16,15 +19,22 @@ use std::sync::{
     Arc,
 };
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
+#[cfg(not(target_os = "linux"))]
 use scap::capturer::{Capturer, Options};
+#[cfg(not(target_os = "linux"))]
 use scap::frame::{Frame, FrameType};
+#[cfg(not(target_os = "linux"))]
 use scap::Target;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+#[cfg(not(target_os = "linux"))]
+use tracing::info;
+use tracing::{error, warn};
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// Prefix used for display (monitor) source identifiers, e.g. `display:1`.
 const DISPLAY_PREFIX: &str = "display";
@@ -53,12 +63,21 @@ pub struct CaptureSourceInfo {
 /// (the user picks in the portal dialog instead), so an empty list is a
 /// valid, non-error result.
 pub fn list_capture_sources() -> Result<Vec<CaptureSourceInfo>> {
-    if !scap::is_supported() {
+    if !ScreenCaptureSession::is_supported() {
         bail!("Native screen capture is not supported on this host/session");
     }
-    Ok(scap::get_all_targets().iter().map(target_to_info).collect())
+    #[cfg(target_os = "linux")]
+    {
+        // The portal dialog is the source picker on Linux.
+        Ok(Vec::new())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(scap::get_all_targets().iter().map(target_to_info).collect())
+    }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn target_to_info(target: &Target) -> CaptureSourceInfo {
     match target {
         Target::Display(d) => CaptureSourceInfo {
@@ -74,6 +93,7 @@ fn target_to_info(target: &Target) -> CaptureSourceInfo {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn non_empty_title(title: &str, fallback: impl FnOnce() -> String) -> String {
     let trimmed = title.trim();
     if trimmed.is_empty() {
@@ -89,6 +109,7 @@ enum SourceKind {
     Window,
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn format_source_id(kind: SourceKind, id: u32) -> String {
     match kind {
         SourceKind::Display => format!("{DISPLAY_PREFIX}:{id}"),
@@ -112,6 +133,7 @@ fn parse_source_id(source_id: &str) -> Option<(Option<SourceKind>, u32)> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn target_matches(target: &Target, kind: Option<SourceKind>, id: u32) -> bool {
     match target {
         Target::Display(d) => kind != Some(SourceKind::Window) && d.id == id,
@@ -123,6 +145,7 @@ fn target_matches(target: &Target, kind: Option<SourceKind>, id: u32) -> bool {
 ///
 /// `None`/empty means "let the backend pick" (primary display or portal
 /// dialog). A bare numeric id prefers displays over windows.
+#[cfg(not(target_os = "linux"))]
 fn resolve_target(source_id: Option<&str>) -> Result<Option<Target>> {
     let Some(raw) = source_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -142,6 +165,19 @@ fn resolve_target(source_id: Option<&str>) -> Result<Option<Target>> {
         Some(target) => Ok(Some(target)),
         None => bail!("Capture source {raw:?} not found (it may have been closed or disconnected)"),
     }
+}
+
+/// Linux: validates `source_id`, but the xdg-desktop-portal always lets the
+/// user choose the source in its own dialog, so a concrete id is only advisory.
+#[cfg(target_os = "linux")]
+fn resolve_target(source_id: Option<&str>) -> Result<Option<(Option<SourceKind>, u32)>> {
+    let Some(raw) = source_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed =
+        parse_source_id(raw).ok_or_else(|| anyhow!("Malformed capture source_id: {raw:?}"))?;
+    warn!(source_id = raw, "Linux portal picks the capture source; ignoring source_id");
+    Ok(Some(parsed))
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +241,14 @@ impl ScreenCaptureSession {
     /// Checks whether the current OS session supports native screen capture
     /// (e.g., WGC on Windows 10/11 or PipeWire portal on Linux).
     pub fn is_supported() -> bool {
-        scap::is_supported()
+        #[cfg(target_os = "linux")]
+        {
+            linux::is_supported()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            scap::is_supported()
+        }
     }
 
     /// Starts native screen capture on a dedicated thread and sends I420
@@ -215,6 +258,7 @@ impl ScreenCaptureSession {
             bail!("Native screen capture is not supported on this host/session");
         }
 
+        #[cfg(not(target_os = "linux"))]
         if !scap::has_permission() && !scap::request_permission() {
             bail!("Screen capture permission was denied by the OS or user");
         }
@@ -229,9 +273,21 @@ impl ScreenCaptureSession {
         let worker = thread::Builder::new()
             .name("native-screen-capture".to_string())
             .spawn(move || {
-                if let Err(err) =
-                    run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
-                {
+                // Never let a capture backend panic escape: screen share must be
+                // able to fail without affecting voice or the rest of the process.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let _ = target;
+                        linux::run_capture_thread(config, frame_tx, running_clone, &ready_tx)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
+                    }
+                }))
+                .unwrap_or_else(|panic| Err(anyhow!("Screen capture backend panicked: {}", panic_message(&panic))));
+                if let Err(err) = outcome {
                     error!(error = %err, "Screen capture thread exited with error");
                     // Unblocks `start` if initialization failed (no-op afterwards).
                     let _ = ready_tx.send(Err(err));
@@ -274,6 +330,15 @@ impl Drop for ScreenCaptureSession {
     }
 }
 
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn run_capture_thread(
     config: CaptureConfig,
     target: Option<Target>,
@@ -331,8 +396,8 @@ fn run_capture_thread(
                 let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, max_w, max_h);
                 let (y, u, v) = bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h);
 
-                let timestamp_us = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
+                let timestamp_us = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_micros() as u64)
                     .unwrap_or(0);
 
@@ -430,21 +495,69 @@ fn build_axis_map(src: u32, dst: u32) -> Vec<usize> {
         .collect()
 }
 
+/// Byte layout of a packed 8-bit RGB pixel format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct PixelLayout {
+    pub bytes_per_pixel: usize,
+    pub r: usize,
+    pub g: usize,
+    pub b: usize,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl PixelLayout {
+    /// `BGRx` / `BGRA` (memory order B, G, R, X).
+    pub const BGRX: Self = Self { bytes_per_pixel: 4, r: 2, g: 1, b: 0 };
+    /// `RGBx` / `RGBA`.
+    pub const RGBX: Self = Self { bytes_per_pixel: 4, r: 0, g: 1, b: 2 };
+    /// `xRGB` / `ARGB`.
+    pub const XRGB: Self = Self { bytes_per_pixel: 4, r: 1, g: 2, b: 3 };
+    /// `xBGR` / `ABGR`.
+    pub const XBGR: Self = Self { bytes_per_pixel: 4, r: 3, g: 2, b: 1 };
+    /// 24-bit `RGB`.
+    pub const RGB: Self = Self { bytes_per_pixel: 3, r: 0, g: 1, b: 2 };
+    /// 24-bit `BGR`.
+    pub const BGR: Self = Self { bytes_per_pixel: 3, r: 2, g: 1, b: 0 };
+
+    fn is_valid(&self) -> bool {
+        let bpp = self.bytes_per_pixel;
+        bpp > 0 && self.r < bpp && self.g < bpp && self.b < bpp
+    }
+}
+
 /// Scales a BGRA8 frame and converts it to planar I420 in a single pass.
 ///
-/// - Scaling is nearest-neighbour (pixel-centre sampling); chroma is the
-///   average of the four scaled luma-site colours of each 2x2 block.
-/// - Row stride is inferred from `bgra.len() / src_h`, so padded rows (as
-///   returned by some GPU capture backends) are handled transparently.
-/// - Odd destination sizes are supported (`ceil(w/2) x ceil(h/2)` chroma).
-/// - If the input buffer is too small for `src_w x src_h`, a black frame of
-///   the requested size is returned instead of panicking.
-///
-/// Returns `(y, u, v)` planes with tight strides (`dst_w`, `ceil(dst_w/2)`).
+/// Row stride is inferred from `bgra.len() / src_h`; see
+/// [`packed_rgb_to_i420_scaled`] for the details.
 pub fn bgra_to_i420_scaled(
     bgra: &[u8],
     src_w: u32,
     src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let stride = if src_h == 0 { 0 } else { bgra.len() / src_h as usize };
+    packed_rgb_to_i420_scaled(bgra, src_w, src_h, stride, PixelLayout::BGRX, dst_w, dst_h)
+}
+
+/// Scales a packed 8-bit RGB frame (any [`PixelLayout`]) and converts it to
+/// planar I420 in a single pass.
+///
+/// - Scaling is nearest-neighbour (pixel-centre sampling); chroma is the
+///   average of the four scaled luma-site colours of each 2x2 block.
+/// - `stride` is the byte distance between rows (padded rows are fine).
+/// - Odd destination sizes are supported (`ceil(w/2) x ceil(h/2)` chroma).
+/// - If the input buffer is too small for `src_w x src_h` at `stride`, a
+///   black frame of the requested size is returned instead of panicking.
+///
+/// Returns `(y, u, v)` planes with tight strides (`dst_w`, `ceil(dst_w/2)`).
+pub fn packed_rgb_to_i420_scaled(
+    pixels: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: usize,
+    layout: PixelLayout,
     dst_w: u32,
     dst_h: u32,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
@@ -457,19 +570,26 @@ pub fn bgra_to_i420_scaled(
     let mut u_plane = vec![128u8; cw * ch];
     let mut v_plane = vec![128u8; cw * ch];
 
-    if dw == 0 || dh == 0 || src_w == 0 || src_h == 0 {
+    if dw == 0 || dh == 0 || src_w == 0 || src_h == 0 || !layout.is_valid() {
         return (y_plane, u_plane, v_plane);
     }
 
-    let row_bytes = src_w as usize * 4;
-    let stride = bgra.len() / src_h as usize;
-    if stride < row_bytes {
+    let bpp = layout.bytes_per_pixel;
+    let row_bytes = src_w as usize * bpp;
+    let required = stride
+        .checked_mul(src_h as usize - 1)
+        .and_then(|v| v.checked_add(row_bytes));
+    if stride < row_bytes || required.map_or(true, |r| pixels.len() < r) {
         warn!(
-            len = bgra.len(),
-            src_w, src_h, "BGRA buffer smaller than declared frame size; emitting black frame"
+            len = pixels.len(),
+            stride,
+            src_w,
+            src_h,
+            "Pixel buffer smaller than declared frame size; emitting black frame"
         );
         return (y_plane, u_plane, v_plane);
     }
+    let (ro, go, bo) = (layout.r, layout.g, layout.b);
 
     let x_map = build_axis_map(src_w, dst_w);
     let y_map = build_axis_map(src_h, dst_h);
@@ -480,8 +600,8 @@ pub fn bgra_to_i420_scaled(
         let dy0 = cy * 2;
         let dy1 = (dy0 + 1).min(dh - 1);
         let has_row1 = dy0 + 1 < dh;
-        let row0 = &bgra[y_map[dy0] * stride..y_map[dy0] * stride + row_bytes];
-        let row1 = &bgra[y_map[dy1] * stride..y_map[dy1] * stride + row_bytes];
+        let row0 = &pixels[y_map[dy0] * stride..y_map[dy0] * stride + row_bytes];
+        let row1 = &pixels[y_map[dy1] * stride..y_map[dy1] * stride + row_bytes];
 
         for cx in 0..cw {
             let dx0 = cx * 2;
@@ -491,10 +611,10 @@ pub fn bgra_to_i420_scaled(
             let (mut sr, mut sg, mut sb, mut n) = (0i32, 0i32, 0i32, 0i32);
 
             let mut sample = |row: &[u8], dy: usize, dx: usize| {
-                let o = x_map[dx] * 4;
-                let b = row[o] as i32;
-                let g = row[o + 1] as i32;
-                let r = row[o + 2] as i32;
+                let o = x_map[dx] * bpp;
+                let b = row[o + bo] as i32;
+                let g = row[o + go] as i32;
+                let r = row[o + ro] as i32;
                 y_plane[dy * dw + dx] = rgb_to_y(r, g, b);
                 sr += r;
                 sg += g;
@@ -601,6 +721,42 @@ mod tests {
         }
         let (y, _, _) = bgra_to_i420_scaled(&bgra, 4, 4, 2, 2);
         assert_eq!(y, vec![16, 235, 16, 235]);
+    }
+
+    #[test]
+    fn packed_rgb_layouts_convert_pure_red_identically() {
+        // Pure red in every supported layout -> Y≈82, U≈90, V≈240.
+        let cases: [(PixelLayout, Vec<u8>); 6] = [
+            (PixelLayout::BGRX, vec![0, 0, 255, 0]),
+            (PixelLayout::RGBX, vec![255, 0, 0, 0]),
+            (PixelLayout::XRGB, vec![0, 255, 0, 0]),
+            (PixelLayout::XBGR, vec![0, 0, 0, 255]),
+            (PixelLayout::RGB, vec![255, 0, 0]),
+            (PixelLayout::BGR, vec![0, 0, 255]),
+        ];
+        for (layout, px) in cases {
+            let buf = px.repeat(4);
+            let stride = 2 * layout.bytes_per_pixel;
+            let (y, u, v) = packed_rgb_to_i420_scaled(&buf, 2, 2, stride, layout, 2, 2);
+            assert!(y.iter().all(|&p| (81..=83).contains(&p)), "{layout:?} {y:?}");
+            assert!((89..=91).contains(&u[0]), "{layout:?} {u:?}");
+            assert!((239..=241).contains(&v[0]), "{layout:?} {v:?}");
+        }
+    }
+
+    #[test]
+    fn packed_rgb_accepts_unpadded_last_row_and_rejects_short_buffers() {
+        // 2x2 RGB with 8-byte stride; last row carries no padding (6 bytes).
+        let mut buf = vec![255u8; 6];
+        buf.extend_from_slice(&[0, 0]);
+        buf.extend_from_slice(&[255u8; 6]);
+        let (y, _, _) = packed_rgb_to_i420_scaled(&buf, 2, 2, 8, PixelLayout::RGB, 2, 2);
+        assert!(y.iter().all(|&p| p == 235), "{y:?}");
+
+        let (y, _, _) = packed_rgb_to_i420_scaled(&buf[..13], 2, 2, 8, PixelLayout::RGB, 2, 2);
+        assert!(y.iter().all(|&p| p == 16), "{y:?}");
+        let (y, _, _) = packed_rgb_to_i420_scaled(&buf, 2, 2, 4, PixelLayout::RGB, 2, 2);
+        assert!(y.iter().all(|&p| p == 16), "stride < row bytes must not panic: {y:?}");
     }
 
     #[test]

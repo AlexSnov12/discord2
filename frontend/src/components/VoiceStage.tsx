@@ -29,6 +29,7 @@ import {
   EyeOff,
   Eye,
   Wifi,
+  Radio,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { Channel } from '../types/discord.js';
@@ -45,7 +46,9 @@ import { createRnnoiseTrackProcessor } from '../utils/rnnoiseProcessor.js';
 import {
   isViewerParticipant,
   nativeBridge,
+  parseNativeParticipants,
   type NativeBridgeEvent,
+  type NativeParticipant,
 } from '../utils/nativeBridge.js';
 
 function stripViewerSuffix(identity: string): string {
@@ -68,6 +71,69 @@ interface TrackEntry {
   isLocal: boolean;
   source: Track.Source;
   track: Track;
+}
+
+/** Participant card view-model (WebRTC participants or native-engine roster). */
+interface ParticipantCardModel {
+  identity: string;
+  name: string;
+  isLocal: boolean;
+  micEnabled: boolean;
+  screenSharing: boolean;
+}
+
+function screenShareQualityLabel(quality: ScreenShareQuality): string {
+  const p = getScreenShareProfile(quality);
+  return `${p.height}p · ${p.frameRate} fps · ${(p.maxBitrate / 1_000_000).toFixed(1)} Mbps`;
+}
+
+/**
+ * Shown in native mode while *you* broadcast: the native engine publishes the screen
+ * directly, so there is no local video track to preview in the WebView.
+ */
+function LocalNativeBroadcastTile({
+  qualityLabel,
+  systemAudio,
+  onStop,
+}: {
+  qualityLabel: string;
+  systemAudio: boolean;
+  onStop: () => void;
+}) {
+  return (
+    <div
+      className="video-tile video-tile-screen local-broadcast-tile"
+      role="status"
+      aria-label="Tu transmisión de pantalla está activa"
+    >
+      <div className="local-broadcast-body">
+        <span className="local-broadcast-live">
+          <span className="live-dot" aria-hidden="true" />
+          En directo
+        </span>
+        <MonitorUp size={34} className="local-broadcast-icon" aria-hidden="true" />
+        <strong className="local-broadcast-title">Tu transmisión · Pantalla (Motor nativo)</strong>
+        <div className="local-broadcast-badges">
+          <span className="pill-quality">{qualityLabel}</span>
+          <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
+            {systemAudio ? (
+              <>
+                <Volume2 size={12} aria-hidden="true" /> Audio del sistema
+              </>
+            ) : (
+              <>
+                <VolumeX size={12} aria-hidden="true" /> Sin audio del sistema
+              </>
+            )}
+          </span>
+        </div>
+        <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+          <MonitorOff size={14} aria-hidden="true" />
+          Dejar de compartir
+        </button>
+      </div>
+    </div>
+  );
 }
 
 interface RemoteStreamMeta {
@@ -151,7 +217,15 @@ function TrackVideoTile({
                 type="button"
                 className={`icon-btn-sm ${isMuted ? 'is-off' : ''}`}
                 onClick={onToggleMute}
-                title={isMuted ? 'Activar audio de este usuario' : 'Silenciar a este usuario'}
+                title={
+                  isScreen
+                    ? isMuted
+                      ? 'Activar audio de la transmisión'
+                      : 'Silenciar transmisión'
+                    : isMuted
+                      ? 'Activar audio de este usuario'
+                      : 'Silenciar a este usuario'
+                }
               >
                 {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
               </button>
@@ -163,7 +237,11 @@ function TrackVideoTile({
                 value={isMuted ? 0 : volume}
                 onChange={(e) => onVolumeChange(Number(e.target.value))}
                 className="tile-volume-slider"
-                aria-label={`Volumen de ${entry.participantName}`}
+                aria-label={
+                  isScreen
+                    ? `Volumen de la transmisión de ${entry.participantName}`
+                    : `Volumen de ${entry.participantName}`
+                }
                 title={`Volumen: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
               />
             </>
@@ -267,6 +345,8 @@ export function VoiceStage({
   const [speakerIds, setSpeakerIds] = useState<Set<string>>(new Set());
   const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [mutedUsers, setMutedUsers] = useState<Record<string, boolean>>({});
+  const [streamVolumes, setStreamVolumes] = useState<Record<string, number>>({});
+  const [mutedStreams, setMutedStreams] = useState<Record<string, boolean>>({});
   const [pinnedTrackKey, setPinnedTrackKey] = useState<string | null>(null);
   const [hiddenTrackKeys, setHiddenTrackKeys] = useState<Record<string, boolean>>({});
   // Native mode: audio + outgoing screen share run in discord2-native-client; the browser Room
@@ -274,6 +354,15 @@ export function VoiceStage({
   const [nativeMode, setNativeMode] = useState(false);
   const nativeModeRef = useRef(false);
   const [selfIdentity, setSelfIdentity] = useState<string | null>(null);
+  // Roster reported by the native engine; used for cards when the WebView viewer room is
+  // unavailable (e.g. WebKitGTK without WebRTC).
+  const [nativeParticipants, setNativeParticipants] = useState<NativeParticipant[]>([]);
+  const [viewerConnected, setViewerConnected] = useState(false);
+  // What the current native broadcast was started with (for the local broadcast tile).
+  const [activeShare, setActiveShare] = useState<{
+    quality: ScreenShareQuality;
+    systemAudio: boolean;
+  } | null>(null);
 
   const syncRoomSnapshot = useCallback((room: Room) => {
     const native = nativeModeRef.current;
@@ -374,7 +463,13 @@ export function VoiceStage({
           if (typeof data.deafened === 'boolean') setDeafened(data.deafened);
           break;
         case 'screen_share_state_changed':
-          if (typeof data.active === 'boolean') setScreenSharing(data.active);
+          if (typeof data.active === 'boolean') {
+            setScreenSharing(data.active);
+            if (!data.active) setActiveShare(null);
+          }
+          break;
+        case 'participants_changed':
+          setNativeParticipants(parseNativeParticipants(data.participants));
           break;
         case 'active_speakers_changed': {
           const ids = Array.isArray(data.speaker_ids) ? data.speaker_ids.map(String) : [];
@@ -390,6 +485,10 @@ export function VoiceStage({
           break;
         }
         case 'error':
+          if (typeof data.message === 'string' && /system audio/i.test(data.message)) {
+            // Screen share continues video-only.
+            setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+          }
           setErrorMsg(
             typeof data.message === 'string' && data.message
               ? `Cliente nativo: ${data.message}`
@@ -398,6 +497,7 @@ export function VoiceStage({
           break;
         case 'bridge_disconnected':
           nativeJoined = false;
+          setNativeParticipants([]);
           setConnState(ConnectionState.Disconnected);
           setErrorMsg('Se perdió la conexión con el cliente nativo.');
           void room.disconnect();
@@ -441,7 +541,11 @@ export function VoiceStage({
         }
       })
       .on(RoomEvent.Disconnected, () => {
-        if (!cancelled) setConnState(ConnectionState.Disconnected);
+        if (cancelled) return;
+        setViewerConnected(false);
+        // In native mode the voice session lives in the native engine; only the
+        // viewer room dropped.
+        if (!nativeModeRef.current) setConnState(ConnectionState.Disconnected);
       });
 
     (async () => {
@@ -479,6 +583,11 @@ export function VoiceStage({
                 if (typeof status.screen_sharing === 'boolean') {
                   setScreenSharing(status.screen_sharing);
                 }
+                if (Array.isArray(status.participants)) {
+                  const roster = parseNativeParticipants(status.participants);
+                  // Events may already have delivered a fresher roster.
+                  setNativeParticipants((prev) => (prev.length > 0 ? prev : roster));
+                }
               })
               .catch(() => undefined);
 
@@ -488,6 +597,7 @@ export function VoiceStage({
                 await room.disconnect();
                 return;
               }
+              setViewerConnected(true);
               syncRoomSnapshot(room);
             } catch {
               if (!cancelled) {
@@ -531,7 +641,13 @@ export function VoiceStage({
       } catch (err) {
         if (!cancelled) {
           setConnState(ConnectionState.Disconnected);
-          setErrorMsg(err instanceof Error ? err.message : 'Error al conectar con la sala de voz');
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : typeof err === 'string' && err
+                ? err
+                : 'Error al conectar con la sala de voz',
+          );
         }
       }
     })();
@@ -678,21 +794,36 @@ export function VoiceStage({
         if (screenSharing) {
           await nativeBridge.stopScreenShare();
           setScreenSharing(false);
+          setActiveShare(null);
         } else {
           const profile = getScreenShareProfile(screenQuality);
-          await nativeBridge.startScreenShare({
-            fps: profile.frameRate,
-            width: profile.width,
-            height: profile.height,
-            bitrate_bps: profile.maxBitrate,
-            include_system_audio: shareSystemAudio,
-          });
+          // Recorded before the request: a "system audio unavailable" error event can
+          // arrive while start_screen_share is still pending.
+          setActiveShare({ quality: screenQuality, systemAudio: shareSystemAudio });
+          try {
+            await nativeBridge.startScreenShare({
+              fps: profile.frameRate,
+              width: profile.width,
+              height: profile.height,
+              bitrate_bps: profile.maxBitrate,
+              include_system_audio: shareSystemAudio,
+            });
+          } catch (err) {
+            setActiveShare(null);
+            throw err;
+          }
           setScreenSharing(true);
         }
       } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'string'
+              ? err
+              : '';
         setErrorMsg(
-          err instanceof Error && err.message
-            ? `No se pudo compartir pantalla (cliente nativo): ${err.message}`
+          msg
+            ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
             : 'No se pudo compartir pantalla con el cliente nativo.',
         );
       }
@@ -732,6 +863,17 @@ export function VoiceStage({
     }
   };
 
+  const setStreamVolume = (identity: string, vol: number) => {
+    setStreamVolumes((prev) => ({ ...prev, [identity]: vol }));
+    if (vol > 0 && mutedStreams[identity]) {
+      setMutedStreams((prev) => ({ ...prev, [identity]: false }));
+    }
+  };
+
+  const toggleStreamMuted = (identity: string) => {
+    setMutedStreams((prev) => ({ ...prev, [identity]: !prev[identity] }));
+  };
+
   const setStreamSubscribed = (stream: RemoteStreamMeta, subscribed: boolean) => {
     setHiddenTrackKeys((prev) => ({ ...prev, [stream.key]: !subscribed }));
     if (typeof stream.pub.setSubscribed === 'function') {
@@ -757,6 +899,38 @@ export function VoiceStage({
     }
   };
 
+  // Native audio-only mode: the WebView couldn't join the viewer room, so the native
+  // engine's roster drives the participant cards.
+  const useNativeRoster = nativeMode && !viewerConnected && nativeParticipants.length > 0;
+
+  const participantCards = useMemo<ParticipantCardModel[]>(() => {
+    if (useNativeRoster) {
+      const local = nativeParticipants.filter((p) => p.is_local);
+      const remotes = nativeParticipants.filter((p) => !p.is_local);
+      return [...local, ...remotes].map((p) => ({
+        identity: p.identity,
+        name: p.name || p.identity,
+        isLocal: p.is_local,
+        // Our own mic state is authoritative locally (instant feedback on toggle).
+        micEnabled: p.is_local ? micEnabled : !p.mic_muted,
+        screenSharing: p.is_local ? screenSharing : p.screen_sharing,
+      }));
+    }
+    return participants.map((p) => ({
+      identity: p.identity,
+      name: p.name || p.identity,
+      isLocal: p.isLocal || (selfIdentity !== null && p.identity === selfIdentity),
+      micEnabled: p.isMicrophoneEnabled,
+      screenSharing: p.isScreenShareEnabled ?? false,
+    }));
+  }, [useNativeRoster, nativeParticipants, participants, selfIdentity, micEnabled, screenSharing]);
+
+  const visibleVideoTracks = videoTracks.filter((t) => !hiddenTrackKeys[t.key]);
+  const showLocalBroadcast =
+    nativeMode &&
+    screenSharing &&
+    !videoTracks.some((t) => t.isLocal && t.source === Track.Source.ScreenShare);
+
   const statusLabel = useMemo(() => {
     switch (connState) {
       case ConnectionState.Connected:
@@ -777,15 +951,24 @@ export function VoiceStage({
     >
       {/* Keep remote audio tracks permanently mounted so voice survives tab switches */}
       <div className="sr-only" aria-hidden="true">
-        {audioTracks.map((entry) => (
-          <RemoteAudioRenderer
-            key={entry.key}
-            entry={entry}
-            volume={volumes[entry.participantIdentity] ?? 1}
-            deafened={deafened || Boolean(mutedUsers[entry.participantIdentity])}
-            outputDeviceId={audioSettings.outputDeviceId}
-          />
-        ))}
+        {audioTracks.map((entry) => {
+          const isScreenAudio = entry.source === Track.Source.ScreenShareAudio;
+          const vol = isScreenAudio
+            ? (streamVolumes[entry.participantIdentity] ?? 1)
+            : (volumes[entry.participantIdentity] ?? 1);
+          const muted = isScreenAudio
+            ? Boolean(mutedStreams[entry.participantIdentity])
+            : Boolean(mutedUsers[entry.participantIdentity]);
+          return (
+            <RemoteAudioRenderer
+              key={entry.key}
+              entry={entry}
+              volume={vol}
+              deafened={deafened || muted}
+              outputDeviceId={audioSettings.outputDeviceId}
+            />
+          );
+        })}
       </div>
 
       {compact ? (
@@ -938,61 +1121,88 @@ export function VoiceStage({
               </div>
             )}
 
-            {videoTracks.some((t) => !hiddenTrackKeys[t.key]) && (
+            {(visibleVideoTracks.length > 0 || showLocalBroadcast) && (
               <div className="video-grid">
-                {videoTracks
-                  .filter((entry) => !hiddenTrackKeys[entry.key])
-                  .map((entry) => (
-                    <TrackVideoTile
-                      key={entry.key}
-                      entry={entry}
-                      isSpeaking={speakerIds.has(entry.participantIdentity)}
-                      isPinned={pinnedTrackKey === entry.key}
-                      isMuted={Boolean(mutedUsers[entry.participantIdentity])}
-                      volume={volumes[entry.participantIdentity] ?? 1}
-                      onTogglePin={() =>
-                        setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
-                      }
-                      onToggleMute={() => toggleUserMuted(entry.participantIdentity)}
-                      onVolumeChange={(vol) => setUserVolume(entry.participantIdentity, vol)}
-                      onHide={() => {
-                        const match = remoteStreams.find((s) => s.key === entry.key);
-                        if (match) {
-                          setStreamSubscribed(match, false);
-                        } else {
-                          setHiddenTrackKeys((prev) => ({ ...prev, [entry.key]: true }));
+                {showLocalBroadcast && (
+                  <LocalNativeBroadcastTile
+                    qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
+                    systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                    onStop={() => void toggleScreenShare()}
+                  />
+                )}
+                {visibleVideoTracks.map((entry) => {
+                    const isScreen = entry.source === Track.Source.ScreenShare;
+                    const tileMuted = isScreen
+                      ? Boolean(mutedStreams[entry.participantIdentity])
+                      : Boolean(mutedUsers[entry.participantIdentity]);
+                    const tileVolume = isScreen
+                      ? (streamVolumes[entry.participantIdentity] ?? 1)
+                      : (volumes[entry.participantIdentity] ?? 1);
+                    return (
+                      <TrackVideoTile
+                        key={entry.key}
+                        entry={entry}
+                        isSpeaking={speakerIds.has(entry.participantIdentity)}
+                        isPinned={pinnedTrackKey === entry.key}
+                        isMuted={tileMuted}
+                        volume={tileVolume}
+                        onTogglePin={() =>
+                          setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
                         }
-                      }}
-                    />
-                  ))}
+                        onToggleMute={() =>
+                          isScreen
+                            ? toggleStreamMuted(entry.participantIdentity)
+                            : toggleUserMuted(entry.participantIdentity)
+                        }
+                        onVolumeChange={(vol) =>
+                          isScreen
+                            ? setStreamVolume(entry.participantIdentity, vol)
+                            : setUserVolume(entry.participantIdentity, vol)
+                        }
+                        onHide={() => {
+                          const match = remoteStreams.find((s) => s.key === entry.key);
+                          if (match) {
+                            setStreamSubscribed(match, false);
+                          } else {
+                            setHiddenTrackKeys((prev) => ({ ...prev, [entry.key]: true }));
+                          }
+                        }}
+                      />
+                    );
+                  })}
               </div>
             )}
 
             <div className="participant-cards">
-              {participants.map((p) => {
-                const isLocal = p.isLocal || (selfIdentity !== null && p.identity === selfIdentity);
+              {participantCards.map((p) => {
+                const isLocal = p.isLocal;
                 const isSpeaking = speakerIds.has(p.identity);
                 const isMuted = Boolean(mutedUsers[p.identity]);
                 const vol = isMuted ? 0 : (volumes[p.identity] ?? 1);
                 return (
                   <div
-                    key={p.identity || p.sid}
+                    key={p.identity}
                     className={`participant-card ${isSpeaking ? 'speaking' : ''}`}
+                    data-speaking={isSpeaking ? 'true' : undefined}
                   >
                     <div className="participant-top">
                       <div className="avatar-circle">
-                        {(p.name || p.identity || '?').slice(0, 1).toUpperCase()}
+                        {(p.name || '?').slice(0, 1).toUpperCase()}
                       </div>
                       <div>
                         <div className="participant-name">
-                          {p.name || p.identity}
+                          {p.name}
                           {isLocal ? ' (Tú)' : ''}
                         </div>
                         <div className="participant-state">
-                          {p.isMicrophoneEnabled ? 'Micrófono activo' : 'Silenciado'}
+                          {p.micEnabled ? 'Micrófono activo' : 'Silenciado'}
+                          {p.screenSharing ? ' · Transmitiendo' : ''}
                           {isMuted && !isLocal ? ' · Muteado por ti' : ''}
                         </div>
                       </div>
+                      {p.screenSharing && (
+                        <Radio size={14} className="accent-green participant-live" aria-label="Transmitiendo" />
+                      )}
                     </div>
 
                     {!isLocal && (
@@ -1014,6 +1224,7 @@ export function VoiceStage({
                             step={0.05}
                             value={vol}
                             onChange={(e) => setUserVolume(p.identity, Number(e.target.value))}
+                            aria-label={`Volumen de ${p.name}`}
                           />
                         </label>
                       </div>

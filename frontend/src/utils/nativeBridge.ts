@@ -14,6 +14,8 @@
 export const NATIVE_BRIDGE_URL = 'ws://127.0.0.1:47821';
 export const NATIVE_TAURI_COMMAND = 'native_ipc_request';
 export const NATIVE_TAURI_EVENT = 'native_media_event';
+/** Timeout for `start_screen_share`: covers the OS portal source picker (native side gives up at 60 s). */
+export const SCREEN_SHARE_REQUEST_TIMEOUT_MS = 65_000;
 
 export interface NativeAudioDevice {
   id: string;
@@ -49,12 +51,45 @@ export interface NativeAudioSettings {
   stereo_music_mode?: boolean;
 }
 
+/** Room participant as reported by the native engine (`ParticipantInfo`). */
+export interface NativeParticipant {
+  identity: string;
+  name: string;
+  is_local: boolean;
+  mic_muted: boolean;
+  screen_sharing: boolean;
+}
+
 export interface NativeStatus {
   connected: boolean;
   room?: string | null;
   mic_muted?: boolean;
   deafened?: boolean;
   screen_sharing?: boolean;
+  local_identity?: string | null;
+  participants?: NativeParticipant[];
+}
+
+/**
+ * Validates the `participants` payload of `participants_changed` / `get_status`.
+ * Drops malformed entries and viewer sessions; never throws.
+ */
+export function parseNativeParticipants(raw: unknown): NativeParticipant[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NativeParticipant[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Record<string, unknown>;
+    if (typeof p.identity !== 'string' || !p.identity || p.identity.endsWith('-viewer')) continue;
+    out.push({
+      identity: p.identity,
+      name: typeof p.name === 'string' && p.name.trim() ? p.name : p.identity,
+      is_local: p.is_local === true,
+      mic_muted: p.mic_muted === true,
+      screen_sharing: p.screen_sharing === true,
+    });
+  }
+  return out;
 }
 
 /**
@@ -222,7 +257,8 @@ export class NativeBridgeClient {
   }
 
   startScreenShare(opts: NativeScreenShareOptions = {}): Promise<unknown> {
-    return this.request('start_screen_share', { ...opts });
+    // The user may need time to pick a screen/window in the OS portal dialog.
+    return this.request('start_screen_share', { ...opts }, SCREEN_SHARE_REQUEST_TIMEOUT_MS);
   }
 
   stopScreenShare(): Promise<unknown> {
@@ -247,7 +283,11 @@ export class NativeBridgeClient {
   }
 
   /** Sends a JSON-RPC request over the active transport. */
-  async request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async request<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs: number = this.requestTimeoutMs,
+  ): Promise<T> {
     if (!this.transport) {
       throw new Error('Cliente nativo no conectado');
     }
@@ -273,7 +313,7 @@ export class NativeBridgeClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Tiempo de espera agotado en ${method}`));
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => resolve(v as T),
         reject,

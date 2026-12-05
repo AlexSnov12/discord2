@@ -30,6 +30,10 @@ use crate::mixer::AudioMixer;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // LiveKit enables rustls without a process-wide CryptoProvider when features
+    // don't auto-select one; install `ring` explicitly before any `wss://` handshake.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()

@@ -837,9 +837,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "dbus",
  "futures-util",
  "livekit",
  "nnnoiseless",
+ "pipewire",
+ "rustls 0.23.48",
  "scap",
  "serde",
  "serde_json",
@@ -2849,6 +2852,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki 0.103.17",
  "subtle",

@@ -12,16 +12,18 @@
 //!   mixes every process *except* this one, so remote voices never reach the
 //!   capture. No DSP needed.
 //! * **Older Windows** – classic loopback of the default render endpoint plus
-//!   echo subtraction against [`AudioMixer::recent_output_snapshot`].
+//!   echo subtraction against the mixer output ([`AudioMixer::output_since`]).
 //! * **Linux** – PipeWire/PulseAudio monitor of the default sink (a `cpal`
 //!   input device whose name contains `monitor`, else `parec` / `pw-record`)
 //!   plus the same echo subtraction.
 //!
 //! Echo subtraction: the mixer keeps the last second of what it handed to the
-//! output device. A periodic normalized cross-correlation between the captured
-//! monitor signal and that history estimates the playback latency (delay) and
-//! the level change introduced by system/stream volume (gain); every frame
-//! then subtracts the delayed, scaled reference with [`subtract_echo_frame`].
+//! output device, indexed by an absolute sample position. A periodic normalized
+//! cross-correlation between the captured monitor signal and that history
+//! estimates a constant position offset (playback + monitor latency, up to
+//! 400 ms) and the per-channel level change introduced by system/stream volume.
+//! Every frame then cancels the aligned reference with a short NLMS filter and
+//! a residual-echo suppressor (see the "Echo subtraction" section).
 //!
 //! When no loopback source exists, [`SystemAudioCapture::start`] returns an
 //! error so the caller can warn and keep sharing video only.
@@ -37,7 +39,7 @@ use anyhow::Result;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::mixer::{resample_linear_i16, AudioMixer, StreamingResampler};
+use crate::mixer::{AudioMixer, StreamingResampler};
 
 /// Sample rate of emitted frames.
 pub const SYSTEM_AUDIO_SAMPLE_RATE: u32 = 48_000;
@@ -50,30 +52,8 @@ pub const SYSTEM_AUDIO_FRAME_SAMPLES: usize =
 const FRAME_FRAMES: usize = SYSTEM_AUDIO_FRAME_SAMPLES / SYSTEM_AUDIO_CHANNELS as usize;
 const OUT_CH: usize = SYSTEM_AUDIO_CHANNELS as usize;
 
-/// Longest playback latency (mixer → speaker → monitor) we search for.
-const MAX_ECHO_DELAY_FRAMES: usize = SYSTEM_AUDIO_SAMPLE_RATE as usize / 5; // 200 ms
-/// Correlation window used for each delay/gain estimate.
-const ESTIMATE_WINDOW_FRAMES: usize = SYSTEM_AUDIO_SAMPLE_RATE as usize * 3 / 20; // 150 ms
-/// Re-estimate the echo path every N frames (250 ms).
-const ESTIMATE_INTERVAL_FRAMES: usize = 25;
-/// Decimation used for the coarse delay search.
-const COARSE_DECIMATION: usize = 4;
-/// Minimum normalized correlation to trust a delay estimate.
-const LOCK_MIN_NCC: f64 = 0.3;
-/// Below this RMS (i16 units) the reference is treated as silence.
-const MIN_REFERENCE_RMS: f64 = 64.0;
-/// Upper bound for the estimated echo gain.
-const MAX_ECHO_GAIN: f32 = 2.0;
 /// Log every N-th dropped frame when the consumer can't keep up.
 const DROP_WARN_INTERVAL: u64 = 100;
-
-/// Subtracts the playback reference from the captured audio, sample by sample
-/// (saturating). Only the overlapping prefix of both slices is touched.
-pub fn subtract_echo_frame(captured: &mut [i16], playback_ref: &[i16]) {
-    for (c, &r) in captured.iter_mut().zip(playback_ref) {
-        *c = c.saturating_sub(r);
-    }
-}
 
 /// Which mechanism is producing the system audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,36 +221,197 @@ impl FrameProcessor {
 // ---------------------------------------------------------------------------
 // Echo subtraction
 // ---------------------------------------------------------------------------
+//
+// Why voices used to leak on Linux: the reference was "the last N samples the
+// mixer produced *at the moment a capture frame was processed*". The cpal
+// output callback refills the mixer in bursts (pipewire-alsa default buffers
+// are 10–100 ms), so that tail jumps by a whole callback period relative to
+// the monitor stream. The locked delay was therefore wrong for most frames and
+// the subtraction hit a misaligned reference (which can even *add* energy).
+//
+// Now both streams carry absolute sample positions: the mixer exposes a
+// monotonic output counter ([`AudioMixer::output_since`]) and the capture
+// counts its own frames. Correlation finds a constant `lag` between the two
+// positions that does not depend on callback timing. On top of that alignment:
+//
+// 1. per-channel least-squares gain (system / stream volume, balance),
+// 2. a short NLMS FIR around the lag (sub-sample offsets, resampler colour),
+//    adapted only while Discord playback is active,
+// 3. residual-echo suppression that attenuates only frames dominated by the
+//    estimated echo, never frames where nobody in Discord is speaking.
 
-/// Estimated mixer-output → captured-monitor path.
+/// Longest mixer → monitor delay searched: output buffering + PipeWire graph +
+/// monitor latency (20–250 ms in practice) plus the output burst size.
+const MAX_ECHO_DELAY_FRAMES: usize = SYSTEM_AUDIO_SAMPLE_RATE as usize * 2 / 5; // 400 ms
+/// Correlation window used for each delay/gain estimate.
+const ESTIMATE_WINDOW_FRAMES: usize = SYSTEM_AUDIO_SAMPLE_RATE as usize * 3 / 20; // 150 ms
+/// Re-estimate the echo path every N frames once locked (250 ms).
+const ESTIMATE_INTERVAL_FRAMES: usize = 25;
+/// Re-estimate every N frames while still searching for a lock (50 ms).
+const ACQUIRE_INTERVAL_FRAMES: usize = 5;
+/// Decimation used for the coarse delay search.
+const COARSE_DECIMATION: usize = 8;
+/// Normalized correlation that locks immediately.
+const LOCK_MIN_NCC: f64 = 0.3;
+/// Weaker correlation (echo buried under loud game audio) that locks only
+/// when the same lag is seen twice in a row or confirms the current lock.
+const WEAK_LOCK_NCC: f64 = 0.12;
+/// Lag difference (frames) treated as "the same" lag.
+const LAG_TOLERANCE: i64 = 2;
+/// Below this RMS (i16 units) the reference is treated as silence.
+const MIN_REFERENCE_RMS: f64 = 64.0;
+/// Upper bound for the estimated echo gain.
+const MAX_ECHO_GAIN: f32 = 2.0;
+/// Reference history kept by the canceller (48 kHz frames).
+const REFERENCE_RING_FRAMES: usize = SYSTEM_AUDIO_SAMPLE_RATE as usize; // 1 s
+/// NLMS taps per channel, centred on the estimated lag.
+const NLMS_TAPS: usize = 16;
+const NLMS_CENTER: usize = NLMS_TAPS / 2;
+/// Maximum NLMS step size. Game/browser audio is permanent "double talk" for
+/// this canceller, so the effective step is scaled by how much of the capture
+/// is echo (near zero when the game dominates); the LS seed does the bulk.
+const NLMS_STEP_MAX: f32 = 0.002;
+/// NLMS regularization (power of `NLMS_TAPS` samples at the silence floor).
+const NLMS_EPS: f32 = (NLMS_TAPS as f64 * MIN_REFERENCE_RMS * MIN_REFERENCE_RMS) as f32;
+/// Residual suppressor over-subtraction factor.
+const SUPPRESS_OVERSUBTRACTION: f32 = 1.0;
+/// Estimated-echo share of the capture power above which the residual is
+/// assumed to be echo only (used to learn the residual-echo level).
+const ECHO_ONLY_FRACTION: f64 = 0.95;
+/// Cap for the learned residual-echo ratio (-10 dB).
+const MAX_RESIDUAL_RATIO: f32 = 0.1;
+/// Strongest attenuation applied by the residual suppressor (≈ -30 dB).
+const SUPPRESS_FLOOR: f32 = 0.03;
+/// Initial residual-echo / echo power ratio (≈ -17 dB after linear cancellation).
+const INITIAL_RESIDUAL_RATIO: f32 = 0.02;
+
+/// Result of a delay search between captured and reference signals.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct EchoPath {
-    /// Delay in 48 kHz frames between the mixer history tail and the capture.
+struct DelayEstimate {
+    /// Frames between the reference tail and the matching capture.
     delay: usize,
     /// Normalized cross-correlation at `delay` (confidence, `-1..=1`).
     ncc: f64,
     /// Least-squares scale of the reference inside the capture.
     gain: f32,
+    /// Sub-sample part of the delay (`-0.5..=0.5`, parabolic peak fit):
+    /// the true delay is `delay + frac`.
+    frac: f64,
 }
 
-/// Removes Discord 2 playback (from the mixer history) out of a monitor capture.
+/// Locked mixer-output → captured-monitor path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EchoPath {
+    /// `reference_position = capture_position + lag` (48 kHz frames).
+    /// Independent of when the output/capture callbacks happen to run.
+    lag: i64,
+    /// Sub-sample delay on top of `lag` (true position `lag - frac`).
+    frac: f64,
+    /// Physical delay measured at lock time (diagnostics).
+    delay: usize,
+    /// Correlation at lock time.
+    ncc: f64,
+    /// Per-channel least-squares gain used to seed the NLMS filter.
+    gain: [f32; OUT_CH],
+}
+
+impl EchoPath {
+    /// Fractional reference position relative to the capture position.
+    fn position(&self) -> f64 {
+        self.lag as f64 - self.frac
+    }
+}
+
+/// Sub-sample delays below this are treated as integer (keeps exact paths exact).
+const MIN_FRACTIONAL_DELAY: f64 = 0.05;
+
+/// Windowed-sinc fractional-delay kernel centred on `NLMS_CENTER`, reading the
+/// reference `frac` samples further in the past (unity DC gain).
+fn fractional_delay_kernel(frac: f64) -> [f32; NLMS_TAPS] {
+    let mut h = [0.0f32; NLMS_TAPS];
+    if frac.abs() < MIN_FRACTIONAL_DELAY {
+        h[NLMS_CENTER] = 1.0;
+        return h;
+    }
+    let mut sum = 0.0f64;
+    let mut tmp = [0.0f64; NLMS_TAPS];
+    for (k, t) in tmp.iter_mut().enumerate() {
+        let x = (k as f64 - NLMS_CENTER as f64) + frac;
+        let sinc = if x.abs() < 1e-9 {
+            1.0
+        } else {
+            (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+        };
+        // Hann window over the taps, centred on the (fractional) peak.
+        let wpos = (x / (NLMS_TAPS as f64 / 2.0)).clamp(-1.0, 1.0);
+        let window = 0.5 * (1.0 + (std::f64::consts::PI * wpos).cos());
+        *t = sinc * window;
+        sum += *t;
+    }
+    for (o, t) in h.iter_mut().zip(tmp) {
+        *o = (t / sum) as f32;
+    }
+    h
+}
+
+/// Removes Discord 2 playback (from the mixer output) out of a monitor capture.
 struct EchoCanceller {
     mixer: Arc<AudioMixer>,
-    /// Mono downmix of the most recent captured audio (pre-subtraction).
-    history: VecDeque<f32>,
+    /// Mixer format → 48 kHz stereo, continuous across pulls.
+    ref_resampler: StreamingResampler,
+    /// Next absolute mixer frame (internal format) to pull.
+    next_mixer_frame: Option<u64>,
+    /// 48 kHz stereo playback reference, interleaved.
+    reference: VecDeque<f32>,
+    /// Absolute 48 kHz position of `reference.front()`.
+    ref_start: u64,
+    /// Pre-cancellation 48 kHz stereo capture history (estimation window).
+    captured: VecDeque<f32>,
+    /// Absolute position of the next capture frame.
+    cap_pos: u64,
     path: Option<EchoPath>,
+    /// Weak lag waiting for confirmation.
+    candidate: Option<i64>,
     countdown: usize,
-    scaled: Vec<i16>,
+    filter: [[f32; NLMS_TAPS]; OUT_CH],
+    /// Current residual-suppressor gain (1.0 = transparent).
+    suppress_gain: f32,
+    /// Running estimate of residual echo power / estimated echo power.
+    residual_ratio: f32,
+    /// Smoothed estimated-echo / residual power ratio (drives the NLMS step).
+    echo_dominance: f32,
+    // Scratch buffers (reused, no per-frame allocation in steady state).
+    resampled: Vec<i16>,
+    segment: Vec<f32>,
+    echo: Vec<f32>,
 }
 
 impl EchoCanceller {
     fn new(mixer: Arc<AudioMixer>) -> Self {
+        let ref_resampler = StreamingResampler::new(
+            mixer.sample_rate(),
+            mixer.channels(),
+            SYSTEM_AUDIO_SAMPLE_RATE,
+            SYSTEM_AUDIO_CHANNELS,
+        );
         Self {
             mixer,
-            history: VecDeque::with_capacity(ESTIMATE_WINDOW_FRAMES + FRAME_FRAMES),
+            ref_resampler,
+            next_mixer_frame: None,
+            reference: VecDeque::with_capacity((REFERENCE_RING_FRAMES + FRAME_FRAMES * 8) * OUT_CH),
+            ref_start: 0,
+            captured: VecDeque::with_capacity((ESTIMATE_WINDOW_FRAMES + FRAME_FRAMES) * OUT_CH),
+            cap_pos: 0,
             path: None,
-            countdown: ESTIMATE_INTERVAL_FRAMES,
-            scaled: Vec::with_capacity(SYSTEM_AUDIO_FRAME_SAMPLES),
+            candidate: None,
+            countdown: ACQUIRE_INTERVAL_FRAMES,
+            filter: [[0.0; NLMS_TAPS]; OUT_CH],
+            suppress_gain: 1.0,
+            residual_ratio: INITIAL_RESIDUAL_RATIO,
+            echo_dominance: 1.0,
+            resampled: Vec::new(),
+            segment: Vec::new(),
+            echo: Vec::new(),
         }
     }
 
@@ -280,110 +421,327 @@ impl EchoCanceller {
         if frames == 0 {
             return;
         }
+        self.pull_reference();
 
-        self.history.extend(
-            frame
-                .chunks_exact(OUT_CH)
-                .map(|f| f.iter().map(|&s| s as f32).sum::<f32>() / OUT_CH as f32),
-        );
-        if self.history.len() > ESTIMATE_WINDOW_FRAMES {
-            let excess = self.history.len() - ESTIMATE_WINDOW_FRAMES;
-            self.history.drain(..excess);
+        let cap_start = self.cap_pos;
+        self.cap_pos += frames as u64;
+        self.captured
+            .extend(frame[..frames * OUT_CH].iter().map(|&s| s as f32));
+        let window = ESTIMATE_WINDOW_FRAMES * OUT_CH;
+        if self.captured.len() > window {
+            let excess = self.captured.len() - window;
+            self.captured.drain(..excess);
         }
 
         self.countdown = self.countdown.saturating_sub(1);
-        let estimate = self.countdown == 0 && self.history.len() == ESTIMATE_WINDOW_FRAMES;
-
-        let mut need = self.path.map_or(0, |p| p.delay + frames);
-        if estimate {
-            need = need.max(ESTIMATE_WINDOW_FRAMES + MAX_ECHO_DELAY_FRAMES);
+        if self.countdown == 0 && self.captured.len() == window {
+            self.update_path();
+            self.countdown = if self.path.is_some() {
+                ESTIMATE_INTERVAL_FRAMES
+            } else {
+                ACQUIRE_INTERVAL_FRAMES
+            };
         }
-        if need == 0 {
+
+        let Some(path) = self.path else {
+            self.suppress_gain = 1.0;
             return;
-        }
-        let reference = self.reference(need);
-
-        if estimate {
-            self.countdown = ESTIMATE_INTERVAL_FRAMES;
-            self.update_path(&reference);
-        }
-
-        let Some(path) = self.path else { return };
-        if path.gain <= 0.0 {
-            return;
-        }
-        let end = need - path.delay;
-        let start = end - frames;
-        let segment = &reference[start * OUT_CH..end * OUT_CH];
-        if segment.iter().all(|&s| s == 0) {
-            return;
-        }
-        self.scaled.clear();
-        self.scaled.extend(segment.iter().map(|&s| {
-            (s as f32 * path.gain)
-                .round()
-                .clamp(i16::MIN as f32, i16::MAX as f32) as i16
-        }));
-        subtract_echo_frame(frame, &self.scaled);
-    }
-
-    /// Last `frames` frames of mixer output, converted to 48 kHz stereo
-    /// (left-padded with silence when less history exists).
-    fn reference(&self, frames: usize) -> Vec<i16> {
-        let rate = self.mixer.sample_rate();
-        let ch = self.mixer.channels();
-        let in_frames =
-            (frames as u64 * rate as u64).div_ceil(SYSTEM_AUDIO_SAMPLE_RATE as u64) as usize + 2;
-        let snapshot = self.mixer.recent_output_snapshot(in_frames * ch as usize);
-        let converted = if rate == SYSTEM_AUDIO_SAMPLE_RATE && ch == SYSTEM_AUDIO_CHANNELS {
-            snapshot
-        } else {
-            resample_linear_i16(
-                &snapshot,
-                rate,
-                ch,
-                SYSTEM_AUDIO_SAMPLE_RATE,
-                SYSTEM_AUDIO_CHANNELS,
-            )
         };
-        let want = frames * OUT_CH;
-        if converted.len() >= want {
-            converted[converted.len() - want..].to_vec()
-        } else {
-            let mut padded = vec![0i16; want - converted.len()];
-            padded.extend_from_slice(&converted);
-            padded
+        self.cancel(frame, frames, cap_start, path);
+    }
+
+    fn ref_end(&self) -> u64 {
+        self.ref_start + (self.reference.len() / OUT_CH) as u64
+    }
+
+    /// Reference sample at absolute 48 kHz position `pos` (0 outside history).
+    fn reference_at(&self, pos: i64, channel: usize) -> f32 {
+        let idx = pos - self.ref_start as i64;
+        if idx < 0 {
+            return 0.0;
+        }
+        self.reference
+            .get(idx as usize * OUT_CH + channel)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Appends everything the mixer produced since the last pull.
+    fn pull_reference(&mut self) {
+        let rate = self.mixer.sample_rate().max(1) as u64;
+        let ch = self.mixer.channels().max(1) as usize;
+        let from = self.next_mixer_frame.unwrap_or(0);
+        let (start, samples) = self.mixer.output_since(from);
+
+        if self.next_mixer_frame.is_some() && start > from {
+            // History was lost (capture thread stalled > 1 s): keep positions
+            // continuous by padding the gap with silence.
+            let gap = ((start - from) * SYSTEM_AUDIO_SAMPLE_RATE as u64 / rate) as usize;
+            if gap >= REFERENCE_RING_FRAMES {
+                self.ref_start = self.ref_end() + gap as u64;
+                self.reference.clear();
+            } else {
+                self.reference.extend(std::iter::repeat(0.0).take(gap * OUT_CH));
+            }
+        }
+        self.next_mixer_frame = Some(start + (samples.len() / ch) as u64);
+
+        self.resampled.clear();
+        self.ref_resampler.process(&samples, &mut self.resampled);
+        self.reference
+            .extend(self.resampled.iter().map(|&s| s as f32));
+
+        let cap = REFERENCE_RING_FRAMES * OUT_CH;
+        if self.reference.len() > cap {
+            let excess = (self.reference.len() - cap) / OUT_CH * OUT_CH;
+            self.reference.drain(..excess);
+            self.ref_start += (excess / OUT_CH) as u64;
         }
     }
 
-    fn update_path(&mut self, reference: &[i16]) {
-        let reference_mono: Vec<f32> = reference
-            .chunks_exact(OUT_CH)
-            .map(|f| f.iter().map(|&s| s as f32).sum::<f32>() / OUT_CH as f32)
+    /// Cancels the locked echo out of `frame` (absolute position `cap_start`).
+    fn cancel(&mut self, frame: &mut [i16], frames: usize, cap_start: u64, path: EchoPath) {
+        // Reference covering every NLMS tap of every sample in this frame.
+        let first = cap_start as i64 + path.lag - NLMS_CENTER as i64;
+        let seg_frames = frames + NLMS_TAPS - 1;
+        let mut segment = std::mem::take(&mut self.segment);
+        segment.clear();
+        for i in 0..seg_frames {
+            for c in 0..OUT_CH {
+                segment.push(self.reference_at(first + i as i64, c));
+            }
+        }
+        let silent = segment.iter().all(|&v| v == 0.0);
+        let centre = &segment[NLMS_CENTER * OUT_CH..(NLMS_CENTER + frames) * OUT_CH];
+        let ref_power =
+            centre.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / (frames * OUT_CH) as f64;
+        let adapt = ref_power >= MIN_REFERENCE_RMS * MIN_REFERENCE_RMS;
+        let mu = NLMS_STEP_MAX * self.echo_dominance / (1.0 + self.echo_dominance);
+
+        // --- Linear cancellation (NLMS) -------------------------------------
+        self.echo.clear();
+        self.echo.resize(frames * OUT_CH, 0.0);
+        let (mut p_cap, mut p_echo, mut p_res) = (0.0f64, 0.0f64, 0.0f64);
+        for c in 0..OUT_CH {
+            let w = &mut self.filter[c];
+            for n in 0..frames {
+                let cap = frame[n * OUT_CH + c] as f32;
+                p_cap += (cap as f64).powi(2);
+                if silent {
+                    continue;
+                }
+                let (mut y, mut norm) = (0.0f32, 0.0f32);
+                for (k, wk) in w.iter().enumerate() {
+                    let x = segment[(n + k) * OUT_CH + c];
+                    y += wk * x;
+                    norm += x * x;
+                }
+                let e = cap - y;
+                if adapt {
+                    let step = mu * e / (norm + NLMS_EPS);
+                    for (k, wk) in w.iter_mut().enumerate() {
+                        *wk += step * segment[(n + k) * OUT_CH + c];
+                    }
+                }
+                self.echo[n * OUT_CH + c] = y;
+                p_echo += (y as f64).powi(2);
+                p_res += (e as f64).powi(2);
+            }
+        }
+        self.segment = segment;
+
+        let floor = MIN_REFERENCE_RMS * MIN_REFERENCE_RMS * (frames * OUT_CH) as f64;
+        if !silent && p_res > 4.0 * p_cap + floor {
+            // The filter went astray (e.g. path changed abruptly): reseed it
+            // and leave this frame untouched rather than adding echo.
+            warn!("System audio echo filter diverged; reseeding");
+            self.seed_filter(&path);
+            self.echo.iter_mut().for_each(|v| *v = 0.0);
+            p_echo = 0.0;
+            p_res = p_cap;
+        }
+
+        if adapt {
+            let r = (p_echo / p_res.max(1.0)).min(100.0) as f32;
+            self.echo_dominance = 0.8 * self.echo_dominance + 0.2 * r;
+        }
+
+        // --- Residual echo suppression --------------------------------------
+        let target = if silent || p_echo < floor * 0.0625 {
+            1.0
+        } else {
+            if adapt && p_echo > ECHO_ONLY_FRACTION * p_cap {
+                // Capture is essentially only Discord playback (≥ 13 dB above
+                // anything else): what is left after cancellation is residual
+                // echo, not game audio. Learn its level.
+                let measured = (p_res / p_echo.max(1.0)) as f32;
+                self.residual_ratio = 0.9 * self.residual_ratio
+                    + 0.1 * measured.clamp(0.001, MAX_RESIDUAL_RATIO);
+            }
+            let expected_residual = self.residual_ratio as f64 * p_echo;
+            let s = SUPPRESS_OVERSUBTRACTION as f64 * expected_residual / p_res.max(1.0);
+            (1.1 - s).clamp(SUPPRESS_FLOOR as f64, 1.0) as f32
+        };
+        let prev = self.suppress_gain;
+        let next = if target < prev {
+            0.4 * prev + 0.6 * target
+        } else {
+            0.6 * prev + 0.4 * target
+        };
+        let next = if next > 0.999 { 1.0 } else { next };
+        self.suppress_gain = next;
+
+        if silent && prev == 1.0 && next == 1.0 {
+            return; // Nobody in Discord is audible: bit-exact passthrough.
+        }
+        for n in 0..frames {
+            let g = prev + (next - prev) * (n + 1) as f32 / frames as f32;
+            for c in 0..OUT_CH {
+                let i = n * OUT_CH + c;
+                let v = (frame[i] as f32 - self.echo[i]) * g;
+                frame[i] = v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            }
+        }
+    }
+
+    fn seed_filter(&mut self, path: &EchoPath) {
+        let kernel = fractional_delay_kernel(path.frac);
+        for (w, g) in self.filter.iter_mut().zip(path.gain) {
+            for (wk, hk) in w.iter_mut().zip(kernel) {
+                *wk = g * hk;
+            }
+        }
+        self.echo_dominance = 1.0;
+    }
+
+    /// Shifts the NLMS taps when the lag moves by a frame or two, so a small
+    /// re-estimate doesn't throw away the converged filter.
+    fn shift_filter(&mut self, delta: i64) {
+        for w in self.filter.iter_mut() {
+            let old = *w;
+            for (k, wk) in w.iter_mut().enumerate() {
+                let src = k as i64 + delta;
+                *wk = if (0..NLMS_TAPS as i64).contains(&src) {
+                    old[src as usize]
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
+
+    fn update_path(&mut self) {
+        let w = ESTIMATE_WINDOW_FRAMES;
+        let ref_frames = self.reference.len() / OUT_CH;
+        if ref_frames < w || self.captured.len() < w * OUT_CH {
+            return;
+        }
+        let tail = (w + MAX_ECHO_DELAY_FRAMES).min(ref_frames);
+        let offset = (ref_frames - tail) * OUT_CH;
+        let reference_mono: Vec<f32> = (0..tail)
+            .map(|i| {
+                let base = offset + i * OUT_CH;
+                (0..OUT_CH).map(|c| self.reference[base + c]).sum::<f32>() / OUT_CH as f32
+            })
             .collect();
-        let captured: Vec<f32> = self.history.iter().copied().collect();
-        let Some(found) = estimate_echo_path(&captured, &reference_mono, MAX_ECHO_DELAY_FRAMES)
+        let captured: Vec<f32> = self.captured.iter().copied().collect();
+        let captured_mono: Vec<f32> = captured
+            .chunks_exact(OUT_CH)
+            .map(|f| f.iter().sum::<f32>() / OUT_CH as f32)
+            .collect();
+
+        let Some(found) = estimate_echo_path(&captured_mono, &reference_mono, MAX_ECHO_DELAY_FRAMES)
         else {
             return; // Reference silent: keep the previous lock.
         };
-        if found.ncc < LOCK_MIN_NCC {
+        let lag = self.ref_end() as i64 - found.delay as i64 - self.cap_pos as i64;
+        let near_current = self
+            .path
+            .is_some_and(|p| (p.lag - lag).abs() <= LAG_TOLERANCE);
+        let confirmed = self
+            .candidate
+            .is_some_and(|c| (c - lag).abs() <= LAG_TOLERANCE);
+        let weak_ok = found.ncc >= WEAK_LOCK_NCC && (near_current || confirmed);
+        if found.ncc < LOCK_MIN_NCC && !weak_ok {
+            self.candidate = (found.ncc >= WEAK_LOCK_NCC).then_some(lag);
             return;
         }
-        let gain = match self.path {
-            Some(prev) if prev.delay.abs_diff(found.delay) <= COARSE_DECIMATION => {
-                0.7 * prev.gain + 0.3 * found.gain
-            }
-            _ => found.gain,
+        self.candidate = None;
+
+        let frac = if found.frac.abs() < MIN_FRACTIONAL_DELAY {
+            0.0
+        } else {
+            found.frac
         };
-        if self.path.map(|p| p.delay) != Some(found.delay) {
-            debug!(
-                delay = found.delay,
-                ncc = found.ncc,
-                gain,
-                "System audio echo path locked"
-            );
+        let kernel = fractional_delay_kernel(frac);
+        let gain = self.channel_gains(&captured, lag, &kernel, found.gain);
+        let next = EchoPath {
+            lag,
+            frac,
+            delay: found.delay,
+            ncc: found.ncc,
+            gain,
+        };
+        match self.path {
+            // Same (sub-sample) position: the NLMS filter keeps tracking fine
+            // changes; only re-index the taps if the integer lag flipped.
+            Some(prev) if (prev.position() - next.position()).abs() < 0.3 => {
+                if prev.lag != lag {
+                    self.shift_filter(lag - prev.lag);
+                }
+                // Keep the converged filter's reference point.
+                self.path = Some(EchoPath {
+                    lag,
+                    frac: lag as f64 - prev.position(),
+                    ..next
+                });
+            }
+            _ => {
+                debug!(
+                    delay = found.delay,
+                    frac,
+                    lag,
+                    ncc = found.ncc,
+                    gain_l = gain[0],
+                    gain_r = gain[OUT_CH - 1],
+                    "System audio echo path locked"
+                );
+                self.seed_filter(&next);
+                self.path = Some(next);
+            }
         }
-        self.path = Some(EchoPath { gain, ..found });
+    }
+
+    /// Per-channel least-squares gain of the reference (at `lag`, through the
+    /// fractional-delay `kernel`) inside the estimation window; falls back to
+    /// the mono gain for silent channels.
+    fn channel_gains(
+        &self,
+        captured: &[f32],
+        lag: i64,
+        kernel: &[f32; NLMS_TAPS],
+        fallback: f32,
+    ) -> [f32; OUT_CH] {
+        let frames = captured.len() / OUT_CH;
+        let first = self.cap_pos as i64 - frames as i64 + lag - NLMS_CENTER as i64;
+        let mut gains = [fallback; OUT_CH];
+        for (c, g) in gains.iter_mut().enumerate() {
+            let (mut num, mut den) = (0.0f64, 0.0f64);
+            for i in 0..frames {
+                let r: f64 = kernel
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, &h)| h != 0.0)
+                    .map(|(k, &h)| h as f64 * self.reference_at(first + (i + k) as i64, c) as f64)
+                    .sum();
+                num += captured[i * OUT_CH + c] as f64 * r;
+                den += r * r;
+            }
+            if den >= MIN_REFERENCE_RMS * MIN_REFERENCE_RMS * frames as f64 {
+                *g = (num / den).clamp(0.0, MAX_ECHO_GAIN as f64) as f32;
+            }
+        }
+        gains
     }
 }
 
@@ -392,7 +750,11 @@ impl EchoCanceller {
 /// `reference` must be tail-aligned with `captured` (same "now").
 ///
 /// Returns `None` when inputs are too short or the reference is silent.
-fn estimate_echo_path(captured: &[f32], reference: &[f32], max_lag: usize) -> Option<EchoPath> {
+fn estimate_echo_path(
+    captured: &[f32],
+    reference: &[f32],
+    max_lag: usize,
+) -> Option<DelayEstimate> {
     let w = captured.len();
     if w < COARSE_DECIMATION * 8 || reference.len() < w {
         return None;
@@ -436,12 +798,14 @@ fn estimate_echo_path(captured: &[f32], reference: &[f32], max_lag: usize) -> Op
     }
     let (coarse, _) = best?;
 
-    // Refine at full resolution around the coarse estimate.
+    // Refine at full resolution around the coarse estimate (±2 groups, so a
+    // peak straddling group boundaries is still found).
     let center = coarse * COARSE_DECIMATION;
-    let lo = center.saturating_sub(COARSE_DECIMATION);
-    let hi = (center + COARSE_DECIMATION).min(max_lag);
+    let lo = center.saturating_sub(2 * COARSE_DECIMATION);
+    let hi = (center + 2 * COARSE_DECIMATION).min(max_lag);
     let cap_energy: f64 = captured.iter().map(|&v| (v as f64).powi(2)).sum();
-    let mut refined: Option<EchoPath> = None;
+    let mut refined: Option<DelayEstimate> = None;
+    let mut curve = vec![f64::NAN; hi - lo + 1];
     for delay in lo..=hi {
         let end = reference.len() - delay;
         let seg = &reference[end - w..end];
@@ -454,9 +818,26 @@ fn estimate_echo_path(captured: &[f32], reference: &[f32], max_lag: usize) -> Op
             continue;
         }
         let ncc = corr / (cap_energy * ref_energy).sqrt();
+        curve[delay - lo] = ncc;
         if refined.map(|p| ncc > p.ncc).unwrap_or(true) {
             let gain = (corr / ref_energy).clamp(0.0, MAX_ECHO_GAIN as f64) as f32;
-            refined = Some(EchoPath { delay, ncc, gain });
+            refined = Some(DelayEstimate {
+                delay,
+                ncc,
+                gain,
+                frac: 0.0,
+            });
+        }
+    }
+    // Sub-sample peak: parabola through the neighbours of the best delay.
+    if let Some(best) = refined.as_mut() {
+        let i = best.delay - lo;
+        if i > 0 && i + 1 < curve.len() {
+            let (a, b, c) = (curve[i - 1], curve[i], curve[i + 1]);
+            let denom = a - 2.0 * b + c;
+            if a.is_finite() && c.is_finite() && denom < 0.0 {
+                best.frac = (0.5 * (a - c) / denom).clamp(-0.5, 0.5);
+            }
         }
     }
     refined
@@ -1318,35 +1699,215 @@ mod tests {
             .collect()
     }
 
-    fn rms(samples: &[i16]) -> f64 {
-        if samples.is_empty() {
-            return 0.0;
+    /// Speech-like reference: low-passed noise with a ~4 Hz syllable envelope,
+    /// identical on both channels (interleaved 48 kHz stereo).
+    fn speech_like(frames: usize, seed: u32, amplitude: f32) -> Vec<i16> {
+        let raw = noise(frames, seed, 10_000.0);
+        let mut lp = 0.0f32;
+        let mut out = Vec::with_capacity(frames * OUT_CH);
+        for (i, &x) in raw.iter().enumerate() {
+            lp = 0.75 * lp + 0.25 * (x as f32 / 10_000.0);
+            let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 4.0 * i as f32 / 48_000.0).sin();
+            let v = (lp * 2.5 * env * amplitude).clamp(-32_000.0, 32_000.0) as i16;
+            out.extend([v, v]);
         }
-        (samples.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+        out
     }
 
-    #[test]
-    fn subtract_echo_removes_matching_discord_playback_preserving_game_audio() {
-        let game = vec![1000i16, -1000, 500, -500];
-        let voice = vec![400i16, 200, -300, 100];
-        let mut captured: Vec<i16> = game.iter().zip(&voice).map(|(g, v)| g + v).collect();
-        subtract_echo_frame(&mut captured, &voice);
-        assert_eq!(captured, game);
+    fn ms(v: usize) -> usize {
+        v * 48
     }
 
-    #[test]
-    fn subtract_echo_saturates_and_tolerates_length_mismatch() {
-        let mut captured = vec![i16::MIN, i16::MAX, 10, 20];
-        subtract_echo_frame(&mut captured, &[1, -1]);
-        assert_eq!(captured, vec![i16::MIN, i16::MAX, 10, 20]);
+    #[derive(Clone, Copy)]
+    struct Scenario {
+        mixer_rate: u32,
+        mixer_channels: u16,
+        /// Device playback → captured monitor frame latency (48 kHz frames).
+        monitor_delay: usize,
+        /// Optional `(capture frame, new monitor delay)` latency jump (xrun).
+        delay_change: Option<(usize, usize)>,
+        /// Output callback size: the mixer is rendered in bursts of this many frames.
+        output_period: usize,
+        /// How far ahead of playback the output callback renders.
+        output_lead: usize,
+        /// Per-channel monitor level (system/stream volume, balance).
+        gain: [f32; 2],
+        /// Half-sample monitor offset (resampler phase): `0.5·x[n] + 0.5·x[n-1]`.
+        half_sample: bool,
+        voice_amp: f32,
+        game_amp: f32,
+        frames: usize,
+        /// First capture frame included in the metrics (after convergence).
+        eval_from: usize,
+    }
 
-        let mut short = vec![100i16];
-        subtract_echo_frame(&mut short, &[40, 50, 60]);
-        assert_eq!(short, vec![60]);
+    impl Default for Scenario {
+        fn default() -> Self {
+            Self {
+                mixer_rate: 48_000,
+                mixer_channels: 2,
+                monitor_delay: ms(120),
+                delay_change: None,
+                output_period: 1024,
+                output_lead: ms(20),
+                gain: [0.5, 0.42],
+                half_sample: false,
+                voice_amp: 8000.0,
+                game_amp: 2500.0,
+                frames: 400,
+                eval_from: 150,
+            }
+        }
+    }
 
-        let mut untouched = vec![5i16, 6];
-        subtract_echo_frame(&mut untouched, &[]);
-        assert_eq!(untouched, vec![5, 6]);
+    struct Outcome {
+        path: Option<EchoPath>,
+        /// RMS of the Discord echo present in the evaluated echo-active frames.
+        echo_rms: f64,
+        /// RMS of `output - game` in those frames (residual echo + game damage).
+        leak_rms: f64,
+        game_rms: f64,
+        /// RMS of `output - game` in frames without any echo (should be ~0).
+        quiet_err_rms: f64,
+        quiet_frames: usize,
+    }
+
+    /// Talk spurts: 450 ms speaking, 250 ms silent (by playback position).
+    fn voice_active(played_frame: usize) -> bool {
+        (played_frame / 480) % 70 < 45
+    }
+
+    fn simulate(sc: Scenario) -> Outcome {
+        let mixer = AudioMixer::new(sc.mixer_rate, sc.mixer_channels);
+        let mut canceller = EchoCanceller::new(Arc::clone(&mixer));
+
+        let horizon = sc.frames * FRAME_FRAMES + sc.output_lead + sc.output_period * 2;
+        let voice = speech_like(horizon, 11, sc.voice_amp);
+        let game = noise(sc.frames * SYSTEM_AUDIO_FRAME_SAMPLES, 23, sc.game_amp);
+
+        let mut played: Vec<i16> = Vec::new(); // device output, 48 kHz stereo
+        let mut out_buf = vec![0i16; sc.output_period * OUT_CH];
+        let mut echo_zero = Vec::with_capacity(sc.frames);
+        let mut outputs: Vec<(Vec<i16>, Vec<f32>)> = Vec::with_capacity(sc.frames);
+        let (mut echo_e, mut leak_e, mut game_e, mut n_active) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+        let (mut quiet_e, mut n_quiet) = (0.0f64, 0usize);
+
+        for k in 0..sc.frames {
+            let now = (k + 1) * FRAME_FRAMES;
+            // Bursty output callback renders ahead of playback.
+            while played.len() / OUT_CH < now + sc.output_lead {
+                let p0 = played.len() / OUT_CH;
+                let chunk: Vec<i16> = (p0..p0 + sc.output_period)
+                    .flat_map(|i| {
+                        if voice_active(i) {
+                            [voice[i * 2], voice[i * 2 + 1]]
+                        } else {
+                            [0, 0]
+                        }
+                    })
+                    .collect();
+                mixer.push_remote_samples("alice", &chunk, 48_000, 2);
+                mixer.mix_into(&mut out_buf, 48_000, 2);
+                played.extend_from_slice(&out_buf);
+            }
+
+            let delay = match sc.delay_change {
+                Some((at, d)) if k >= at => d,
+                _ => sc.monitor_delay,
+            };
+            let mut frame = Vec::with_capacity(SYSTEM_AUDIO_FRAME_SAMPLES);
+            let mut echo = Vec::with_capacity(SYSTEM_AUDIO_FRAME_SAMPLES);
+            for c_abs in k * FRAME_FRAMES..(k + 1) * FRAME_FRAMES {
+                let i = c_abs as isize - delay as isize;
+                for ch in 0..OUT_CH {
+                    let at = |j: isize| {
+                        if j >= 0 {
+                            played[j as usize * OUT_CH + ch] as f32
+                        } else {
+                            0.0
+                        }
+                    };
+                    let x = if sc.half_sample {
+                        0.5 * (at(i) + at(i - 1))
+                    } else {
+                        at(i)
+                    };
+                    let e = x * sc.gain[ch];
+                    let g = game[c_abs * OUT_CH + ch] as f32;
+                    echo.push(e);
+                    frame.push((e + g).round().clamp(-32768.0, 32767.0) as i16);
+                }
+            }
+            echo_zero.push(echo.iter().all(|&e| e == 0.0));
+            canceller.process(&mut frame);
+            outputs.push((frame, echo));
+        }
+
+        for (k, (frame, echo)) in outputs.iter().enumerate().skip(sc.eval_from) {
+            let g = &game[k * SYSTEM_AUDIO_FRAME_SAMPLES..(k + 1) * SYSTEM_AUDIO_FRAME_SAMPLES];
+            let frame_echo_rms =
+                (echo.iter().map(|&e| (e as f64).powi(2)).sum::<f64>() / echo.len() as f64).sqrt();
+            // Quiet: no echo in this frame, the next one (NLMS look-ahead taps)
+            // or the previous 150 ms (suppressor release).
+            let quiet_span = k.saturating_sub(15)..(k + 2).min(echo_zero.len());
+            if frame_echo_rms > 200.0 {
+                n_active += 1;
+                for ((&o, &gs), &e) in frame.iter().zip(g).zip(echo) {
+                    leak_e += (o as f64 - gs as f64).powi(2);
+                    game_e += (gs as f64).powi(2);
+                    echo_e += (e as f64).powi(2);
+                }
+            } else if echo_zero[quiet_span].iter().all(|&z| z) {
+                n_quiet += 1;
+                for (&o, &gs) in frame.iter().zip(g) {
+                    quiet_e += (o as f64 - gs as f64).powi(2);
+                }
+            }
+        }
+        let norm = |e: f64, n: usize| (e / (n * SYSTEM_AUDIO_FRAME_SAMPLES).max(1) as f64).sqrt();
+        assert!(n_active > 50, "scenario must contain echo ({n_active} frames)");
+        Outcome {
+            path: canceller.path,
+            echo_rms: norm(echo_e, n_active),
+            leak_rms: norm(leak_e, n_active),
+            game_rms: norm(game_e, n_active),
+            quiet_err_rms: norm(quiet_e, n_quiet),
+            quiet_frames: n_quiet,
+        }
+    }
+
+    fn assert_no_leak(sc: Scenario, max_leak_ratio: f64) -> Outcome {
+        let o = simulate(sc);
+        let path = o.path.expect("echo path should lock");
+        let delay = sc.delay_change.map_or(sc.monitor_delay, |(_, d)| d);
+        // Mixer and capture positions both start at 0, so the lag is exactly
+        // the monitor latency, whatever the output burst timing was.
+        if sc.mixer_rate == 48_000 {
+            assert!(
+                (path.lag + delay as i64).abs() <= 1,
+                "lag {} (expected {})",
+                path.lag,
+                -(delay as i64)
+            );
+        }
+        assert!(
+            o.leak_rms < o.echo_rms * max_leak_ratio,
+            "leak {:.1} vs echo {:.1} (ratio {:.4}, max {max_leak_ratio})",
+            o.leak_rms,
+            o.echo_rms,
+            o.leak_rms / o.echo_rms
+        );
+        println!(
+            "delay {delay}: echo {:.1} leak {:.1} ({:.1} dB) quiet err {:.3}",
+            o.echo_rms,
+            o.leak_rms,
+            20.0 * (o.leak_rms.max(1e-9) / o.echo_rms).log10(),
+            o.quiet_err_rms
+        );
+        assert!(o.quiet_frames > 20, "{} quiet frames", o.quiet_frames);
+        // Game/browser audio passes untouched when nobody in Discord speaks.
+        assert!(o.quiet_err_rms < 1.0, "quiet err {:.2}", o.quiet_err_rms);
+        o
     }
 
     #[test]
@@ -1374,6 +1935,21 @@ mod tests {
     }
 
     #[test]
+    fn estimate_echo_path_covers_250ms_pipewire_latency() {
+        let w = ESTIMATE_WINDOW_FRAMES;
+        let delay = ms(250) + 37;
+        let reference: Vec<f32> = speech_like(w + MAX_ECHO_DELAY_FRAMES, 5, 8000.0)
+            .chunks_exact(2)
+            .map(|f| f[0] as f32)
+            .collect();
+        let end = reference.len() - delay;
+        let captured: Vec<f32> = reference[end - w..end].iter().map(|&r| r * 0.3).collect();
+        let path = estimate_echo_path(&captured, &reference, MAX_ECHO_DELAY_FRAMES).expect("path");
+        assert_eq!(path.delay, delay);
+        assert!((path.gain - 0.3).abs() < 0.01, "gain {}", path.gain);
+    }
+
+    #[test]
     fn estimate_echo_path_ignores_silent_reference() {
         let reference = vec![0.0f32; 5000];
         let captured: Vec<f32> = noise(1000, 3, 5000.0).into_iter().map(f32::from).collect();
@@ -1381,80 +1957,106 @@ mod tests {
         assert!(estimate_echo_path(&[], &reference, 2000).is_none());
     }
 
-    /// End-to-end: mixer plays voices, the monitor captures game audio plus the
-    /// voices delayed and attenuated by "system volume"; the canceller must
-    /// lock and strip the voices while leaving the game audio intact.
-    fn run_canceller(mixer_rate: u32, mixer_channels: u16) -> (f64, f64) {
-        let mixer = AudioMixer::new(mixer_rate, mixer_channels);
-        let mut canceller = EchoCanceller::new(Arc::clone(&mixer));
-
-        let total_frames = 200usize; // 2 s
-        let delay_frames = 1_440usize; // 30 ms playback latency
-        let gain = 0.5f32;
-        // Voice as played by the mixer, generated at the mixer's own format.
-        let mixer_frame_samples = (mixer_rate as usize / 100) * mixer_channels as usize;
-        let voice_native = noise(total_frames * mixer_frame_samples, 11, 6000.0);
-        // The same voice as it appears at 48 kHz stereo on the monitor.
-        let voice_48k = resample_linear_i16(&voice_native, mixer_rate, mixer_channels, 48_000, 2);
-        let game = noise(total_frames * SYSTEM_AUDIO_FRAME_SAMPLES, 23, 3000.0);
-
-        let mut out = vec![0i16; mixer_frame_samples];
-        let mut residual_err = Vec::new();
-        let mut residual_game = Vec::new();
-        for k in 0..total_frames {
-            let chunk = &voice_native[k * mixer_frame_samples..(k + 1) * mixer_frame_samples];
-            mixer.push_remote_samples("alice", chunk, mixer_rate, mixer_channels);
-            mixer.mix_into(&mut out, mixer_rate, mixer_channels);
-
-            let mut frame = Vec::with_capacity(SYSTEM_AUDIO_FRAME_SAMPLES);
-            for i in 0..FRAME_FRAMES {
-                let t = (k * FRAME_FRAMES + i) as isize - delay_frames as isize;
-                for c in 0..OUT_CH {
-                    let g = game[(k * FRAME_FRAMES + i) * OUT_CH + c] as f32;
-                    let v = if t >= 0 && (t as usize) * OUT_CH + c < voice_48k.len() {
-                        voice_48k[t as usize * OUT_CH + c] as f32 * gain
-                    } else {
-                        0.0
-                    };
-                    frame.push((g + v).round() as i16);
-                }
-            }
-            canceller.process(&mut frame);
-
-            if k >= total_frames / 2 {
-                let g = &game[k * SYSTEM_AUDIO_FRAME_SAMPLES..(k + 1) * SYSTEM_AUDIO_FRAME_SAMPLES];
-                residual_err.extend(frame.iter().zip(g).map(|(&f, &g)| f.saturating_sub(g)));
-                residual_game.extend_from_slice(g);
-            }
+    #[test]
+    fn echo_canceller_removes_voices_at_realistic_pipewire_delays() {
+        for delay_ms in [80, 130, 180] {
+            let o = assert_no_leak(
+                Scenario {
+                    monitor_delay: ms(delay_ms),
+                    ..Default::default()
+                },
+                0.05, // ≥ 26 dB echo reduction, game included
+            );
+            assert!(o.game_rms > 1000.0);
         }
-        let path = canceller.path.expect("echo path should lock");
-        assert!(
-            path.delay.abs_diff(delay_frames) <= 2,
-            "delay {} (expected {delay_frames})",
-            path.delay
-        );
-        (rms(&residual_err), rms(&residual_game))
     }
 
     #[test]
-    fn echo_canceller_strips_delayed_voices_from_monitor_capture() {
-        let (err, game) = run_canceller(48_000, 2);
-        let voice_level = 6000.0 / 3f64.sqrt() * 0.5;
-        assert!(
-            err < voice_level * 0.05,
-            "residual {err:.1} vs voice {voice_level:.1}"
+    fn echo_canceller_handles_250ms_delay_with_large_output_bursts() {
+        assert_no_leak(
+            Scenario {
+                monitor_delay: ms(250),
+                output_period: 4096, // ~85 ms callbacks
+                output_lead: ms(40),
+                frames: 500,
+                eval_from: 200,
+                ..Default::default()
+            },
+            0.05,
         );
-        assert!(game > 1000.0);
+    }
+
+    #[test]
+    fn echo_canceller_locks_when_echo_is_buried_under_loud_game_audio() {
+        // Echo ~17 dB below the game: weak correlation, confirmed lock.
+        assert_no_leak(
+            Scenario {
+                monitor_delay: ms(150),
+                gain: [0.25, 0.22],
+                game_amp: 8000.0,
+                frames: 500,
+                eval_from: 250,
+                ..Default::default()
+            },
+            0.15,
+        );
+    }
+
+    #[test]
+    fn echo_canceller_silences_voice_only_monitor() {
+        // Only Discord voices on the sink (no game audio): nothing may leak.
+        let o = assert_no_leak(
+            Scenario {
+                monitor_delay: ms(100),
+                game_amp: 0.0,
+                ..Default::default()
+            },
+            0.03, // ≥ 30 dB
+        );
+        assert_eq!(o.game_rms, 0.0);
+    }
+
+    #[test]
+    fn echo_canceller_relocks_after_latency_jump() {
+        assert_no_leak(
+            Scenario {
+                monitor_delay: ms(90),
+                delay_change: Some((200, ms(140))),
+                frames: 600,
+                eval_from: 330,
+                ..Default::default()
+            },
+            0.05,
+        );
+    }
+
+    #[test]
+    fn echo_canceller_nlms_handles_fractional_delay() {
+        // A half-sample offset (PipeWire resampler phase) leaves ~-9 dB with a
+        // scalar gain alone; the NLMS taps must absorb it.
+        assert_no_leak(
+            Scenario {
+                monitor_delay: ms(110),
+                half_sample: true,
+                game_amp: 1500.0,
+                frames: 500,
+                eval_from: 250,
+                ..Default::default()
+            },
+            0.06,
+        );
     }
 
     #[test]
     fn echo_canceller_handles_mixer_format_conversion() {
         // Mixer running at 48 kHz mono: reference is up-mixed to stereo.
-        let (err, _) = run_canceller(48_000, 1);
-        let voice_level = 6000.0 / 3f64.sqrt() * 0.5;
-        assert!(
-            err < voice_level * 0.1,
-            "residual {err:.1} vs voice {voice_level:.1}"
+        assert_no_leak(
+            Scenario {
+                mixer_channels: 1,
+                gain: [0.5, 0.5],
+                ..Default::default()
+            },
+            0.05,
         );
     }
 

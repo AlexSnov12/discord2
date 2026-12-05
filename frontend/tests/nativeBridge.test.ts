@@ -3,6 +3,7 @@ import {
   NativeBridgeClient,
   NATIVE_BRIDGE_URL,
   isViewerParticipant,
+  parseNativeParticipants,
 } from '../src/utils/nativeBridge.js';
 
 type Responder = (msg: { id: number; method: string; params: Record<string, unknown> }) => unknown;
@@ -141,6 +142,24 @@ describe('NativeBridgeClient', () => {
     expect(invoke).toHaveBeenLastCalledWith('native_ipc_request', {
       request: expect.objectContaining({ method: 'set_deafened', params: { deafened: true } }),
     });
+  });
+
+  it('parses the native participant roster defensively', () => {
+    expect(parseNativeParticipants(undefined)).toEqual([]);
+    expect(parseNativeParticipants({})).toEqual([]);
+    expect(
+      parseNativeParticipants([
+        { identity: 'user-1', name: 'Alex', is_local: true, mic_muted: false, screen_sharing: true },
+        { identity: 'user-2', name: '  ', mic_muted: true },
+        { identity: 'user-2-viewer', name: 'Viewer' },
+        { name: 'no identity' },
+        null,
+        'junk',
+      ]),
+    ).toEqual([
+      { identity: 'user-1', name: 'Alex', is_local: true, mic_muted: false, screen_sharing: true },
+      { identity: 'user-2', name: 'user-2', is_local: false, mic_muted: true, screen_sharing: false },
+    ]);
   });
 
   it('detects viewer participants by identity suffix or metadata', () => {
