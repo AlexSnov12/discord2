@@ -3,14 +3,19 @@ services:
     image: qmcgaw/gluetun:latest
     container_name: discord2-gluetun
     restart: unless-stopped
+    # Antes de arrancar gluetun genera las reglas DNAT que dejan publicar en local al AppImage del
+    # mismo PC (docs/propuesta-publicar-local.md). DISCORD2_LOCAL_RTC=0 las desactiva.
+    entrypoint: ["/local-rtc-rules.sh"]
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
     ports:
       - "${AIRVPN_PORT_HTTPS}:${AIRVPN_PORT_HTTPS}/tcp"
-      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
-      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
+      # Puerto RTC de LiveKit: desde internet entra por tun0 (AirVPN), no por aquí. Publicado solo en
+      # loopback para el atajo local del AppImage.
+      - "127.0.0.1:${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
+      - "127.0.0.1:${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
       - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/udp"
       - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/tcp"
     environment:
@@ -21,9 +26,12 @@ services:
       - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES}
       - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Switzerland}
       - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT},${AIRVPN_PORT_NEKO}
+      - AIRVPN_PORT_LIVEKIT=${AIRVPN_PORT_LIVEKIT}
+      - DISCORD2_LOCAL_RTC=${DISCORD2_LOCAL_RTC:-1}
       - TZ=${TZ:-UTC}
     volumes:
       - gluetun_data:/gluetun
+      - ./infra/gluetun/local-rtc-rules.sh:/local-rtc-rules.sh:ro
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 15s

@@ -1351,13 +1351,23 @@ impl SessionInner {
 
                 log::debug!("remote ice_candidate {:?} {:?}", ice_candidate, target);
 
-                if target == proto::SignalTarget::Publisher {
-                    self.publisher_pc.add_ice_candidate(ice_candidate).await?;
-                } else if self.single_pc_mode {
+                // Discord 2 patch: loopback shortcut when the server runs on this PC (local_rtc.rs).
+                let extra = super::local_rtc::extra_candidates(&ice_candidate);
+
+                let transport = if target == proto::SignalTarget::Publisher || self.single_pc_mode {
                     // In single PC mode, all ICE candidates go to publisher
-                    self.publisher_pc.add_ice_candidate(ice_candidate).await?;
+                    &self.publisher_pc
                 } else {
-                    self.subscriber_pc.as_ref().unwrap().add_ice_candidate(ice_candidate).await?;
+                    self.subscriber_pc.as_ref().unwrap()
+                };
+                transport.add_ice_candidate(ice_candidate).await?;
+
+                for candidate in extra {
+                    let line = candidate.candidate();
+                    match transport.add_ice_candidate(candidate).await {
+                        Ok(()) => log::info!("local RTC shortcut: added {line:?} ({target:?})"),
+                        Err(err) => log::warn!("local RTC shortcut: {line:?} rejected: {err:?}"),
+                    }
                 }
             }
             proto::signal_response::Message::Leave(leave) => {

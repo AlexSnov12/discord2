@@ -40,6 +40,7 @@ use crate::{
 use crate::{ChatMessage, E2eeManager, TranscriptionSegment};
 
 mod dc_sender;
+mod local_rtc;
 pub mod lk_runtime;
 mod peer_transport;
 mod reconnect_strategy;

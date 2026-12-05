@@ -1,6 +1,27 @@
 # Propuesta: que el AppImage publique a LiveKit en local
 
-Estado: **propuesta, sin implementar**. Necesita el OK del usuario (cambio de arquitectura de red).
+Estado: **opción A implementada** (rama `feat/publicar-local`, OK del usuario el 2026-12-05).
+
+## Implementación (resumen)
+
+- Verificación del prerrequisito: tal cual **no** se cumplía. LiveKit ata su UDP solo a la IP de
+  `tun0`, así que lo que entra por `eth0` recibe *port unreachable*; por TCP la conexión se abre pero el
+  mux de pion (por ufrag + IP local) nunca responde al STUN. Con un DNAT `eth0:<puerto>` →
+  `<IP tun0>:<puerto>` dentro del namespace de gluetun funcionan UDP y TCP (probado con un LiveKit
+  aislado y un cliente que añade el candidato `127.0.0.1`: par elegido en loopback, RTT 0).
+- `infra/gluetun/local-rtc-rules.sh`: entrypoint de gluetun que escribe `/iptables/post-rules.txt`
+  (DNAT + ACCEPT en INPUT para `eth0`) a partir de `WIREGUARD_ADDRESSES` y `AIRVPN_PORT_LIVEKIT`, y
+  arranca gluetun. `DISCORD2_LOCAL_RTC=0` en `.env` lo desactiva.
+- `docker-compose.yml`: el puerto RTC de LiveKit se publica solo en `127.0.0.1` del host (desde
+  internet entra por `tun0`, no por ahí).
+- `native-client/vendor/livekit` (livekit 0.7.53 vendorizado, `DISCORD2_PATCHES.md`): por cada
+  candidato UDP del servidor, si `127.0.0.1:<puerto>` acepta TCP, añade los candidatos remotos
+  `127.0.0.1:<puerto>` (UDP y TCP pasivo). En el PC de un amigo no hay nada escuchando, así que no
+  cambia nada. `DISCORD2_LOCAL_RTC=0` en el entorno del AppImage lo desactiva.
+- El SDK usa un único PeerConnection (`single_peer_connection`), así que tu audio y pantalla
+  publicados y lo que recibes por el motor nativo van todos por loopback.
+
+Estado original de la propuesta:
 
 ## Problema
 
