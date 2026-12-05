@@ -1,0 +1,72 @@
+# Propuesta: que el AppImage publique a LiveKit en local
+
+Estado: **propuesta, sin implementar**. Necesita el OK del usuario (cambio de arquitectura de red).
+
+## Problema
+
+LiveKit corre en el mismo PC que el AppImage, dentro de la red de `gluetun`, y solo anuncia
+candidatos ICE en `tun0`, es decir, la IP pública de AirVPN (`infra/livekit/livekit.yaml`,
+`rtc.interfaces.includes: [tun0]`). Por eso, cuando compartes pantalla desde el AppImage, el vídeo hace:
+
+```
+AppImage ──(subida ISP)──▶ servidor AirVPN (Florida) ──(túnel)──▶ LiveKit (tu PC)
+LiveKit ──(túnel, subida ISP)──▶ Florida ──▶ cada espectador
+```
+
+Tu subida carga **1 + N** copias del stream (N = espectadores), y la del emisor es pura vuelta
+inútil, con ~170 ms de RTT añadidos. Con 1080p60 a 10 Mbps y un espectador son ~20 Mbps sobre un
+túnel que medimos en ~12 Mbps: de ahí las ráfagas de pérdidas y los congelones que quedan.
+
+## Objetivo
+
+Que **solo la publicación del AppImage** vaya directa a LiveKit por la máquina local (localhost o
+red de Docker), sin pasar por la VPN. Los espectadores remotos siguen entrando por AirVPN, así que tu
+IP sigue oculta: nada nuevo se expone a internet.
+
+## Opciones
+
+### A. Candidato local añadido por el motor nativo (recomendada)
+
+1. `gluetun` ya publica el puerto RTC de LiveKit en el host (`ports: AIRVPN_PORT_LIVEKIT/udp+tcp`).
+   Habría que limitarlo a `127.0.0.1` si no se usa desde fuera del host (hoy escucha en todas las
+   interfaces del host, aunque solo AirVPN lo reenvía desde internet).
+2. Cuando el motor nativo se conecta a una sala y detecta que el servidor está en el mismo PC
+   (por ejemplo, un endpoint del backend `GET /api/livekit/local-hint` que solo responde a peticiones
+   desde loopback, o una variable `DISCORD2_LOCAL_LIVEKIT=127.0.0.1:<puerto>`), añade al
+   PeerConnection **publicador** un candidato ICE remoto `127.0.0.1:<puerto>` (UDP y TCP) con el
+   mismo ufrag/pwd que anunció LiveKit.
+3. ICE prueba ese candidato. Si responde (RTT < 1 ms), WebRTC lo elige automáticamente; si no,
+   sigue usando el de la VPN como hoy. Sin cambios para nadie más.
+
+**Prerrequisito a verificar primero (1 h):** que el socket UDP/TCP multiplexado de LiveKit acepte
+paquetes que llegan por la interfaz `eth0` del contenedor (vía el reenvío de puertos de Docker),
+aunque solo *anuncie* candidatos de `tun0`. Si no los acepta, habría que añadir `eth0` a
+`rtc.interfaces` solo para escuchar, que es justo lo que el comentario actual dice que dio problemas
+de deduplicación de candidatos: habría que probarlo con cuidado.
+
+- Coste: medio (Rust en `native-client/src/livekit_client.rs`, hay que ver si el SDK `livekit 0.7`
+  permite añadir candidatos remotos o si hace falta parchear también ese crate).
+- Riesgo: bajo para los espectadores (no cambia lo que ven); el peor caso es que el candidato no
+  conecte y todo siga como hoy.
+
+### B. Un segundo puerto RTC de LiveKit solo para loopback
+
+Configurar LiveKit con un listener adicional en la red de Docker y que el backend entregue al
+AppImage local un token/URL distintos. LiveKit no tiene listeners por cliente, así que en la práctica
+supone un segundo nodo o cambiar `rtc.interfaces` globalmente. Más invasivo que A.
+
+### C. Sacar el UDP de LiveKit fuera de la VPN (descartada)
+
+La mayor ganancia (también para los espectadores), pero expone tu IP real. Lo descartaste.
+
+## Ganancia esperada
+
+- Subida: de (1 + N) × bitrate a N × bitrate. Con un espectador, la mitad.
+- La estimación de ancho de banda del emisor dejaría de caer a ~3 Mbps por la congestión del túnel,
+  así que la calidad (QP) sería estable.
+- Medición de referencia: ver `docs/mediciones-pantalla-compartida.md`.
+
+## Siguiente paso propuesto
+
+Hacer la verificación del prerrequisito de la opción A sin tocar la configuración en producción
+(contenedor de prueba). Con el resultado, implementar A en su propia rama.

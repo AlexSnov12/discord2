@@ -20,5 +20,16 @@ Only the Linux VAAPI H.264 encoder (`src/vaapi/`) is changed.
    `DISCORD2_VAAPI_TRUSTED_RC=1` sets `EncoderInfo::has_trusted_rate_controller`, which
    disables WebRTC's own frame dropper. Off by default; for A/B measurements.
 
+4. **Slice header field overflow** (`slice_header`, `bitstream_put_ui`). The full POC
+   was written into the 8-bit `pic_order_cnt_lsb`, and `bitstream_put_ui` did not mask,
+   so from frame 256 of every 300-frame GOP the extra bit set the low bit of `frame_num`.
+   Consecutive reference frames shared a `frame_num` and decoders showed stale frames
+   (A-B-A-B) for ~0.7 s every 5 s. Now writes `slice_param.pic_order_cnt_lsb` and masks
+   every fixed-width field.
+5. **Per-encoder POC state and SPS-consistent ranges.** `calc_poc()` used function
+   statics shared by both simulcast encoder instances (now in `VA264Context`);
+   `MaxFrameNum`/`MaxPicOrderCntLsb` were twice the range the SPS declares, and
+   `frame_num` wrapped with `>` instead of `>=`.
+
 When upgrading `livekit`/`webrtc-sys`, check whether upstream fixed these, re-vendor,
 and re-apply the diff of `src/vaapi/` from git history.
