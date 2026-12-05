@@ -9,6 +9,7 @@ import {
   LogOut,
   PhoneOff,
   Radio,
+  RefreshCw,
   Settings,
 } from 'lucide-react';
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
@@ -301,6 +302,30 @@ export function ChannelSidebar({
               <PhoneOff size={16} />
             </button>
           )}
+          <button
+            type="button"
+            className="icon-btn-sm"
+            aria-label="Recargar aplicación"
+            title="Recargar completamente (limpiar caché)"
+            onClick={() => {
+              const runReload = () => {
+                const url = new URL(window.location.href);
+                url.searchParams.set('_r', String(Date.now()));
+                window.location.replace(url.toString());
+              };
+              if (typeof window !== 'undefined' && 'caches' in window) {
+                void window.caches
+                  .keys()
+                  .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
+                  .catch(() => undefined)
+                  .finally(runReload);
+              } else {
+                runReload();
+              }
+            }}
+          >
+            <RefreshCw size={16} />
+          </button>
           {onOpenSettings && (
             <button
               type="button"
