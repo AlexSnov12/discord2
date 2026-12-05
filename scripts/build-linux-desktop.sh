@@ -6,16 +6,16 @@ OUT_DIR="${ROOT_DIR}/releases"
 CACHE_VOL="discord2-linux-build-cache"
 mkdir -p "${OUT_DIR}"
 
-echo "[1/2] Building Linux .AppImage inside Podman (ubuntu:22.04)..."
+echo "[1/2] Building Linux .AppImage inside Podman (ubuntu:24.04)..."
 podman run --rm \
   -v "${ROOT_DIR}:/src:Z" \
   -v "${CACHE_VOL}:/cache" \
-  ubuntu:22.04 bash -lc '
+  ubuntu:24.04 bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
-      ca-certificates curl file patchelf xdg-utils fuse libfuse2 \
+      ca-certificates curl file patchelf xdg-utils \
       build-essential cmake clang libclang-dev pkg-config \
       libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libssl-dev \
       libx11-dev libxcb1-dev libxrandr-dev libdbus-1-dev \
