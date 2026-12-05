@@ -28,6 +28,9 @@ services:
       - WIREGUARD_PRESHARED_KEY=${WIREGUARD_PRESHARED_KEY}
       - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES}
       - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Switzerland}
+      # Servidor AirVPN fijo (p. ej. Unurgunite) para que la IP pública no cambie en cada reinicio.
+      # Vacío = cualquiera de SERVER_COUNTRIES. Si ese servidor cae, gluetun no conecta: cambiarlo en .env.
+      - SERVER_NAMES=${SERVER_NAMES:-}
       - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT},${AIRVPN_PORT_NEKO}
       - AIRVPN_PORT_LIVEKIT=${AIRVPN_PORT_LIVEKIT}
       - DISCORD2_LOCAL_RTC=${DISCORD2_LOCAL_RTC:-1}
@@ -164,7 +167,8 @@ services:
     environment:
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
-      - DUCKDNS_INTERVAL=${DUCKDNS_INTERVAL:-300}
+      # Cada 30 s: si gluetun cambia de servidor, el dominio se corrige en menos de ~1 min (TTL de DuckDNS: 60 s).
+      - DUCKDNS_INTERVAL=${DUCKDNS_INTERVAL:-30}
     volumes:
       - ./infra/duckdns/update.sh:/update.sh:ro
 

@@ -7,14 +7,14 @@
 # de DuckDNS y solo llama a la API de actualización si son distintas.
 #
 # Variables: DUCKDNS_DOMAIN (p. ej. disc2.duckdns.org o disc2), DUCKDNS_TOKEN,
-# DUCKDNS_INTERVAL (opcional, 300 por defecto), DUCKDNS_DRY_RUN=1 (no llama a la API).
+# DUCKDNS_INTERVAL (opcional, 30 por defecto), DUCKDNS_DRY_RUN=1 (no llama a la API).
 # El token nunca se imprime.
 
 set -u
 
 : "${DUCKDNS_DOMAIN:?DUCKDNS_DOMAIN no definido}"
 : "${DUCKDNS_TOKEN:?DUCKDNS_TOKEN no definido}"
-INTERVAL="${DUCKDNS_INTERVAL:-300}"
+INTERVAL="${DUCKDNS_INTERVAL:-30}"
 DRY_RUN="${DUCKDNS_DRY_RUN:-0}"
 
 SUBDOMAIN="${DUCKDNS_DOMAIN%.duckdns.org}"
