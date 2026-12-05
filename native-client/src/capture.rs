@@ -199,6 +199,11 @@ pub struct CaptureConfig {
     pub source_id: Option<String>,
     /// Whether to include the mouse cursor in captured frames.
     pub show_cursor: bool,
+    /// Moving content (games, video): favour framerate over sharpness when the encoder is
+    /// constrained. `false` = text/UI ("detail"): keep resolution, drop frames instead.
+    pub motion: bool,
+    /// Emit throttled still preview frames (`screen_preview_frame`) for UIs without WebRTC.
+    pub preview_frames: bool,
 }
 
 impl Default for CaptureConfig {
@@ -210,6 +215,8 @@ impl Default for CaptureConfig {
             bitrate_bps: 6_000_000,
             source_id: None,
             show_cursor: true,
+            motion: false,
+            preview_frames: true,
         }
     }
 }
@@ -526,6 +533,74 @@ impl PixelLayout {
     }
 }
 
+/// SIMD (libyuv) version of [`packed_rgb_to_i420_scaled`] for 4-byte BGRx / RGBx frames:
+/// full-resolution RGB->I420 conversion followed by a box-filtered I420 downscale.
+///
+/// The scalar path cost ~1 CPU core at 2560x1440 -> 1080p and capped native screen shares
+/// at ~33 fps; libyuv does the same work in a few milliseconds per frame (and its box
+/// filter also looks better than nearest-neighbour when downscaling text).
+///
+/// Returns `None` (caller falls back to the scalar path) for other layouts or when
+/// `pixels` is shorter than `stride * src_h`.
+pub fn packed_rgb_to_i420_scaled_simd(
+    pixels: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: usize,
+    layout: PixelLayout,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    use livekit::webrtc::native::yuv_helper;
+    use livekit::webrtc::prelude::I420Buffer;
+
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    // libyuv names formats by 32-bit word order: "ARGB" is B,G,R,A in memory.
+    let convert = if layout == PixelLayout::BGRX {
+        yuv_helper::argb_to_i420
+    } else if layout == PixelLayout::RGBX {
+        yuv_helper::abgr_to_i420
+    } else {
+        return None;
+    };
+    let row_bytes = src_w as usize * 4;
+    if stride < row_bytes || pixels.len() < stride.checked_mul(src_h as usize)? {
+        return None;
+    }
+
+    let mut full = I420Buffer::new(src_w, src_h);
+    {
+        let (sy, su, sv) = full.strides();
+        let (y, u, v) = full.data_mut();
+        convert(pixels, stride as u32, y, sy, u, su, v, sv, src_w as i32, src_h as i32);
+    }
+    let scaled = if (dst_w, dst_h) == (src_w, src_h) {
+        full
+    } else {
+        full.scale(dst_w as i32, dst_h as i32)
+    };
+
+    // Copy out with tight strides (what `CapturedI420Frame` expects).
+    let (sy, su, sv) = scaled.strides();
+    let (y, u, v) = scaled.data();
+    let (dw, dh) = (dst_w as usize, dst_h as usize);
+    let (cw, ch) = (dw.div_ceil(2), dh.div_ceil(2));
+    let tight = |plane: &[u8], stride: u32, w: usize, h: usize| -> Vec<u8> {
+        let stride = stride as usize;
+        if stride == w {
+            return plane[..w * h].to_vec();
+        }
+        let mut out = Vec::with_capacity(w * h);
+        for row in 0..h {
+            out.extend_from_slice(&plane[row * stride..row * stride + w]);
+        }
+        out
+    };
+    Some((tight(y, sy, dw, dh), tight(u, su, cw, ch), tight(v, sv, cw, ch)))
+}
+
 /// Scales a BGRA8 frame and converts it to planar I420 in a single pass.
 ///
 /// Row stride is inferred from `bgra.len() / src_h`; see
@@ -653,6 +728,50 @@ mod tests {
 
     fn solid_bgra(w: u32, h: u32, b: u8, g: u8, r: u8) -> Vec<u8> {
         [b, g, r, 255].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn simd_conversion_matches_scalar_colours_and_sizes() {
+        // Solid colour: scalar and libyuv paths must agree within rounding.
+        let (w, h) = (64u32, 36u32);
+        let stride = w as usize * 4 + 16; // padded rows
+        let mut px = vec![0u8; stride * h as usize];
+        for row in 0..h as usize {
+            for col in 0..w as usize {
+                let o = row * stride + col * 4;
+                px[o..o + 4].copy_from_slice(&[40, 160, 220, 255]); // B, G, R, X
+            }
+        }
+        let (sy, su, sv) =
+            packed_rgb_to_i420_scaled(&px, w, h, stride, PixelLayout::BGRX, 32, 18);
+        let (fy, fu, fv) =
+            packed_rgb_to_i420_scaled_simd(&px, w, h, stride, PixelLayout::BGRX, 32, 18)
+                .expect("BGRx is supported");
+        assert_eq!((fy.len(), fu.len(), fv.len()), (32 * 18, 16 * 9, 16 * 9));
+        let close = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 2;
+        assert!(close(fy[100], sy[100]), "Y {} vs {}", fy[100], sy[100]);
+        assert!(close(fu[20], su[20]), "U {} vs {}", fu[20], su[20]);
+        assert!(close(fv[20], sv[20]), "V {} vs {}", fv[20], sv[20]);
+
+        // RGBx maps to libyuv ABGR and gives the same result.
+        let mut rgbx = px.clone();
+        for chunk in rgbx.chunks_exact_mut(4) {
+            chunk.swap(0, 2);
+        }
+        let (ry, _, _) =
+            packed_rgb_to_i420_scaled_simd(&rgbx, w, h, stride, PixelLayout::RGBX, 32, 18)
+                .expect("RGBx is supported");
+        assert!(close(ry[100], fy[100]));
+    }
+
+    #[test]
+    fn simd_conversion_declines_unsupported_input() {
+        let px = vec![0u8; 16 * 9 * 3];
+        assert!(packed_rgb_to_i420_scaled_simd(&px, 16, 9, 48, PixelLayout::RGB, 8, 4).is_none());
+        let short = vec![0u8; 16 * 4 * 8];
+        assert!(
+            packed_rgb_to_i420_scaled_simd(&short, 16, 9, 64, PixelLayout::BGRX, 8, 4).is_none()
+        );
     }
 
     #[test]

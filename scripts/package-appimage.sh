@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Wraps electron-builder's unpacked Linux app into an AppImage with our own AppRun
+# (desktop/linux/AppRun: Chromium sandbox detection).
+#
+# Usage: scripts/package-appimage.sh <linux-unpacked dir> <output .AppImage> [appimagetool]
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+UNPACKED="$(readlink -f "${1:?linux-unpacked dir}")"
+OUTPUT="${2:?output .AppImage path}"
+APPIMAGETOOL="${3:-appimagetool}"
+
+test -x "${UNPACKED}/discord2"
+test -x "${UNPACKED}/resources/bin/discord2-native-client"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+APPDIR="${WORK}/AppDir"
+mkdir -p "${APPDIR}/usr/lib" "${APPDIR}/usr/share/icons/hicolor/512x512/apps"
+cp -a "${UNPACKED}" "${APPDIR}/usr/lib/discord2"
+install -m 755 "${ROOT_DIR}/desktop/linux/AppRun" "${APPDIR}/AppRun"
+install -m 644 "${ROOT_DIR}/desktop/icons/icon.png" "${APPDIR}/discord2.png"
+install -m 644 "${ROOT_DIR}/desktop/icons/icon.png" "${APPDIR}/usr/share/icons/hicolor/512x512/apps/discord2.png"
+ln -s discord2.png "${APPDIR}/.DirIcon"
+cat > "${APPDIR}/discord2.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Discord 2
+Comment=Cliente de escritorio de Discord 2
+Exec=discord2 %U
+Icon=discord2
+Terminal=false
+Categories=Network;Chat;
+StartupWMClass=Discord2
+DESKTOP
+chmod -R a+rX "${APPDIR}"
+
+echo "Packing AppImage (compressing squashfs, ~30s)..."
+ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run --no-appstream "${APPDIR}" "${OUTPUT}.tmp"
+chmod +x "${OUTPUT}.tmp"
+mv -f "${OUTPUT}.tmp" "${OUTPUT}"
+ls -lh "${OUTPUT}"

@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
+# Builds releases/discord2.AppImage: Electron shell (desktop/) + discord2-native-client.
+#
+# Everything runs inside a reusable Podman builder image (Ubuntu 24.04, Rust, Node 22,
+# appimagetool). electron-builder only produces the unpacked app (`--linux dir`);
+# scripts/package-appimage.sh wraps it with our own AppRun (sandbox detection).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/releases"
 CACHE_VOL="discord2-linux-build-cache"
-BUILDER_IMG="discord2-linux-builder:ubuntu24-v2"
+BUILDER_IMG="discord2-linux-builder:ubuntu24-v4"
 mkdir -p "${OUT_DIR}"
 
 if ! podman image exists "${BUILDER_IMG}"; then
@@ -13,16 +18,12 @@ if ! podman image exists "${BUILDER_IMG}"; then
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-      ca-certificates curl file patchelf xdg-utils \
+      ca-certificates curl file patchelf xdg-utils xz-utils git \
       build-essential cmake clang libclang-dev pkg-config \
       libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libssl-dev \
-      libx11-dev libxcb1-dev libxrandr-dev libdbus-1-dev \
-      libgtk-3-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev \
-      libayatana-appindicator3-dev librsvg2-dev \
-      libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-      gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-      gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-nice \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+      libx11-dev libxcb1-dev libxrandr-dev libdbus-1-dev libgtk-3-dev \
+      libva-dev libdrm-dev \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y -qq nodejs \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
@@ -35,49 +36,53 @@ DOCKERFILE
 fi
 
 echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
+# Public resolvers: the host may use a resolver containers cannot reach (e.g. Tailscale
+# MagicDNS at 100.100.100.100), which breaks the libwebrtc / Electron downloads.
 podman run --rm \
+  --dns 1.1.1.1 --dns 9.9.9.9 \
   -v "${ROOT_DIR}:/src:Z" \
   -v "${CACHE_VOL}:/cache" \
   "${BUILDER_IMG}" bash -lc '
     set -euo pipefail
     export CARGO_HOME=/cache/cargo
     export PATH="/opt/cargo/bin:${PATH}"
+    export ELECTRON_CACHE=/cache/electron
+    export ELECTRON_BUILDER_CACHE=/cache/electron-builder
+    export npm_config_cache=/cache/npm
 
     cd /src
-    export CARGO_TARGET_DIR=/cache/target-native
+    # Own target dir per builder image: webrtc-sys only enables VAAPI when libva is found at build time.
+    export CARGO_TARGET_DIR=/cache/target-native-v4
+    # Reuse a cached libwebrtc when present: its GitHub download has been flaky from inside
+    # the container (DNS errors). Seeded automatically after the first successful download.
+    WEBRTC_CACHE="$(ls -d /cache/webrtc-prebuilt/linux-x64-release-* 2>/dev/null | tail -n1 || true)"
+    if [ -n "${WEBRTC_CACHE}" ]; then
+      export LK_CUSTOM_WEBRTC="${WEBRTC_CACHE}"
+      echo "Using cached libwebrtc: ${LK_CUSTOM_WEBRTC}"
+    fi
     cargo test --locked --manifest-path native-client/Cargo.toml
     cargo build --release --locked --manifest-path native-client/Cargo.toml
+    if [ -z "${WEBRTC_CACHE}" ]; then
+      SEED="$(find "${CARGO_TARGET_DIR}" -path "*livekit_webrtc*" -name webrtc.ninja | head -n1 || true)"
+      if [ -n "${SEED}" ]; then
+        SEED_DIR="$(dirname "${SEED}")"
+        mkdir -p /cache/webrtc-prebuilt
+        cp -a "${SEED_DIR}" "/cache/webrtc-prebuilt/$(basename "$(dirname "${SEED_DIR}")")"
+      fi
+    fi
 
-    TRIPLE="$(rustc -vV | sed -n "s/^host: //p")"
-    mkdir -p desktop/src-tauri/binaries
+    mkdir -p desktop/binaries
     install -m 755 "${CARGO_TARGET_DIR}/release/discord2-native-client" \
-      "desktop/src-tauri/binaries/discord2-native-client-${TRIPLE}"
+      desktop/binaries/discord2-native-client
 
     cd /src/desktop
-    npm ci --silent
-    export CARGO_TARGET_DIR=/cache/target-tauri
-    if [ -d "${CARGO_TARGET_DIR}/release/bundle/appimage" ]; then
-      chmod -R u+rwX "${CARGO_TARGET_DIR}/release/bundle/appimage" 2>/dev/null || true
-      rm -rf "${CARGO_TARGET_DIR}/release/bundle/appimage" 2>/dev/null || \
-        mv "${CARGO_TARGET_DIR}/release/bundle/appimage" "${CARGO_TARGET_DIR}/release/bundle/appimage.stale.$(date +%s)"
-    fi
-    export APPIMAGE_EXTRACT_AND_RUN=1
-    npm run tauri -- build --bundles appimage
+    npm ci --no-audit --no-fund --silent
+    npm test
+    rm -rf dist
+    npx electron-builder --linux dir --publish never
 
-    BUNDLE_DIR="${CARGO_TARGET_DIR}/release/bundle/appimage"
-    APPIMAGE="$(ls "${BUNDLE_DIR}"/*.AppImage | head -n1)"
-    WORK="$(mktemp -d)"
-    (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
-    mv "$WORK/squashfs-root/AppRun" "$WORK/squashfs-root/AppRun.linuxdeploy"
-    install -m 755 /src/desktop/linux/AppRun "$WORK/squashfs-root/AppRun"
-    chmod -R a+rX "$WORK/squashfs-root"
-
-    echo "Repacking AppImage (compressing squashfs, ~30s)..."
-    ARCH=x86_64 appimagetool --appimage-extract-and-run \
-      "$WORK/squashfs-root" /src/releases/discord2.AppImage.tmp
-    chmod +x /src/releases/discord2.AppImage.tmp
-    mv -f /src/releases/discord2.AppImage.tmp /src/releases/discord2.AppImage
-    rm -rf "$WORK" /src/desktop/src-tauri/binaries/discord2-native-client-*
+    /src/scripts/package-appimage.sh /src/desktop/dist/linux-unpacked /src/releases/discord2.AppImage
+    rm -rf /src/desktop/binaries /src/desktop/dist
   '
 
 echo "[2/2] Done! Saved to ${OUT_DIR}/discord2.AppImage"

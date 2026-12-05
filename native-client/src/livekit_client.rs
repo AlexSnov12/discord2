@@ -19,7 +19,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
-use livekit::options::{AudioEncoding, TrackPublishOptions, VideoEncoding};
+use livekit::options::{
+    AudioEncoding, DegradationPreference, TrackPublishOptions, VideoCodec, VideoEncoderBackend,
+    VideoEncoding, VideoPreset,
+};
 use livekit::prelude::*;
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -643,21 +646,27 @@ impl LiveKitClient {
                 width: config.width,
                 height: config.height,
             },
-            true, // is_screencast: favour resolution/sharpness over motion
+            // Screencast mode favours sharpness; motion content (games) is encoded like video.
+            !config.motion,
         );
+        // Start pumping frames before publishing so the encoder has input the moment the
+        // track goes live (and the capture channel never fills up while we wait for the SFU).
+        let video_pump_task = tokio::spawn(run_video_pump(
+            frame_rx,
+            video_source.clone(),
+            self.events_tx.clone(),
+            config.preview_frames,
+        ));
         let local_video_track = LocalVideoTrack::create_video_track(
             "screen",
-            RtcVideoSource::Native(video_source.clone()),
+            RtcVideoSource::Native(video_source),
         );
-        let publish_opts = TrackPublishOptions {
-            source: TrackSource::Screenshare,
-            video_encoding: Some(VideoEncoding {
-                max_bitrate: config.bitrate_bps,
-                max_framerate: config.fps as f64,
-            }),
-            simulcast: false,
-            ..Default::default()
-        };
+        let publish_opts = screen_share_publish_options(
+            config.bitrate_bps,
+            config.fps,
+            config.motion,
+            screen_share_encoder(),
+        );
 
         let publication = match active
             .room
@@ -667,6 +676,7 @@ impl LiveKitClient {
         {
             Ok(p) => p,
             Err(err) => {
+                video_pump_task.abort();
                 capture_session.stop();
                 if let Some((capture, _)) = system_audio {
                     capture.stop();
@@ -675,11 +685,6 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
-        let video_pump_task = tokio::spawn(run_video_pump(
-            frame_rx,
-            video_source,
-            self.events_tx.clone(),
-        ));
 
         // --- Optional system audio track (non-fatal) -------------------------
         let audio = match system_audio {
@@ -922,35 +927,122 @@ async fn run_pcm_pump(
     }
 }
 
+/// Low simulcast layer added to native screen shares. The desktop UI subscribes to it
+/// (via its viewer session) to preview your own broadcast without pulling the full
+/// bitrate back through the VPN; remote viewers get the full layer as before.
+const SCREEN_SHARE_LOW_LAYER: VideoPreset = VideoPreset::new(640, 360, 500_000, 30.0);
+
+/// Codec + encoder backend for screen shares.
+///
+/// Software VP8 at 1080p (plus the low layer) costs 1.5-2.5 CPU cores and could not hold
+/// 30 fps while a game was running, so prefer a GPU H.264 encoder (VAAPI on AMD/Intel,
+/// NVENC on NVIDIA) when the runtime reports one. Machines without one keep software VP8.
+/// `DISCORD2_VIDEO_ENCODER=software` forces the software path (troubleshooting).
+fn choose_screen_share_encoder(
+    available: &[VideoEncoderBackend],
+    force_software: bool,
+) -> (VideoCodec, VideoEncoderBackend) {
+    if !force_software {
+        for hw in [VideoEncoderBackend::Vaapi, VideoEncoderBackend::Nvenc] {
+            if available.contains(&hw) {
+                return (VideoCodec::H264, hw);
+            }
+        }
+    }
+    (VideoCodec::VP8, VideoEncoderBackend::Auto)
+}
+
+fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
+    let available: Vec<VideoEncoderBackend> =
+        VideoEncoderBackend::list_available().into_iter().collect();
+    let force_software = std::env::var("DISCORD2_VIDEO_ENCODER")
+        .map(|v| v.eq_ignore_ascii_case("software"))
+        .unwrap_or(false);
+    let chosen = choose_screen_share_encoder(&available, force_software);
+    info!(?available, codec = ?chosen.0, backend = ?chosen.1, "Screen-share encoder selected");
+    chosen
+}
+
+/// Publish options for the native screen-share video track: the requested encoding as
+/// the top layer plus [`SCREEN_SHARE_LOW_LAYER`] (the SDK only adds it for >= 480 px).
+/// `motion` content keeps its framerate under pressure; text/UI keeps its resolution.
+fn screen_share_publish_options(
+    bitrate_bps: u64,
+    fps: u32,
+    motion: bool,
+    (video_codec, video_encoder): (VideoCodec, VideoEncoderBackend),
+) -> TrackPublishOptions {
+    TrackPublishOptions {
+        video_codec,
+        video_encoder,
+        degradation_preference: Some(if motion {
+            DegradationPreference::MaintainFramerate
+        } else {
+            DegradationPreference::MaintainResolution
+        }),
+        source: TrackSource::Screenshare,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate: bitrate_bps,
+            max_framerate: fps as f64,
+        }),
+        simulcast: true,
+        simulcast_layers: Some(vec![SCREEN_SHARE_LOW_LAYER]),
+        ..Default::default()
+    }
+}
+
 const PREVIEW_MAX_WIDTH: u32 = 360;
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Copies captured I420 planes into `libwebrtc` buffers and emits throttled
-/// downscaled local preview frames for the WebView UI.
+/// When the screen does not change, PipeWire (KDE, GNOME) delivers no new frames. Without
+/// input the encoder sends nothing: LiveKit then reports `publish time out` and new viewers
+/// wait for a keyframe. Re-feed the last frame at this interval while the source is idle.
+const IDLE_FRAME_REPEAT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Forwards captured frames to the LiveKit video source and, optionally, emits throttled
+/// downscaled local preview frames for UIs that cannot receive WebRTC video.
 async fn run_video_pump(
     mut frame_rx: mpsc::Receiver<CapturedI420Frame>,
     video_source: NativeVideoSource,
     events_tx: broadcast::Sender<MediaEvent>,
+    preview_frames: bool,
 ) {
     let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
-    while let Some(frame) = frame_rx.recv().await {
-        let Some(buffer) = i420_buffer_from_frame(&frame) else {
-            warn!(
-                width = frame.width,
-                height = frame.height,
-                "Dropping malformed I420 frame"
-            );
-            continue;
-        };
-        let video_frame = VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: frame.timestamp_us as i64,
-            frame_metadata: None,
-            buffer,
-        };
-        video_source.capture_frame(&video_frame);
+    let mut last_frame: Option<CapturedI420Frame> = None;
+    let mut last_sent = tokio::time::Instant::now();
+    let mut idle = tokio::time::interval(IDLE_FRAME_REPEAT);
+    idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        if events_tx.receiver_count() > 0 && last_preview.elapsed() >= PREVIEW_INTERVAL {
+    loop {
+        let frame = tokio::select! {
+            next = frame_rx.recv() => match next {
+                Some(frame) => frame,
+                None => break,
+            },
+            _ = idle.tick() => {
+                if last_sent.elapsed() >= IDLE_FRAME_REPEAT {
+                    if let Some(prev) = last_frame.as_ref() {
+                        let elapsed_us = last_sent.elapsed().as_micros() as u64;
+                        let mut repeat = prev.clone();
+                        repeat.timestamp_us = prev.timestamp_us.saturating_add(elapsed_us);
+                        if push_frame(&video_source, &repeat) {
+                            last_sent = tokio::time::Instant::now();
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+
+        if !push_frame(&video_source, &frame) {
+            continue;
+        }
+        last_sent = tokio::time::Instant::now();
+
+        if preview_frames
+            && events_tx.receiver_count() > 0
+            && last_preview.elapsed() >= PREVIEW_INTERVAL
+        {
             if let Some((width, height, data_url)) =
                 encode_i420_preview_bmp_data_url(&frame, PREVIEW_MAX_WIDTH)
             {
@@ -962,8 +1054,28 @@ async fn run_video_pump(
                 last_preview = tokio::time::Instant::now();
             }
         }
+        last_frame = Some(frame);
     }
     debug!("Screen capture frame channel closed");
+}
+
+/// Hands one I420 frame to the encoder. Returns `false` for malformed frames.
+fn push_frame(video_source: &NativeVideoSource, frame: &CapturedI420Frame) -> bool {
+    let Some(buffer) = i420_buffer_from_frame(frame) else {
+        warn!(
+            width = frame.width,
+            height = frame.height,
+            "Dropping malformed I420 frame"
+        );
+        return false;
+    };
+    video_source.capture_frame(&VideoFrame {
+        rotation: VideoRotation::VideoRotation0,
+        timestamp_us: frame.timestamp_us as i64,
+        frame_metadata: None,
+        buffer,
+    });
+    true
 }
 
 /// Downscales an I420 frame to `max_width` and encodes it as a 24-bit top-down BMP data URL.
@@ -1354,6 +1466,55 @@ mod tests {
         let mut dst = vec![0u8; 4 * 3];
         copy_plane(&ok.y, 3, 3, &mut dst, 4);
         assert_eq!(dst, vec![1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn screen_share_publishes_full_layer_plus_low_preview_layer() {
+        let vp8 = (VideoCodec::VP8, VideoEncoderBackend::Auto);
+        let opts = screen_share_publish_options(6_000_000, 60, false, vp8);
+        assert!(opts.simulcast);
+        assert!(matches!(
+            opts.degradation_preference,
+            Some(DegradationPreference::MaintainResolution)
+        ));
+        assert!(matches!(
+            screen_share_publish_options(6_000_000, 60, true, vp8).degradation_preference,
+            Some(DegradationPreference::MaintainFramerate)
+        ));
+        let encodings = livekit::options::compute_video_encodings(1920, 1080, &opts);
+        assert_eq!(encodings.len(), 2);
+        // Highest layer first: full resolution at the requested bitrate.
+        assert_eq!(encodings[0].scale_resolution_down_by, Some(1.0));
+        assert_eq!(encodings[0].max_bitrate, Some(6_000_000));
+        assert_eq!(encodings[0].max_framerate, Some(60.0));
+        // Low layer: 1080 / 360 = 3x downscale, 30 fps (smooth for small viewer tiles).
+        assert_eq!(encodings[1].rid, "q");
+        assert_eq!(encodings[1].scale_resolution_down_by, Some(3.0));
+        assert_eq!(encodings[1].max_framerate, Some(30.0));
+    }
+
+    #[test]
+    fn screen_share_prefers_gpu_h264_and_falls_back_to_software_vp8() {
+        use VideoEncoderBackend::*;
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, Vaapi, Hardware], false),
+            (VideoCodec::H264, Vaapi)
+        ));
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, Nvenc, Hardware], false),
+            (VideoCodec::H264, Nvenc)
+        ));
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software], false),
+            (VideoCodec::VP8, Auto)
+        ));
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, Vaapi], true),
+            (VideoCodec::VP8, Auto)
+        ));
+        let opts = screen_share_publish_options(4_000_000, 30, true, (VideoCodec::H264, Vaapi));
+        assert!(matches!(opts.video_codec, VideoCodec::H264));
+        assert_eq!(opts.video_encoder, Vaapi);
     }
 
     #[test]
