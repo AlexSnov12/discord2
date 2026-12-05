@@ -791,6 +791,18 @@ input {
     #0b0c10;
 }
 
+.local-broadcast-tile.has-preview {
+  aspect-ratio: 16 / 9;
+  background: #0b0c10;
+}
+
+.local-broadcast-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
 .local-broadcast-body {
   display: flex;
   flex-direction: column;

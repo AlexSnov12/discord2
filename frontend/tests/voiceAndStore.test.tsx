@@ -413,6 +413,16 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.getByText('Audio del sistema')).toBeInTheDocument();
     expect(card('Alex (Tú)')).toHaveTextContent('Transmitiendo');
 
+    // Native engine preview frames render inside the local broadcast tile.
+    act(() => {
+      bridgeHandler!({
+        event: 'screen_preview_frame',
+        data: { width: 320, height: 180, data_url: 'data:image/bmp;base64,Qk0=' },
+      });
+    });
+    const previewImg = screen.getByAltText('Vista previa de tu transmisión');
+    expect(previewImg).toHaveAttribute('src', 'data:image/bmp;base64,Qk0=');
+
     act(() => {
       bridgeHandler!({
         event: 'error',

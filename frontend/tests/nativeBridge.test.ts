@@ -168,4 +168,25 @@ describe('NativeBridgeClient', () => {
     expect(isViewerParticipant({ identity: 'user-1', metadata: '{"role":"admin"}' })).toBe(false);
     expect(isViewerParticipant({ identity: 'user-1', metadata: 'not json' })).toBe(false);
   });
+
+  it('skips ws:// probing outside Tauri when requireTauri is enabled', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireTauri: true });
+
+    await expect(bridge.connect()).resolves.toBe(false);
+    expect(bridge.isConnected()).toBe(false);
+    expect(sockets).toHaveLength(0);
+  });
+
+  it('allows connecting when requireTauri is enabled inside a Tauri runtime', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: vi.fn(),
+    };
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireTauri: true });
+
+    await expect(bridge.connect()).resolves.toBe(true);
+    expect(bridge.isConnected()).toBe(true);
+    expect(sockets).toHaveLength(1);
+  });
 });
