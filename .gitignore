@@ -24,6 +24,8 @@ data/
 volumes/
 logs/
 *.log
+releases/*
+!releases/.gitkeep
 
 # Cookies (never commit)
 cookies/

@@ -23,6 +23,17 @@
 		reverse_proxy 127.0.0.1:8080
 	}
 
+	@allowed_downloads path /download/discord2.AppImage /download/discord2-setup.exe
+	handle @allowed_downloads {
+		uri strip_prefix /download
+		root * /srv/releases
+		header Content-Disposition attachment
+		file_server
+	}
+	handle /download/* {
+		respond "Not found" 404
+	}
+
 	handle {
 		reverse_proxy 127.0.0.1:80
 	}
