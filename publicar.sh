@@ -12,7 +12,7 @@ if [ "${1:-}" != "--skip-tests" ]; then
 fi
 
 echo "[2/3] Reconstruyendo imágenes Docker y reempaquetando AppImage en paralelo..."
-docker compose up -d --build &
+"${ROOT_DIR}/scripts/compose-build-sequential.sh" &
 DOCKER_PID=$!
 
 "${ROOT_DIR}/scripts/build-linux-desktop.sh" &

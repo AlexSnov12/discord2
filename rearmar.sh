@@ -12,7 +12,7 @@ if [ "${1:-}" != "--skip-tests" ]; then
 fi
 
 echo "[2/2] Reconstruyendo y reiniciando imágenes Docker..."
-docker compose up -d --build
+"${ROOT_DIR}/scripts/compose-build-sequential.sh"
 
 echo ""
 docker compose ps
