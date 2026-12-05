@@ -53,6 +53,8 @@ pub enum MediaEvent {
     MicMutedChanged { muted: bool },
     DeafenedChanged { deafened: bool },
     ScreenShareStateChanged { active: bool },
+    /// Periodic downscaled local preview frame while native screen share is active.
+    ScreenPreviewFrame { width: u32, height: u32, data_url: String },
     ActiveSpeakersChanged { speaker_ids: Vec<String> },
     /// Full roster (local participant first), sent on join and whenever a
     /// participant joins/leaves, (un)mutes or (un)publishes a track.
@@ -673,7 +675,11 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
-        let video_pump_task = tokio::spawn(run_video_pump(frame_rx, video_source));
+        let video_pump_task = tokio::spawn(run_video_pump(
+            frame_rx,
+            video_source,
+            self.events_tx.clone(),
+        ));
 
         // --- Optional system audio track (non-fatal) -------------------------
         let audio = match system_audio {
@@ -916,11 +922,17 @@ async fn run_pcm_pump(
     }
 }
 
-/// Copies captured I420 planes into `libwebrtc` buffers.
+const PREVIEW_MAX_WIDTH: u32 = 360;
+const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Copies captured I420 planes into `libwebrtc` buffers and emits throttled
+/// downscaled local preview frames for the WebView UI.
 async fn run_video_pump(
     mut frame_rx: mpsc::Receiver<CapturedI420Frame>,
     video_source: NativeVideoSource,
+    events_tx: broadcast::Sender<MediaEvent>,
 ) {
+    let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
     while let Some(frame) = frame_rx.recv().await {
         let Some(buffer) = i420_buffer_from_frame(&frame) else {
             warn!(
@@ -937,8 +949,117 @@ async fn run_video_pump(
             buffer,
         };
         video_source.capture_frame(&video_frame);
+
+        if events_tx.receiver_count() > 0 && last_preview.elapsed() >= PREVIEW_INTERVAL {
+            if let Some((width, height, data_url)) =
+                encode_i420_preview_bmp_data_url(&frame, PREVIEW_MAX_WIDTH)
+            {
+                let _ = events_tx.send(MediaEvent::ScreenPreviewFrame {
+                    width,
+                    height,
+                    data_url,
+                });
+                last_preview = tokio::time::Instant::now();
+            }
+        }
     }
     debug!("Screen capture frame channel closed");
+}
+
+/// Downscales an I420 frame to `max_width` and encodes it as a 24-bit top-down BMP data URL.
+fn encode_i420_preview_bmp_data_url(
+    frame: &CapturedI420Frame,
+    max_width: u32,
+) -> Option<(u32, u32, String)> {
+    let src_w = frame.width as usize;
+    let src_h = frame.height as usize;
+    let cw = src_w.div_ceil(2);
+    let chh = src_h.div_ceil(2);
+    if src_w < 2
+        || src_h < 2
+        || max_width < 2
+        || frame.y.len() < src_w * src_h
+        || frame.u.len() < cw * chh
+        || frame.v.len() < cw * chh
+    {
+        return None;
+    }
+
+    let pw = frame.width.min(max_width).max(2);
+    let ph = ((frame.height as u64 * pw as u64) / frame.width as u64).max(2) as u32;
+    let row_stride = (pw as usize * 3).div_ceil(4) * 4;
+    let pixel_bytes = row_stride * ph as usize;
+    let file_size = 54 + pixel_bytes;
+
+    let mut bmp = Vec::with_capacity(file_size);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    // DIB header (BITMAPINFOHEADER)
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&(pw as i32).to_le_bytes());
+    // Negative height = top-down scanlines.
+    bmp.extend_from_slice(&(-(ph as i32)).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    bmp.extend_from_slice(&2835i32.to_le_bytes());
+    bmp.extend_from_slice(&2835i32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+
+    let pad = row_stride - pw as usize * 3;
+    for py in 0..ph as usize {
+        let sy = (py * src_h) / ph as usize;
+        let cy = sy / 2;
+        for px in 0..pw as usize {
+            let sx = (px * src_w) / pw as usize;
+            let cx = sx / 2;
+            let y = frame.y[sy * src_w + sx] as i32 - 16;
+            let u = frame.u[cy * cw + cx] as i32 - 128;
+            let v = frame.v[cy * cw + cx] as i32 - 128;
+            // BT.601 limited-range YUV -> RGB
+            let c = y.max(0) * 298;
+            let r = ((c + 409 * v + 128) >> 8).clamp(0, 255) as u8;
+            let g = ((c - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8;
+            let b = ((c + 516 * u + 128) >> 8).clamp(0, 255) as u8;
+            bmp.push(b);
+            bmp.push(g);
+            bmp.push(r);
+        }
+        for _ in 0..pad {
+            bmp.push(0);
+        }
+    }
+
+    let encoded = base64_encode(&bmp);
+    Some((pw, ph, format!("data:image/bmp;base64,{encoded}")))
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Copies tightly packed planes into a (possibly padded) `I420Buffer`.
@@ -1233,5 +1354,20 @@ mod tests {
         let mut dst = vec![0u8; 4 * 3];
         copy_plane(&ok.y, 3, 3, &mut dst, 4);
         assert_eq!(dst, vec![1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn preview_bmp_downscales_and_encodes_valid_header() {
+        let frame = CapturedI420Frame {
+            width: 640,
+            height: 360,
+            y: vec![128; 640 * 360],
+            u: vec![128; 320 * 180],
+            v: vec![128; 320 * 180],
+            timestamp_us: 0,
+        };
+        let (pw, ph, url) = encode_i420_preview_bmp_data_url(&frame, 320).expect("valid preview");
+        assert_eq!((pw, ph), (320, 180));
+        assert!(url.starts_with("data:image/bmp;base64,Qk0"));
     }
 }

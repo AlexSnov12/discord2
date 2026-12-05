@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/releases"
 CACHE_VOL="discord2-linux-build-cache"
-BUILDER_IMG="discord2-linux-builder:ubuntu24"
+BUILDER_IMG="discord2-linux-builder:ubuntu24-v2"
 mkdir -p "${OUT_DIR}"
 
 if ! podman image exists "${BUILDER_IMG}"; then
@@ -21,7 +21,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       libayatana-appindicator3-dev librsvg2-dev \
       libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-      gstreamer1.0-plugins-bad gstreamer1.0-libav \
+      gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-nice \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y -qq nodejs \
     && rm -rf /var/lib/apt/lists/*

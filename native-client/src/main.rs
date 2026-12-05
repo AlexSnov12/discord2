@@ -56,7 +56,7 @@ async fn main() -> Result<()> {
         loop {
             match events_rx.recv().await {
                 Ok(MediaEvent::Error { message }) => warn!(%message, "Media engine error"),
-                Ok(MediaEvent::ActiveSpeakersChanged { .. }) => {}
+                Ok(MediaEvent::ActiveSpeakersChanged { .. } | MediaEvent::ScreenPreviewFrame { .. }) => {}
                 Ok(event) => info!(?event, "Media event"),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

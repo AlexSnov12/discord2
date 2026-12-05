@@ -122,6 +122,13 @@ export interface NativeBridgeOptions {
   url?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /**
+   * When true, only connect when running inside Tauri (`__TAURI_INTERNALS__`) or
+   * explicitly opted in (`?native=1` / `localStorage.discord2_native_bridge=1`),
+   * preventing an external browser on the same host from hijacking the desktop
+   * app's sidecar on `ws://127.0.0.1:47821`.
+   */
+  requireTauri?: boolean;
 }
 
 function getTauriInternals(): TauriInternals | null {
@@ -129,6 +136,18 @@ function getTauriInternals(): TauriInternals | null {
   const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
     .__TAURI_INTERNALS__;
   return internals && typeof internals.invoke === 'function' ? internals : null;
+}
+
+function isNativeBridgeOptIn(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('native') === '1') return true;
+    if (window.localStorage?.getItem('discord2_native_bridge') === '1') return true;
+  } catch {
+    // ignore storage/URL errors in restricted contexts
+  }
+  return false;
 }
 
 function normalizeEvent(raw: unknown): NativeBridgeEvent | null {
@@ -154,6 +173,7 @@ export class NativeBridgeClient {
   private readonly url: string;
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly requireTauri: boolean;
   private socket: WebSocket | null = null;
   private transport: Transport = null;
   private connecting: Promise<boolean> | null = null;
@@ -166,6 +186,7 @@ export class NativeBridgeClient {
     this.url = opts.url ?? NATIVE_BRIDGE_URL;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? 600;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 15_000;
+    this.requireTauri = opts.requireTauri ?? false;
   }
 
   isConnected(): boolean {
@@ -179,6 +200,9 @@ export class NativeBridgeClient {
   /** Attempts to reach the native client. Never rejects; resolves `false` if unavailable. */
   connect(): Promise<boolean> {
     if (this.transport) return Promise.resolve(true);
+    if (this.requireTauri && !getTauriInternals() && !isNativeBridgeOptIn()) {
+      return Promise.resolve(false);
+    }
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
       try {
@@ -513,4 +537,4 @@ export function isViewerParticipant(p: { identity?: string; metadata?: string | 
 }
 
 /** Shared singleton used by the UI. */
-export const nativeBridge = new NativeBridgeClient();
+export const nativeBridge = new NativeBridgeClient({ requireTauri: true });

@@ -444,6 +444,8 @@ pub fn run() {
                     use webkit2gtk::{SettingsExt, WebViewExt};
                     if let Some(settings) = WebViewExt::settings(&webview.inner()) {
                         settings.set_enable_webrtc(true);
+                        settings.set_enable_media_stream(true);
+                        settings.set_enable_mediasource(true);
                     }
                 });
             }

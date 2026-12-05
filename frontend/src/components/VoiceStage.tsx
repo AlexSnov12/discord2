@@ -88,50 +88,79 @@ function screenShareQualityLabel(quality: ScreenShareQuality): string {
 }
 
 /**
- * Shown in native mode while *you* broadcast: the native engine publishes the screen
- * directly, so there is no local video track to preview in the WebView.
+ * Shown in native mode while *you* broadcast: renders the throttled local preview
+ * frames emitted by the native engine (or a status card until the first frame arrives).
  */
 function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
+  previewUrl,
   onStop,
 }: {
   qualityLabel: string;
   systemAudio: boolean;
+  previewUrl: string | null;
   onStop: () => void;
 }) {
   return (
     <div
-      className="video-tile video-tile-screen local-broadcast-tile"
+      className={`video-tile video-tile-screen local-broadcast-tile${previewUrl ? ' has-preview' : ''}`}
       role="status"
       aria-label="Tu transmisión de pantalla está activa"
     >
-      <div className="local-broadcast-body">
-        <span className="local-broadcast-live">
-          <span className="live-dot" aria-hidden="true" />
-          En directo
-        </span>
-        <MonitorUp size={34} className="local-broadcast-icon" aria-hidden="true" />
-        <strong className="local-broadcast-title">Tu transmisión · Pantalla (Motor nativo)</strong>
-        <div className="local-broadcast-badges">
-          <span className="pill-quality">{qualityLabel}</span>
-          <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
-            {systemAudio ? (
-              <>
-                <Volume2 size={12} aria-hidden="true" /> Audio del sistema
-              </>
-            ) : (
-              <>
-                <VolumeX size={12} aria-hidden="true" /> Sin audio del sistema
-              </>
-            )}
+      {previewUrl ? (
+        <>
+          <img
+            className="local-broadcast-preview"
+            src={previewUrl}
+            alt="Vista previa de tu transmisión"
+          />
+          <span className="local-broadcast-live">
+            <span className="live-dot" aria-hidden="true" />
+            En directo
           </span>
+          <div className="video-tile-overlay">
+            <span className="video-tile-label">Tu transmisión · Pantalla (Motor nativo)</span>
+            <div className="video-tile-actions">
+              <span className="pill-quality">{qualityLabel}</span>
+              <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
+                {systemAudio ? 'Audio del sistema' : 'Sin audio del sistema'}
+              </span>
+              <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+                <MonitorOff size={14} aria-hidden="true" />
+                Dejar de compartir
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="local-broadcast-body">
+          <span className="local-broadcast-live">
+            <span className="live-dot" aria-hidden="true" />
+            En directo
+          </span>
+          <MonitorUp size={34} className="local-broadcast-icon" aria-hidden="true" />
+          <strong className="local-broadcast-title">Tu transmisión · Pantalla (Motor nativo)</strong>
+          <div className="local-broadcast-badges">
+            <span className="pill-quality">{qualityLabel}</span>
+            <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
+              {systemAudio ? (
+                <>
+                  <Volume2 size={12} aria-hidden="true" /> Audio del sistema
+                </>
+              ) : (
+                <>
+                  <VolumeX size={12} aria-hidden="true" /> Sin audio del sistema
+                </>
+              )}
+            </span>
+          </div>
+          <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+            <MonitorOff size={14} aria-hidden="true" />
+            Dejar de compartir
+          </button>
         </div>
-        <button type="button" className="btn-danger btn-sm" onClick={onStop}>
-          <MonitorOff size={14} aria-hidden="true" />
-          Dejar de compartir
-        </button>
-      </div>
+      )}
     </div>
   );
 }
@@ -363,6 +392,7 @@ export function VoiceStage({
     quality: ScreenShareQuality;
     systemAudio: boolean;
   } | null>(null);
+  const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
 
   const syncRoomSnapshot = useCallback((room: Room) => {
     const native = nativeModeRef.current;
@@ -465,7 +495,15 @@ export function VoiceStage({
         case 'screen_share_state_changed':
           if (typeof data.active === 'boolean') {
             setScreenSharing(data.active);
-            if (!data.active) setActiveShare(null);
+            if (!data.active) {
+              setActiveShare(null);
+              setNativePreviewUrl(null);
+            }
+          }
+          break;
+        case 'screen_preview_frame':
+          if (typeof data.data_url === 'string' && data.data_url) {
+            setNativePreviewUrl(data.data_url);
           }
           break;
         case 'participants_changed':
@@ -498,6 +536,7 @@ export function VoiceStage({
         case 'bridge_disconnected':
           nativeJoined = false;
           setNativeParticipants([]);
+          setNativePreviewUrl(null);
           setConnState(ConnectionState.Disconnected);
           setErrorMsg('Se perdió la conexión con el cliente nativo.');
           void room.disconnect();
@@ -659,6 +698,7 @@ export function VoiceStage({
       unsubscribeBridge?.();
       if (nativeModeRef.current) {
         nativeModeRef.current = false;
+        setNativePreviewUrl(null);
         void nativeBridge.leaveRoom().catch(() => undefined);
       }
       void room.disconnect();
@@ -795,6 +835,7 @@ export function VoiceStage({
           await nativeBridge.stopScreenShare();
           setScreenSharing(false);
           setActiveShare(null);
+          setNativePreviewUrl(null);
         } else {
           const profile = getScreenShareProfile(screenQuality);
           // Recorded before the request: a "system audio unavailable" error event can
@@ -1127,6 +1168,7 @@ export function VoiceStage({
                   <LocalNativeBroadcastTile
                     qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                     systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                    previewUrl={nativePreviewUrl}
                     onStop={() => void toggleScreenShare()}
                   />
                 )}
