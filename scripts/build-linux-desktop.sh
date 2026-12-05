@@ -58,7 +58,9 @@ podman run --rm \
     (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
     mv "$WORK/squashfs-root/AppRun" "$WORK/squashfs-root/AppRun.linuxdeploy"
     install -m 755 /src/desktop/linux/AppRun "$WORK/squashfs-root/AppRun"
+    chmod -R a+rX "$WORK/squashfs-root"
 
+    echo "Repacking AppImage (compressing squashfs, this may take ~30s)..."
     curl -sSfL -o "$WORK/appimagetool" \
       https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
     chmod +x "$WORK/appimagetool"
