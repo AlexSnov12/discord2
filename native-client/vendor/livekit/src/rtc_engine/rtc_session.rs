@@ -363,6 +363,8 @@ struct SessionInner {
     single_pc_mode: bool,
     /// Mapping from SDP mid to track ID, used for track resolution in single PC mode
     mid_to_track_id: Mutex<HashMap<String, String>>,
+    /// Discord 2 patch: loopback shortcut when LiveKit runs on this PC (local_rtc.rs).
+    local_rtc: Arc<super::local_rtc::LocalRtc>,
 
     /// `(mid, stream_id)` pairs we've already dispatched as
     /// `SessionEvent::MediaTrack`.
@@ -600,6 +602,7 @@ impl RtcSession {
             subscriber_pc,
             single_pc_mode,
             mid_to_track_id: Mutex::new(HashMap::new()),
+            local_rtc: Arc::new(super::local_rtc::LocalRtc::new()),
             dispatched_streams: Mutex::new(HashSet::new()),
             pending_tracks: Default::default(),
             lossy_dc,
@@ -1272,6 +1275,28 @@ impl SessionInner {
         rx_state.set(&packet.participant_sid, Some(packet.sequence));
     }
 
+    /// Discord 2 patch: decides whether LiveKit is on this PC from a server UDP candidate port and
+    /// sends any held client candidates when it is not.
+    async fn local_rtc_decide(&self, port: u16) -> bool {
+        let (local, release) = self.local_rtc.decide(port);
+        for (candidate, target) in release {
+            send_local_candidate(&self.signal_client, candidate, target).await;
+        }
+        local
+    }
+
+    /// Discord 2 patch: strips the server's UDP candidates from a remote SDP when LiveKit is on this
+    /// PC; returns the SDP and, if stripped, the port and mid to attach the loopback candidates to.
+    async fn local_rtc_filter_sdp(&self, sdp: &str) -> (String, Option<(u16, String)>) {
+        if let Some(port) = super::local_rtc::sdp_server_udp_port(sdp) {
+            if self.local_rtc_decide(port).await {
+                let mid = super::local_rtc::first_mid(sdp).unwrap_or_else(|| "0".to_string());
+                return (super::local_rtc::strip_server_udp_candidates(sdp), Some((port, mid)));
+            }
+        }
+        (sdp.to_string(), None)
+    }
+
     async fn on_signal_event(
         self: &Arc<Self>,
         event: proto::signal_response::Message,
@@ -1296,9 +1321,15 @@ impl SessionInner {
                 self.max_message_size.store(max_message_size, Ordering::Release);
                 log::debug!("negotiated data channel max message size: {} bytes", max_message_size);
 
+                // Discord 2 patch: drop the server's VPN UDP candidates when it is on this PC.
+                let (answer_sdp, loopback) = self.local_rtc_filter_sdp(&answer.sdp).await;
                 let answer =
-                    SessionDescription::parse(&answer.sdp, answer.r#type.parse().unwrap()).unwrap(); // Unwrap is ok, the server shouldn't give us an invalid sdp
+                    SessionDescription::parse(&answer_sdp, answer.r#type.parse().unwrap()).unwrap(); // Unwrap is ok, the server shouldn't give us an invalid sdp
                 self.publisher_pc.set_remote_description(answer).await?;
+                if let Some((port, mid)) = loopback {
+                    add_loopback_candidates(&self.publisher_pc, port, &mid, 0, proto::SignalTarget::Publisher)
+                        .await;
+                }
 
                 if self.single_pc_mode {
                     self.process_remote_track_addition(&self.publisher_pc.peer_connection());
@@ -1321,15 +1352,16 @@ impl SessionInner {
 
                 // Dual PC mode: handle offer on subscriber PC
                 log::debug!("received subscriber offer: {:?}", offer);
+                // Discord 2 patch: drop the server's VPN UDP candidates when it is on this PC.
+                let (offer_sdp, loopback) = self.local_rtc_filter_sdp(&offer.sdp).await;
                 let offer_sdp =
-                    SessionDescription::parse(&offer.sdp, offer.r#type.parse().unwrap()).unwrap();
+                    SessionDescription::parse(&offer_sdp, offer.r#type.parse().unwrap()).unwrap();
 
-                let answer = self
-                    .subscriber_pc
-                    .as_ref()
-                    .unwrap()
-                    .create_anwser(offer_sdp, AnswerOptions::default())
-                    .await?;
+                let subscriber = self.subscriber_pc.as_ref().unwrap();
+                let answer = subscriber.create_anwser(offer_sdp, AnswerOptions::default()).await?;
+                if let Some((port, mid)) = loopback {
+                    add_loopback_candidates(subscriber, port, &mid, 0, proto::SignalTarget::Subscriber).await;
+                }
 
                 self.signal_client
                     .send(proto::signal_request::Message::Answer(proto::SessionDescription {
@@ -1351,24 +1383,22 @@ impl SessionInner {
 
                 log::debug!("remote ice_candidate {:?} {:?}", ice_candidate, target);
 
-                // Discord 2 patch: loopback shortcut when the server runs on this PC (local_rtc.rs).
-                let extra = super::local_rtc::extra_candidates(&ice_candidate);
-
                 let transport = if target == proto::SignalTarget::Publisher || self.single_pc_mode {
                     // In single PC mode, all ICE candidates go to publisher
                     &self.publisher_pc
                 } else {
                     self.subscriber_pc.as_ref().unwrap()
                 };
-                transport.add_ice_candidate(ice_candidate).await?;
 
-                for candidate in extra {
-                    let line = candidate.candidate();
-                    match transport.add_ice_candidate(candidate).await {
-                        Ok(()) => log::info!("local RTC shortcut: added {line:?} ({target:?})"),
-                        Err(err) => log::warn!("local RTC shortcut: {line:?} rejected: {err:?}"),
+                // Discord 2 patch: loopback shortcut when the server runs on this PC (local_rtc.rs).
+                if let Some(port) = super::local_rtc::server_udp_port(&ice_candidate.candidate()) {
+                    if self.local_rtc_decide(port).await {
+                        let (mid, index) = (ice_candidate.sdp_mid(), ice_candidate.sdp_mline_index());
+                        add_loopback_candidates(transport, port, &mid, index, target).await;
+                        return Ok(());
                     }
                 }
+                transport.add_ice_candidate(ice_candidate).await?;
             }
             proto::signal_response::Message::Leave(leave) => {
                 log::debug!("received leave request: {:?}", leave);
@@ -1496,18 +1526,24 @@ impl SessionInner {
         match event {
             RtcEvent::IceCandidate { ice_candidate, target } => {
                 log::debug!("local ice_candidate {:?} {:?}", ice_candidate, target);
-                self.signal_client
-                    .send(proto::signal_request::Message::Trickle(proto::TrickleRequest {
-                        candidate_init: serde_json::to_string(&IceCandidateJson {
-                            sdp_mid: ice_candidate.sdp_mid(),
-                            sdp_m_line_index: ice_candidate.sdp_mline_index(),
-                            candidate: ice_candidate.candidate(),
-                        })
-                        .unwrap(),
-                        target: target as i32,
-                        ..Default::default()
-                    }))
-                    .await;
+                // Discord 2 patch: hold/drop our candidates for the local RTC shortcut.
+                use super::local_rtc::LocalAction;
+                match self.local_rtc.on_local_candidate(ice_candidate, target) {
+                    LocalAction::Send(candidate, target) => {
+                        send_local_candidate(&self.signal_client, candidate, target).await;
+                    }
+                    LocalAction::Held { arm_timer: true } => {
+                        let local_rtc = self.local_rtc.clone();
+                        let signal_client = self.signal_client.clone();
+                        livekit_runtime::spawn(async move {
+                            sleep(super::local_rtc::HOLD).await;
+                            for (candidate, target) in local_rtc.expire() {
+                                send_local_candidate(&signal_client, candidate, target).await;
+                            }
+                        });
+                    }
+                    LocalAction::Held { arm_timer: false } | LocalAction::Dropped => {}
+                }
             }
             RtcEvent::ConnectionChange { state, target } => {
                 log::debug!("connection change, {:?} {:?}", state, target);
@@ -2501,5 +2537,42 @@ mod tests {
     fn invalid_or_empty_value_returns_none() {
         assert_eq!(parse_sdp_max_message_size("a=max-message-size:abc\r\n"), None);
         assert_eq!(parse_sdp_max_message_size("a=max-message-size:\r\n"), None);
+    }
+}
+
+/// Discord 2 patch: sends one of our ICE candidates to the server.
+async fn send_local_candidate(
+    signal_client: &SignalClient,
+    ice_candidate: IceCandidate,
+    target: proto::SignalTarget,
+) {
+    signal_client
+        .send(proto::signal_request::Message::Trickle(proto::TrickleRequest {
+            candidate_init: serde_json::to_string(&IceCandidateJson {
+                sdp_mid: ice_candidate.sdp_mid(),
+                sdp_m_line_index: ice_candidate.sdp_mline_index(),
+                candidate: ice_candidate.candidate(),
+            })
+            .unwrap(),
+            target: target as i32,
+            ..Default::default()
+        }))
+        .await;
+}
+
+/// Discord 2 patch: adds the `127.0.0.1:<port>` candidates to a transport.
+async fn add_loopback_candidates(
+    transport: &PeerTransport,
+    port: u16,
+    mid: &str,
+    index: i32,
+    target: proto::SignalTarget,
+) {
+    for candidate in super::local_rtc::loopback_candidates(port, mid, index) {
+        let line = candidate.candidate();
+        match transport.add_ice_candidate(candidate).await {
+            Ok(()) => log::info!("local RTC shortcut: added {line:?} ({target:?})"),
+            Err(err) => log::warn!("local RTC shortcut: {line:?} rejected: {err:?}"),
+        }
     }
 }

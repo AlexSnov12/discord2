@@ -20,6 +20,15 @@ Estado: **opción A implementada** (rama `feat/publicar-local`, OK del usuario e
   cambia nada. `DISCORD2_LOCAL_RTC=0` en el entorno del AppImage lo desactiva.
 - El SDK usa un único PeerConnection (`single_peer_connection`), así que tu audio y pantalla
   publicados y lo que recibes por el motor nativo van todos por loopback.
+- El renderer de Electron (`frontend/src/utils/localRtcShortcut.ts`, con la comprobación del puerto en
+  `desktop/src/localRtc.js`) hace lo mismo para las pantallas remotas que ves.
+- Ruta de vuelta: añadir el candidato loopback junto al de la VPN no bastaba. El cliente comprueba los
+  dos caminos desde el mismo socket, LiveKit (pion, rol controlled) ve dos pares con la misma prioridad
+  y, al confirmarse una nominación con prioridad `>=`, cambia al último: el de la VPN (~180 ms). El
+  cliente enviaba por loopback pero LiveKit le contestaba por la VPN. Arreglo, en el motor y en el
+  frontend: cuando el servidor es local se **sustituyen** sus candidatos UDP (trickle y SDP) por los de
+  loopback, se mantiene su TCP como respaldo y el cliente **no envía** sus propios candidatos (los
+  retiene hasta 2 s mientras decide). Verificado en producción: 0 cambios de par.
 
 Estado original de la propuesta:
 
