@@ -1,6 +1,9 @@
 services:
   gluetun:
-    image: qmcgaw/gluetun:latest
+    # Fijada por digest (build de "latest" del 2026-12-04, commit 8e39ca5): el entrypoint propio
+    # (infra/gluetun/local-rtc-rules.sh) depende de /gluetun-entrypoint y de /iptables/post-rules.txt.
+    # Al actualizar, comprobar ambos y que siguen apareciendo las reglas DNAT (iptables -t nat -S).
+    image: qmcgaw/gluetun@sha256:ebc2f52f2a7bd31fa48f37fb68be2bd56718280171e1a6b6393f1fb168afef5c
     container_name: discord2-gluetun
     restart: unless-stopped
     # Antes de arrancar gluetun genera las reglas DNAT que dejan publicar en local al AppImage del
