@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
+import { nativeBridge } from '../utils/nativeBridge.js';
 
 interface ChannelSidebarProps {
   user: User;
@@ -310,15 +311,28 @@ export function ChannelSidebar({
                 url.searchParams.set('_r', String(Date.now()));
                 window.location.replace(url.toString());
               };
-              if (typeof window !== 'undefined' && 'caches' in window) {
-                void window.caches
-                  .keys()
-                  .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
-                  .catch(() => undefined)
-                  .finally(runReload);
-              } else {
-                runReload();
-              }
+              const leaveVoiceBeforeReload = async () => {
+                if (activeVoiceChannelId !== null) {
+                  onLeaveVoiceChannel?.();
+                }
+                if (activeVoiceChannelId !== null || nativeBridge.isConnected()) {
+                  await Promise.race([
+                    nativeBridge.leaveRoom().catch(() => undefined),
+                    new Promise<void>((resolve) => setTimeout(resolve, 600)),
+                  ]);
+                }
+              };
+              void leaveVoiceBeforeReload().finally(() => {
+                if (typeof window !== 'undefined' && 'caches' in window) {
+                  void window.caches
+                    .keys()
+                    .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
+                    .catch(() => undefined)
+                    .finally(runReload);
+                } else {
+                  runReload();
+                }
+              });
             }}
           >
             <RefreshCw size={16} />

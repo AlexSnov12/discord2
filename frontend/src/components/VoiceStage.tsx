@@ -808,7 +808,15 @@ export function VoiceStage({
             nativeModeRef.current = true;
             setNativeMode(true);
             unsubscribeBridge = nativeBridge.onEvent(handleBridgeEvent);
-            await nativeBridge.joinRoom(serverUrl, res.token);
+            try {
+              await nativeBridge.joinRoom(serverUrl, res.token);
+            } catch (joinErr) {
+              const msg = joinErr instanceof Error ? joinErr.message : String(joinErr);
+              if (!/already connected/i.test(msg)) throw joinErr;
+              await nativeBridge.leaveRoom().catch(() => undefined);
+              if (cancelled) return;
+              await nativeBridge.joinRoom(serverUrl, res.token);
+            }
             nativeJoined = true;
             if (cancelled) return;
 

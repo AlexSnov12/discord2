@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
@@ -14,11 +14,41 @@ import {
   saveAudioSettings,
   type AudioSettings,
 } from './utils/audioSettings.js';
+import { nativeBridge } from './utils/nativeBridge.js';
 
 export function App() {
   const store = useRoomStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const activeVoiceChannelIdRef = useRef<number | null>(store.activeVoiceChannelId);
+  activeVoiceChannelIdRef.current = store.activeVoiceChannelId;
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const connected = await nativeBridge.connect();
+      if (cancelled || !connected || activeVoiceChannelIdRef.current !== null) return;
+      try {
+        const status = await nativeBridge.getStatus();
+        if (!cancelled && status.connected && activeVoiceChannelIdRef.current === null) {
+          await nativeBridge.leaveRoom();
+        }
+      } catch {
+        // Best-effort cleanup of any orphaned native room after a hard reload.
+      }
+    })();
+
+    const handleBeforeUnload = () => {
+      if (activeVoiceChannelIdRef.current !== null || nativeBridge.isConnected()) {
+        void nativeBridge.leaveRoom().catch(() => undefined);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, []);
 
   if (store.authChecking) {
     return (
