@@ -9,6 +9,7 @@ const IPC = Object.freeze({
   nativeRequest: 'discord2:native-request',
   nativeEvent: 'discord2:native-event',
   openServerSetup: 'discord2:open-server-setup',
+  probeLocalRtc: 'discord2:probe-local-rtc',
 });
 
 contextBridge.exposeInMainWorld(
@@ -28,5 +29,7 @@ contextBridge.exposeInMainWorld(
     },
     /** Goes back to the bundled server picker. */
     openServerSetup: () => ipcRenderer.send(IPC.openServerSetup),
+    /** True when the LiveKit RTC port is served on this machine's loopback (local RTC shortcut). */
+    probeLocalRtcPort: (port) => ipcRenderer.invoke(IPC.probeLocalRtc, port),
   }),
 );

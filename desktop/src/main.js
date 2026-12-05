@@ -29,6 +29,7 @@ const {
 const { IPC, SIDECAR_NAME } = require('./config');
 const { SidecarManager } = require('./sidecar');
 const { NativeForwarder } = require('./nativeForwarder');
+const { createLocalRtcProber } = require('./localRtc');
 const {
   classifyNavigation,
   isPermissionAllowed,
@@ -234,6 +235,11 @@ function setupIpc() {
   });
   ipcMain.on(IPC.openServerSetup, (event) => {
     if (isTrustedSender(event)) openServerSetup();
+  });
+  const isLocalRtcPort = createLocalRtcProber();
+  ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {
+    if (!isTrustedSender(event)) return false;
+    return isLocalRtcPort(port);
   });
 }
 
