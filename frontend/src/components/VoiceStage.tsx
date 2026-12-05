@@ -468,11 +468,7 @@ export function VoiceStage({
             nativeJoined = true;
             if (cancelled) return;
 
-            await room.connect(serverUrl, res.viewerToken);
-            if (cancelled) {
-              await room.disconnect();
-              return;
-            }
+            setConnState(ConnectionState.Connected);
             playVoiceCue('join');
             void nativeBridge
               .getStatus()
@@ -485,7 +481,21 @@ export function VoiceStage({
                 }
               })
               .catch(() => undefined);
-            syncRoomSnapshot(room);
+
+            try {
+              await room.connect(serverUrl, res.viewerToken);
+              if (cancelled) {
+                await room.disconnect();
+                return;
+              }
+              syncRoomSnapshot(room);
+            } catch {
+              if (!cancelled) {
+                setMicWarning(
+                  'Modo solo-audio/emisión nativo: el WebView no soporta WebRTC para ver pantallas remotas.',
+                );
+              }
+            }
             return;
           }
           // Backend without viewer support: keep the regular browser flow.
