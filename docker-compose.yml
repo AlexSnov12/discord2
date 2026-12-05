@@ -51,6 +51,7 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
+        restart: true
     environment:
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
@@ -69,6 +70,7 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
+        restart: true
     command:
       - --config
       - /etc/livekit.yaml
@@ -90,6 +92,7 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
+        restart: true
     shm_size: "2gb"
     cap_add:
       - SYS_ADMIN
@@ -115,6 +118,7 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
+        restart: true
     environment:
       - PORT=3000
       - DB_PATH=/data/discord2.db
@@ -145,6 +149,24 @@ services:
     depends_on:
       gluetun:
         condition: service_healthy
+        restart: true
+
+  duckdns:
+    image: curlimages/curl:8.11.1
+    container_name: discord2-duckdns
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    entrypoint: ["/bin/sh", "/update.sh"]
+    environment:
+      - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
+      - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
+      - DUCKDNS_INTERVAL=${DUCKDNS_INTERVAL:-300}
+    volumes:
+      - ./infra/duckdns/update.sh:/update.sh:ro
 
 volumes:
   gluetun_data:
