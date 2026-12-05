@@ -56,6 +56,7 @@ podman run --rm \
     cd /src/desktop
     npm ci --silent
     export CARGO_TARGET_DIR=/cache/target-tauri
+    export APPIMAGE_EXTRACT_AND_RUN=1
     npm run tauri -- build --bundles appimage
 
     BUNDLE_DIR="${CARGO_TARGET_DIR}/release/bundle/appimage"

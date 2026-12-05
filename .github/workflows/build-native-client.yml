@@ -157,6 +157,8 @@ jobs:
 
       - name: Build Tauri AppImage
         working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npm run tauri -- build --bundles appimage
 
       - name: Inject AppRun with Wayland / DMA-BUF mitigation
