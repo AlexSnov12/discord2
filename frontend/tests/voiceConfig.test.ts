@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { AudioPresets } from 'livekit-client';
+import { AudioPresets, Track } from 'livekit-client';
 import {
+  applyScreenShareJitterBuffer,
+  SCREEN_SHARE_JITTER_BUFFER_MS,
   createVoiceRoomOptions,
   buildScreenShareOptions,
   getScreenShareProfile,
@@ -69,5 +71,24 @@ describe('voiceConfig', () => {
     expect(
       resolveLiveKitServerUrl('wss://custom.example/livekit', { protocol: 'https:', host: 'ignored' }),
     ).toBe('wss://custom.example/livekit');
+  });
+
+  it('gives screen shares (and their audio) a deeper playout buffer, but not voice or camera', () => {
+    const screen = { jitterBufferTarget: null as number | null };
+    expect(applyScreenShareJitterBuffer(Track.Source.ScreenShare, screen)).toBe(true);
+    expect(screen.jitterBufferTarget).toBe(SCREEN_SHARE_JITTER_BUFFER_MS);
+
+    const screenAudio = { jitterBufferTarget: null as number | null };
+    expect(applyScreenShareJitterBuffer(Track.Source.ScreenShareAudio, screenAudio)).toBe(true);
+    expect(screenAudio.jitterBufferTarget).toBe(SCREEN_SHARE_JITTER_BUFFER_MS);
+
+    const mic = { jitterBufferTarget: null as number | null };
+    expect(applyScreenShareJitterBuffer(Track.Source.Microphone, mic)).toBe(false);
+    expect(mic.jitterBufferTarget).toBeNull();
+    expect(applyScreenShareJitterBuffer(Track.Source.Camera, { jitterBufferTarget: null })).toBe(false);
+
+    // Browsers without jitterBufferTarget, or no receiver yet: no-op.
+    expect(applyScreenShareJitterBuffer(Track.Source.ScreenShare, {})).toBe(false);
+    expect(applyScreenShareJitterBuffer(Track.Source.ScreenShare, undefined)).toBe(false);
   });
 });

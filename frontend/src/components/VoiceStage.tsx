@@ -35,6 +35,7 @@ import {
 import { api } from '../api/client.js';
 import type { Channel } from '../types/discord.js';
 import {
+  applyScreenShareJitterBuffer,
   buildScreenShareOptions,
   createVoiceRoomOptions,
   getScreenShareProfile,
@@ -593,7 +594,8 @@ export function VoiceStage({
         if (!cancelled && !shouldIgnorePeer(p)) playVoiceCue('peerLeave');
         handleRefresh();
       })
-      .on(RoomEvent.TrackSubscribed, (_track: RemoteTrack, _pub: RemoteTrackPublication, _p: RemoteParticipant) => {
+      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, _p: RemoteParticipant) => {
+        applyScreenShareJitterBuffer(pub.source, track.receiver);
         handleRefresh();
       })
       .on(RoomEvent.TrackUnsubscribed, handleRefresh)

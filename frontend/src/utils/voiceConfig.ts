@@ -1,5 +1,6 @@
 import {
   AudioPresets,
+  Track,
   VideoPresets,
   type RoomOptions,
   type ScreenShareCaptureOptions,
@@ -129,4 +130,29 @@ export function resolveLiveKitServerUrl(
   }
   const normalizedPath = explicitUrl.startsWith('/') ? explicitUrl : `/${explicitUrl}`;
   return `${wsProto}//${loc.host}${normalizedPath}`;
+}
+
+/**
+ * Playout buffer for remote screen shares (and their system audio, to stay in sync).
+ * The SFU sits behind a VPN with ~170 ms RTT: a lost packet's retransmission arrives after
+ * WebRTC's default ~70 ms buffer has run dry, so the picture froze and then jumped. 400 ms
+ * leaves room for one NACK round trip; voice keeps the default low-latency buffer.
+ */
+export const SCREEN_SHARE_JITTER_BUFFER_MS = 400;
+
+type JitterBufferReceiver = { jitterBufferTarget?: number | null };
+
+/** Applies {@link SCREEN_SHARE_JITTER_BUFFER_MS} to screen-share receivers. Returns whether it did. */
+export function applyScreenShareJitterBuffer(
+  source: string | undefined,
+  receiver: JitterBufferReceiver | undefined,
+): boolean {
+  if (!receiver || !('jitterBufferTarget' in receiver)) return false;
+  if (source !== Track.Source.ScreenShare && source !== Track.Source.ScreenShareAudio) return false;
+  try {
+    receiver.jitterBufferTarget = SCREEN_SHARE_JITTER_BUFFER_MS;
+    return true;
+  } catch {
+    return false;
+  }
 }
