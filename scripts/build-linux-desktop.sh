@@ -4,17 +4,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/releases"
 CACHE_VOL="discord2-linux-build-cache"
+BUILDER_IMG="discord2-linux-builder:ubuntu24"
 mkdir -p "${OUT_DIR}"
 
-echo "[1/2] Building Linux .AppImage inside Podman (ubuntu:24.04)..."
-podman run --rm \
-  -v "${ROOT_DIR}:/src:Z" \
-  -v "${CACHE_VOL}:/cache" \
-  ubuntu:24.04 bash -lc '
-    set -euo pipefail
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends \
+if ! podman image exists "${BUILDER_IMG}"; then
+  echo "[0/2] Creating reusable Podman builder image (${BUILDER_IMG}, one-time setup)..."
+  podman build -t "${BUILDER_IMG}" -f - "${ROOT_DIR}" <<'DOCKERFILE'
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       ca-certificates curl file patchelf xdg-utils \
       build-essential cmake clang libclang-dev pkg-config \
       libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libssl-dev \
@@ -23,19 +21,27 @@ podman run --rm \
       libayatana-appindicator3-dev librsvg2-dev \
       libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-      gstreamer1.0-plugins-bad gstreamer1.0-libav >/dev/null
+      gstreamer1.0-plugins-bad gstreamer1.0-libav \
+    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y -qq nodejs \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+ENV PATH="/opt/cargo/bin:${PATH}"
+RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
+    && curl -sSfL -o /usr/local/bin/appimagetool \
+      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+    && chmod +x /usr/local/bin/appimagetool
+DOCKERFILE
+fi
 
-    if ! command -v node >/dev/null 2>&1; then
-      curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
-      apt-get install -y -qq nodejs >/dev/null
-    fi
-
-    export RUSTUP_HOME=/cache/rustup
+echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
+podman run --rm \
+  -v "${ROOT_DIR}:/src:Z" \
+  -v "${CACHE_VOL}:/cache" \
+  "${BUILDER_IMG}" bash -lc '
+    set -euo pipefail
     export CARGO_HOME=/cache/cargo
-    export PATH="$CARGO_HOME/bin:$PATH"
-    if ! command -v rustc >/dev/null 2>&1; then
-      curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null
-    fi
+    export PATH="/opt/cargo/bin:${PATH}"
 
     cd /src
     export CARGO_TARGET_DIR=/cache/target-native
@@ -60,11 +66,8 @@ podman run --rm \
     install -m 755 /src/desktop/linux/AppRun "$WORK/squashfs-root/AppRun"
     chmod -R a+rX "$WORK/squashfs-root"
 
-    echo "Repacking AppImage (compressing squashfs, this may take ~30s)..."
-    curl -sSfL -o "$WORK/appimagetool" \
-      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod +x "$WORK/appimagetool"
-    ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run \
+    echo "Repacking AppImage (compressing squashfs, ~30s)..."
+    ARCH=x86_64 appimagetool --appimage-extract-and-run \
       "$WORK/squashfs-root" /src/releases/discord2.AppImage
     chmod +x /src/releases/discord2.AppImage
     rm -rf "$WORK" /src/desktop/src-tauri/binaries/discord2-native-client-*
