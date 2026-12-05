@@ -1,0 +1,19 @@
+# LiveKit SFU configuration for Discord 2
+# Media budget: ~7-8 Mbps aggregate upload ceiling (up to 8 concurrent friends).
+# Simulcast + Dynacast and Opus HQ presets are negotiated by client SDKs.
+# API keys are injected via LIVEKIT_KEYS and UDP port via --udp-port in docker-compose.yml.
+
+port: 7880
+
+rtc:
+  # Single-port WebRTC muxing for AirVPN forwarded port (udp_port and tcp_port injected via docker-compose.yml)
+  use_external_ip: true
+
+room:
+  max_participants: 20
+  empty_timeout: 300
+  departure_timeout: 20
+  enable_remote_unmute: true
+
+logging:
+  level: info

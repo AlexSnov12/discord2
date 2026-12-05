@@ -1,0 +1,369 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import WebSocket from 'ws';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp } from '../src/index.js';
+import { validateMediaUrl } from '../src/ws/roomHub.js';
+import type { DB } from '../src/db.js';
+import { registerAndGetCookie, testConfig } from './helpers.js';
+
+type Msg = { type: string; [k: string]: unknown };
+
+/** WebSocket test client that buffers every message so none are missed. */
+class TestClient {
+  readonly ws: WebSocket;
+  readonly messages: Msg[] = [];
+  private waiters: Array<{ pred: (m: Msg) => boolean; resolve: (m: Msg) => void }> = [];
+  readonly opened: Promise<void>;
+  readonly closed: Promise<{ code: number; reason: string }>;
+
+  constructor(url: string, headers: Record<string, string> = {}) {
+    this.ws = new WebSocket(url, { headers });
+    this.opened = new Promise((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', reject);
+    });
+    this.closed = new Promise((resolve) => {
+      this.ws.once('close', (code, reason) => resolve({ code, reason: reason.toString() }));
+    });
+    this.ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString()) as Msg;
+      this.messages.push(msg);
+      this.waiters = this.waiters.filter((w) => {
+        if (w.pred(msg)) {
+          w.resolve(msg);
+          return false;
+        }
+        return true;
+      });
+    });
+  }
+
+  /** Resolves with the first message (past or future) after `fromIndex` matching the predicate. */
+  next(pred: (m: Msg) => boolean, fromIndex = 0, timeoutMs = 3000): Promise<Msg> {
+    const existing = this.messages.slice(fromIndex).find(pred);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for message')), timeoutMs);
+      this.waiters.push({
+        pred,
+        resolve: (m) => {
+          clearTimeout(timer);
+          resolve(m);
+        },
+      });
+    });
+  }
+
+  /** Sends a message and waits for the first matching reply received after sending. */
+  async request(payload: unknown, pred: (m: Msg) => boolean): Promise<Msg> {
+    const mark = this.messages.length;
+    this.send(payload);
+    return this.next(pred, mark);
+  }
+
+  send(payload: unknown) {
+    this.ws.send(JSON.stringify(payload));
+  }
+
+  close() {
+    this.ws.close();
+  }
+}
+
+const presenceUsernames = (m: Msg) => (m.users as { username: string }[]).map((u) => u.username).sort();
+
+describe('WebSocket hub', () => {
+  let app: FastifyInstance;
+  let db: DB;
+  let baseUrl: string;
+  let anaCookie: string;
+  let betoCookie: string;
+  const clients: TestClient[] = [];
+
+  const connect = async (cookie?: string, extraHeaders: Record<string, string> = {}) => {
+    const c = new TestClient(`${baseUrl}/ws`, { ...(cookie ? { cookie } : {}), ...extraHeaders });
+    clients.push(c);
+    await c.opened;
+    return c;
+  };
+
+  const connectReady = async (cookie: string) => {
+    const c = await connect(cookie);
+    await c.next((m) => m.type === 'hello');
+    await c.next((m) => m.type === 'playlist:state');
+    return c;
+  };
+
+  beforeEach(async () => {
+    app = buildApp(testConfig({ allowedOrigins: ['https://amigos.duckdns.org:44321'] }), ':memory:');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('no address');
+    baseUrl = `ws://127.0.0.1:${address.port}`;
+    db = (app as unknown as { db: DB }).db;
+    anaCookie = await registerAndGetCookie(app, 'ana'); // admin
+    betoCookie = await registerAndGetCookie(app, 'beto'); // member
+  });
+
+  afterEach(async () => {
+    for (const c of clients.splice(0)) c.ws.terminate();
+    await app.close();
+  });
+
+  const textChannelId = () => (db.prepare("SELECT id FROM channels WHERE type='text' LIMIT 1").get() as { id: number }).id;
+  const queueRows = () => (db.prepare('SELECT COUNT(*) AS n FROM playlist_items').get() as { n: number }).n;
+
+  it('closes with 4001 when no session cookie/token is provided', async () => {
+    const c = await connect();
+    expect((await c.closed).code).toBe(4001);
+  });
+
+  it('closes with 4001 for an invalid token', async () => {
+    const c = await connect('d2_session=not.a.valid-token');
+    expect((await c.closed).code).toBe(4001);
+  });
+
+  it('accepts a token via query string as an alternative to the cookie', async () => {
+    const token = anaCookie.replace('d2_session=', '');
+    const c = new TestClient(`${baseUrl}/ws?token=${encodeURIComponent(token)}`);
+    clients.push(c);
+    await c.opened;
+    const hello = await c.next((m) => m.type === 'hello');
+    expect(hello.user).toMatchObject({ username: 'ana' });
+  });
+
+  it('rejects a disallowed browser Origin with 4003', async () => {
+    const c = await connect(anaCookie, { origin: 'https://evil.example.com' });
+    expect((await c.closed).code).toBe(4003);
+    const ok = await connect(anaCookie, { origin: 'https://amigos.duckdns.org:44321' });
+    expect((await ok.next((m) => m.type === 'hello')).type).toBe('hello');
+  });
+
+  it('persists chat:send and broadcasts chat:message to all clients', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const channelId = textChannelId();
+    const betoMark = beto.messages.length;
+
+    const echoed = await ana.request({ type: 'chat:send', channelId, content: 'hola' }, (m) => m.type === 'chat:message');
+    const received = await beto.next((m) => m.type === 'chat:message', betoMark);
+
+    expect(echoed.message).toMatchObject({ channelId, content: 'hola', username: 'ana' });
+    expect(received.message).toEqual(echoed.message);
+
+    const row = db.prepare('SELECT content, channel_id FROM messages').get() as { content: string; channel_id: number };
+    expect(row).toEqual({ content: 'hola', channel_id: channelId });
+  });
+
+  it('rejects chat to unknown/voice channels and empty content', async () => {
+    const ana = await connectReady(anaCookie);
+    const voiceId = (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
+    for (const payload of [
+      { type: 'chat:send', channelId: 9999, content: 'x' },
+      { type: 'chat:send', channelId: voiceId, content: 'x' },
+      { type: 'chat:send', channelId: textChannelId(), content: '   ' },
+    ]) {
+      const err = await ana.request(payload, (m) => m.type === 'error');
+      expect(err.code).toMatch(/INVALID_CHANNEL|INVALID_MESSAGE/);
+    }
+    expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(0);
+  });
+
+  it('rejects javascript:/file:// playlist URLs without modifying or broadcasting the queue', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const betoMark = beto.messages.length;
+
+    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'ftp://x.com/a.mp3', 'no es url']) {
+      const err = await ana.request({ type: 'playlist:add', url }, (m) => m.type === 'error');
+      expect(err.code).toBe('INVALID_URL');
+    }
+    // Round-trip a ping so any (incorrect) broadcast would have arrived by now.
+    await beto.request({ type: 'ping' }, (m) => m.type === 'pong');
+    expect(beto.messages.slice(betoMark).some((m) => m.type === 'playlist:state')).toBe(false);
+    expect(queueRows()).toBe(0);
+  });
+
+  it('adds to the playlist and applies play control with authoritative server state', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+
+    const added = await ana.request(
+      { type: 'playlist:add', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Track' },
+      (m) => m.type === 'playlist:state',
+    );
+    const addedState = added.state as { queue: { url: string; title: string; addedBy: string }[]; currentIndex: number };
+    expect(addedState.queue).toHaveLength(1);
+    expect(addedState.queue[0]).toMatchObject({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Track', addedBy: 'ana' });
+    expect(addedState.currentIndex).toBe(0);
+    expect(queueRows()).toBe(1);
+    // Make sure beto has already received the "add" broadcast before controlling playback.
+    await beto.next((m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 1);
+
+    const betoMark = beto.messages.length;
+    const before = Date.now();
+    const played = await beto.request({ type: 'playlist:control', action: 'play', positionSec: 12 }, (m) => m.type === 'playlist:state');
+    const state = played.state as { isPlaying: boolean; positionSec: number; updatedAtMs: number; currentIndex: number };
+    expect(state).toMatchObject({ isPlaying: true, positionSec: 12, currentIndex: 0 });
+    expect(state.updatedAtMs).toBeGreaterThanOrEqual(before);
+    expect(state.updatedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(typeof played.serverNowMs).toBe('number');
+
+    const anaSaw = await ana.next((m) => m.type === 'playlist:state' && (m.state as { isPlaying: boolean }).isPlaying);
+    expect(anaSaw.state).toEqual(played.state);
+    expect(betoMark).toBeLessThan(beto.messages.length);
+
+    const paused = await ana.request({ type: 'playlist:control', action: 'pause', positionSec: 20 }, (m) => m.type === 'playlist:state');
+    expect(paused.state).toMatchObject({ isPlaying: false, positionSec: 20 });
+  });
+
+  it('sends current playlist state to newly connected clients', async () => {
+    const ana = await connectReady(anaCookie);
+    await ana.request({ type: 'playlist:add', url: 'https://example.com/song.mp3' }, (m) => m.type === 'playlist:state');
+    const beto = await connectReady(betoCookie);
+    const initial = await beto.next((m) => m.type === 'playlist:state');
+    expect((initial.state as { queue: unknown[] }).queue).toHaveLength(1);
+  });
+
+  it('persists the playlist queue across restarts (file-backed DB)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-test-'));
+    const dbFile = join(dir, 'sub', 'test.db');
+    try {
+      const first = buildApp(testConfig(), dbFile);
+      await first.listen({ port: 0, host: '127.0.0.1' });
+      const port = (first.server.address() as { port: number }).port;
+      const cookie = await registerAndGetCookie(first, 'carla');
+      const c = new TestClient(`ws://127.0.0.1:${port}/ws`, { cookie });
+      clients.push(c);
+      await c.opened;
+      await c.request({ type: 'playlist:add', url: 'https://example.com/persist.mp3', title: 'P' }, (m) => m.type === 'playlist:state');
+      await first.close();
+
+      const second = buildApp(testConfig(), dbFile);
+      await second.ready();
+      expect(second.hub.getPlaylistState().queue.map((q) => q.title)).toEqual(['P']);
+      expect(second.hub.getPlaylistState().currentIndex).toBe(0);
+      await second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports next/remove and restricts playlist:clear to admins (FORBIDDEN)', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    await ana.request({ type: 'playlist:add', url: 'https://example.com/a.mp3', title: 'A' }, (m) => m.type === 'playlist:state');
+    const s2 = await ana.request({ type: 'playlist:add', url: 'https://example.com/b.mp3', title: 'B' }, (m) => m.type === 'playlist:state');
+    const [itemA] = (s2.state as { queue: { id: number }[] }).queue;
+    await beto.next((m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 2);
+
+    const next = await beto.request({ type: 'playlist:control', action: 'next' }, (m) => m.type === 'playlist:state');
+    expect(next.state).toMatchObject({ currentIndex: 1, positionSec: 0 });
+
+    const forbiddenRemove = await beto.request({ type: 'playlist:remove', itemId: itemA!.id }, (m) => m.type === 'error');
+    expect(forbiddenRemove.code).toBe('FORBIDDEN');
+
+    const forbidden = await beto.request({ type: 'playlist:clear' }, (m) => m.type === 'error');
+    expect(forbidden).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    expect(queueRows()).toBe(2);
+
+    const queueLen = (n: number) => (m: { type: string; [k: string]: unknown }) =>
+      m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === n;
+    const removed = await ana.request({ type: 'playlist:remove', itemId: itemA!.id }, queueLen(1));
+    expect(removed.state).toMatchObject({ currentIndex: 0 });
+    expect((removed.state as { queue: { title: string }[] }).queue.map((q) => q.title)).toEqual(['B']);
+
+    const cleared = await ana.request({ type: 'playlist:clear' }, queueLen(0));
+    expect(cleared.state).toMatchObject({ queue: [], currentIndex: -1, isPlaying: false });
+    expect(queueRows()).toBe(0);
+  });
+
+  it('returns errors for malformed JSON and unknown message types', async () => {
+    const ana = await connectReady(anaCookie);
+    const mark = ana.messages.length;
+    ana.ws.send('{not json');
+    expect((await ana.next((m) => m.type === 'error', mark)).code).toBe('BAD_REQUEST');
+    expect((await ana.request({ type: 'nope' }, (m) => m.type === 'error')).code).toBe('UNKNOWN_TYPE');
+  });
+
+  it('removes users from presence on disconnect without affecting other peers', async () => {
+    const ana = await connectReady(anaCookie);
+    const anaMark = ana.messages.length;
+    const beto = await connectReady(betoCookie);
+
+    const both = await ana.next((m) => m.type === 'presence:state' && presenceUsernames(m).length === 2, anaMark);
+    expect(presenceUsernames(both)).toEqual(['ana', 'beto']);
+
+    const afterJoin = ana.messages.length;
+    beto.close();
+    await beto.closed;
+    const onlyAna = await ana.next((m) => m.type === 'presence:state', afterJoin);
+    expect(presenceUsernames(onlyAna)).toEqual(['ana']);
+
+    // Ana's connection keeps working.
+    const pong = await ana.request({ type: 'ping' }, (m) => m.type === 'pong');
+    expect(typeof pong.serverNowMs).toBe('number');
+  });
+
+  it('keeps a user present while another of their tabs is still open', async () => {
+    const ana = await connectReady(anaCookie);
+    const betoTab1 = await connectReady(betoCookie);
+    const betoTab2 = await connectReady(betoCookie);
+    const mark = ana.messages.length;
+    betoTab1.close();
+    await betoTab1.closed;
+    const pong = await ana.request({ type: 'ping' }, (m) => m.type === 'pong');
+    expect(pong).toBeDefined();
+    const presenceAfter = ana.messages.slice(mark).filter((m) => m.type === 'presence:state');
+    for (const p of presenceAfter) expect(presenceUsernames(p)).toEqual(['ana', 'beto']);
+    betoTab2.close();
+    const gone = await ana.next((m) => m.type === 'presence:state' && presenceUsernames(m).length === 1, mark);
+    expect(presenceUsernames(gone)).toEqual(['ana']);
+  });
+
+  it('tracks voice channel membership in presence', async () => {
+    const ana = await connectReady(anaCookie);
+    const voiceId = (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
+    const state = await ana.request(
+      { type: 'voice:join', channelId: voiceId },
+      (m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[])[0]?.voiceChannelId === voiceId,
+    );
+    expect(state).toBeDefined();
+    const left = await ana.request(
+      { type: 'voice:leave' },
+      (m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[])[0]?.voiceChannelId === null,
+    );
+    expect(left).toBeDefined();
+  });
+
+  it('notifies clients when an admin changes channels over REST', async () => {
+    const beto = await connectReady(betoCookie);
+    const mark = beto.messages.length;
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/channels',
+      headers: { cookie: anaCookie },
+      payload: { name: 'musica', type: 'voice' },
+    });
+    expect(res.statusCode).toBe(201);
+    const update = await beto.next((m) => m.type === 'channels:updated', mark);
+    expect((update.channels as { name: string }[]).map((c) => c.name)).toContain('musica');
+  });
+});
+
+describe('validateMediaUrl', () => {
+  it('accepts only http(s) URLs', () => {
+    expect(validateMediaUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')?.hostname).toBe('www.youtube.com');
+    expect(validateMediaUrl('http://example.com/a.mp3')).not.toBeNull();
+    expect(validateMediaUrl('javascript:alert(1)')).toBeNull();
+    expect(validateMediaUrl('JaVaScRiPt:alert(1)')).toBeNull();
+    expect(validateMediaUrl('file:///etc/passwd')).toBeNull();
+    expect(validateMediaUrl('data:text/html,<script>')).toBeNull();
+    expect(validateMediaUrl('https://user:pass@example.com/')).toBeNull();
+    expect(validateMediaUrl('')).toBeNull();
+    expect(validateMediaUrl('https://example.com/' + 'a'.repeat(3000))).toBeNull();
+  });
+});

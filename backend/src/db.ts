@@ -1,0 +1,103 @@
+import Database from 'better-sqlite3';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export type { Database } from 'better-sqlite3';
+export type DB = Database.Database;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT,
+  avatar_url    TEXT,
+  password_hash TEXT    NOT NULL,
+  role          TEXT    NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,
+  type       TEXT    NOT NULL CHECK (type IN ('text', 'voice')),
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  UNIQUE (name, type)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content        TEXT    NOT NULL,
+  attachment_url TEXT,
+  created_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_uploads (
+  id         TEXT    PRIMARY KEY,
+  mime_type  TEXT    NOT NULL,
+  file_path  TEXT    NOT NULL,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_uploads_expires ON chat_uploads(expires_at);
+
+CREATE TABLE IF NOT EXISTS playlist_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  url        TEXT    NOT NULL,
+  title      TEXT    NOT NULL,
+  added_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  position   INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_playlist_position ON playlist_items(position, id);
+`;
+
+/**
+ * Opens (or creates) the SQLite database, applies the schema and seeds
+ * the default `#general` text channel and `Sala Principal` voice channel
+ * when the channels table is empty.
+ */
+export function createDatabase(dbPath: string): Database.Database {
+  if (dbPath !== ':memory:' && !dbPath.startsWith('file:')) {
+    mkdirSync(dirname(dbPath), { recursive: true });
+  }
+
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  db.exec(SCHEMA);
+
+  const userCols = (db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map(
+    (c) => c.name,
+  );
+  if (!userCols.includes('display_name')) {
+    db.exec('ALTER TABLE users ADD COLUMN display_name TEXT');
+  }
+  if (!userCols.includes('avatar_url')) {
+    db.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT');
+  }
+
+  const msgCols = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map(
+    (c) => c.name,
+  );
+  if (!msgCols.includes('attachment_url')) {
+    db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT');
+  }
+
+  const seed = db.transaction(() => {
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM channels').get() as { n: number };
+    if (n > 0) return;
+    const insert = db.prepare('INSERT INTO channels (name, type, position, created_at) VALUES (?, ?, ?, ?)');
+    const now = Date.now();
+    insert.run('general', 'text', 0, now);
+    insert.run('Sala Principal', 'voice', 0, now);
+  });
+  seed();
+
+  return db;
+}

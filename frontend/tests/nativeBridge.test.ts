@@ -1,0 +1,152 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import {
+  NativeBridgeClient,
+  NATIVE_BRIDGE_URL,
+  isViewerParticipant,
+} from '../src/utils/nativeBridge.js';
+
+type Responder = (msg: { id: number; method: string; params: Record<string, unknown> }) => unknown;
+
+function installMockWebSocket(opts: { open: boolean; responder?: Responder }) {
+  const sockets: MockWebSocket[] = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    readyState = 0;
+    url: string;
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.url = url;
+      sockets.push(this);
+      if (opts.open) {
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.();
+        });
+      }
+      // When closed, never call onopen/onerror: simulates a port that does not answer.
+    }
+    send(data: string) {
+      this.sent.push(data);
+      const msg = JSON.parse(data) as { id: number; method: string; params: Record<string, unknown> };
+      const result = (opts.responder ? opts.responder(msg) : { ok: true }) as
+        | { __error?: string }
+        | undefined;
+      const reply = result?.__error
+        ? { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: result.__error } }
+        : { jsonrpc: '2.0', id: msg.id, result };
+      queueMicrotask(() => {
+        this.onmessage?.({ data: JSON.stringify(reply) });
+      });
+    }
+    close() {
+      this.readyState = 3;
+    }
+    emit(payload: unknown) {
+      this.onmessage?.({ data: JSON.stringify(payload) });
+    }
+    drop() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+  vi.stubGlobal('WebSocket', MockWebSocket);
+  return sockets;
+}
+
+describe('NativeBridgeClient', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  it('resolves JSON-RPC joinRoom / setMicMuted over the local WebSocket', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100 });
+
+    await expect(bridge.connect()).resolves.toBe(true);
+    expect(bridge.isConnected()).toBe(true);
+    expect(sockets[0]!.url).toBe(NATIVE_BRIDGE_URL);
+
+    await expect(bridge.joinRoom('wss://example.test/livekit', 'jwt')).resolves.toEqual({ ok: true });
+    await expect(bridge.setMicMuted(true)).resolves.toEqual({ ok: true });
+
+    const sent = sockets[0]!.sent.map((s) => JSON.parse(s));
+    expect(sent[0]).toMatchObject({
+      jsonrpc: '2.0',
+      method: 'join_room',
+      params: { url: 'wss://example.test/livekit', token: 'jwt' },
+    });
+    expect(sent[1]).toMatchObject({ method: 'set_mic_muted', params: { muted: true } });
+    expect(sent[0].id).not.toBe(sent[1].id);
+  });
+
+  it('rejects requests that return a JSON-RPC error', async () => {
+    installMockWebSocket({ open: true, responder: () => ({ __error: 'boom' }) });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100 });
+    await bridge.connect();
+    await expect(bridge.leaveRoom()).rejects.toThrow('boom');
+  });
+
+  it('returns false cleanly when port 47821 does not answer within the timeout', async () => {
+    installMockWebSocket({ open: false });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 30 });
+    await expect(bridge.connect()).resolves.toBe(false);
+    expect(bridge.isConnected()).toBe(false);
+    await expect(bridge.setMicMuted(true)).rejects.toThrow(/no conectado/i);
+  });
+
+  it('dispatches media events and reports transport loss', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100 });
+    await bridge.connect();
+
+    const events: Array<{ event: string; data?: Record<string, unknown> }> = [];
+    bridge.onEvent((ev) => events.push(ev));
+
+    sockets[0]!.emit({
+      jsonrpc: '2.0',
+      method: 'media_event',
+      params: { event: 'mic_muted_changed', data: { muted: true } },
+    });
+    sockets[0]!.drop();
+
+    expect(events).toEqual([
+      { event: 'mic_muted_changed', data: { muted: true } },
+      { event: 'bridge_disconnected' },
+    ]);
+    expect(bridge.isConnected()).toBe(false);
+  });
+
+  it('falls back to Tauri native_ipc_request when the WebSocket is unavailable', async () => {
+    installMockWebSocket({ open: false });
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd !== 'native_ipc_request') return 1;
+      const req = args?.request as { id: number; method: string };
+      if (req.method === 'get_status') {
+        return { jsonrpc: '2.0', id: req.id, result: { connected: false } };
+      }
+      return { jsonrpc: '2.0', id: req.id, result: { ok: true, method: req.method } };
+    });
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke };
+
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 20 });
+    await expect(bridge.connect()).resolves.toBe(true);
+    expect(bridge.getTransport()).toBe('tauri');
+
+    await expect(bridge.setDeafened(true)).resolves.toEqual({ ok: true, method: 'set_deafened' });
+    expect(invoke).toHaveBeenLastCalledWith('native_ipc_request', {
+      request: expect.objectContaining({ method: 'set_deafened', params: { deafened: true } }),
+    });
+  });
+
+  it('detects viewer participants by identity suffix or metadata', () => {
+    expect(isViewerParticipant({ identity: 'user-1-viewer' })).toBe(true);
+    expect(isViewerParticipant({ identity: 'user-1', metadata: '{"isViewer":true}' })).toBe(true);
+    expect(isViewerParticipant({ identity: 'user-1', metadata: '{"role":"admin"}' })).toBe(false);
+    expect(isViewerParticipant({ identity: 'user-1', metadata: 'not json' })).toBe(false);
+  });
+});

@@ -1,0 +1,431 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { api } from '../src/api/client.js';
+import { VoiceStage } from '../src/components/VoiceStage.js';
+import { useRoomStore } from '../src/state/useRoomStore.js';
+
+const mockRoomConnect = vi.fn().mockResolvedValue(undefined);
+const mockRoomDisconnect = vi.fn().mockResolvedValue(undefined);
+const mockSetMicEnabled = vi.fn().mockResolvedValue(undefined);
+const mockSetCameraEnabled = vi.fn().mockResolvedValue(undefined);
+const mockSetScreenShareEnabled = vi.fn().mockResolvedValue(undefined);
+const mockCapturedRoomOptions: unknown[] = [];
+
+interface MockRemoteParticipant {
+  identity: string;
+  name: string;
+  sid: string;
+  isLocal: false;
+  isMicrophoneEnabled: boolean;
+  metadata?: string;
+  trackPublications: Map<string, unknown>;
+}
+
+function makeRemote(identity: string, metadata?: string): MockRemoteParticipant {
+  return {
+    identity,
+    name: identity,
+    sid: `sid-${identity}`,
+    isLocal: false,
+    isMicrophoneEnabled: true,
+    ...(metadata ? { metadata } : {}),
+    trackPublications: new Map(),
+  };
+}
+
+const roomFixture = {
+  localIdentity: 'alex',
+  remotes: [makeRemote('marta')] as MockRemoteParticipant[],
+  instances: [] as Array<{ emit: (event: string, ...args: unknown[]) => void }>,
+};
+
+const bridgeMocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  isConnected: vi.fn(),
+  joinRoom: vi.fn(),
+  leaveRoom: vi.fn(),
+  getStatus: vi.fn(),
+  setMicMuted: vi.fn(),
+  setDeafened: vi.fn(),
+  setParticipantVolume: vi.fn(),
+  setParticipantMuted: vi.fn(),
+  startScreenShare: vi.fn(),
+  stopScreenShare: vi.fn(),
+  listDevices: vi.fn(),
+  listCaptureSources: vi.fn(),
+  setAudioSettings: vi.fn(),
+  onEvent: vi.fn(),
+}));
+
+const mockPlayVoiceCue = vi.hoisted(() => vi.fn());
+
+vi.mock('../src/utils/nativeBridge.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/utils/nativeBridge.js')>();
+  return { ...actual, nativeBridge: bridgeMocks };
+});
+
+vi.mock('../src/utils/soundEffects.js', () => ({
+  playVoiceCue: mockPlayVoiceCue,
+}));
+
+function resetBridgeMocks(available: boolean) {
+  for (const fn of Object.values(bridgeMocks)) fn.mockReset();
+  bridgeMocks.connect.mockResolvedValue(available);
+  bridgeMocks.isConnected.mockReturnValue(available);
+  bridgeMocks.joinRoom.mockResolvedValue({ ok: true });
+  bridgeMocks.leaveRoom.mockResolvedValue({ ok: true });
+  bridgeMocks.getStatus.mockResolvedValue({ connected: true, mic_muted: false, deafened: false });
+  bridgeMocks.setMicMuted.mockResolvedValue({ ok: true });
+  bridgeMocks.setDeafened.mockResolvedValue({ ok: true });
+  bridgeMocks.setParticipantVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
+  bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });
+  bridgeMocks.stopScreenShare.mockResolvedValue({ ok: true });
+  bridgeMocks.listDevices.mockResolvedValue({ inputs: [], outputs: [] });
+  bridgeMocks.listCaptureSources.mockResolvedValue([]);
+  bridgeMocks.setAudioSettings.mockResolvedValue({ ok: true });
+  bridgeMocks.onEvent.mockReturnValue(() => undefined);
+}
+
+vi.mock('livekit-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('livekit-client')>();
+  class MockRoom {
+    localParticipant = {
+      identity: roomFixture.localIdentity,
+      name: roomFixture.localIdentity,
+      sid: 'local-sid',
+      isLocal: true,
+      isMicrophoneEnabled: true,
+      isCameraEnabled: false,
+      isScreenShareEnabled: false,
+      trackPublications: new Map(),
+      setMicrophoneEnabled: async (enabled: boolean) => {
+        this.localParticipant.isMicrophoneEnabled = enabled;
+        return mockSetMicEnabled(enabled);
+      },
+      setCameraEnabled: async (enabled: boolean) => {
+        this.localParticipant.isCameraEnabled = enabled;
+        return mockSetCameraEnabled(enabled);
+      },
+      setScreenShareEnabled: async (enabled: boolean, opts?: unknown) => {
+        this.localParticipant.isScreenShareEnabled = enabled;
+        return mockSetScreenShareEnabled(enabled, opts);
+      },
+    };
+    remoteParticipants = new Map(roomFixture.remotes.map((p) => [p.identity, p]));
+    private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+
+    constructor(opts?: unknown) {
+      mockCapturedRoomOptions.push(opts);
+      roomFixture.instances.push(this);
+    }
+
+    emit(event: string, ...args: unknown[]) {
+      for (const fn of this.handlers.get(event) ?? []) fn(...args);
+    }
+
+    on(event: string, fn: (...args: unknown[]) => void) {
+      const list = this.handlers.get(event) ?? [];
+      list.push(fn);
+      this.handlers.set(event, list);
+      return this;
+    }
+
+    async connect(url: string, token: string) {
+      await mockRoomConnect(url, token);
+      for (const fn of this.handlers.get(actual.RoomEvent.ConnectionStateChanged) ?? []) {
+        fn(actual.ConnectionState.Connected);
+      }
+    }
+
+    async disconnect() {
+      await mockRoomDisconnect();
+    }
+  }
+
+  return {
+    ...actual,
+    Room: MockRoom,
+  };
+});
+
+function StoreHarness() {
+  const store = useRoomStore();
+  return (
+    <div>
+      <div data-testid="user">{store.user ? store.user.username : 'none'}</div>
+      <div data-testid="ws-status">{store.wsStatus}</div>
+      <div data-testid="auth-err">{store.authError ?? ''}</div>
+      <div data-testid="voice-id">{store.activeVoiceChannelId ?? 'none'}</div>
+      <div data-testid="playlist-err">{store.playlistError ?? ''}</div>
+      <button type="button" onClick={() => store.joinVoiceChannel(2)}>
+        join-voice
+      </button>
+      <button type="button" onClick={() => store.leaveVoiceChannel()}>
+        leave-voice
+      </button>
+      <button type="button" onClick={() => store.removePlaylistItem(99)}>
+        remove-item
+      </button>
+    </div>
+  );
+}
+
+describe('VoiceStage and useRoomStore integration', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    mockRoomConnect.mockClear();
+    mockRoomDisconnect.mockClear();
+    mockSetMicEnabled.mockClear();
+    mockSetScreenShareEnabled.mockClear();
+    mockSetCameraEnabled.mockClear();
+    mockPlayVoiceCue.mockClear();
+    mockCapturedRoomOptions.length = 0;
+    roomFixture.localIdentity = 'alex';
+    roomFixture.remotes = [makeRemote('marta')];
+    roomFixture.instances.length = 0;
+    resetBridgeMocks(false);
+  });
+
+  it('VoiceStage stays connected when toggling compact dock mode and supports screen share audio & volume sliders', async () => {
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-jwt',
+      url: '/livekit',
+    });
+
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const onExpand = vi.fn();
+    const onLeave = vi.fn();
+
+    const { rerender } = render(
+      <VoiceStage channel={channel} compact={false} onExpand={onExpand} onLeave={onLeave} />,
+    );
+
+    await waitFor(() => {
+      expect(mockRoomConnect).toHaveBeenCalledTimes(1);
+    });
+
+    // Browser fallback: no viewer token requested, mic published by the WebView
+    expect(api.getLiveKitToken).toHaveBeenCalledWith(2);
+    expect(mockRoomConnect).toHaveBeenCalledWith(expect.stringMatching(/\/livekit$/), 'lk-jwt');
+    await waitFor(() => expect(mockSetMicEnabled).toHaveBeenCalledWith(true));
+    expect(bridgeMocks.joinRoom).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /cámara/i })).not.toBeDisabled();
+
+    expect(mockCapturedRoomOptions[0]).toMatchObject({
+      dynacast: true,
+      adaptiveStream: true,
+      publishDefaults: expect.objectContaining({
+        simulcast: true,
+      }),
+    });
+
+    // Per-participant volume slider capped safely at 100%
+    const slider = await screen.findByRole('slider');
+    expect(slider).toHaveAttribute('max', '1');
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    await waitFor(() => {
+      expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ audio: true }),
+      );
+    });
+
+    // Switching to compact dock mode must NOT disconnect the Room
+    rerender(
+      <VoiceStage channel={channel} compact={true} onExpand={onExpand} onLeave={onLeave} />,
+    );
+    expect(mockRoomDisconnect).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /ver sala/i })).toBeInTheDocument();
+  });
+
+  it('VoiceStage delegates audio/screen share to the native bridge and renders with the viewer token', async () => {
+    resetBridgeMocks(true);
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [
+      makeRemote('user-1'),
+      makeRemote('user-2'),
+      makeRemote('user-3-viewer'),
+      makeRemote('ghost', '{"isViewer":true}'),
+    ];
+    const tokenSpy = vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const { unmount } = render(
+      <VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />,
+    );
+
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    expect(tokenSpy).toHaveBeenCalledWith(2, true);
+    const expectedUrl = `ws://${window.location.host}/livekit`;
+    expect(bridgeMocks.joinRoom).toHaveBeenCalledWith(expectedUrl, 'lk-main');
+    expect(mockRoomConnect).toHaveBeenCalledWith(expectedUrl, 'lk-viewer');
+    expect(mockSetMicEnabled).not.toHaveBeenCalled();
+
+    // Viewer participants are hidden; the native participant is shown as "you"
+    expect(await screen.findByText('user-1 (Tú)')).toBeInTheDocument();
+    expect(screen.getByText('user-2')).toBeInTheDocument();
+    expect(screen.queryByText(/user-3-viewer/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ghost/)).not.toBeInTheDocument();
+    // Only user-2 gets a volume slider (not self, not viewers)
+    expect(screen.getAllByRole('slider')).toHaveLength(1);
+
+    // Viewer joins/leaves never play peer cues; real peers do
+    const room = roomFixture.instances[0]!;
+    act(() => {
+      room.emit('participantConnected', makeRemote('user-9-viewer'));
+      room.emit('participantConnected', makeRemote('spy', '{"isViewer":true}'));
+      room.emit('participantDisconnected', makeRemote('user-9-viewer'));
+    });
+    expect(mockPlayVoiceCue).not.toHaveBeenCalledWith('peerJoin');
+    expect(mockPlayVoiceCue).not.toHaveBeenCalledWith('peerLeave');
+    act(() => {
+      room.emit('participantConnected', makeRemote('user-4'));
+    });
+    expect(mockPlayVoiceCue).toHaveBeenCalledWith('peerJoin');
+
+    // Camera disabled in native mode
+    const cameraBtn = screen.getByRole('button', { name: /cámara/i });
+    expect(cameraBtn).toBeDisabled();
+    expect(cameraBtn).toHaveAttribute('title', 'Cámara web deshabilitada en modo nativo');
+
+    // Mic / deafen / screen share / per-user volume go to the native bridge
+    fireEvent.click(screen.getByRole('button', { name: /^silenciar$/i }));
+    await waitFor(() => expect(bridgeMocks.setMicMuted).toHaveBeenCalledWith(true));
+
+    fireEvent.click(screen.getByRole('button', { name: /^ensordecer$/i }));
+    await waitFor(() => expect(bridgeMocks.setDeafened).toHaveBeenCalledWith(true));
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    await waitFor(() =>
+      expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith({
+        fps: 30,
+        width: 1280,
+        height: 720,
+        bitrate_bps: 1_500_000,
+        include_system_audio: true,
+      }),
+    );
+    expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: /dejar de compartir/i })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '0.5' } });
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.5);
+    fireEvent.click(screen.getByTitle('Mutear usuario localmente'));
+    expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-2', true);
+
+    // Audio settings are forwarded to the native engine
+    await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalled());
+
+    unmount();
+    expect(bridgeMocks.leaveRoom).toHaveBeenCalled();
+  });
+
+  it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {
+    resetBridgeMocks(true);
+    let bridgeHandler: ((ev: { event: string; data?: Record<string, unknown> }) => void) | null =
+      null;
+    bridgeMocks.onEvent.mockImplementation((cb: typeof bridgeHandler) => {
+      bridgeHandler = cb;
+      return () => undefined;
+    });
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    expect(bridgeHandler).not.toBeNull();
+
+    act(() => {
+      bridgeHandler!({ event: 'bridge_disconnected' });
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/cliente nativo/i);
+    expect(screen.getByText('Desconectado')).toBeInTheDocument();
+  });
+
+  it('useRoomStore handles channel:deleted for active voice channel, INVALID_URL, and 4001 WS close', async () => {
+    vi.spyOn(api, 'me').mockResolvedValue({ id: 1, username: 'alex', role: 'admin' });
+    vi.spyOn(api, 'listChannels').mockResolvedValue([
+      { id: 1, name: 'general', type: 'text' },
+      { id: 2, name: 'Sala Principal', type: 'voice' },
+    ]);
+    vi.spyOn(api, 'getChannelMessages').mockResolvedValue([]);
+
+    const sockets: MockWebSocket[] = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        sockets.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+
+    vi.stubGlobal('WebSocket', MockWebSocket);
+
+    render(<StoreHarness />);
+
+    await waitFor(() => expect(screen.getByTestId('ws-status')).toHaveTextContent('connected'));
+    const socket = sockets[sockets.length - 1]!;
+
+    fireEvent.click(screen.getByRole('button', { name: 'join-voice' }));
+    expect(screen.getByTestId('voice-id')).toHaveTextContent('2');
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'voice:join', channelId: 2 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'remove-item' }));
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'playlist:remove', itemId: 99 }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'leave-voice' }));
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'voice:leave' }));
+    fireEvent.click(screen.getByRole('button', { name: 'join-voice' }));
+
+    act(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({ type: 'error', code: 'INVALID_URL' }),
+      });
+    });
+    expect(screen.getByTestId('playlist-err')).toHaveTextContent(/http/i);
+
+    // channels:updated removing active voice channel must clear activeVoiceChannelId
+    act(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: 'channels:updated',
+          channels: [{ id: 1, name: 'general', type: 'text', position: 0 }],
+        }),
+      });
+    });
+    expect(screen.getByTestId('voice-id')).toHaveTextContent('none');
+
+    // 4001 unauthorized close must log user out cleanly without scheduling reconnect
+    act(() => {
+      socket.onclose?.({ code: 4001 });
+    });
+    expect(screen.getByTestId('user')).toHaveTextContent('none');
+    expect(screen.getByTestId('ws-status')).toHaveTextContent('unauthorized');
+    expect(screen.getByTestId('auth-err')).toHaveTextContent(/sesión/i);
+    expect(sockets).toHaveLength(1);
+  });
+});

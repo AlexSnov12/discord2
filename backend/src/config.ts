@@ -1,0 +1,147 @@
+export interface AppConfig {
+  /** HTTP port the backend listens on (behind Caddy). */
+  port: number;
+  host: string;
+  isProduction: boolean;
+  /** SQLite database path (use ':memory:' for tests). */
+  dbPath: string;
+  /** HMAC-SHA256 secret for session JWTs. */
+  jwtSecret: string;
+  /** Session lifetime in seconds. */
+  sessionTtlSec: number;
+  /** Mark the session cookie as Secure (HTTPS only). */
+  cookieSecure: boolean;
+  /** Code required to register (SERVER_INVITE_CODE). */
+  inviteCode: string;
+  /** Username that is always granted admin on registration (besides the first user). */
+  adminUsername: string | null;
+  livekitApiKey: string;
+  livekitApiSecret: string;
+  /** Internal HTTP URL for LiveKit server-to-server RoomService API. */
+  livekitInternalUrl: string;
+  /** Absolute wss:// URL the browser uses to reach LiveKit, or null to let the client derive it. */
+  livekitPublicUrl: string | null;
+  nekoPath: string;
+  nekoPassword: string | null;
+  nekoAdminPassword: string | null;
+  /** Browser origins allowed to open the WebSocket. Empty = no Origin check. */
+  allowedOrigins: string[];
+  audioProxyEnabled: boolean;
+  ytDlpPath: string;
+  ytdlpCookiesPath: string | null;
+  uploadsDir: string;
+  audioProxyMaxConcurrent: number;
+  trustProxy: boolean;
+}
+
+const MIN_JWT_SECRET_LENGTH = 16;
+
+function parseBool(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value.trim() === '') return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
+}
+
+function nonEmpty(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseIntInRange(
+  name: string,
+  value: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  errors: string[],
+): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    errors.push(`${name} must be an integer between ${min} and ${max} (got "${value}")`);
+    return fallback;
+  }
+  return n;
+}
+
+function derivePublicOrigin(env: NodeJS.ProcessEnv): string | null {
+  const explicit = nonEmpty(env.PUBLIC_ORIGIN);
+  if (explicit) return explicit.replace(/\/+$/, '');
+  const domain = nonEmpty(env.DUCKDNS_DOMAIN);
+  if (!domain) return null;
+  const host = domain.endsWith('.duckdns.org') ? domain : `${domain}.duckdns.org`;
+  const port = nonEmpty(env.AIRVPN_PORT_HTTPS);
+  return port && port !== '443' ? `https://${host}:${port}` : `https://${host}`;
+}
+
+/**
+ * Loads and validates configuration from environment variables.
+ * Throws a single Error listing every problem found.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const errors: string[] = [];
+  const isProduction = env.NODE_ENV === 'production';
+
+  const required = (name: string): string => {
+    const value = nonEmpty(env[name]);
+    if (!value) errors.push(`${name} is required`);
+    return value ?? '';
+  };
+
+  const jwtSecret = required('JWT_SECRET');
+  const inviteCode = required('SERVER_INVITE_CODE');
+  const livekitApiKey = required('LIVEKIT_API_KEY');
+  const livekitApiSecret = required('LIVEKIT_API_SECRET');
+  const livekitInternalUrl = nonEmpty(env.LIVEKIT_URL) ?? 'http://127.0.0.1:7880';
+
+  if (jwtSecret && jwtSecret.length < MIN_JWT_SECRET_LENGTH) {
+    errors.push(`JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters`);
+  }
+
+  const port = parseIntInRange('PORT', env.PORT, 3000, 1, 65535, errors);
+  const sessionTtlSec = parseIntInRange('SESSION_TTL_SEC', env.SESSION_TTL_SEC, 60 * 60 * 24 * 30, 60, 60 * 60 * 24 * 365, errors);
+  const audioProxyMaxConcurrent = parseIntInRange('AUDIO_PROXY_MAX_CONCURRENT', env.AUDIO_PROXY_MAX_CONCURRENT, 2, 1, 16, errors);
+
+  if (errors.length > 0) {
+    throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
+  }
+
+  const publicOrigin = derivePublicOrigin(env);
+  const allowedOrigins = nonEmpty(env.ALLOWED_ORIGINS)
+    ? env.ALLOWED_ORIGINS!.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
+    : publicOrigin
+      ? [publicOrigin]
+      : [];
+
+  const livekitPublicUrl =
+    nonEmpty(env.LIVEKIT_PUBLIC_URL) ?? (publicOrigin ? `${publicOrigin.replace(/^http/, 'ws')}/livekit` : null);
+
+  let nekoPath = nonEmpty(env.NEKO_PATH) ?? '/neko/';
+  if (!nekoPath.startsWith('/')) nekoPath = `/${nekoPath}`;
+  if (!nekoPath.endsWith('/')) nekoPath = `${nekoPath}/`;
+
+  return {
+    port,
+    host: nonEmpty(env.HOST) ?? '0.0.0.0',
+    isProduction,
+    dbPath: nonEmpty(env.DB_PATH) ?? './data/discord2.db',
+    jwtSecret,
+    sessionTtlSec,
+    cookieSecure: parseBool(env.COOKIE_SECURE, isProduction),
+    inviteCode,
+    adminUsername: nonEmpty(env.ADMIN_USERNAME),
+    livekitApiKey,
+    livekitApiSecret,
+    livekitInternalUrl,
+    livekitPublicUrl,
+    nekoPath,
+    nekoPassword: nonEmpty(env.NEKO_PASSWORD),
+    nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),
+    allowedOrigins,
+    audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
+    ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
+    audioProxyMaxConcurrent,
+    ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
+    uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',
+    trustProxy: parseBool(env.TRUST_PROXY, true),
+  };
+}

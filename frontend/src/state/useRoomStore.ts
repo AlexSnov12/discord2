@@ -1,0 +1,576 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  ApiError,
+  buildWebSocketUrl,
+  normalizeChannel,
+  normalizeMessage,
+} from '../api/client.js';
+import type {
+  Channel,
+  ChannelType,
+  ChatMessage,
+  ClientWsMessage,
+  PlaylistItem,
+  PlaylistState,
+  PresenceUser,
+  User,
+} from '../types/discord.js';
+
+export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko';
+export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'unauthorized';
+
+export interface IncomingRing {
+  ringId: number;
+  channelId: number;
+  channelName: string;
+  fromUsername: string;
+  audioUrl: string;
+}
+
+const INITIAL_PLAYLIST: PlaylistState = {
+  queue: [],
+  currentIndex: -1,
+  isPlaying: false,
+  positionSec: 0,
+  updatedAtMs: Date.now(),
+};
+
+function normalizePresenceList(rawList: unknown[]): PresenceUser[] {
+  return rawList
+    .map((item): PresenceUser | null => {
+      if (!item || typeof item !== 'object') return null;
+      const obj = item as Record<string, unknown>;
+      const userId = Number(obj.userId ?? obj.user_id ?? obj.id ?? 0);
+      const username = String(obj.username ?? '');
+      if (!username) return null;
+      const presence: PresenceUser = {
+        userId,
+        username,
+        voiceChannelId:
+          obj.voiceChannelId !== undefined
+            ? (obj.voiceChannelId as number | null)
+            : obj.voice_channel_id !== undefined
+              ? (obj.voice_channel_id as number | null)
+              : null,
+      };
+      if (obj.role === 'admin' || obj.role === 'member') {
+        presence.role = obj.role;
+      }
+      return presence;
+    })
+    .filter((u): u is PresenceUser => u !== null);
+}
+
+function normalizePlaylistState(raw: Record<string, unknown>): PlaylistState {
+  const source =
+    raw.state && typeof raw.state === 'object' ? (raw.state as Record<string, unknown>) : raw;
+  const rawQueue = Array.isArray(source.queue) ? source.queue : [];
+  const queue: PlaylistItem[] = rawQueue
+    .map((entry, idx): PlaylistItem | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const item = entry as Record<string, unknown>;
+      const url = String(item.url ?? '');
+      if (!url) return null;
+      const normalized: PlaylistItem = {
+        id: (item.id as string | number | undefined) ?? `${idx}-${url}`,
+        url,
+        title: String(item.title ?? url),
+      };
+      const addedBy =
+        typeof item.addedBy === 'string'
+          ? item.addedBy
+          : typeof item.added_by === 'string'
+            ? item.added_by
+            : undefined;
+      if (addedBy !== undefined) {
+        normalized.addedBy = addedBy;
+      }
+      return normalized;
+    })
+    .filter((i): i is PlaylistItem => i !== null);
+
+  return {
+    queue,
+    currentIndex: Number(source.currentIndex ?? 0),
+    isPlaying: Boolean(source.isPlaying),
+    positionSec: Number(source.positionSec ?? 0),
+    updatedAtMs: Number(source.updatedAtMs ?? Date.now()),
+  };
+}
+
+export function useRoomStore() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [activeChannelId, setActiveChannelId] = useState<number | null>(null);
+  const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<number | null>(null);
+  const [activeView, setActiveView] = useState<ActiveView>('chat');
+
+  const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
+  const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
+  const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
+
+  const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const [incomingRing, setIncomingRing] = useState<IncomingRing | null>(null);
+  const [appError, setAppError] = useState<string | null>(null);
+  const [playlistError, setPlaylistError] = useState<string | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const loadedChannelsRef = useRef<Set<number>>(new Set());
+  const activeVoiceRef = useRef<number | null>(null);
+  activeVoiceRef.current = activeVoiceChannelId;
+
+  const loadMessages = useCallback(async (channelId: number) => {
+    try {
+      const history = await api.getChannelMessages(channelId);
+      loadedChannelsRef.current.add(channelId);
+      setMessagesByChannel((prev) => ({
+        ...prev,
+        [channelId]: history,
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo cargar el historial del canal';
+      setAppError(msg);
+    }
+  }, []);
+
+  const refreshChannels = useCallback(async () => {
+    const list = await api.listChannels();
+    setChannels(list);
+    setActiveChannelId((prev) => {
+      if (prev !== null && list.some((c) => c.id === prev)) {
+        return prev;
+      }
+      const firstText = list.find((c) => c.type === 'text') ?? list[0] ?? null;
+      return firstText ? firstText.id : null;
+    });
+  }, []);
+
+  // Bootstrap existing cookie session
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const currentUser = await api.me();
+        if (active) {
+          setUser(currentUser);
+        }
+      } catch (err) {
+        if (active) {
+          setAuthError(err instanceof Error ? err.message : 'Error comprobando sesión');
+        }
+      } finally {
+        if (active) {
+          setAuthChecking(false);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load channels once authenticated
+  useEffect(() => {
+    if (!user) {
+      setChannels([]);
+      setActiveChannelId(null);
+      setActiveVoiceChannelId(null);
+      setMessagesByChannel({});
+      setOnlineUsers([]);
+      setPlaylist(INITIAL_PLAYLIST);
+      loadedChannelsRef.current.clear();
+      return;
+    }
+
+    refreshChannels().catch((err) => {
+      setAppError(err instanceof Error ? err.message : 'Error cargando canales');
+    });
+  }, [user, refreshChannels]);
+
+  // Load message history when activeChannelId changes
+  useEffect(() => {
+    if (!user || activeChannelId === null) return;
+    if (!loadedChannelsRef.current.has(activeChannelId)) {
+      void loadMessages(activeChannelId);
+    }
+  }, [user, activeChannelId, loadMessages]);
+
+  // WebSocket lifecycle with exponential backoff (stops on 4001 unauthorized)
+  useEffect(() => {
+    if (!user) {
+      setWsStatus((prev) => (prev === 'unauthorized' ? 'unauthorized' : 'disconnected'));
+      return;
+    }
+
+    let disposed = false;
+    let attempt = 0;
+    let reconnectTimer: number | undefined;
+
+    const connect = () => {
+      if (disposed) return;
+      setWsStatus('connecting');
+      const socket = new WebSocket(buildWebSocketUrl());
+      wsRef.current = socket;
+
+      socket.onopen = () => {
+        if (disposed) {
+          socket.close();
+          return;
+        }
+        attempt = 0;
+        setWsStatus('connected');
+        if (activeVoiceRef.current !== null) {
+          socket.send(JSON.stringify({ type: 'voice:join', channelId: activeVoiceRef.current }));
+        }
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(String(event.data)) as Record<string, unknown>;
+          const type = data.type;
+
+          if (typeof data.serverNowMs === 'number') {
+            setServerClockOffsetMs(data.serverNowMs - Date.now());
+          }
+
+          if (type === 'chat:message') {
+            const msg = normalizeMessage(data);
+            setMessagesByChannel((prev) => {
+              const existing = prev[msg.channelId] ?? [];
+              if (existing.some((m) => m.id === msg.id)) {
+                return prev;
+              }
+              return {
+                ...prev,
+                [msg.channelId]: [...existing, msg],
+              };
+            });
+          } else if (type === 'presence:state') {
+            const list = Array.isArray(data.users)
+              ? data.users
+              : Array.isArray(data.onlineUsers)
+                ? data.onlineUsers
+                : [];
+            setOnlineUsers(normalizePresenceList(list));
+          } else if (type === 'playlist:state') {
+            setPlaylist(normalizePlaylistState(data));
+            setPlaylistError(null);
+          } else if (type === 'voice:ring') {
+            setIncomingRing({
+              ringId: Number(data.ringId ?? Date.now()),
+              channelId: Number(data.channelId ?? 0),
+              channelName: String(data.channelName ?? 'Sala de voz'),
+              fromUsername: String(data.fromUsername ?? 'Alguien'),
+              audioUrl: String(data.audioUrl ?? ''),
+            });
+          } else if (type === 'channels:updated' && Array.isArray(data.channels)) {
+            const nextList = data.channels.map(normalizeChannel);
+            setChannels(nextList);
+            setActiveChannelId((current) => {
+              if (current !== null && nextList.some((c) => c.id === current)) return current;
+              const fallback = nextList.find((c) => c.type === 'text') ?? nextList[0] ?? null;
+              return fallback ? fallback.id : null;
+            });
+            setActiveVoiceChannelId((current) =>
+              current !== null && nextList.some((c) => c.id === current) ? current : null,
+            );
+          } else if (type === 'channel:created') {
+            const created = normalizeChannel(data);
+            if (created.id) {
+              setChannels((prev) =>
+                prev.some((c) => c.id === created.id) ? prev : [...prev, created],
+              );
+            }
+          } else if (type === 'channel:deleted') {
+            const deletedId = Number(data.channelId ?? data.id ?? 0);
+            if (deletedId) {
+              setChannels((prev) => {
+                const next = prev.filter((c) => c.id !== deletedId);
+                setActiveChannelId((current) => {
+                  if (current !== deletedId) return current;
+                  const fallback = next.find((c) => c.type === 'text') ?? next[0] ?? null;
+                  return fallback ? fallback.id : null;
+                });
+                return next;
+              });
+              setActiveVoiceChannelId((current) => (current === deletedId ? null : current));
+            }
+          } else if (type === 'error') {
+            const code = typeof data.code === 'string' ? data.code : '';
+            const requestType = typeof data.requestType === 'string' ? data.requestType : '';
+            const errMsg =
+              typeof data.message === 'string'
+                ? data.message
+                : code === 'INVALID_URL'
+                  ? 'URL inválida: solo se permiten enlaces http:// o https://'
+                  : 'Error en tiempo real';
+            if (
+              code === 'INVALID_URL' ||
+              code === 'QUEUE_FULL' ||
+              requestType.startsWith('playlist:')
+            ) {
+              setPlaylistError(errMsg);
+            } else {
+              setAppError(errMsg);
+            }
+          }
+        } catch {
+          // Ignore malformed JSON frames
+        }
+      };
+
+      socket.onclose = (event) => {
+        if (wsRef.current === socket) {
+          wsRef.current = null;
+        }
+        if (disposed) return;
+
+        if (event.code === 4001) {
+          setWsStatus('unauthorized');
+          setUser(null);
+          setAuthError('Tu sesión expiró. Inicia sesión de nuevo.');
+          return;
+        }
+
+        setWsStatus('disconnected');
+        const delayMs = Math.min(10000, 1000 * 2 ** attempt);
+        attempt += 1;
+        reconnectTimer = window.setTimeout(connect, delayMs);
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [user]);
+
+  const sendWs = useCallback((payload: ClientWsMessage): boolean => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setAppError('WebSocket desconectado. Esperando reconexión...');
+      return false;
+    }
+    socket.send(JSON.stringify(payload));
+    return true;
+  }, []);
+
+  const login = useCallback(async (username: string, password: string) => {
+    setAuthSubmitting(true);
+    setAuthError(null);
+    try {
+      const loggedIn = await api.login({ username, password });
+      setUser(loggedIn);
+    } catch (err) {
+      setAuthError(err instanceof ApiError ? err.message : 'No se pudo iniciar sesión');
+      throw err;
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }, []);
+
+  const register = useCallback(
+    async (username: string, password: string, inviteCode: string) => {
+      setAuthSubmitting(true);
+      setAuthError(null);
+      try {
+        const created = await api.register({ username, password, inviteCode });
+        setUser(created);
+      } catch (err) {
+        setAuthError(err instanceof ApiError ? err.message : 'No se pudo completar el registro');
+        throw err;
+      } finally {
+        setAuthSubmitting(false);
+      }
+    },
+    [],
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } finally {
+      setWsStatus('disconnected');
+      setUser(null);
+      setActiveVoiceChannelId(null);
+      setAuthError(null);
+    }
+  }, []);
+
+  const selectTextChannel = useCallback((channelId: number) => {
+    setActiveChannelId(channelId);
+    setActiveView('chat');
+  }, []);
+
+  const joinVoiceChannel = useCallback(
+    (channelId: number) => {
+      setActiveVoiceChannelId(channelId);
+      setActiveView('voice');
+      setIncomingRing((prev) => (prev?.channelId === channelId ? null : prev));
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'voice:join', channelId }));
+      }
+    },
+    [],
+  );
+
+  const ringAllInVoice = useCallback(
+    (channelId: number) => {
+      sendWs({ type: 'voice:ring-all', channelId });
+    },
+    [sendWs],
+  );
+
+  const dismissIncomingRing = useCallback(() => {
+    setIncomingRing(null);
+  }, []);
+
+  const leaveVoiceChannel = useCallback(() => {
+    setActiveVoiceChannelId(null);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'voice:leave' }));
+    }
+  }, []);
+
+  const createChannel = useCallback(async (name: string, type: ChannelType) => {
+    const created = await api.createChannel({ name, type });
+    setChannels((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
+    if (created.type === 'text') {
+      setActiveChannelId(created.id);
+      setActiveView('chat');
+    }
+  }, []);
+
+  const deleteChannel = useCallback(
+    async (channelId: number) => {
+      try {
+        await api.deleteChannel(channelId);
+        setChannels((prev) => {
+          const next = prev.filter((c) => c.id !== channelId);
+          if (activeChannelId === channelId) {
+            const fallback = next.find((c) => c.type === 'text') ?? next[0] ?? null;
+            setActiveChannelId(fallback ? fallback.id : null);
+          }
+          return next;
+        });
+        if (activeVoiceChannelId === channelId) {
+          setActiveVoiceChannelId(null);
+        }
+      } catch (err) {
+        setAppError(err instanceof Error ? err.message : 'No se pudo eliminar el canal');
+      }
+    },
+    [activeChannelId, activeVoiceChannelId],
+  );
+
+  const sendChatMessage = useCallback(
+    (channelId: number, content: string, attachmentUrl?: string) => {
+      const trimmed = content.trim();
+      if (!trimmed && !attachmentUrl) return;
+      sendWs({
+        type: 'chat:send',
+        channelId,
+        content: trimmed,
+        ...(attachmentUrl ? { attachmentUrl } : {}),
+      });
+    },
+    [sendWs],
+  );
+
+  const addPlaylistItem = useCallback(
+    (url: string, title?: string) => {
+      setPlaylistError(null);
+      sendWs({ type: 'playlist:add', url: url.trim(), title: title?.trim() || undefined });
+    },
+    [sendWs],
+  );
+
+  const controlPlaylist = useCallback(
+    (
+      action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
+      opts?: { positionSec?: number; index?: number },
+    ) => {
+      sendWs({ type: 'playlist:control', action, ...opts });
+    },
+    [sendWs],
+  );
+
+  const removePlaylistItem = useCallback(
+    (itemId: string | number) => {
+      sendWs({ type: 'playlist:remove', itemId });
+    },
+    [sendWs],
+  );
+
+  const clearPlaylist = useCallback(() => {
+    sendWs({ type: 'playlist:clear' });
+  }, [sendWs]);
+
+  const notifyTrackEnded = useCallback(
+    (itemId: string | number) => {
+      sendWs({ type: 'playlist:ended', itemId });
+    },
+    [sendWs],
+  );
+
+  return {
+    user,
+    authChecking,
+    authSubmitting,
+    authError,
+    channels,
+    activeChannelId,
+    activeVoiceChannelId,
+    activeView,
+    setActiveView,
+    messagesByChannel,
+    onlineUsers,
+    playlist,
+    wsStatus,
+    serverClockOffsetMs,
+    incomingRing,
+    ringAllInVoice,
+    dismissIncomingRing,
+    appError,
+    clearAppError: () => setAppError(null),
+    playlistError,
+    clearPlaylistError: () => setPlaylistError(null),
+    login,
+    register,
+    logout,
+    updateProfile: async (input: {
+      username?: string;
+      displayName?: string | null;
+      avatarUrl?: string | null;
+    }) => {
+      const updated = await api.updateProfile(input);
+      setUser(updated);
+      return updated;
+    },
+    selectTextChannel,
+    joinVoiceChannel,
+    leaveVoiceChannel,
+    createChannel,
+    deleteChannel,
+    sendChatMessage,
+    addPlaylistItem,
+    controlPlaylist,
+    removePlaylistItem,
+    clearPlaylist,
+    notifyTrackEnded,
+  };
+}

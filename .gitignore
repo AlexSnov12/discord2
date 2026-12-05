@@ -1,0 +1,29 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies & Build
+node_modules/
+dist/
+build/
+target/
+.venv/
+__pycache__/
+
+# Docker & Data
+data/
+volumes/
+logs/
+*.log
+
+# Cookies (never commit)
+cookies/

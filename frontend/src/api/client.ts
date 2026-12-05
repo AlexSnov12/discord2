@@ -1,0 +1,264 @@
+import type {
+  Channel,
+  ChannelType,
+  ChatMessage,
+  LiveKitTokenResponse,
+  MediaSearchResult,
+  NekoConfig,
+  User,
+} from '../types/discord.js';
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+export function normalizeUser(raw: unknown): User {
+  const obj = asRecord(raw);
+  const candidate = 'user' in obj ? asRecord(obj.user) : obj;
+  const role = candidate.role === 'admin' ? 'admin' : 'member';
+  return {
+    id: Number(candidate.id ?? 0),
+    username: String(candidate.username ?? ''),
+    ...(candidate.displayName !== undefined
+      ? { displayName: typeof candidate.displayName === 'string' ? candidate.displayName : null }
+      : {}),
+    ...(candidate.avatarUrl !== undefined
+      ? { avatarUrl: typeof candidate.avatarUrl === 'string' ? candidate.avatarUrl : null }
+      : {}),
+    role,
+  };
+}
+
+export function normalizeChannel(raw: unknown): Channel {
+  const obj = asRecord(raw);
+  const candidate = 'channel' in obj ? asRecord(obj.channel) : obj;
+  return {
+    id: Number(candidate.id ?? 0),
+    name: String(candidate.name ?? ''),
+    type: candidate.type === 'voice' ? 'voice' : 'text',
+    createdAt:
+      typeof candidate.createdAt === 'string'
+        ? candidate.createdAt
+        : typeof candidate.created_at === 'string'
+          ? candidate.created_at
+          : undefined,
+  };
+}
+
+export function normalizeMessage(raw: unknown): ChatMessage {
+  const obj = asRecord(raw);
+  const candidate = 'message' in obj && typeof obj.message === 'object' ? asRecord(obj.message) : obj;
+  const rawCreatedAt = candidate.createdAt ?? candidate.created_at;
+  const createdAt =
+    typeof rawCreatedAt === 'number'
+      ? rawCreatedAt
+      : typeof rawCreatedAt === 'string' && rawCreatedAt.length > 0
+        ? rawCreatedAt
+        : Date.now();
+  const rawAttachment = candidate.attachmentUrl ?? candidate.attachment_url;
+  return {
+    id: Number(candidate.id ?? Date.now()),
+    channelId: Number(candidate.channelId ?? candidate.channel_id ?? 0),
+    userId: Number(candidate.userId ?? candidate.user_id ?? 0),
+    username: String(candidate.username ?? candidate.author ?? 'Usuario'),
+    content: String(candidate.content ?? ''),
+    ...(typeof rawAttachment === 'string' && rawAttachment.length > 0
+      ? { attachmentUrl: rawAttachment }
+      : {}),
+    createdAt,
+  };
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '');
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as { error?: string; message?: string };
+      if (parsed.error) return parsed.error;
+      if (parsed.message) return parsed.message;
+    } catch {
+      return text;
+    }
+  }
+  return response.statusText || `Request failed with status ${response.status}`;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+  if (init?.body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response), response.status);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export function buildWebSocketUrl(
+  loc: Pick<Location, 'protocol' | 'host'> = window.location,
+): string {
+  const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${loc.host}/ws`;
+}
+
+export const api = {
+  async register(input: {
+    username: string;
+    password: string;
+    inviteCode: string;
+  }): Promise<User> {
+    const data = await requestJson<unknown>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeUser(data);
+  },
+
+  async login(input: { username: string; password: string }): Promise<User> {
+    const data = await requestJson<unknown>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeUser(data);
+  },
+
+  async logout(): Promise<void> {
+    await requestJson<unknown>('/api/auth/logout', { method: 'POST' });
+  },
+
+  async me(): Promise<User | null> {
+    try {
+      const data = await requestJson<unknown>('/api/auth/me');
+      return normalizeUser(data);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  async listChannels(): Promise<Channel[]> {
+    const data = await requestJson<unknown>('/api/channels');
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(asRecord(data).channels)
+        ? (asRecord(data).channels as unknown[])
+        : [];
+    return rawList.map(normalizeChannel);
+  },
+
+  async createChannel(input: { name: string; type: ChannelType }): Promise<Channel> {
+    const data = await requestJson<unknown>('/api/channels', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return normalizeChannel(data);
+  },
+
+  async deleteChannel(channelId: number): Promise<void> {
+    await requestJson<unknown>(`/api/channels/${channelId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getChannelMessages(channelId: number): Promise<ChatMessage[]> {
+    const data = await requestJson<unknown>(`/api/channels/${channelId}/messages`);
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(asRecord(data).messages)
+        ? (asRecord(data).messages as unknown[])
+        : [];
+    return rawList.map(normalizeMessage);
+  },
+
+  async getLiveKitToken(channelId: number, includeViewer = false): Promise<LiveKitTokenResponse> {
+    const data = await requestJson<unknown>('/api/media/livekit-token', {
+      method: 'POST',
+      body: JSON.stringify(includeViewer ? { channelId, includeViewer: true } : { channelId }),
+    });
+    const obj = asRecord(data);
+    return {
+      token: typeof data === 'string' ? data : String(obj.token ?? ''),
+      url:
+        typeof obj.url === 'string'
+          ? obj.url
+          : typeof obj.livekitUrl === 'string'
+            ? obj.livekitUrl
+            : undefined,
+      ...(typeof obj.viewerToken === 'string' && obj.viewerToken.length > 0
+        ? { viewerToken: obj.viewerToken }
+        : {}),
+    };
+  },
+
+  async getNekoConfig(): Promise<NekoConfig> {
+    const data = await requestJson<unknown>('/api/media/neko-config');
+    const obj = asRecord(data);
+    const rawUrl = obj.url ?? obj.path ?? obj.wsPath ?? '/neko/';
+    return {
+      url: typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : '/neko/',
+      displayName: String(obj.displayName ?? obj.username ?? ''),
+      isAdmin: Boolean(obj.isAdmin),
+      password: typeof obj.password === 'string' ? obj.password : undefined,
+      adminPassword: typeof obj.adminPassword === 'string' ? obj.adminPassword : undefined,
+    };
+  },
+
+  async searchMedia(query: string): Promise<MediaSearchResult[]> {
+    const data = await requestJson<{ results?: MediaSearchResult[] }>(
+      `/api/media/search?q=${encodeURIComponent(query)}`,
+    );
+    return Array.isArray(data.results) ? data.results : [];
+  },
+
+  async updateProfile(input: {
+    username?: string;
+    displayName?: string | null;
+    avatarUrl?: string | null;
+  }): Promise<User> {
+    const data = await requestJson<unknown>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    return normalizeUser(data);
+  },
+
+  async getInviteInfo(): Promise<{ inviteCode: string }> {
+    return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
+  },
+
+  async uploadChatImage(dataUrl: string): Promise<{ url: string; expiresAt: number }> {
+    return requestJson<{ url: string; expiresAt: number }>('/api/uploads', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
+    });
+  },
+};

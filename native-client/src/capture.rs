@@ -1,0 +1,686 @@
+//! Cross-platform OS screen and window capture abstraction.
+//!
+//! Uses `scap` to interface with native GPU-backed capture APIs:
+//! - **Windows**: Windows Graphics Capture (WGC) / DXGI Desktop Duplication.
+//! - **Linux**: xdg-desktop-portal + PipeWire (Wayland & X11).
+//!
+//! Captured BGRA frames are scaled and converted **directly** to I420
+//! (BT.601, limited range) on the capture thread in a single pass, so no
+//! intermediate RGBA buffer is ever allocated. The resulting
+//! [`CapturedI420Frame`] can be copied straight into a LiveKit `I420Buffer`
+//! for `NativeVideoSource`, where `libwebrtc` handles (hardware-accelerated
+//! when available) H.264 encoding.
+
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Context, Result};
+use scap::capturer::{Capturer, Options};
+use scap::frame::{Frame, FrameType};
+use scap::Target;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tracing::{error, info, warn};
+
+/// Prefix used for display (monitor) source identifiers, e.g. `display:1`.
+const DISPLAY_PREFIX: &str = "display";
+/// Prefix used for window source identifiers, e.g. `window:4242`.
+const WINDOW_PREFIX: &str = "window";
+
+// ---------------------------------------------------------------------------
+// Source enumeration
+// ---------------------------------------------------------------------------
+
+/// A capturable screen or window, as exposed to the UI source picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSourceInfo {
+    /// Stable identifier to pass back as [`CaptureConfig::source_id`]
+    /// (`"display:<id>"` or `"window:<id>"`).
+    pub id: String,
+    /// Human-readable title (monitor name or window title).
+    pub title: String,
+    /// Source kind: `"display"` or `"window"`.
+    pub kind: String,
+}
+
+/// Lists every display and window that the OS capture backend exposes.
+///
+/// On Linux/Wayland the xdg-desktop-portal usually hides individual targets
+/// (the user picks in the portal dialog instead), so an empty list is a
+/// valid, non-error result.
+pub fn list_capture_sources() -> Result<Vec<CaptureSourceInfo>> {
+    if !scap::is_supported() {
+        bail!("Native screen capture is not supported on this host/session");
+    }
+    Ok(scap::get_all_targets().iter().map(target_to_info).collect())
+}
+
+fn target_to_info(target: &Target) -> CaptureSourceInfo {
+    match target {
+        Target::Display(d) => CaptureSourceInfo {
+            id: format_source_id(SourceKind::Display, d.id),
+            title: non_empty_title(&d.title, || format!("Display {}", d.id)),
+            kind: DISPLAY_PREFIX.to_string(),
+        },
+        Target::Window(w) => CaptureSourceInfo {
+            id: format_source_id(SourceKind::Window, w.id),
+            title: non_empty_title(&w.title, || format!("Window {}", w.id)),
+            kind: WINDOW_PREFIX.to_string(),
+        },
+    }
+}
+
+fn non_empty_title(title: &str, fallback: impl FnOnce() -> String) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        fallback()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    Display,
+    Window,
+}
+
+fn format_source_id(kind: SourceKind, id: u32) -> String {
+    match kind {
+        SourceKind::Display => format!("{DISPLAY_PREFIX}:{id}"),
+        SourceKind::Window => format!("{WINDOW_PREFIX}:{id}"),
+    }
+}
+
+/// Parses `"display:<n>"`, `"window:<n>"` or a bare `"<n>"` (kind unknown).
+fn parse_source_id(source_id: &str) -> Option<(Option<SourceKind>, u32)> {
+    let s = source_id.trim();
+    match s.split_once(':') {
+        Some((prefix, num)) => {
+            let kind = match prefix.trim().to_ascii_lowercase().as_str() {
+                DISPLAY_PREFIX | "screen" | "monitor" => SourceKind::Display,
+                WINDOW_PREFIX => SourceKind::Window,
+                _ => return None,
+            };
+            num.trim().parse().ok().map(|id| (Some(kind), id))
+        }
+        None => s.parse().ok().map(|id| (None, id)),
+    }
+}
+
+fn target_matches(target: &Target, kind: Option<SourceKind>, id: u32) -> bool {
+    match target {
+        Target::Display(d) => kind != Some(SourceKind::Window) && d.id == id,
+        Target::Window(w) => kind != Some(SourceKind::Display) && w.id == id,
+    }
+}
+
+/// Resolves an optional `source_id` to a concrete `scap::Target`.
+///
+/// `None`/empty means "let the backend pick" (primary display or portal
+/// dialog). A bare numeric id prefers displays over windows.
+fn resolve_target(source_id: Option<&str>) -> Result<Option<Target>> {
+    let Some(raw) = source_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let (kind, id) =
+        parse_source_id(raw).ok_or_else(|| anyhow!("Malformed capture source_id: {raw:?}"))?;
+
+    let targets = scap::get_all_targets();
+    let found = targets
+        .iter()
+        .filter(|t| matches!(t, Target::Display(_)))
+        .chain(targets.iter().filter(|t| matches!(t, Target::Window(_))))
+        .find(|t| target_matches(t, kind, id))
+        .cloned();
+
+    match found {
+        Some(target) => Ok(Some(target)),
+        None => bail!("Capture source {raw:?} not found (it may have been closed or disconnected)"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Configuration & frames
+// ---------------------------------------------------------------------------
+
+/// Configuration for a native screen-share capture session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureConfig {
+    /// Target capture frame rate (typically 30 or 60 fps).
+    pub fps: u32,
+    /// Maximum output width (bounding box; aspect ratio is preserved).
+    pub width: u32,
+    /// Maximum output height (bounding box; aspect ratio is preserved).
+    pub height: u32,
+    /// Target encoder bitrate in bits per second (consumed by the publisher).
+    pub bitrate_bps: u64,
+    /// Optional source identifier from [`list_capture_sources`].
+    pub source_id: Option<String>,
+    /// Whether to include the mouse cursor in captured frames.
+    pub show_cursor: bool,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            fps: 60,
+            width: 1920,
+            height: 1080,
+            bitrate_bps: 6_000_000,
+            source_id: None,
+            show_cursor: true,
+        }
+    }
+}
+
+/// Planar I420 (YUV 4:2:0) frame produced by the native capture thread.
+///
+/// `y.len() == width * height`, `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
+#[derive(Debug, Clone)]
+pub struct CapturedI420Frame {
+    pub width: u32,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+    pub timestamp_us: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Capture session
+// ---------------------------------------------------------------------------
+
+/// Handle to an active OS screen-capture worker thread.
+pub struct ScreenCaptureSession {
+    running: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ScreenCaptureSession {
+    /// Checks whether the current OS session supports native screen capture
+    /// (e.g., WGC on Windows 10/11 or PipeWire portal on Linux).
+    pub fn is_supported() -> bool {
+        scap::is_supported()
+    }
+
+    /// Starts native screen capture on a dedicated thread and sends I420
+    /// frames to `frame_tx`.
+    pub fn start(config: CaptureConfig, frame_tx: mpsc::Sender<CapturedI420Frame>) -> Result<Self> {
+        if !Self::is_supported() {
+            bail!("Native screen capture is not supported on this host/session");
+        }
+
+        if !scap::has_permission() && !scap::request_permission() {
+            bail!("Screen capture permission was denied by the OS or user");
+        }
+
+        // Resolve before spawning so an invalid source fails fast to the caller.
+        let target = resolve_target(config.source_id.as_deref())?;
+
+        let running = Arc::new(AtomicBool::new(true));
+        let running_clone = Arc::clone(&running);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
+
+        let worker = thread::Builder::new()
+            .name("native-screen-capture".to_string())
+            .spawn(move || {
+                if let Err(err) =
+                    run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
+                {
+                    error!(error = %err, "Screen capture thread exited with error");
+                    // Unblocks `start` if initialization failed (no-op afterwards).
+                    let _ = ready_tx.send(Err(err));
+                }
+            })
+            .context("Failed to spawn screen capture thread")?;
+
+        let init = ready_rx
+            .recv()
+            .context("Capture thread terminated before initialization");
+        match init {
+            Ok(Ok(())) => Ok(Self {
+                running,
+                worker: Some(worker),
+            }),
+            Ok(Err(err)) | Err(err) => {
+                running.store(false, Ordering::Relaxed);
+                let _ = worker.join();
+                Err(err)
+            }
+        }
+    }
+
+    /// Stops screen capture and joins the worker thread.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ScreenCaptureSession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_capture_thread(
+    config: CaptureConfig,
+    target: Option<Target>,
+    frame_tx: mpsc::Sender<CapturedI420Frame>,
+    running: Arc<AtomicBool>,
+    ready_tx: &std::sync::mpsc::Sender<Result<()>>,
+) -> Result<()> {
+    let options = Options {
+        fps: config.fps.max(1),
+        show_cursor: config.show_cursor,
+        show_highlight: false,
+        target,
+        output_type: FrameType::BGRAFrame,
+        ..Default::default()
+    };
+
+    let mut capturer =
+        Capturer::build(options).map_err(|e| anyhow!("Failed to build scap Capturer: {e:?}"))?;
+    capturer.start_capture();
+    info!(
+        fps = config.fps,
+        max_width = config.width,
+        max_height = config.height,
+        source_id = ?config.source_id,
+        "Native screen capture started"
+    );
+
+    let _ = ready_tx.send(Ok(()));
+
+    let max_w = if config.width == 0 {
+        u32::MAX
+    } else {
+        config.width
+    };
+    let max_h = if config.height == 0 {
+        u32::MAX
+    } else {
+        config.height
+    };
+
+    while running.load(Ordering::Relaxed) {
+        match capturer.get_next_frame() {
+            Ok(Frame::BGRA(frame)) => {
+                if frame.width <= 0 || frame.height <= 0 || frame.data.is_empty() {
+                    continue;
+                }
+                // Skip conversion work entirely if the consumer is saturated.
+                if frame_tx.capacity() == 0 {
+                    warn!("Video capture channel full; dropping frame to avoid latency buildup");
+                    continue;
+                }
+
+                let src_w = frame.width as u32;
+                let src_h = frame.height as u32;
+                let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, max_w, max_h);
+                let (y, u, v) = bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h);
+
+                let timestamp_us = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_micros() as u64)
+                    .unwrap_or(0);
+
+                let video_frame = CapturedI420Frame {
+                    width: dst_w,
+                    height: dst_h,
+                    y,
+                    u,
+                    v,
+                    timestamp_us,
+                };
+
+                match frame_tx.try_send(video_frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        warn!(
+                            "Video capture channel full; dropping frame to avoid latency buildup"
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        info!("Video frame consumer dropped; stopping capture");
+                        break;
+                    }
+                }
+            }
+            Ok(_) => {
+                // Ignore non-BGRA frame variants (not requested).
+            }
+            Err(err) => {
+                if running.load(Ordering::Relaxed) {
+                    warn!(error = ?err, "Error reading next captured frame");
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
+    capturer.stop_capture();
+    info!("Native screen capture stopped");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Scaling & colour conversion
+// ---------------------------------------------------------------------------
+
+/// Fits `src_w x src_h` inside the `max_w x max_h` bounding box, preserving
+/// aspect ratio, never upscaling, and rounding both sides down to even
+/// numbers (required by I420 chroma subsampling and H.264). Minimum `2x2`.
+pub fn fit_target_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let even = |v: u64| -> u32 { ((v.min(u32::MAX as u64) as u32) & !1).max(2) };
+
+    if src_w == 0 || src_h == 0 {
+        return (even(max_w.min(2) as u64), even(max_h.min(2) as u64));
+    }
+
+    let (sw, sh) = (src_w as u64, src_h as u64);
+    let (mw, mh) = (max_w.max(2) as u64, max_h.max(2) as u64);
+
+    if sw <= mw && sh <= mh {
+        return (even(sw), even(sh));
+    }
+
+    // Compare sw/sh vs mw/mh without floats: limiting side is the one that overflows more.
+    if sw * mh >= sh * mw {
+        // Width-limited.
+        let h = (sh * mw + sw / 2) / sw;
+        (even(mw), even(h))
+    } else {
+        // Height-limited.
+        let w = (sw * mh + sh / 2) / sh;
+        (even(w), even(mh))
+    }
+}
+
+/// BT.601 limited-range luma from 8-bit RGB (fixed point, 8 fractional bits).
+#[inline(always)]
+fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
+    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16).clamp(0, 255) as u8
+}
+
+/// BT.601 limited-range chroma from 8-bit RGB.
+#[inline(always)]
+fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
+    let u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+    let v = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+    (u, v)
+}
+
+/// Builds a nearest-neighbour (pixel-centre) source index map for one axis.
+fn build_axis_map(src: u32, dst: u32) -> Vec<usize> {
+    let (src, dst) = (src as u64, dst as u64);
+    (0..dst)
+        .map(|d| (((2 * d + 1) * src) / (2 * dst)).min(src - 1) as usize)
+        .collect()
+}
+
+/// Scales a BGRA8 frame and converts it to planar I420 in a single pass.
+///
+/// - Scaling is nearest-neighbour (pixel-centre sampling); chroma is the
+///   average of the four scaled luma-site colours of each 2x2 block.
+/// - Row stride is inferred from `bgra.len() / src_h`, so padded rows (as
+///   returned by some GPU capture backends) are handled transparently.
+/// - Odd destination sizes are supported (`ceil(w/2) x ceil(h/2)` chroma).
+/// - If the input buffer is too small for `src_w x src_h`, a black frame of
+///   the requested size is returned instead of panicking.
+///
+/// Returns `(y, u, v)` planes with tight strides (`dst_w`, `ceil(dst_w/2)`).
+pub fn bgra_to_i420_scaled(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let cw = dw.div_ceil(2);
+    let ch = dh.div_ceil(2);
+
+    let mut y_plane = vec![16u8; dw * dh];
+    let mut u_plane = vec![128u8; cw * ch];
+    let mut v_plane = vec![128u8; cw * ch];
+
+    if dw == 0 || dh == 0 || src_w == 0 || src_h == 0 {
+        return (y_plane, u_plane, v_plane);
+    }
+
+    let row_bytes = src_w as usize * 4;
+    let stride = bgra.len() / src_h as usize;
+    if stride < row_bytes {
+        warn!(
+            len = bgra.len(),
+            src_w, src_h, "BGRA buffer smaller than declared frame size; emitting black frame"
+        );
+        return (y_plane, u_plane, v_plane);
+    }
+
+    let x_map = build_axis_map(src_w, dst_w);
+    let y_map = build_axis_map(src_h, dst_h);
+
+    // Process two destination rows at a time so each chroma sample is
+    // computed from the same RGB values that produced its luma samples.
+    for cy in 0..ch {
+        let dy0 = cy * 2;
+        let dy1 = (dy0 + 1).min(dh - 1);
+        let has_row1 = dy0 + 1 < dh;
+        let row0 = &bgra[y_map[dy0] * stride..y_map[dy0] * stride + row_bytes];
+        let row1 = &bgra[y_map[dy1] * stride..y_map[dy1] * stride + row_bytes];
+
+        for cx in 0..cw {
+            let dx0 = cx * 2;
+            let has_col1 = dx0 + 1 < dw;
+            let dx1 = if has_col1 { dx0 + 1 } else { dx0 };
+
+            let (mut sr, mut sg, mut sb, mut n) = (0i32, 0i32, 0i32, 0i32);
+
+            let mut sample = |row: &[u8], dy: usize, dx: usize| {
+                let o = x_map[dx] * 4;
+                let b = row[o] as i32;
+                let g = row[o + 1] as i32;
+                let r = row[o + 2] as i32;
+                y_plane[dy * dw + dx] = rgb_to_y(r, g, b);
+                sr += r;
+                sg += g;
+                sb += b;
+                n += 1;
+            };
+
+            sample(row0, dy0, dx0);
+            if has_col1 {
+                sample(row0, dy0, dx1);
+            }
+            if has_row1 {
+                sample(row1, dy1, dx0);
+                if has_col1 {
+                    sample(row1, dy1, dx1);
+                }
+            }
+
+            let half = n / 2;
+            let (u, v) = rgb_to_uv((sr + half) / n, (sg + half) / n, (sb + half) / n);
+            u_plane[cy * cw + cx] = u;
+            v_plane[cy * cw + cx] = v;
+        }
+    }
+
+    (y_plane, u_plane, v_plane)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_bgra(w: u32, h: u32, b: u8, g: u8, r: u8) -> Vec<u8> {
+        [b, g, r, 255].repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_produces_exact_plane_sizes_even_when_downscaling() {
+        let bgra = solid_bgra(4, 4, 10, 20, 30);
+        let (y, u, v) = bgra_to_i420_scaled(&bgra, 4, 4, 2, 2);
+        assert_eq!(y.len(), 4);
+        assert_eq!(u.len(), 1);
+        assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_handles_odd_dimensions_and_upscaling() {
+        let bgra = solid_bgra(3, 3, 0, 0, 0);
+        let (y, u, v) = bgra_to_i420_scaled(&bgra, 3, 3, 5, 3);
+        assert_eq!(y.len(), 15);
+        assert_eq!(u.len(), 3 * 2);
+        assert_eq!(v.len(), 3 * 2);
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_converts_reference_colours() {
+        // White -> Y=235, U=V=128; black -> Y=16, U=V=128 (BT.601 limited).
+        let (y, u, v) = bgra_to_i420_scaled(&solid_bgra(4, 4, 255, 255, 255), 4, 4, 4, 4);
+        assert!(y.iter().all(|&p| p == 235));
+        assert!(u.iter().chain(v.iter()).all(|&p| p == 128));
+
+        let (y, u, v) = bgra_to_i420_scaled(&solid_bgra(4, 4, 0, 0, 0), 4, 4, 2, 2);
+        assert!(y.iter().all(|&p| p == 16));
+        assert!(u.iter().chain(v.iter()).all(|&p| p == 128));
+
+        // Pure red: Y≈82, U≈90, V≈240.
+        let (y, u, v) = bgra_to_i420_scaled(&solid_bgra(2, 2, 0, 0, 255), 2, 2, 2, 2);
+        assert!(y.iter().all(|&p| (81..=83).contains(&p)), "{y:?}");
+        assert!((89..=91).contains(&u[0]), "{u:?}");
+        assert!((239..=241).contains(&v[0]), "{v:?}");
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_respects_padded_row_stride() {
+        // 2x2 white image with 8 bytes of black padding per row.
+        let mut bgra = Vec::new();
+        for _ in 0..2 {
+            bgra.extend_from_slice(&[255; 8]);
+            bgra.extend_from_slice(&[0; 8]);
+        }
+        let (y, _, _) = bgra_to_i420_scaled(&bgra, 2, 2, 2, 2);
+        assert!(y.iter().all(|&p| p == 235), "{y:?}");
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_returns_black_frame_on_short_buffer() {
+        let (y, u, v) = bgra_to_i420_scaled(&[0u8; 10], 4, 4, 2, 2);
+        assert_eq!((y.len(), u.len(), v.len()), (4, 1, 1));
+        assert!(y.iter().all(|&p| p == 16));
+        assert!(u.iter().chain(v.iter()).all(|&p| p == 128));
+    }
+
+    #[test]
+    fn bgra_to_i420_scaled_samples_correct_quadrants_when_downscaling() {
+        // 4x4: left half black, right half white -> 2x2: [16, 235] per row.
+        let mut bgra = Vec::new();
+        for _ in 0..4 {
+            bgra.extend_from_slice(&[0, 0, 0, 255, 0, 0, 0, 255]);
+            bgra.extend_from_slice(&[255; 8]);
+        }
+        let (y, _, _) = bgra_to_i420_scaled(&bgra, 4, 4, 2, 2);
+        assert_eq!(y, vec![16, 235, 16, 235]);
+    }
+
+    #[test]
+    fn fit_target_dimensions_preserves_aspect_ratio_and_even_alignment() {
+        let cases = [
+            // (src, bbox, expected)
+            ((3840, 2160), (1920, 1080), (1920, 1080)),
+            ((2560, 1440), (1280, 720), (1280, 720)),
+            ((3440, 1440), (1920, 1080), (1920, 804)), // ultrawide, width-limited
+            ((1080, 1920), (1920, 1080), (608, 1080)), // portrait, height-limited
+            ((1366, 768), (1280, 720), (1280, 720)),
+            ((1281, 721), (1920, 1080), (1280, 720)), // no upscale, odd -> even
+            ((640, 480), (1280, 720), (640, 480)),
+        ];
+        for ((sw, sh), (mw, mh), expected) in cases {
+            let (w, h) = fit_target_dimensions(sw, sh, mw, mh);
+            assert_eq!((w, h), expected, "src {sw}x{sh} in {mw}x{mh}");
+            assert!(w % 2 == 0 && h % 2 == 0, "not even: {w}x{h}");
+            assert!(w <= mw && h <= mh, "exceeds bbox: {w}x{h}");
+            let src_ar = sw as f64 / sh as f64;
+            let dst_ar = w as f64 / h as f64;
+            assert!(
+                (src_ar - dst_ar).abs() / src_ar < 0.01,
+                "aspect drift {src_ar} vs {dst_ar}"
+            );
+        }
+    }
+
+    #[test]
+    fn fit_target_dimensions_handles_degenerate_inputs() {
+        assert_eq!(fit_target_dimensions(1, 1, 1920, 1080), (2, 2));
+        assert_eq!(fit_target_dimensions(0, 0, 1920, 1080), (2, 2));
+        let (w, h) = fit_target_dimensions(10_000, 10, 1920, 1080);
+        assert_eq!(w, 1920);
+        assert!(h >= 2 && h % 2 == 0);
+    }
+
+    #[test]
+    fn parse_source_id_accepts_prefixed_and_bare_ids() {
+        assert_eq!(
+            parse_source_id("display:3"),
+            Some((Some(SourceKind::Display), 3))
+        );
+        assert_eq!(
+            parse_source_id(" window:4242 "),
+            Some((Some(SourceKind::Window), 4242))
+        );
+        assert_eq!(
+            parse_source_id("screen:1"),
+            Some((Some(SourceKind::Display), 1))
+        );
+        assert_eq!(parse_source_id("7"), Some((None, 7)));
+        assert_eq!(parse_source_id("tab:1"), None);
+        assert_eq!(parse_source_id("display:abc"), None);
+        assert_eq!(parse_source_id(""), None);
+    }
+
+    #[test]
+    fn source_ids_round_trip_through_format_and_parse() {
+        for (kind, id) in [(SourceKind::Display, 0), (SourceKind::Window, u32::MAX)] {
+            assert_eq!(
+                parse_source_id(&format_source_id(kind, id)),
+                Some((Some(kind), id))
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_target_without_source_id_lets_backend_choose() {
+        assert!(resolve_target(None).unwrap().is_none());
+        assert!(resolve_target(Some("   ")).unwrap().is_none());
+        assert!(resolve_target(Some("not-an-id")).is_err());
+    }
+
+    #[test]
+    fn capture_config_default_is_1080p60() {
+        let cfg = CaptureConfig::default();
+        assert_eq!((cfg.fps, cfg.width, cfg.height), (60, 1920, 1080));
+        assert!(cfg.bitrate_bps > 0);
+        assert!(cfg.source_id.is_none());
+        assert!(cfg.show_cursor);
+    }
+}

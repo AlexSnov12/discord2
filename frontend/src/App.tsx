@@ -1,0 +1,165 @@
+import { useState } from 'react';
+import { X } from 'lucide-react';
+import { AuthGate } from './components/AuthGate.js';
+import { ChannelSidebar } from './components/ChannelSidebar.js';
+import { TextChat } from './components/TextChat.js';
+import { VoiceStage } from './components/VoiceStage.js';
+import { NekoPanel } from './components/NekoPanel.js';
+import { PlaylistPanel } from './components/PlaylistPanel.js';
+import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
+import { IncomingCallBanner } from './components/IncomingCallBanner.js';
+import { useRoomStore } from './state/useRoomStore.js';
+import {
+  loadAudioSettings,
+  saveAudioSettings,
+  type AudioSettings,
+} from './utils/audioSettings.js';
+
+export function App() {
+  const store = useRoomStore();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+
+  if (store.authChecking) {
+    return (
+      <div className="auth-backdrop">
+        <div className="loading-card">Comprobando sesión...</div>
+      </div>
+    );
+  }
+
+  if (!store.user) {
+    return (
+      <AuthGate
+        onLogin={store.login}
+        onRegister={store.register}
+        error={store.authError}
+        loading={store.authSubmitting}
+      />
+    );
+  }
+
+  const activeTextChannel =
+    store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text') ??
+    store.channels.find((c) => c.type === 'text') ??
+    null;
+
+  const activeVoiceChannel =
+    store.activeVoiceChannelId !== null
+      ? store.channels.find((c) => c.id === store.activeVoiceChannelId) ?? null
+      : null;
+
+  const activeMessages = activeTextChannel
+    ? store.messagesByChannel[activeTextChannel.id] ?? []
+    : [];
+
+  return (
+    <div className="app-shell">
+      <ChannelSidebar
+        user={store.user}
+        channels={store.channels}
+        activeChannelId={activeTextChannel?.id ?? null}
+        activeVoiceChannelId={store.activeVoiceChannelId}
+        activeView={store.activeView}
+        wsStatus={store.wsStatus}
+        onlineUsers={store.onlineUsers}
+        playlistPlaying={store.playlist.isPlaying}
+        playlistCount={store.playlist.queue.length}
+        onSelectTextChannel={store.selectTextChannel}
+        onJoinVoiceChannel={store.joinVoiceChannel}
+        onLeaveVoiceChannel={store.leaveVoiceChannel}
+        onSelectView={store.setActiveView}
+        onCreateChannel={store.createChannel}
+        onDeleteChannel={store.deleteChannel}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLogout={() => void store.logout()}
+      />
+
+      <main className="main-stage">
+        {store.incomingRing && (
+          <IncomingCallBanner
+            ring={store.incomingRing}
+            onAccept={() => {
+              store.joinVoiceChannel(store.incomingRing!.channelId);
+              store.dismissIncomingRing();
+            }}
+            onDismiss={store.dismissIncomingRing}
+          />
+        )}
+        {store.appError && (
+          <div className="toast-error" role="alert">
+            <span>{store.appError}</span>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              aria-label="Cerrar aviso"
+              onClick={store.clearAppError}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        <div className="stage-body">
+          {store.activeView === 'chat' && (
+            <TextChat
+              channel={activeTextChannel}
+              messages={activeMessages}
+              onlineUsers={store.onlineUsers}
+              wsConnected={store.wsStatus === 'connected'}
+              onSendMessage={store.sendChatMessage}
+            />
+          )}
+
+          {store.activeView === 'playlist' && (
+            <PlaylistPanel
+              playlist={store.playlist}
+              error={store.playlistError}
+              clockOffsetMs={store.serverClockOffsetMs}
+              isAdmin={store.user.role === 'admin'}
+              onAdd={store.addPlaylistItem}
+              onControl={store.controlPlaylist}
+              onRemove={store.removePlaylistItem}
+              onClear={store.clearPlaylist}
+              onEnded={store.notifyTrackEnded}
+            />
+          )}
+
+          {store.activeView === 'neko' && <NekoPanel />}
+
+          {store.activeView === 'voice' && !activeVoiceChannel && (
+            <div className="stage-empty">
+              Selecciona una sala de voz en la barra lateral para conectarte.
+            </div>
+          )}
+
+          {activeVoiceChannel && (
+            <VoiceStage
+              channel={activeVoiceChannel}
+              compact={store.activeView !== 'voice'}
+              audioSettings={audioSettings}
+              onExpand={() => store.setActiveView('voice')}
+              onLeave={store.leaveVoiceChannel}
+              onRingAll={() => store.ringAllInVoice(activeVoiceChannel.id)}
+            />
+          )}
+        </div>
+      </main>
+
+      {settingsOpen && (
+        <ProfileSettingsModal
+          user={store.user}
+          audioSettings={audioSettings}
+          onSaveAudioSettings={(next) => {
+            setAudioSettings(next);
+            saveAudioSettings(next);
+          }}
+          onSave={store.updateProfile}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;

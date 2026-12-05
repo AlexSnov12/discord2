@@ -1,0 +1,720 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  ListMusic,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Plus,
+  Trash2,
+  RefreshCw,
+  Headphones,
+  Search,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client.js';
+import type { MediaSearchResult, PlaylistState } from '../types/discord.js';
+import {
+  classifyMediaUrl,
+  computeExpectedPosition,
+  extractYouTubeId,
+  formatTimeSec,
+  shouldCorrectDrift,
+} from '../utils/playlistSync.js';
+
+interface PlaylistPanelProps {
+  playlist: PlaylistState;
+  error: string | null;
+  clockOffsetMs?: number;
+  isAdmin?: boolean;
+  onAdd: (url: string, title?: string) => void;
+  onControl: (
+    action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
+    opts?: { positionSec?: number; index?: number },
+  ) => void;
+  onRemove: (itemId: string | number) => void;
+  onClear?: () => void;
+  onEnded?: (itemId: string | number) => void;
+}
+
+interface YTPlayerInstance {
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  setVolume?: (volume: number) => void;
+  mute?: () => void;
+  unMute?: () => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  loadVideoById: (videoId: string, startSeconds?: number) => void;
+  cueVideoById: (videoId: string, startSeconds?: number) => void;
+  destroy: () => void;
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        opts: {
+          videoId?: string;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: () => void;
+            onStateChange?: (e: { data: number }) => void;
+          };
+        },
+      ) => YTPlayerInstance;
+    };
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<void> | null = null;
+function ensureYouTubeIframeApi(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (window.YT?.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<void>((resolve) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prevReady?.();
+      resolve();
+    };
+    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      document.head.appendChild(script);
+    }
+  });
+  return ytApiPromise;
+}
+
+export function PlaylistPanel({
+  playlist,
+  error,
+  clockOffsetMs = 0,
+  isAdmin = false,
+  onAdd,
+  onControl,
+  onRemove,
+  onClear,
+  onEnded,
+}: PlaylistPanelProps) {
+  const [urlInput, setUrlInput] = useState('');
+  const [titleInput, setTitleInput] = useState('');
+  const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [audioOnlyRelay, setAudioOnlyRelay] = useState(false);
+  const [volume, setVolume] = useState(0.85);
+  const [muted, setMuted] = useState(false);
+  const [relayError, setRelayError] = useState<string | null>(null);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [displayPosSec, setDisplayPosSec] = useState(() =>
+    computeExpectedPosition(
+      playlist.positionSec,
+      playlist.isPlaying,
+      playlist.updatedAtMs,
+      Date.now() + clockOffsetMs,
+    ),
+  );
+  const [durationSec, setDurationSec] = useState(0);
+
+  const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
+  const lastLoadedVideoIdRef = useRef<string | null>(null);
+
+  const currentItem = playlist.queue[playlist.currentIndex] ?? null;
+  const currentItemIdRef = useRef<string | number | null>(null);
+  currentItemIdRef.current = currentItem ? currentItem.id : null;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+  const mediaInfo = useMemo(
+    () => (currentItem ? classifyMediaUrl(currentItem.url) : null),
+    [currentItem],
+  );
+
+  const useDirectRelay = Boolean(currentItem && audioOnlyRelay);
+  const isYouTubeClientMode = Boolean(!useDirectRelay && mediaInfo?.kind === 'youtube');
+
+  const syncDirectMedia = useCallback(
+    (forceSeek = false) => {
+      const el = mediaRef.current;
+      if (!el || !currentItem) return;
+
+      const expected = computeExpectedPosition(
+        playlist.positionSec,
+        playlist.isPlaying,
+        playlist.updatedAtMs,
+        Date.now() + clockOffsetMs,
+      );
+
+      if (forceSeek || shouldCorrectDrift(el.currentTime || 0, expected, 1.5)) {
+        try {
+          el.currentTime = expected;
+        } catch {
+          // Ignore seek before metadata ready
+        }
+      }
+
+      if (playlist.isPlaying) {
+        if (el.paused) {
+          const playResult = el.play?.();
+          if (playResult && typeof playResult.catch === 'function') {
+            playResult.catch(() => setAutoplayBlocked(true));
+          }
+        }
+      } else if (!el.paused) {
+        el.pause?.();
+      }
+    },
+    [currentItem, playlist.isPlaying, playlist.positionSec, playlist.updatedAtMs, clockOffsetMs],
+  );
+
+  const syncYouTubePlayer = useCallback(
+    (forceSeek = false) => {
+      const player = ytPlayerRef.current;
+      if (!player || !ytReadyRef.current || !mediaInfo?.youtubeId) return;
+
+      const expected = computeExpectedPosition(
+        playlist.positionSec,
+        playlist.isPlaying,
+        playlist.updatedAtMs,
+        Date.now() + clockOffsetMs,
+      );
+
+      if (lastLoadedVideoIdRef.current !== mediaInfo.youtubeId) {
+        lastLoadedVideoIdRef.current = mediaInfo.youtubeId;
+        if (playlist.isPlaying) {
+          player.loadVideoById(mediaInfo.youtubeId, expected);
+        } else {
+          player.cueVideoById(mediaInfo.youtubeId, expected);
+        }
+        return;
+      }
+
+      const current = player.getCurrentTime?.() ?? 0;
+      if (forceSeek || shouldCorrectDrift(current, expected, 1.5)) {
+        player.seekTo(expected, true);
+      }
+
+      if (playlist.isPlaying) {
+        player.playVideo();
+      } else {
+        player.pauseVideo();
+      }
+    },
+    [mediaInfo?.youtubeId, playlist.isPlaying, playlist.positionSec, playlist.updatedAtMs, clockOffsetMs],
+  );
+
+  // Initialize YouTube IFrame Player when in client YouTube mode
+  useEffect(() => {
+    const destroyPlayer = () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // Ignore if React already unmounted the host DOM node
+        }
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+        lastLoadedVideoIdRef.current = null;
+      }
+      if (ytHostRef.current) {
+        ytHostRef.current.innerHTML = '';
+      }
+    };
+
+    if (!isYouTubeClientMode || !mediaInfo?.youtubeId) {
+      destroyPlayer();
+      return;
+    }
+
+    let cancelled = false;
+    void ensureYouTubeIframeApi().then(() => {
+      if (cancelled || !ytHostRef.current || !window.YT?.Player) return;
+      if (ytPlayerRef.current) {
+        syncYouTubePlayer();
+        return;
+      }
+
+      const mountNode = document.createElement('div');
+      mountNode.className = 'yt-player-box';
+      ytHostRef.current.replaceChildren(mountNode);
+
+      const targetId = mediaInfo.youtubeId!;
+      lastLoadedVideoIdRef.current = targetId;
+      ytPlayerRef.current = new window.YT.Player(mountNode, {
+        videoId: targetId,
+        playerVars: {
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            ytReadyRef.current = true;
+            syncYouTubePlayer(true);
+          },
+          onStateChange: (ev) => {
+            if (ev.data === 0 && currentItemIdRef.current !== null) {
+              onEndedRef.current?.(currentItemIdRef.current);
+            }
+          },
+        },
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isYouTubeClientMode, mediaInfo?.youtubeId, syncYouTubePlayer]);
+
+  // Destroy YT player cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // Ignore DOM cleanup errors on unmount
+        }
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setDurationSec(0);
+    setRelayError(null);
+  }, [currentItem?.id, audioOnlyRelay]);
+
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (el) {
+      el.volume = Math.min(1, Math.max(0, volume));
+      el.muted = muted;
+    }
+    const yt = ytPlayerRef.current;
+    if (yt && ytReadyRef.current) {
+      try {
+        yt.setVolume?.(Math.round(volume * 100));
+        if (muted || volume === 0) {
+          yt.mute?.();
+        } else {
+          yt.unMute?.();
+        }
+      } catch {
+        // Ignore if YT player is tearing down
+      }
+    }
+  }, [volume, muted, currentItem?.id, audioOnlyRelay]);
+
+  // Periodic drift correction and live timer readout
+  useEffect(() => {
+    const tick = () => {
+      const expected = computeExpectedPosition(
+        playlist.positionSec,
+        playlist.isPlaying,
+        playlist.updatedAtMs,
+        Date.now() + clockOffsetMs,
+      );
+      setDisplayPosSec(expected);
+      if (isYouTubeClientMode) {
+        const ytDur = ytPlayerRef.current?.getDuration?.() ?? 0;
+        if (Number.isFinite(ytDur) && ytDur > 0) {
+          setDurationSec(ytDur);
+        }
+        syncYouTubePlayer(false);
+      } else {
+        const mediaDur = mediaRef.current?.duration ?? 0;
+        if (Number.isFinite(mediaDur) && mediaDur > 0) {
+          setDurationSec(mediaDur);
+        }
+        syncDirectMedia(false);
+      }
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [
+    isYouTubeClientMode,
+    playlist.isPlaying,
+    playlist.positionSec,
+    playlist.updatedAtMs,
+    syncDirectMedia,
+    syncYouTubePlayer,
+  ]);
+
+  const isDirectUrl = (value: string) => /^https?:\/\//i.test(value.trim());
+
+  const handleAdd = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed) return;
+
+    if (isDirectUrl(trimmed)) {
+      onAdd(trimmed, titleInput.trim() || undefined);
+      setUrlInput('');
+      setTitleInput('');
+      setSearchResults([]);
+      setSearchError(null);
+      return;
+    }
+
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const results = await api.searchMedia(trimmed);
+      setSearchResults(results);
+      if (results.length === 0) {
+        setSearchError('No se encontraron resultados en YouTube.');
+      }
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Error al buscar en YouTube');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleResync = () => {
+    setAutoplayBlocked(false);
+    if (isYouTubeClientMode) {
+      syncYouTubePlayer(true);
+    } else {
+      syncDirectMedia(true);
+    }
+  };
+
+  const audioProxySrc = currentItem
+    ? `/api/media/audio-proxy?url=${encodeURIComponent(currentItem.url)}`
+    : '';
+
+  return (
+    <section className="panel-stage" aria-label="Playlist sincronizada">
+      <header className="stage-header">
+        <div className="stage-title">
+          <ListMusic size={20} className="accent-icon" />
+          <h2>Playlist Sincronizada</h2>
+          <span className="pill-quality">
+            {useDirectRelay ? 'Relay Solo Audio (~160 kbps)' : 'Sync Cliente (0 Mbps subida)'}
+          </span>
+        </div>
+
+        <label className="checkbox-inline">
+          <input
+            type="checkbox"
+            checked={audioOnlyRelay}
+            onChange={(e) => setAudioOnlyRelay(e.target.checked)}
+          />
+          <Headphones size={15} />
+          Modo solo audio (servidor, sin anuncios)
+        </label>
+      </header>
+
+      {(error || relayError || searchError) && (
+        <div className="alert-banner" role="alert">
+          {error ?? relayError ?? searchError}
+        </div>
+      )}
+
+      {autoplayBlocked && (
+        <div className="warn-banner" role="status">
+          El navegador bloqueó la reproducción automática.
+          <button type="button" className="btn-ghost btn-xs" onClick={handleResync}>
+            Activar audio sincronizado
+          </button>
+        </div>
+      )}
+
+      <form className="playlist-add-form" onSubmit={(e) => void handleAdd(e)}>
+        <input
+          type="text"
+          value={urlInput}
+          onChange={(e) => setUrlInput(e.target.value)}
+          placeholder="Busca una canción/video en YouTube o pega una URL..."
+        />
+        <input
+          type="text"
+          value={titleInput}
+          onChange={(e) => setTitleInput(e.target.value)}
+          placeholder="Título opcional"
+          className="title-input"
+        />
+        <button type="submit" className="btn-primary" disabled={searching}>
+          {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
+          {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
+        </button>
+      </form>
+
+      {searchResults.length > 0 && (
+        <div className="search-results-panel">
+          <div className="search-results-header">
+            <span>Resultados de YouTube ({searchResults.length})</span>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              onClick={() => setSearchResults([])}
+              title="Cerrar resultados"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="search-results-list">
+            {searchResults.map((item) => (
+              <div key={item.id} className="search-result-row">
+                {item.thumbnail && (
+                  <img src={item.thumbnail} alt="" className="search-thumb" loading="lazy" />
+                )}
+                <div className="search-meta">
+                  <div className="search-title">{item.title}</div>
+                  <div className="search-sub">
+                    {item.channel}
+                    {item.durationSec !== null ? ` · ${formatTimeSec(item.durationSec)}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => {
+                    onAdd(item.url, item.title);
+                    setSearchResults([]);
+                    setUrlInput('');
+                  }}
+                >
+                  <Plus size={14} />
+                  Añadir
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="playlist-body">
+        <div className="player-column">
+          <div className="player-frame">
+            {!currentItem ? (
+              <div className="stage-empty">
+                Añade un enlace de YouTube o audio directo para reproducir en sincronía con todos.
+              </div>
+            ) : useDirectRelay ? (
+              <div
+                className={`audio-relay-card ${extractYouTubeId(currentItem.url) ? 'has-cover' : ''}`}
+              >
+                {extractYouTubeId(currentItem.url) ? (
+                  <>
+                    <img
+                      src={`https://i.ytimg.com/vi/${extractYouTubeId(currentItem.url)}/hqdefault.jpg`}
+                      alt={currentItem.title}
+                      className="audio-cover-full"
+                    />
+                    <div className="audio-cover-overlay">
+                      <span className="pill-quality">Solo audio · Sin anuncios</span>
+                      <h3>{currentItem.title}</h3>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Headphones size={36} className="accent-icon" />
+                    <h3>{currentItem.title}</h3>
+                    <p>Reproduciendo stream de audio ligero desde el servidor</p>
+                  </>
+                )}
+                <audio
+                  ref={(el) => {
+                    mediaRef.current = el;
+                    if (el) {
+                      el.volume = volume;
+                      el.muted = muted;
+                    }
+                  }}
+                  src={audioProxySrc}
+                  preload="auto"
+                  onLoadedMetadata={() => syncDirectMedia(true)}
+                  onEnded={() => onEnded?.(currentItem.id)}
+                  onError={() =>
+                    setRelayError(
+                      'El relay de audio en servidor no está disponible o falló. Desactiva el modo solo audio para usar reproducción directa.',
+                    )
+                  }
+                />
+              </div>
+            ) : isYouTubeClientMode ? (
+              <div ref={ytHostRef} className="yt-player-host" />
+            ) : mediaInfo?.kind === 'audio' ? (
+              <div className="audio-relay-card">
+                <Headphones size={36} className="accent-icon" />
+                <h3>{currentItem.title}</h3>
+                <audio
+                  ref={(el) => {
+                    mediaRef.current = el;
+                  }}
+                  src={currentItem.url}
+                  controls
+                  onLoadedMetadata={() => syncDirectMedia(true)}
+                  onEnded={() => onEnded?.(currentItem.id)}
+                />
+              </div>
+            ) : (
+              <video
+                ref={(el) => {
+                  mediaRef.current = el;
+                }}
+                src={currentItem.url}
+                controls
+                className="direct-video"
+                onLoadedMetadata={() => syncDirectMedia(true)}
+                onEnded={() => onEnded?.(currentItem.id)}
+              />
+            )}
+          </div>
+
+          <div className="transport-bar">
+            <div className="transport-buttons">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Anterior"
+                onClick={() => onControl('prev')}
+                disabled={playlist.queue.length === 0}
+              >
+                <SkipBack size={16} />
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                aria-label={playlist.isPlaying ? 'Pausar' : 'Reproducir'}
+                disabled={!currentItem}
+                onClick={() =>
+                  onControl(playlist.isPlaying ? 'pause' : 'play', {
+                    positionSec: Math.floor(displayPosSec),
+                  })
+                }
+              >
+                {playlist.isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                {playlist.isPlaying ? 'Pausar' : 'Reproducir'}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Siguiente"
+                onClick={() => onControl('next')}
+                disabled={playlist.queue.length === 0}
+              >
+                <SkipForward size={16} />
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={handleResync}
+                disabled={!currentItem}
+                title="Forzar resincronización con el servidor"
+              >
+                <RefreshCw size={14} />
+                Resincronizar
+              </button>
+            </div>
+
+            <div className="transport-seek">
+              <span className="time-code">{formatTimeSec(displayPosSec)}</span>
+              <input
+                type="range"
+                aria-label="Posición de reproducción"
+                min={0}
+                max={durationSec > 0 ? Math.ceil(durationSec) : Math.max(300, Math.ceil(displayPosSec + 60))}
+                value={Math.floor(displayPosSec)}
+                disabled={!currentItem}
+                onChange={(e) => {
+                  const pos = Number(e.target.value);
+                  setDisplayPosSec(pos);
+                  onControl('seek', { positionSec: pos });
+                }}
+              />
+              {durationSec > 0 && (
+                <span className="time-code">{formatTimeSec(durationSec)}</span>
+              )}
+            </div>
+
+            <div className="transport-volume">
+              <button
+                type="button"
+                className={`icon-btn-sm ${muted || volume === 0 ? 'is-off' : ''}`}
+                aria-label={muted ? 'Activar sonido' : 'Silenciar reproductor'}
+                title={muted ? 'Activar sonido' : 'Silenciar reproductor'}
+                onClick={() => setMuted((m) => !m)}
+              >
+                {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+              <input
+                type="range"
+                aria-label="Volumen del reproductor"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setVolume(next);
+                  if (next > 0 && muted) setMuted(false);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <aside className="queue-column" aria-label="Cola de reproducción">
+          <div className="section-header">
+            <span className="section-label">Cola ({playlist.queue.length})</span>
+            {isAdmin && onClear && playlist.queue.length > 0 && (
+              <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
+                Vaciar
+              </button>
+            )}
+          </div>
+          {playlist.queue.length === 0 ? (
+            <p className="muted-text">La cola está vacía.</p>
+          ) : (
+            <ul className="queue-list">
+              {playlist.queue.map((item, idx) => {
+                const isCurrent = idx === playlist.currentIndex;
+                return (
+                  <li key={String(item.id)} className={`queue-item ${isCurrent ? 'active' : ''}`}>
+                    <button
+                      type="button"
+                      className="queue-select"
+                      onClick={() => onControl('select', { index: idx })}
+                    >
+                      <span className="queue-index">{isCurrent ? '▶' : idx + 1}</span>
+                      <span className="queue-meta">
+                        <strong>{item.title}</strong>
+                        <small>{item.addedBy ? `Añadido por ${item.addedBy}` : item.url}</small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn-sm danger"
+                      aria-label={`Quitar ${item.title}`}
+                      onClick={() => onRemove(item.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </aside>
+      </div>
+    </section>
+  );
+}

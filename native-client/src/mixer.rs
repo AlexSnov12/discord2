@@ -1,0 +1,594 @@
+//! Real-time mixer for remote participant audio plus linear resampling helpers.
+//!
+//! Remote PCM (pushed from the async LiveKit side) is converted to the mixer's
+//! internal format and buffered per participant. The `cpal` output callback
+//! pulls mixed audio with [`AudioMixer::mix_into`], which converts to whatever
+//! rate/channel layout the output device negotiated.
+//!
+//! The internal lock is held only for short, allocation-free sections
+//! (buffer append / drain + sum) so the RT callback never waits on long work.
+//! Resampling of incoming remote audio happens *outside* the lock.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard,
+};
+
+/// Maximum audio buffered per participant before old samples are discarded
+/// (bounds playback latency when the producer outruns the output device).
+const MAX_BUFFER_MS: usize = 200;
+/// Length of the recent-output history kept for echo subtraction.
+const SNAPSHOT_MS: usize = 1000;
+/// Upper bound for per-participant gain (400 %).
+const MAX_PARTICIPANT_VOLUME: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy)]
+struct ParticipantSettings {
+    volume: f32,
+    muted: bool,
+}
+
+impl Default for ParticipantSettings {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ParticipantState {
+    buffer: VecDeque<i16>,
+    settings: ParticipantSettings,
+}
+
+#[derive(Debug, Default)]
+struct MixerState {
+    participants: HashMap<String, ParticipantState>,
+    /// Reusable i32 accumulator (internal format).
+    accum: Vec<i32>,
+    /// Reusable clamped mix (internal format).
+    mixed: Vec<i16>,
+    /// Ring of the most recent mixed output (internal format).
+    recent: VecDeque<i16>,
+    /// Fractional internal-frame carry so non-integer rate ratios don't drift.
+    frac_carry: f64,
+}
+
+/// Mixes remote participants' audio for local playback.
+#[derive(Debug)]
+pub struct AudioMixer {
+    sample_rate: u32,
+    channels: u16,
+    max_buffered: usize,
+    snapshot_capacity: usize,
+    deafened: AtomicBool,
+    state: Mutex<MixerState>,
+}
+
+impl AudioMixer {
+    /// Creates a mixer whose internal format is `sample_rate` Hz / `channels`.
+    pub fn new(sample_rate: u32, channels: u16) -> Arc<Self> {
+        let sample_rate = sample_rate.max(1);
+        let channels = channels.max(1);
+        let frame_samples = channels as usize;
+        let per_ms = (sample_rate as usize * frame_samples) / 1000;
+        Arc::new(Self {
+            sample_rate,
+            channels,
+            max_buffered: (per_ms * MAX_BUFFER_MS).max(frame_samples),
+            snapshot_capacity: (per_ms * SNAPSHOT_MS).max(frame_samples),
+            deafened: AtomicBool::new(false),
+            state: Mutex::new(MixerState::default()),
+        })
+    }
+
+    /// Internal sample rate of the mixer.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Internal channel count of the mixer.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn lock(&self) -> MutexGuard<'_, MixerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Queues interleaved PCM from a remote participant.
+    pub fn push_remote_samples(
+        &self,
+        participant_id: &str,
+        samples: &[i16],
+        sample_rate: u32,
+        channels: u16,
+    ) {
+        if samples.is_empty() || sample_rate == 0 || channels == 0 {
+            return;
+        }
+
+        // Convert outside the lock.
+        let converted;
+        let data: &[i16] = if sample_rate == self.sample_rate && channels == self.channels {
+            let usable = samples.len() - samples.len() % channels as usize;
+            &samples[..usable]
+        } else {
+            converted = resample_linear_i16(
+                samples,
+                sample_rate,
+                channels,
+                self.sample_rate,
+                self.channels,
+            );
+            &converted
+        };
+        if data.is_empty() {
+            return;
+        }
+
+        let ch = self.channels as usize;
+        let mut state = self.lock();
+        let participant = state
+            .participants
+            .entry(participant_id.to_string())
+            .or_default();
+        participant.buffer.extend(data.iter().copied());
+
+        let len = participant.buffer.len();
+        if len > self.max_buffered {
+            // Drop the oldest samples, keeping frame alignment.
+            let excess = len - self.max_buffered;
+            let excess = excess.div_ceil(ch) * ch;
+            participant.buffer.drain(..excess.min(len));
+        }
+    }
+
+    /// Forgets a participant's buffered audio and settings.
+    pub fn remove_participant(&self, participant_id: &str) {
+        self.lock().participants.remove(participant_id);
+    }
+
+    /// When deafened, all output is silence (remote audio is still drained).
+    pub fn set_deafened(&self, deafened: bool) {
+        self.deafened.store(deafened, Ordering::Relaxed);
+    }
+
+    pub fn is_deafened(&self) -> bool {
+        self.deafened.load(Ordering::Relaxed)
+    }
+
+    /// Sets a participant's playback gain (`1.0` = unity, clamped to `0.0..=4.0`).
+    pub fn set_participant_volume(&self, participant_id: &str, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, MAX_PARTICIPANT_VOLUME)
+        } else {
+            1.0
+        };
+        self.lock()
+            .participants
+            .entry(participant_id.to_string())
+            .or_default()
+            .settings
+            .volume = volume;
+    }
+
+    /// Locally mutes/unmutes a single participant.
+    pub fn set_participant_muted(&self, participant_id: &str, muted: bool) {
+        self.lock()
+            .participants
+            .entry(participant_id.to_string())
+            .or_default()
+            .settings
+            .muted = muted;
+    }
+
+    /// Fills `out` (interleaved, `out_channels`, `out_sample_rate`) with the
+    /// current mix. Missing audio is rendered as silence.
+    pub fn mix_into(&self, out: &mut [i16], out_sample_rate: u32, out_channels: u16) {
+        if out.is_empty() {
+            return;
+        }
+        let out_ch = out_channels.max(1) as usize;
+        let out_rate = out_sample_rate.max(1);
+        let out_frames = out.len() / out_ch;
+        let ch = self.channels as usize;
+        let deafened = self.is_deafened();
+
+        let mut guard = self.lock();
+        let state = &mut *guard;
+
+        let exact =
+            out_frames as f64 * self.sample_rate as f64 / out_rate as f64 + state.frac_carry;
+        let in_frames = exact.floor().max(0.0) as usize;
+        state.frac_carry = exact - in_frames as f64;
+        let in_len = in_frames * ch;
+
+        state.accum.clear();
+        state.accum.resize(in_len, 0);
+
+        for participant in state.participants.values_mut() {
+            let n = in_len.min(participant.buffer.len());
+            if n == 0 {
+                continue;
+            }
+            let gain = if deafened || participant.settings.muted {
+                0.0
+            } else {
+                participant.settings.volume
+            };
+            if gain > 0.0 {
+                let unity = (gain - 1.0).abs() < f32::EPSILON;
+                for (acc, s) in state.accum.iter_mut().zip(participant.buffer.drain(..n)) {
+                    *acc += if unity {
+                        s as i32
+                    } else {
+                        (s as f32 * gain).round() as i32
+                    };
+                }
+            } else {
+                participant.buffer.drain(..n);
+            }
+        }
+
+        state.mixed.clear();
+        state.mixed.extend(
+            state
+                .accum
+                .iter()
+                .map(|&v| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16),
+        );
+
+        // Keep the recent-output history (zeros while deafened).
+        state.recent.extend(state.mixed.iter().copied());
+        if state.recent.len() > self.snapshot_capacity {
+            let excess = state.recent.len() - self.snapshot_capacity;
+            state.recent.drain(..excess);
+        }
+
+        let used = out_frames * out_ch;
+        if out_rate == self.sample_rate && out_ch == ch && state.mixed.len() == used {
+            out[..used].copy_from_slice(&state.mixed);
+        } else {
+            stretch_frames_into(&state.mixed, ch, &mut out[..used], out_ch);
+        }
+        out[used..].fill(0);
+    }
+
+    /// Returns the last `len` interleaved samples sent to the output (internal
+    /// format), left-padded with zeros when less history is available.
+    pub fn recent_output_snapshot(&self, len: usize) -> Vec<i16> {
+        let state = self.lock();
+        let available = state.recent.len().min(len);
+        let mut snapshot = vec![0i16; len - available];
+        snapshot.extend(
+            state
+                .recent
+                .iter()
+                .skip(state.recent.len() - available)
+                .copied(),
+        );
+        snapshot
+    }
+}
+
+/// Reads channel `out_c` of `frame`, adapting from `in_ch` to `out_ch` channels
+/// (average for down-mix to mono, duplication for up-mix from mono).
+#[inline]
+fn frame_sample(input: &[i16], in_ch: usize, frame: usize, out_c: usize, out_ch: usize) -> i32 {
+    let base = frame * in_ch;
+    if in_ch == out_ch {
+        input[base + out_c] as i32
+    } else if out_ch == 1 {
+        let sum: i32 = input[base..base + in_ch].iter().map(|&s| s as i32).sum();
+        sum / in_ch as i32
+    } else if in_ch == 1 {
+        input[base] as i32
+    } else {
+        input[base + out_c.min(in_ch - 1)] as i32
+    }
+}
+
+#[inline]
+fn lerp_i16(a: i32, b: i32, frac: f64) -> i16 {
+    let v = a as f64 + (b - a) as f64 * frac;
+    v.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16
+}
+
+/// Stretches `input` (frames of `in_ch`) to exactly fill `out` (frames of `out_ch`).
+fn stretch_frames_into(input: &[i16], in_ch: usize, out: &mut [i16], out_ch: usize) {
+    let in_frames = input.len() / in_ch.max(1);
+    let out_frames = out.len() / out_ch.max(1);
+    if in_frames == 0 || out_frames == 0 {
+        out.fill(0);
+        return;
+    }
+    let step = in_frames as f64 / out_frames as f64;
+    for i in 0..out_frames {
+        let pos = i as f64 * step;
+        let i0 = (pos as usize).min(in_frames - 1);
+        let i1 = (i0 + 1).min(in_frames - 1);
+        let frac = pos - i0 as f64;
+        for c in 0..out_ch {
+            let a = frame_sample(input, in_ch, i0, c, out_ch);
+            let b = frame_sample(input, in_ch, i1, c, out_ch);
+            out[i * out_ch + c] = lerp_i16(a, b, frac);
+        }
+    }
+}
+
+/// Stateless linear resampler + channel adapter for a self-contained buffer.
+pub fn resample_linear_i16(
+    input: &[i16],
+    in_rate: u32,
+    in_ch: u16,
+    out_rate: u32,
+    out_ch: u16,
+) -> Vec<i16> {
+    if in_rate == 0 || out_rate == 0 || in_ch == 0 || out_ch == 0 {
+        return Vec::new();
+    }
+    let (in_ch, out_ch) = (in_ch as usize, out_ch as usize);
+    let in_frames = input.len() / in_ch;
+    if in_frames == 0 {
+        return Vec::new();
+    }
+    let out_frames = ((in_frames as u64 * out_rate as u64) / in_rate as u64) as usize;
+    let step = in_rate as f64 / out_rate as f64;
+    let mut out = Vec::with_capacity(out_frames * out_ch);
+    for i in 0..out_frames {
+        let pos = i as f64 * step;
+        let i0 = (pos as usize).min(in_frames - 1);
+        let i1 = (i0 + 1).min(in_frames - 1);
+        let frac = pos - i0 as f64;
+        for c in 0..out_ch {
+            let a = frame_sample(input, in_ch, i0, c, out_ch);
+            let b = frame_sample(input, in_ch, i1, c, out_ch);
+            out.push(lerp_i16(a, b, frac));
+        }
+    }
+    out
+}
+
+/// Stateful linear resampler for continuous streams (e.g. a `cpal` input
+/// callback). Keeps the fractional read position and the previous frame so
+/// chunk boundaries are seamless and rates don't drift.
+#[derive(Debug, Clone)]
+pub struct StreamingResampler {
+    in_ch: usize,
+    out_ch: usize,
+    same_rate: bool,
+    step: f64,
+    pos: f64,
+    last: Vec<i32>,
+    has_last: bool,
+}
+
+impl StreamingResampler {
+    pub fn new(in_rate: u32, in_ch: u16, out_rate: u32, out_ch: u16) -> Self {
+        let in_rate = in_rate.max(1);
+        let out_rate = out_rate.max(1);
+        let out_ch = out_ch.max(1) as usize;
+        Self {
+            in_ch: in_ch.max(1) as usize,
+            out_ch,
+            same_rate: in_rate == out_rate,
+            step: in_rate as f64 / out_rate as f64,
+            pos: 0.0,
+            last: vec![0; out_ch],
+            has_last: false,
+        }
+    }
+
+    /// `true` when input is forwarded unchanged.
+    pub fn is_passthrough(&self) -> bool {
+        self.same_rate && self.in_ch == self.out_ch
+    }
+
+    /// Appends resampled/adapted output for `input` to `out`.
+    pub fn process(&mut self, input: &[i16], out: &mut Vec<i16>) {
+        let (in_ch, out_ch) = (self.in_ch, self.out_ch);
+        let new_frames = input.len() / in_ch;
+        if new_frames == 0 {
+            return;
+        }
+        if self.is_passthrough() {
+            out.extend_from_slice(&input[..new_frames * in_ch]);
+            return;
+        }
+        if self.same_rate {
+            for f in 0..new_frames {
+                for c in 0..out_ch {
+                    out.push(frame_sample(input, in_ch, f, c, out_ch) as i16);
+                }
+            }
+            return;
+        }
+
+        let offset = usize::from(self.has_last);
+        let ext_len = new_frames + offset;
+        let last = &self.last;
+        let get = |idx: usize, c: usize| -> i32 {
+            if offset == 1 && idx == 0 {
+                last[c]
+            } else {
+                frame_sample(input, in_ch, idx - offset, c, out_ch)
+            }
+        };
+
+        let mut pos = self.pos;
+        let limit = (ext_len - 1) as f64;
+        while pos < limit {
+            let i0 = pos as usize;
+            let frac = pos - i0 as f64;
+            for c in 0..out_ch {
+                out.push(lerp_i16(get(i0, c), get(i0 + 1, c), frac));
+            }
+            pos += self.step;
+        }
+
+        // The extended sequence always ends with the newest input frame.
+        self.pos = pos - limit;
+        for c in 0..out_ch {
+            self.last[c] = frame_sample(input, in_ch, new_frames - 1, c, out_ch);
+        }
+        self.has_last = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_respects_participant_volume_and_mute() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.push_remote_samples("alice", &[1000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[3000; 480], 48_000, 1);
+        mixer.set_participant_volume("bob", 0.5);
+
+        let mut out = vec![0i16; 480];
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 2500), "1000 + 3000*0.5");
+
+        mixer.set_participant_muted("alice", true);
+        mixer.push_remote_samples("alice", &[1000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[3000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 1500), "alice muted");
+
+        // Clamping to i16.
+        mixer.set_participant_muted("alice", false);
+        mixer.set_participant_volume("bob", 1.0);
+        mixer.push_remote_samples("alice", &[30_000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[30_000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == i16::MAX));
+
+        mixer.push_remote_samples("alice", &[-30_000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[-30_000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == i16::MIN));
+    }
+
+    #[test]
+    fn deafen_zeros_output_and_keeps_recent_snapshot_clean() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.set_deafened(true);
+        assert!(mixer.is_deafened());
+        mixer.push_remote_samples("alice", &[5000; 480], 48_000, 1);
+
+        let mut out = vec![123i16; 480];
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 0));
+        assert!(mixer.recent_output_snapshot(480).iter().all(|&s| s == 0));
+
+        // Buffered audio was drained while deafened: no stale burst afterwards.
+        mixer.set_deafened(false);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn resample_linear_converts_44100_stereo_to_48000_mono() {
+        let frames = 4410usize;
+        let freq = 440.0f64;
+        let mut input = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v =
+                (10_000.0 * (2.0 * std::f64::consts::PI * freq * i as f64 / 44_100.0).sin()) as i16;
+            input.push(v);
+            input.push(v);
+        }
+        let out = resample_linear_i16(&input, 44_100, 2, 48_000, 1);
+        let expected = (input.len() * 48_000 / 44_100) / 2;
+        assert!(
+            (out.len() as i64 - expected as i64).abs() <= 1,
+            "len {}",
+            out.len()
+        );
+
+        for (k, &s) in out.iter().enumerate().take(out.len() - 1) {
+            let ideal = 10_000.0 * (2.0 * std::f64::consts::PI * freq * k as f64 / 48_000.0).sin();
+            assert!(
+                (s as f64 - ideal).abs() < 150.0,
+                "frame {k}: {s} vs {ideal}"
+            );
+        }
+    }
+
+    #[test]
+    fn resample_handles_channel_adaptation_and_empty_input() {
+        assert!(resample_linear_i16(&[], 48_000, 1, 48_000, 2).is_empty());
+        assert_eq!(
+            resample_linear_i16(&[100, 300], 48_000, 2, 48_000, 1),
+            vec![200]
+        );
+        assert_eq!(
+            resample_linear_i16(&[7, 9], 48_000, 1, 48_000, 2),
+            vec![7, 7, 9, 9]
+        );
+    }
+
+    #[test]
+    fn mix_into_converts_to_output_format() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.push_remote_samples("a", &[800; 480], 48_000, 1);
+        // 10 ms at 44.1 kHz stereo.
+        let mut out = vec![0i16; 441 * 2];
+        mixer.mix_into(&mut out, 44_100, 2);
+        assert!(out.iter().all(|&s| s == 800));
+    }
+
+    #[test]
+    fn push_resamples_foreign_input_and_bounds_latency() {
+        let mixer = AudioMixer::new(48_000, 2);
+        // 1 s of 24 kHz mono -> exceeds the 200 ms cap.
+        mixer.push_remote_samples("a", &vec![500; 24_000], 24_000, 1);
+        let mut out = vec![0i16; 48_000 * 2];
+        mixer.mix_into(&mut out, 48_000, 2);
+        let non_zero = out.iter().filter(|&&s| s == 500).count();
+        assert_eq!(non_zero, 48 * 2 * MAX_BUFFER_MS);
+    }
+
+    #[test]
+    fn remove_participant_drops_audio_and_snapshot_tracks_output() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.push_remote_samples("a", &[42; 480], 48_000, 1);
+        let mut out = vec![0i16; 480];
+        mixer.mix_into(&mut out, 48_000, 1);
+        let snap = mixer.recent_output_snapshot(960);
+        assert_eq!(snap.len(), 960);
+        assert!(snap[..480].iter().all(|&s| s == 0));
+        assert!(snap[480..].iter().all(|&s| s == 42));
+
+        mixer.push_remote_samples("a", &[42; 480], 48_000, 1);
+        mixer.remove_participant("a");
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn streaming_resampler_is_continuous_across_chunks() {
+        let mut rs = StreamingResampler::new(44_100, 2, 48_000, 1);
+        let mut out = Vec::new();
+        let chunk = vec![1234i16; 441 * 2];
+        for _ in 0..100 {
+            rs.process(&chunk, &mut out);
+        }
+        // 1 s of input -> ~48000 output frames (one frame of look-ahead latency).
+        assert!((out.len() as i64 - 48_000).abs() <= 2, "len {}", out.len());
+        assert!(out.iter().all(|&s| s == 1234));
+
+        let mut pass = StreamingResampler::new(48_000, 1, 48_000, 1);
+        assert!(pass.is_passthrough());
+        let mut out = Vec::new();
+        pass.process(&[1, 2, 3], &mut out);
+        assert_eq!(out, vec![1, 2, 3]);
+    }
+}

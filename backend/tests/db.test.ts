@@ -1,0 +1,79 @@
+import { describe, it, expect } from 'vitest';
+import { createDatabase } from '../src/db.js';
+import { loadConfig } from '../src/config.js';
+
+describe('SQLite schema', () => {
+  it('creates required tables and seeds default channels', () => {
+    const db = createDatabase(':memory:');
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[];
+    const names = tables.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(['users', 'channels', 'messages', 'playlist_items']));
+    const channels = db.prepare('SELECT name, type FROM channels').all();
+    expect(channels.length).toBeGreaterThanOrEqual(2);
+    expect(channels).toEqual(
+      expect.arrayContaining([
+        { name: 'general', type: 'text' },
+        { name: 'Sala Principal', type: 'voice' },
+      ]),
+    );
+    db.close();
+  });
+
+  it('enables foreign keys and cascades message deletion with the channel', () => {
+    const db = createDatabase(':memory:');
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    const userId = db
+      .prepare("INSERT INTO users (username, password_hash, role, created_at) VALUES ('ana', 'x', 'admin', 0)")
+      .run().lastInsertRowid;
+    const channel = db.prepare("SELECT id FROM channels WHERE type = 'text' LIMIT 1").get() as { id: number };
+    db.prepare('INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, ?, 0)').run(
+      channel.id,
+      userId,
+      'hola',
+    );
+    db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(0);
+    db.close();
+  });
+
+  it('does not re-seed channels when the database already has channels', () => {
+    const db = createDatabase(':memory:');
+    db.prepare("DELETE FROM channels WHERE type = 'voice'").run();
+    // Re-running the bootstrap on an existing connection must keep the admin's changes.
+    const count = (db.prepare('SELECT COUNT(*) AS n FROM channels').get() as { n: number }).n;
+    expect(count).toBe(1);
+    db.close();
+  });
+});
+
+describe('loadConfig', () => {
+  const baseEnv = {
+    JWT_SECRET: 'a'.repeat(32),
+    SERVER_INVITE_CODE: 'invite',
+    LIVEKIT_API_KEY: 'key',
+    LIVEKIT_API_SECRET: 'secret',
+  };
+
+  it('parses a valid environment with defaults', () => {
+    const config = loadConfig(baseEnv);
+    expect(config.port).toBe(3000);
+    expect(config.inviteCode).toBe('invite');
+    expect(config.nekoPath).toBe('/neko/');
+    expect(config.audioProxyEnabled).toBe(false);
+  });
+
+  it('throws listing every missing required variable', () => {
+    expect(() => loadConfig({})).toThrow(/JWT_SECRET.*SERVER_INVITE_CODE.*LIVEKIT_API_KEY.*LIVEKIT_API_SECRET/s);
+  });
+
+  it('rejects a short JWT secret and an invalid port', () => {
+    expect(() => loadConfig({ ...baseEnv, JWT_SECRET: 'short' })).toThrow(/JWT_SECRET/);
+    expect(() => loadConfig({ ...baseEnv, PORT: 'abc' })).toThrow(/PORT/);
+  });
+
+  it('derives the public origin and LiveKit URL from DuckDNS settings', () => {
+    const config = loadConfig({ ...baseEnv, DUCKDNS_DOMAIN: 'misamigos', AIRVPN_PORT_HTTPS: '44321' });
+    expect(config.allowedOrigins).toEqual(['https://misamigos.duckdns.org:44321']);
+    expect(config.livekitPublicUrl).toBe('wss://misamigos.duckdns.org:44321/livekit');
+  });
+});

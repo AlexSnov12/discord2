@@ -1,0 +1,4 @@
+# Build output
+/target/
+# Sidecar binaries are copied in by CI (discord2-native-client-<target-triple>[.exe])
+/binaries/

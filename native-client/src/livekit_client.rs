@@ -1,0 +1,1013 @@
+//! LiveKit Rust SDK integration for room connectivity and native media tracks.
+//!
+//! * Publishes the microphone `LocalAudioTrack` fed by [`AudioPipeline`]
+//!   (which also renders the shared [`AudioMixer`] on the output device).
+//! * Subscribes to every remote audio track through `NativeAudioStream` and
+//!   pumps its PCM into the [`AudioMixer`] (per-participant volume / mute,
+//!   global deafen).
+//! * Publishes the screen-share `LocalVideoTrack` fed by
+//!   [`ScreenCaptureSession`] (I420 frames, explicit `VideoEncoding`) and,
+//!   optionally, a `TrackSource::ScreenshareAudio` track fed by
+//!   [`SystemAudioCapture`] (which excludes/subtracts Discord 2 voices).
+//! * Forwards active-speaker updates (ignoring `*-viewer` sessions).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::StreamExt;
+use livekit::options::{AudioEncoding, TrackPublishOptions, VideoEncoding};
+use livekit::prelude::*;
+use livekit::webrtc::audio_frame::AudioFrame;
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::audio_stream::native::NativeAudioStream;
+use livekit::webrtc::prelude::{AudioSourceOptions, I420Buffer, VideoFrame, VideoRotation};
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
+use serde::Serialize;
+use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+use crate::audio::{AudioConfig, AudioPipeline, RuntimeAudioSettings};
+use crate::capture::{CaptureConfig, CapturedI420Frame, ScreenCaptureSession};
+use crate::mixer::AudioMixer;
+use crate::system_audio::{
+    SystemAudioCapture, SYSTEM_AUDIO_CHANNELS, SYSTEM_AUDIO_FRAME_SAMPLES, SYSTEM_AUDIO_SAMPLE_RATE,
+};
+
+/// Format requested from `NativeAudioStream` for remote tracks (matches the mixer).
+pub const REMOTE_AUDIO_SAMPLE_RATE: u32 = 48_000;
+pub const REMOTE_AUDIO_CHANNELS: u16 = 2;
+/// Opus bitrate for the system-audio track (music quality, stereo).
+const SCREEN_AUDIO_BITRATE_BPS: u64 = 128_000;
+
+/// High-level events emitted by the native media engine toward the UI over IPC.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum MediaEvent {
+    ConnectionStateChanged { state: String, room: Option<String> },
+    MicMutedChanged { muted: bool },
+    DeafenedChanged { deafened: bool },
+    ScreenShareStateChanged { active: bool },
+    ActiveSpeakersChanged { speaker_ids: Vec<String> },
+    Error { message: String },
+}
+
+/// Snapshot returned by the `get_status` RPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ClientStatus {
+    pub connected: bool,
+    pub room: Option<String>,
+    pub mic_muted: bool,
+    pub deafened: bool,
+    pub screen_sharing: bool,
+}
+
+/// Partial update of [`RuntimeAudioSettings`] (only `Some` fields change).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioSettingsUpdate {
+    pub input_device_id: Option<String>,
+    pub output_device_id: Option<String>,
+    pub rnnoise_enabled: Option<bool>,
+    pub stereo_music_mode: Option<bool>,
+}
+
+impl AudioSettingsUpdate {
+    /// Applies the update; empty device ids mean "system default".
+    pub fn apply_to(&self, settings: &mut RuntimeAudioSettings) {
+        if let Some(id) = &self.input_device_id {
+            settings.input_device_id = (!id.is_empty()).then(|| id.clone());
+        }
+        if let Some(id) = &self.output_device_id {
+            settings.output_device_id = (!id.is_empty()).then(|| id.clone());
+        }
+        if let Some(v) = self.rnnoise_enabled {
+            settings.rnnoise_enabled = v;
+        }
+        if let Some(v) = self.stereo_music_mode {
+            settings.stereo_music_mode = v;
+        }
+    }
+}
+
+/// `true` for the WebView's video-only *viewer* session (`user-<id>-viewer`
+/// or `metadata.isViewer === true`), which must never count as a speaker.
+pub fn is_viewer_participant(identity: &str, metadata: &str) -> bool {
+    if identity.ends_with("-viewer") {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(metadata)
+        .ok()
+        .and_then(|m| m.get("isViewer").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Mixer key for a remote audio track. Microphones use the bare identity so
+/// `set_participant_volume/muted(identity)` applies; other sources (e.g. a
+/// remote screen-share audio) get their own buffer so streams never interleave.
+fn mixer_key(identity: &str, source: TrackSource, sid: &TrackSid) -> String {
+    match source {
+        TrackSource::Microphone | TrackSource::Unknown => identity.to_string(),
+        _ => format!("{identity}#{sid}"),
+    }
+}
+
+/// Microphone capture → WebRTC publication chain.
+struct MicChain {
+    pipeline: AudioPipeline,
+    pump_task: JoinHandle<()>,
+    source: NativeAudioSource,
+    config: AudioConfig,
+    track_sid: TrackSid,
+}
+
+struct ActiveRoom {
+    room: Arc<Room>,
+    /// Cleared by the room-events task when the server drops the session.
+    alive: Arc<AtomicBool>,
+    mic: Option<MicChain>,
+    room_events_task: JoinHandle<()>,
+    screen_share: Option<ActiveScreenShare>,
+}
+
+struct ActiveScreenShare {
+    capture_session: ScreenCaptureSession,
+    video_pump_task: JoinHandle<()>,
+    track_sid: TrackSid,
+    audio: Option<ScreenShareAudio>,
+}
+
+struct ScreenShareAudio {
+    capture: SystemAudioCapture,
+    pump_task: JoinHandle<()>,
+    track_sid: TrackSid,
+}
+
+/// Thread-safe controller for the LiveKit room and native media pipelines.
+pub struct LiveKitClient {
+    state: Mutex<Option<ActiveRoom>>,
+    mixer: Arc<AudioMixer>,
+    settings: StdMutex<RuntimeAudioSettings>,
+    status: Arc<StdMutex<ClientStatus>>,
+    /// Set while the (possibly slow, portal-driven) capture start runs unlocked.
+    screen_share_starting: AtomicBool,
+    events_tx: broadcast::Sender<MediaEvent>,
+}
+
+impl LiveKitClient {
+    /// Creates a new [`LiveKitClient`] that plays remote audio through `mixer`,
+    /// along with a broadcast receiver for UI events.
+    pub fn new(mixer: Arc<AudioMixer>) -> (Arc<Self>, broadcast::Receiver<MediaEvent>) {
+        let (events_tx, events_rx) = broadcast::channel(128);
+        let client = Arc::new(Self {
+            state: Mutex::new(None),
+            mixer,
+            settings: StdMutex::new(RuntimeAudioSettings::default()),
+            status: Arc::new(StdMutex::new(ClientStatus::default())),
+            screen_share_starting: AtomicBool::new(false),
+            events_tx,
+        });
+        (client, events_rx)
+    }
+
+    /// Subscribes to [`MediaEvent`] notifications.
+    pub fn subscribe(&self) -> broadcast::Receiver<MediaEvent> {
+        self.events_tx.subscribe()
+    }
+
+    /// Current connection / media state (never blocks on LiveKit I/O).
+    pub fn status(&self) -> ClientStatus {
+        lock_std(&self.status).clone()
+    }
+
+    /// Current audio settings.
+    pub fn audio_settings(&self) -> RuntimeAudioSettings {
+        lock_std(&self.settings).clone()
+    }
+
+    /// Connects to a LiveKit room using the JWT issued by `/api/media/livekit-token`
+    /// and immediately starts publishing the native microphone track.
+    pub async fn join_room(&self, url: &str, token: &str) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        if let Some(active) = guard.as_ref() {
+            if active.alive.load(Ordering::Relaxed) {
+                bail!("Already connected to a LiveKit room; call leave_room first");
+            }
+            // The server dropped us earlier: clean up the stale session first.
+            if let Some(stale) = guard.take() {
+                self.teardown(stale).await;
+            }
+        }
+
+        self.emit(MediaEvent::ConnectionStateChanged {
+            state: "connecting".to_string(),
+            room: None,
+        });
+
+        match self.connect_and_publish(url, token).await {
+            Ok(active) => {
+                let room_name = active.room.name().to_string();
+                *guard = Some(active);
+                {
+                    let mut st = lock_std(&self.status);
+                    st.connected = true;
+                    st.room = Some(room_name.clone());
+                    st.screen_sharing = false;
+                }
+                self.emit(MediaEvent::ConnectionStateChanged {
+                    state: "connected".to_string(),
+                    room: Some(room_name),
+                });
+                Ok(())
+            }
+            Err(err) => {
+                // Never leave the UI stuck in "connecting".
+                self.emit(MediaEvent::Error {
+                    message: format!("{err:#}"),
+                });
+                self.emit(MediaEvent::ConnectionStateChanged {
+                    state: "disconnected".to_string(),
+                    room: None,
+                });
+                Err(err)
+            }
+        }
+    }
+
+    async fn connect_and_publish(&self, url: &str, token: &str) -> Result<ActiveRoom> {
+        let (room, room_events) = Room::connect(url, token, RoomOptions::default())
+            .await
+            .context("Failed to connect to LiveKit room")?;
+        let room = Arc::new(room);
+        let room_name = room.name().to_string();
+        info!(room = %room_name, "Connected to LiveKit room");
+
+        let alive = Arc::new(AtomicBool::new(true));
+        let room_events_task = tokio::spawn(run_room_events(
+            room_events,
+            room_name,
+            Arc::clone(&self.mixer),
+            self.events_tx.clone(),
+            Arc::clone(&self.status),
+            Arc::clone(&alive),
+        ));
+
+        let settings = self.audio_settings();
+        let mic = match start_mic_chain(&room, &settings, &self.mixer, None).await {
+            Ok(mic) => mic,
+            Err(err) => {
+                room_events_task.abort();
+                let _ = room.close().await;
+                return Err(err);
+            }
+        };
+        mic.pipeline.set_muted(self.status().mic_muted);
+
+        Ok(ActiveRoom {
+            room,
+            alive,
+            mic: Some(mic),
+            room_events_task,
+            screen_share: None,
+        })
+    }
+
+    /// Stops all active media pipelines and disconnects from the LiveKit room.
+    pub async fn leave_room(&self) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        let Some(active) = guard.take() else {
+            return Ok(());
+        };
+        self.teardown(active).await;
+        self.emit(MediaEvent::ConnectionStateChanged {
+            state: "disconnected".to_string(),
+            room: None,
+        });
+        info!("Left LiveKit room cleanly");
+        Ok(())
+    }
+
+    async fn teardown(&self, mut active: ActiveRoom) {
+        if let Some(share) = active.screen_share.take() {
+            stop_screen_share_chain(&active.room, share).await;
+            self.emit(MediaEvent::ScreenShareStateChanged { active: false });
+        }
+        if let Some(mic) = active.mic.take() {
+            mic.pump_task.abort();
+            mic.pipeline.stop();
+        }
+        active.room_events_task.abort();
+
+        if let Err(err) = active.room.close().await {
+            warn!(error = %err, "Error closing LiveKit room");
+        }
+
+        {
+            let mut st = lock_std(&self.status);
+            st.connected = false;
+            st.room = None;
+            st.screen_sharing = false;
+        }
+    }
+
+    /// Atomically mutes or unmutes the local microphone. The preference is
+    /// remembered and applied to future rooms as well.
+    pub async fn set_mic_muted(&self, muted: bool) -> Result<()> {
+        lock_std(&self.status).mic_muted = muted;
+        let guard = self.state.lock().await;
+        if let Some(mic) = guard.as_ref().and_then(|a| a.mic.as_ref()) {
+            mic.pipeline.set_muted(muted);
+        }
+        self.emit(MediaEvent::MicMutedChanged { muted });
+        Ok(())
+    }
+
+    /// Silences (or restores) all remote audio playback.
+    pub fn set_deafened(&self, deafened: bool) {
+        self.mixer.set_deafened(deafened);
+        lock_std(&self.status).deafened = deafened;
+        self.emit(MediaEvent::DeafenedChanged { deafened });
+    }
+
+    /// Sets a remote participant's local playback volume (`1.0` = 100 %).
+    pub fn set_participant_volume(&self, identity: &str, volume: f32) {
+        self.mixer.set_participant_volume(identity, volume);
+    }
+
+    /// Locally mutes/unmutes a remote participant.
+    pub fn set_participant_muted(&self, identity: &str, muted: bool) {
+        self.mixer.set_participant_muted(identity, muted);
+    }
+
+    /// Updates audio settings. Noise suppression toggles live; device or
+    /// stereo-mode changes restart the audio pipeline (republishing the mic
+    /// track only if its channel layout changed).
+    pub async fn set_audio_settings(
+        &self,
+        update: AudioSettingsUpdate,
+    ) -> Result<RuntimeAudioSettings> {
+        let mut guard = self.state.lock().await;
+
+        let previous = self.audio_settings();
+        let mut next = previous.clone();
+        update.apply_to(&mut next);
+        *lock_std(&self.settings) = next.clone();
+
+        let Some(active) = guard.as_mut() else {
+            return Ok(next);
+        };
+
+        let needs_restart = next.input_device_id != previous.input_device_id
+            || next.output_device_id != previous.output_device_id
+            || next.stereo_music_mode != previous.stereo_music_mode
+            || active.mic.is_none();
+
+        if !needs_restart {
+            if let Some(mic) = active.mic.as_ref() {
+                mic.pipeline.set_rnnoise_enabled(next.rnnoise_enabled);
+            }
+            return Ok(next);
+        }
+
+        let muted = self.status().mic_muted;
+        let old = active.mic.take();
+        let reuse = old
+            .as_ref()
+            .map(|m| (m.source.clone(), m.config, m.track_sid.clone()));
+        if let Some(old) = old {
+            old.pump_task.abort();
+            old.pipeline.stop();
+        }
+
+        match start_mic_chain(&active.room, &next, &self.mixer, reuse.clone()).await {
+            Ok(mic) => {
+                mic.pipeline.set_muted(muted);
+                active.mic = Some(mic);
+                Ok(next)
+            }
+            Err(err) => {
+                warn!(error = %err, "Audio restart failed; reverting to previous settings");
+                *lock_std(&self.settings) = previous.clone();
+                match start_mic_chain(&active.room, &previous, &self.mixer, reuse).await {
+                    Ok(mic) => {
+                        mic.pipeline.set_muted(muted);
+                        active.mic = Some(mic);
+                    }
+                    Err(revert_err) => {
+                        error!(error = %revert_err, "Failed to restore previous audio pipeline");
+                        self.emit(MediaEvent::Error {
+                            message: format!("Audio pipeline stopped: {revert_err:#}"),
+                        });
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Starts native OS screen capture and publishes it as a LiveKit
+    /// screenshare track (plus optional system audio).
+    pub async fn start_screen_share(
+        &self,
+        config: CaptureConfig,
+        include_system_audio: bool,
+    ) -> Result<()> {
+        {
+            let guard = self.state.lock().await;
+            let Some(active) = guard.as_ref() else {
+                bail!("Not connected to a LiveKit room");
+            };
+            if active.screen_share.is_some() {
+                bail!("Screen share is already active");
+            }
+            if self.screen_share_starting.swap(true, Ordering::AcqRel) {
+                bail!("Screen share is already starting");
+            }
+        }
+
+        let result = self
+            .start_screen_share_inner(config, include_system_audio)
+            .await;
+        self.screen_share_starting.store(false, Ordering::Release);
+        result
+    }
+
+    async fn start_screen_share_inner(
+        &self,
+        config: CaptureConfig,
+        include_system_audio: bool,
+    ) -> Result<()> {
+        // Capture start can block (OS permission prompt / portal picker), so it
+        // runs off the async workers and without holding the state lock.
+        let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
+        let capture_cfg = config.clone();
+        let capture_session =
+            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx))
+                .await
+                .map_err(|e| anyhow!("Screen capture start task panicked: {e}"))?
+                .context("Failed to start native screen capture")?;
+
+        let system_audio = if include_system_audio {
+            let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<i16>>(32);
+            let mixer = Arc::clone(&self.mixer);
+            let started =
+                tokio::task::spawn_blocking(move || SystemAudioCapture::start(mixer, pcm_tx))
+                    .await
+                    .map_err(|e| anyhow!("System audio start task panicked: {e}"))
+                    .and_then(|r| r);
+            match started {
+                Ok(capture) => {
+                    info!(
+                        backend = ?capture.backend(),
+                        echo_subtraction = capture.backend().uses_echo_subtraction(),
+                        "System audio capture started"
+                    );
+                    Some((capture, pcm_rx))
+                }
+                Err(err) => {
+                    warn!(error = %err, "System audio unavailable; sharing video only");
+                    self.emit(MediaEvent::Error {
+                        message: format!("System audio unavailable, sharing video only: {err:#}"),
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut guard = self.state.lock().await;
+        let Some(active) = guard.as_mut() else {
+            capture_session.stop();
+            if let Some((capture, _)) = system_audio {
+                capture.stop();
+            }
+            bail!("Left the LiveKit room while screen share was starting");
+        };
+
+        // --- Video track -----------------------------------------------------
+        let video_source = NativeVideoSource::new(
+            VideoResolution {
+                width: config.width,
+                height: config.height,
+            },
+            true, // is_screencast: favour resolution/sharpness over motion
+        );
+        let local_video_track = LocalVideoTrack::create_video_track(
+            "screen",
+            RtcVideoSource::Native(video_source.clone()),
+        );
+        let publish_opts = TrackPublishOptions {
+            source: TrackSource::Screenshare,
+            video_encoding: Some(VideoEncoding {
+                max_bitrate: config.bitrate_bps,
+                max_framerate: config.fps as f64,
+            }),
+            simulcast: false,
+            ..Default::default()
+        };
+
+        let publication = match active
+            .room
+            .local_participant()
+            .publish_track(LocalTrack::Video(local_video_track), publish_opts)
+            .await
+        {
+            Ok(p) => p,
+            Err(err) => {
+                capture_session.stop();
+                if let Some((capture, _)) = system_audio {
+                    capture.stop();
+                }
+                return Err(anyhow!(err).context("Failed to publish native screenshare track"));
+            }
+        };
+        let track_sid = publication.sid();
+        let video_pump_task = tokio::spawn(run_video_pump(frame_rx, video_source));
+
+        // --- Optional system audio track (non-fatal) -------------------------
+        let audio = match system_audio {
+            Some((capture, pcm_rx)) => match publish_screen_audio(&active.room, pcm_rx).await {
+                Ok((pump_task, audio_sid)) => Some(ScreenShareAudio {
+                    capture,
+                    pump_task,
+                    track_sid: audio_sid,
+                }),
+                Err(err) => {
+                    capture.stop();
+                    warn!(error = %err, "Failed to publish system audio; sharing video only");
+                    self.emit(MediaEvent::Error {
+                        message: format!(
+                            "Could not publish system audio, sharing video only: {err:#}"
+                        ),
+                    });
+                    None
+                }
+            },
+            None => None,
+        };
+
+        active.screen_share = Some(ActiveScreenShare {
+            capture_session,
+            video_pump_task,
+            track_sid,
+            audio,
+        });
+        lock_std(&self.status).screen_sharing = true;
+
+        self.emit(MediaEvent::ScreenShareStateChanged { active: true });
+        info!(
+            fps = config.fps,
+            bitrate_bps = config.bitrate_bps,
+            width = config.width,
+            height = config.height,
+            "Published native screen-share track"
+        );
+        Ok(())
+    }
+
+    /// Stops native OS screen capture and unpublishes the screenshare tracks.
+    pub async fn stop_screen_share(&self) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return Ok(());
+        };
+
+        if let Some(share) = active.screen_share.take() {
+            stop_screen_share_chain(&active.room, share).await;
+            lock_std(&self.status).screen_sharing = false;
+            self.emit(MediaEvent::ScreenShareStateChanged { active: false });
+            info!("Stopped native screen-share track");
+        }
+
+        Ok(())
+    }
+
+    fn emit(&self, event: MediaEvent) {
+        let _ = self.events_tx.send(event);
+    }
+}
+
+fn lock_std<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Starts the audio pipeline and wires it to a published mic track. When
+/// `reuse` holds a source whose format matches the new pipeline, the existing
+/// publication is kept; otherwise the old track is unpublished and a new one
+/// is published.
+async fn start_mic_chain(
+    room: &Room,
+    settings: &RuntimeAudioSettings,
+    mixer: &Arc<AudioMixer>,
+    reuse: Option<(NativeAudioSource, AudioConfig, TrackSid)>,
+) -> Result<MicChain> {
+    let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<i16>>(32);
+    let pipeline_settings = settings.clone();
+    let pipeline_mixer = Arc::clone(mixer);
+    let pipeline = tokio::task::spawn_blocking(move || {
+        AudioPipeline::start(
+            AudioConfig::default(),
+            pipeline_settings,
+            pcm_tx,
+            pipeline_mixer,
+        )
+    })
+    .await
+    .map_err(|e| anyhow!("Audio pipeline start task panicked: {e}"))?
+    .context("Failed to start native audio pipeline")?;
+    let config = pipeline.config();
+
+    let (source, track_sid) = match reuse {
+        Some((source, old_cfg, sid)) if old_cfg == config => (source, sid),
+        other => {
+            if let Some((_, _, old_sid)) = other {
+                if let Err(err) = room.local_participant().unpublish_track(&old_sid).await {
+                    warn!(error = %err, "Failed to unpublish previous microphone track");
+                }
+            }
+            let source = NativeAudioSource::new(
+                AudioSourceOptions::default(),
+                config.sample_rate,
+                config.channels as u32,
+                100,
+            );
+            let track =
+                LocalAudioTrack::create_audio_track("mic", RtcAudioSource::Native(source.clone()));
+            let opts = TrackPublishOptions {
+                source: TrackSource::Microphone,
+                // Music mode: no DTX so quiet passages aren't cut.
+                dtx: !settings.stereo_music_mode,
+                ..Default::default()
+            };
+            let publication = match room
+                .local_participant()
+                .publish_track(LocalTrack::Audio(track), opts)
+                .await
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    pipeline.stop();
+                    return Err(anyhow!(err).context("Failed to publish native microphone track"));
+                }
+            };
+            (source, publication.sid())
+        }
+    };
+
+    let pump_task = tokio::spawn(run_pcm_pump(
+        pcm_rx,
+        source.clone(),
+        config.sample_rate,
+        config.channels,
+    ));
+
+    Ok(MicChain {
+        pipeline,
+        pump_task,
+        source,
+        config,
+        track_sid,
+    })
+}
+
+/// Publishes the system-audio track and spawns its PCM pump.
+async fn publish_screen_audio(
+    room: &Room,
+    pcm_rx: mpsc::Receiver<Vec<i16>>,
+) -> Result<(JoinHandle<()>, TrackSid)> {
+    let source = NativeAudioSource::new(
+        // Desktop audio is already clean; voice DSP would wreck music.
+        AudioSourceOptions {
+            echo_cancellation: false,
+            noise_suppression: false,
+            auto_gain_control: false,
+        },
+        SYSTEM_AUDIO_SAMPLE_RATE,
+        SYSTEM_AUDIO_CHANNELS as u32,
+        100,
+    );
+    let track =
+        LocalAudioTrack::create_audio_track("screen-audio", RtcAudioSource::Native(source.clone()));
+    let opts = TrackPublishOptions {
+        source: TrackSource::ScreenshareAudio,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: SCREEN_AUDIO_BITRATE_BPS,
+        }),
+        dtx: false,
+        ..Default::default()
+    };
+    let publication = room
+        .local_participant()
+        .publish_track(LocalTrack::Audio(track), opts)
+        .await
+        .context("Failed to publish screenshare audio track")?;
+
+    debug_assert_eq!(
+        SYSTEM_AUDIO_FRAME_SAMPLES,
+        (SYSTEM_AUDIO_SAMPLE_RATE / 100) as usize * SYSTEM_AUDIO_CHANNELS as usize
+    );
+    let pump = tokio::spawn(run_pcm_pump(
+        pcm_rx,
+        source,
+        SYSTEM_AUDIO_SAMPLE_RATE,
+        SYSTEM_AUDIO_CHANNELS,
+    ));
+    Ok((pump, publication.sid()))
+}
+
+async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
+    share.video_pump_task.abort();
+    share.capture_session.stop();
+    if let Err(err) = room
+        .local_participant()
+        .unpublish_track(&share.track_sid)
+        .await
+    {
+        error!(error = %err, "Failed to unpublish screenshare track");
+    }
+    if let Some(audio) = share.audio {
+        audio.pump_task.abort();
+        audio.capture.stop();
+        if let Err(err) = room
+            .local_participant()
+            .unpublish_track(&audio.track_sid)
+            .await
+        {
+            error!(error = %err, "Failed to unpublish screenshare audio track");
+        }
+    }
+}
+
+/// Forwards interleaved 10 ms PCM frames into a `NativeAudioSource`.
+async fn run_pcm_pump(
+    mut pcm_rx: mpsc::Receiver<Vec<i16>>,
+    source: NativeAudioSource,
+    sample_rate: u32,
+    channels: u16,
+) {
+    let ch = channels.max(1) as usize;
+    while let Some(pcm) = pcm_rx.recv().await {
+        if pcm.is_empty() {
+            continue;
+        }
+        let samples_per_channel = (pcm.len() / ch) as u32;
+        let frame = AudioFrame {
+            data: pcm.into(),
+            sample_rate,
+            num_channels: channels as u32,
+            samples_per_channel,
+        };
+        if let Err(err) = source.capture_frame(&frame).await {
+            warn!(error = %err, "Failed to push audio frame to NativeAudioSource");
+        }
+    }
+}
+
+/// Copies captured I420 planes into `libwebrtc` buffers.
+async fn run_video_pump(
+    mut frame_rx: mpsc::Receiver<CapturedI420Frame>,
+    video_source: NativeVideoSource,
+) {
+    while let Some(frame) = frame_rx.recv().await {
+        let Some(buffer) = i420_buffer_from_frame(&frame) else {
+            warn!(
+                width = frame.width,
+                height = frame.height,
+                "Dropping malformed I420 frame"
+            );
+            continue;
+        };
+        let video_frame = VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: frame.timestamp_us as i64,
+            frame_metadata: None,
+            buffer,
+        };
+        video_source.capture_frame(&video_frame);
+    }
+    debug!("Screen capture frame channel closed");
+}
+
+/// Copies tightly packed planes into a (possibly padded) `I420Buffer`.
+fn i420_buffer_from_frame(frame: &CapturedI420Frame) -> Option<I420Buffer> {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let cw = w.div_ceil(2);
+    let chh = h.div_ceil(2);
+    if w == 0
+        || h == 0
+        || frame.y.len() < w * h
+        || frame.u.len() < cw * chh
+        || frame.v.len() < cw * chh
+    {
+        return None;
+    }
+
+    let mut buffer = I420Buffer::new(frame.width, frame.height);
+    let (sy, su, sv) = buffer.strides();
+    let (sy, su, sv) = (sy as usize, su as usize, sv as usize);
+    let (y, u, v) = buffer.data_mut();
+    copy_plane(&frame.y, w, h, y, sy);
+    copy_plane(&frame.u, cw, chh, u, su);
+    copy_plane(&frame.v, cw, chh, v, sv);
+    Some(buffer)
+}
+
+fn copy_plane(src: &[u8], width: usize, rows: usize, dst: &mut [u8], dst_stride: usize) {
+    if dst_stride == width {
+        let n = width * rows;
+        dst[..n].copy_from_slice(&src[..n]);
+        return;
+    }
+    for row in 0..rows {
+        let s = &src[row * width..row * width + width];
+        dst[row * dst_stride..row * dst_stride + width].copy_from_slice(s);
+    }
+}
+
+/// Room event loop: remote audio subscription → mixer, active speakers,
+/// participant cleanup and disconnect detection.
+async fn run_room_events(
+    mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
+    room_name: String,
+    mixer: Arc<AudioMixer>,
+    events_tx: broadcast::Sender<MediaEvent>,
+    status: Arc<StdMutex<ClientStatus>>,
+    alive: Arc<AtomicBool>,
+) {
+    // track sid -> (mixer key, pump task)
+    let mut remote_audio: HashMap<TrackSid, (String, JoinHandle<()>)> = HashMap::new();
+
+    while let Some(event) = room_events.recv().await {
+        match event {
+            RoomEvent::TrackSubscribed {
+                track,
+                publication,
+                participant,
+            } => match track {
+                RemoteTrack::Audio(audio_track) => {
+                    let identity = participant.identity().to_string();
+                    if is_viewer_participant(&identity, &participant.metadata()) {
+                        publication.set_subscribed(false);
+                        continue;
+                    }
+                    let sid = publication.sid();
+                    let key = mixer_key(&identity, publication.source(), &sid);
+                    debug!(%identity, %key, "Subscribed to remote audio track");
+                    let stream = NativeAudioStream::new(
+                        audio_track.rtc_track(),
+                        REMOTE_AUDIO_SAMPLE_RATE as i32,
+                        REMOTE_AUDIO_CHANNELS as i32,
+                    );
+                    let task = tokio::spawn(run_remote_audio_pump(
+                        stream,
+                        Arc::clone(&mixer),
+                        key.clone(),
+                    ));
+                    if let Some((old_key, old_task)) = remote_audio.insert(sid, (key, task)) {
+                        old_task.abort();
+                        mixer.remove_participant(&old_key);
+                    }
+                }
+                RemoteTrack::Video(_) => {
+                    // Remote video is rendered by the WebView's viewer session;
+                    // don't spend bandwidth/decoder time on it here.
+                    publication.set_subscribed(false);
+                }
+            },
+            RoomEvent::TrackUnsubscribed { publication, .. } => {
+                if let Some((key, task)) = remote_audio.remove(&publication.sid()) {
+                    task.abort();
+                    mixer.remove_participant(&key);
+                }
+            }
+            RoomEvent::ParticipantDisconnected(participant) => {
+                let identity = participant.identity().to_string();
+                let prefix = format!("{identity}#");
+                remote_audio.retain(|_, (key, task)| {
+                    let owned = *key == identity || key.starts_with(&prefix);
+                    if owned {
+                        task.abort();
+                        mixer.remove_participant(key);
+                    }
+                    !owned
+                });
+                mixer.remove_participant(&identity);
+            }
+            RoomEvent::ActiveSpeakersChanged { speakers } => {
+                let speaker_ids = speakers
+                    .iter()
+                    .filter(|p| !is_viewer_participant(&p.identity().to_string(), &p.metadata()))
+                    .map(|p| p.identity().to_string())
+                    .collect();
+                let _ = events_tx.send(MediaEvent::ActiveSpeakersChanged { speaker_ids });
+            }
+            RoomEvent::Disconnected { reason } => {
+                warn!(?reason, room = %room_name, "Disconnected from LiveKit room");
+                alive.store(false, Ordering::Relaxed);
+                {
+                    let mut st = lock_std(&status);
+                    st.connected = false;
+                    st.room = None;
+                    st.screen_sharing = false;
+                }
+                let _ = events_tx.send(MediaEvent::ConnectionStateChanged {
+                    state: "disconnected".to_string(),
+                    room: Some(room_name.clone()),
+                });
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    for (key, task) in remote_audio.into_values() {
+        task.abort();
+        mixer.remove_participant(&key);
+    }
+}
+
+async fn run_remote_audio_pump(mut stream: NativeAudioStream, mixer: Arc<AudioMixer>, key: String) {
+    while let Some(frame) = stream.next().await {
+        mixer.push_remote_samples(
+            &key,
+            &frame.data,
+            frame.sample_rate,
+            frame.num_channels as u16,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_detection_by_identity_and_metadata() {
+        assert!(is_viewer_participant("user-1-viewer", ""));
+        assert!(is_viewer_participant(
+            "user-1",
+            r#"{"userId":1,"isViewer":true}"#
+        ));
+        assert!(!is_viewer_participant(
+            "user-1",
+            r#"{"userId":1,"isViewer":false}"#
+        ));
+        assert!(!is_viewer_participant("user-1", "not json"));
+        assert!(!is_viewer_participant("user-1", ""));
+    }
+
+    #[test]
+    fn mixer_key_separates_non_microphone_sources() {
+        let sid: TrackSid = "TR_abc".to_string().try_into().unwrap();
+        assert_eq!(mixer_key("user-1", TrackSource::Microphone, &sid), "user-1");
+        assert_eq!(
+            mixer_key("user-1", TrackSource::ScreenshareAudio, &sid),
+            "user-1#TR_abc"
+        );
+    }
+
+    #[test]
+    fn settings_update_merges_and_resets_empty_device_ids() {
+        let mut s = RuntimeAudioSettings {
+            input_device_id: Some("mic".into()),
+            output_device_id: Some("spk".into()),
+            rnnoise_enabled: false,
+            stereo_music_mode: false,
+        };
+        AudioSettingsUpdate {
+            input_device_id: Some(String::new()),
+            rnnoise_enabled: Some(true),
+            ..Default::default()
+        }
+        .apply_to(&mut s);
+        assert_eq!(s.input_device_id, None);
+        assert_eq!(s.output_device_id.as_deref(), Some("spk"));
+        assert!(s.rnnoise_enabled);
+        assert!(!s.stereo_music_mode);
+    }
+
+    #[test]
+    fn i420_copy_validates_plane_sizes() {
+        let ok = CapturedI420Frame {
+            width: 3,
+            height: 3,
+            y: vec![1; 9],
+            u: vec![2; 4],
+            v: vec![3; 4],
+            timestamp_us: 0,
+        };
+        let bad = CapturedI420Frame {
+            y: vec![1; 8],
+            ..ok.clone()
+        };
+        assert!(i420_buffer_from_frame(&bad).is_none());
+        // `ok` needs libwebrtc buffers; plane copy itself is tested below.
+        let mut dst = vec![0u8; 4 * 3];
+        copy_plane(&ok.y, 3, 3, &mut dst, 4);
+        assert_eq!(dst, vec![1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]);
+    }
+}

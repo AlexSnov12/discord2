@@ -1,0 +1,67 @@
+import { useEffect, useRef, useState } from 'react';
+import { PhoneCall, PhoneOff, Volume2 } from 'lucide-react';
+import type { IncomingRing } from '../state/useRoomStore.js';
+
+interface IncomingCallBannerProps {
+  ring: IncomingRing;
+  onAccept: () => void;
+  onDismiss: () => void;
+}
+
+export function IncomingCallBanner({ ring, onAccept, onDismiss }: IncomingCallBannerProps) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+
+  useEffect(() => {
+    setAutoplayBlocked(false);
+    const el = audioRef.current;
+    if (!el) return;
+    el.volume = 0.85;
+    void el.play().catch(() => {
+      setAutoplayBlocked(true);
+    });
+    return () => {
+      el.pause();
+      el.currentTime = 0;
+    };
+  }, [ring.ringId, ring.audioUrl]);
+
+  return (
+    <div className="incoming-call-banner" role="alertdialog" aria-label="Llamada entrante">
+      <audio ref={audioRef} src={ring.audioUrl} loop playsInline />
+      <div className="incoming-call-info">
+        <div className="incoming-call-pulse">
+          <PhoneCall size={20} />
+        </div>
+        <div>
+          <strong>{ring.fromUsername} está llamando a todos</strong>
+          <small>Sala de voz: {ring.channelName}</small>
+        </div>
+      </div>
+
+      <div className="incoming-call-actions">
+        {autoplayBlocked && (
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => {
+              setAutoplayBlocked(false);
+              void audioRef.current?.play().catch(() => undefined);
+            }}
+          >
+            <Volume2 size={14} />
+            Activar sonido
+          </button>
+        )}
+        <button type="button" className="btn-primary btn-sm" onClick={onAccept}>
+          <PhoneCall size={14} />
+          Aceptar y unirse
+        </button>
+        <button type="button" className="btn-danger btn-sm" onClick={onDismiss}>
+          <PhoneOff size={14} />
+          Mutear / Ignorar
+        </button>
+      </div>
+    </div>
+  );
+}

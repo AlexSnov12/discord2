@@ -1,0 +1,29 @@
+{
+	auto_https disable_redirects
+}
+
+{$DUCKDNS_DOMAIN}:{$AIRVPN_PORT_HTTPS} {
+	tls {
+		dns duckdns {$DUCKDNS_TOKEN}
+	}
+
+	@backend {
+		path /api/* /ws
+	}
+	handle @backend {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	handle_path /livekit/* {
+		reverse_proxy 127.0.0.1:7880
+	}
+
+	redir /neko /neko/ 308
+	handle_path /neko/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:80
+	}
+}

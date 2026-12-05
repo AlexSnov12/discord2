@@ -1,0 +1,491 @@
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import type { FastifyInstance } from 'fastify';
+import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import type { AppConfig } from '../config.js';
+import type { DB } from '../db.js';
+import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
+import { listChannels, type ChatMessage } from '../routes/channels.js';
+import { validateMediaUrl } from '../urls.js';
+
+export { validateMediaUrl };
+
+export const WS_PATH = '/ws';
+export const CLOSE_UNAUTHORIZED = 4001;
+export const CLOSE_FORBIDDEN_ORIGIN = 4003;
+
+const MAX_PAYLOAD_BYTES = 16 * 1024;
+const MAX_CHAT_LENGTH = 2000;
+const MAX_TITLE_LENGTH = 200;
+const MAX_QUEUE_LENGTH = 200;
+const HEARTBEAT_MS = 30_000;
+const RATE_WINDOW_MS = 10_000;
+const RATE_MAX_MESSAGES = 40;
+
+export interface PlaylistItem {
+  id: number;
+  url: string;
+  title: string;
+  addedBy: string | null;
+  addedAt: number;
+}
+
+export interface PlaylistState {
+  queue: PlaylistItem[];
+  /** Index into `queue`, or -1 when the queue is empty. */
+  currentIndex: number;
+  isPlaying: boolean;
+  /** Playback position (seconds) at `updatedAtMs`. */
+  positionSec: number;
+  /** Server clock when the state last changed; clients extrapolate from it. */
+  updatedAtMs: number;
+}
+
+export interface PresenceUser {
+  id: number;
+  username: string;
+  role: AuthUser['role'];
+  voiceChannelId: number | null;
+}
+
+interface Client {
+  ws: WebSocket;
+  user: AuthUser;
+  voiceChannelId: number | null;
+  alive: boolean;
+  rateWindowStart: number;
+  rateCount: number;
+}
+
+type ErrorCode =
+  | 'BAD_REQUEST'
+  | 'UNKNOWN_TYPE'
+  | 'INVALID_URL'
+  | 'INVALID_CHANNEL'
+  | 'INVALID_MESSAGE'
+  | 'INVALID_ACTION'
+  | 'NOT_FOUND'
+  | 'FORBIDDEN'
+  | 'QUEUE_FULL'
+  | 'RATE_LIMITED';
+
+const ERROR_STATUS: Partial<Record<ErrorCode, number>> = { FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429 };
+
+class HubError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface RoomHub {
+  broadcast(message: unknown): void;
+  broadcastChannels(): void;
+  getPlaylistState(): PlaylistState;
+  getPresence(): PresenceUser[];
+  close(): Promise<void>;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(value);
+    } catch {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function isFiniteNonNegative(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+/**
+ * Real-time hub on `/ws`: presence, text chat broadcast and an authoritative,
+ * latency-compensated playlist state machine shared by every client.
+ */
+export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppConfig): RoomHub {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
+  const clients = new Set<Client>();
+
+  // ---- prepared statements -------------------------------------------------
+  const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
+  const insertMessage = db.prepare(
+    'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)',
+  );
+  const loadQueue = db.prepare(`
+    SELECT p.id, p.url, p.title, u.username AS addedBy, p.created_at AS addedAt
+    FROM playlist_items p LEFT JOIN users u ON u.id = p.added_by
+    ORDER BY p.position, p.id
+  `);
+  const nextQueuePosition = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM playlist_items');
+  const insertItem = db.prepare('INSERT INTO playlist_items (url, title, added_by, position, created_at) VALUES (?, ?, ?, ?, ?)');
+  const getItemOwner = db.prepare('SELECT added_by AS addedBy FROM playlist_items WHERE id = ?');
+  const deleteItem = db.prepare('DELETE FROM playlist_items WHERE id = ?');
+  const clearItems = db.prepare('DELETE FROM playlist_items');
+
+  // ---- playlist state ------------------------------------------------------
+  const initialQueue = loadQueue.all() as PlaylistItem[];
+  const playlist: PlaylistState = {
+    queue: initialQueue,
+    currentIndex: initialQueue.length > 0 ? 0 : -1,
+    isPlaying: false,
+    positionSec: 0,
+    updatedAtMs: Date.now(),
+  };
+
+  const currentPosition = (now: number) =>
+    playlist.isPlaying ? playlist.positionSec + (now - playlist.updatedAtMs) / 1000 : playlist.positionSec;
+
+  const setPlayback = (patch: Partial<Pick<PlaylistState, 'currentIndex' | 'isPlaying' | 'positionSec'>>) => {
+    const now = Date.now();
+    if (patch.positionSec === undefined) patch.positionSec = currentPosition(now);
+    Object.assign(playlist, patch, { updatedAtMs: now });
+    if (playlist.currentIndex < 0 || playlist.queue.length === 0) {
+      playlist.currentIndex = playlist.queue.length > 0 ? 0 : -1;
+      if (playlist.queue.length === 0) {
+        playlist.isPlaying = false;
+        playlist.positionSec = 0;
+      }
+    }
+  };
+
+  const selectTrack = (index: number) => {
+    if (index < 0 || index >= playlist.queue.length) {
+      // Past the end of the queue: stop on the last track.
+      setPlayback({ isPlaying: false, positionSec: 0, currentIndex: Math.max(0, Math.min(index, playlist.queue.length - 1)) });
+      return;
+    }
+    setPlayback({ currentIndex: index, positionSec: 0 });
+  };
+
+  // ---- messaging helpers ---------------------------------------------------
+  const send = (client: Client, message: unknown) => {
+    if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify(message));
+  };
+
+  const broadcast = (message: unknown) => {
+    const data = JSON.stringify(message);
+    for (const c of clients) if (c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
+  };
+
+  const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
+  const broadcastPlaylist = () => broadcast(playlistMessage());
+
+  const getPresence = (): PresenceUser[] => {
+    const byUser = new Map<number, PresenceUser>();
+    for (const c of clients) {
+      const existing = byUser.get(c.user.id);
+      if (existing) {
+        existing.voiceChannelId ??= c.voiceChannelId;
+      } else {
+        byUser.set(c.user.id, { ...c.user, voiceChannelId: c.voiceChannelId });
+      }
+    }
+    return [...byUser.values()].sort((a, b) => a.username.localeCompare(b.username));
+  };
+  const broadcastPresence = () => broadcast({ type: 'presence:state', users: getPresence() });
+
+  const sendError = (client: Client, code: ErrorCode, message: string, requestType?: string) => {
+    send(client, { type: 'error', code, status: ERROR_STATUS[code] ?? 400, message, ...(requestType ? { requestType } : {}) });
+  };
+
+  // ---- message handlers ----------------------------------------------------
+  const handlers: Record<string, (client: Client, msg: Record<string, unknown>) => void> = {
+    ping: (client) => send(client, { type: 'pong', serverNowMs: Date.now() }),
+
+    'chat:send': (client, msg) => {
+      const channelId = msg.channelId;
+      const channel = Number.isInteger(channelId)
+        ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
+        : undefined;
+      if (!channel || channel.type !== 'text') throw new HubError('INVALID_CHANNEL', 'Unknown text channel');
+      const content = typeof msg.content === 'string' ? msg.content.trim() : '';
+      const rawAttachment = typeof msg.attachmentUrl === 'string' ? msg.attachmentUrl.trim() : '';
+      const attachmentUrl = rawAttachment
+        ? /^\/api\/uploads\/[a-f0-9-]{8,64}$/i.test(rawAttachment)
+          ? rawAttachment
+          : null
+        : null;
+      if (rawAttachment && !attachmentUrl) {
+        throw new HubError('INVALID_MESSAGE', 'Invalid attachment URL');
+      }
+      if ((!content && !attachmentUrl) || content.length > MAX_CHAT_LENGTH) {
+        throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`);
+      }
+      const createdAt = Date.now();
+      const id = Number(
+        insertMessage.run(channel.id, client.user.id, content, attachmentUrl, createdAt).lastInsertRowid,
+      );
+      const message: ChatMessage = {
+        id,
+        channelId: channel.id,
+        userId: client.user.id,
+        username: client.user.username,
+        content,
+        attachmentUrl,
+        createdAt,
+      };
+      broadcast({ type: 'chat:message', message });
+    },
+
+    'voice:join': (client, msg) => {
+      const channelId = msg.channelId;
+      const channel = Number.isInteger(channelId)
+        ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
+        : undefined;
+      if (!channel || channel.type !== 'voice') throw new HubError('INVALID_CHANNEL', 'Unknown voice channel');
+      client.voiceChannelId = channel.id;
+      broadcastPresence();
+    },
+
+    'voice:leave': (client) => {
+      client.voiceChannelId = null;
+      broadcastPresence();
+    },
+
+    'voice:ring-all': (client, msg) => {
+      const channelId = msg.channelId;
+      const channel = Number.isInteger(channelId)
+        ? (getChannel.get(channelId) as { id: number; name: string; type: string } | undefined)
+        : undefined;
+      if (!channel || channel.type !== 'voice') throw new HubError('INVALID_CHANNEL', 'Unknown voice channel');
+      const payload = {
+        type: 'voice:ring',
+        ringId: Date.now(),
+        channelId: channel.id,
+        channelName: channel.name,
+        fromUserId: client.user.id,
+        fromUsername: client.user.displayName || client.user.username,
+        audioUrl: `/api/media/audio-proxy?url=${encodeURIComponent('https://www.youtube.com/watch?v=Oul16InkxWg')}`,
+      };
+      for (const peer of clients) {
+        if (peer.user.id !== client.user.id && peer.voiceChannelId !== channel.id) {
+          send(peer, payload);
+        }
+      }
+    },
+
+    'playlist:add': (client, msg) => {
+      const url = validateMediaUrl(msg.url);
+      if (!url) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
+      if (playlist.queue.length >= MAX_QUEUE_LENGTH) throw new HubError('QUEUE_FULL', 'Playlist is full');
+      const rawTitle = typeof msg.title === 'string' ? msg.title.trim() : '';
+      const title = (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH);
+      const addedAt = Date.now();
+      const { p } = nextQueuePosition.get() as { p: number };
+      const id = Number(insertItem.run(url.href, title, client.user.id, p, addedAt).lastInsertRowid);
+      playlist.queue.push({ id, url: url.href, title, addedBy: client.user.username, addedAt });
+      if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
+      broadcastPlaylist();
+    },
+
+    'playlist:remove': (client, msg) => {
+      const itemId = msg.itemId;
+      const index = playlist.queue.findIndex((item) => item.id === itemId);
+      if (index === -1) throw new HubError('NOT_FOUND', 'Playlist item not found');
+      const owner = getItemOwner.get(itemId) as { addedBy: number | null } | undefined;
+      if (client.user.role !== 'admin' && owner?.addedBy !== client.user.id) {
+        throw new HubError('FORBIDDEN', 'Only the person who added it or an admin can remove this item');
+      }
+      deleteItem.run(itemId);
+      playlist.queue.splice(index, 1);
+      if (index < playlist.currentIndex) {
+        setPlayback({ currentIndex: playlist.currentIndex - 1 });
+      } else if (index === playlist.currentIndex) {
+        // Removed the playing track: move to the next one (or stop at the end).
+        if (playlist.currentIndex >= playlist.queue.length) {
+          setPlayback({ currentIndex: playlist.queue.length - 1, isPlaying: false, positionSec: 0 });
+        } else {
+          setPlayback({ positionSec: 0 });
+        }
+      }
+      broadcastPlaylist();
+    },
+
+    'playlist:clear': (client) => {
+      if (client.user.role !== 'admin') throw new HubError('FORBIDDEN', 'Admin only');
+      clearItems.run();
+      playlist.queue = [];
+      setPlayback({ currentIndex: -1, isPlaying: false, positionSec: 0 });
+      broadcastPlaylist();
+    },
+
+    'playlist:control': (_client, msg) => {
+      if (playlist.queue.length === 0) throw new HubError('INVALID_ACTION', 'Playlist is empty');
+      const position = msg.positionSec;
+      if (position !== undefined && !isFiniteNonNegative(position)) {
+        throw new HubError('INVALID_ACTION', 'positionSec must be a non-negative number');
+      }
+      switch (msg.action) {
+        case 'play':
+          setPlayback({ isPlaying: true, ...(position !== undefined ? { positionSec: position } : {}) });
+          break;
+        case 'pause':
+          setPlayback({ isPlaying: false, ...(position !== undefined ? { positionSec: position } : {}) });
+          break;
+        case 'seek':
+          if (position === undefined) throw new HubError('INVALID_ACTION', 'seek requires positionSec');
+          setPlayback({ positionSec: position });
+          break;
+        case 'next':
+          selectTrack(playlist.currentIndex + 1);
+          break;
+        case 'prev':
+          selectTrack(Math.max(0, playlist.currentIndex - 1));
+          break;
+        case 'select': {
+          const index = msg.index;
+          if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= playlist.queue.length) {
+            throw new HubError('INVALID_ACTION', 'Invalid index');
+          }
+          selectTrack(index as number);
+          break;
+        }
+        default:
+          throw new HubError('INVALID_ACTION', 'Unknown playlist action');
+      }
+      broadcastPlaylist();
+    },
+
+    /** Sent by clients when the current track finishes; deduplicated by itemId. */
+    'playlist:ended': (_client, msg) => {
+      const current = playlist.queue[playlist.currentIndex];
+      if (!current || current.id !== msg.itemId) return; // stale or duplicate report
+      selectTrack(playlist.currentIndex + 1);
+      broadcastPlaylist();
+    },
+  };
+
+  const handleMessage = (client: Client, raw: RawData) => {
+    const now = Date.now();
+    if (now - client.rateWindowStart > RATE_WINDOW_MS) {
+      client.rateWindowStart = now;
+      client.rateCount = 0;
+    }
+    if (++client.rateCount > RATE_MAX_MESSAGES) {
+      sendError(client, 'RATE_LIMITED', 'Too many messages, slow down');
+      return;
+    }
+
+    let msg: unknown;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      sendError(client, 'BAD_REQUEST', 'Invalid JSON');
+      return;
+    }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof (msg as { type?: unknown }).type !== 'string') {
+      sendError(client, 'BAD_REQUEST', 'Message must be an object with a string "type"');
+      return;
+    }
+    const type = (msg as { type: string }).type;
+    const handler = Object.hasOwn(handlers, type) ? handlers[type] : undefined;
+    if (!handler) {
+      sendError(client, 'UNKNOWN_TYPE', `Unknown message type "${type}"`, type);
+      return;
+    }
+    try {
+      handler(client, msg as Record<string, unknown>);
+    } catch (err) {
+      if (err instanceof HubError) {
+        sendError(client, err.code, err.message, type);
+      } else {
+        server.log.error({ err, type }, 'ws handler failed');
+        sendError(client, 'BAD_REQUEST', 'Internal error', type);
+      }
+    }
+  };
+
+  // ---- connection lifecycle ------------------------------------------------
+  const onConnection = (ws: WebSocket, req: IncomingMessage) => {
+    const origin = req.headers.origin;
+    if (origin && config.allowedOrigins.length > 0 && !config.allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
+      ws.close(CLOSE_FORBIDDEN_ORIGIN, 'Forbidden origin');
+      return;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    let token = cookies[SESSION_COOKIE] ?? null;
+    if (!token) {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      token = url.searchParams.get('token');
+    }
+    const user = resolveUser(token, db, config);
+    if (!user) {
+      ws.close(CLOSE_UNAUTHORIZED, 'Unauthorized');
+      return;
+    }
+
+    const client: Client = { ws, user, voiceChannelId: null, alive: true, rateWindowStart: Date.now(), rateCount: 0 };
+    clients.add(client);
+
+    ws.on('pong', () => {
+      client.alive = true;
+    });
+    ws.on('message', (data) => handleMessage(client, data));
+    ws.on('error', (err) => server.log.warn({ err, user: user.username }, 'ws client error'));
+    ws.on('close', () => {
+      if (!clients.delete(client)) return;
+      try {
+        broadcastPresence();
+      } catch (err) {
+        server.log.error({ err }, 'failed to broadcast presence after disconnect');
+      }
+    });
+
+    send(client, { type: 'hello', user, serverNowMs: Date.now() });
+    send(client, playlistMessage());
+    broadcastPresence();
+  };
+  wss.on('connection', onConnection);
+
+  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (pathname !== WS_PATH) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  };
+  server.server.on('upgrade', onUpgrade);
+
+  const heartbeat = setInterval(() => {
+    for (const c of clients) {
+      if (!c.alive) {
+        c.ws.terminate();
+        continue;
+      }
+      c.alive = false;
+      try {
+        c.ws.ping();
+      } catch {
+        /* socket already closing */
+      }
+    }
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
+
+  return {
+    broadcast,
+    broadcastChannels: () => broadcast({ type: 'channels:updated', channels: listChannels(db) }),
+    getPlaylistState: () => playlist,
+    getPresence,
+    close: async () => {
+      clearInterval(heartbeat);
+      server.server.off('upgrade', onUpgrade);
+      for (const c of clients) c.ws.close(1001, 'Server shutting down');
+      clients.clear();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    },
+  };
+}

@@ -1,0 +1,476 @@
+/**
+ * Transparent bridge between the React UI and the local `discord2-native-client`
+ * media engine.
+ *
+ * Transport priority:
+ *  1. JSON-RPC 2.0 over `ws://127.0.0.1:47821` (works for external browsers and Tauri).
+ *  2. Tauri v2 IPC fallback (`__TAURI_INTERNALS__.invoke('native_ipc_request', ...)`) for
+ *     WebViews (e.g. WebKitGTK) that block `ws://` from an HTTPS origin.
+ *
+ * If neither transport answers within a short timeout, `connect()` resolves `false` and the
+ * UI keeps using the regular browser WebRTC flow.
+ */
+
+export const NATIVE_BRIDGE_URL = 'ws://127.0.0.1:47821';
+export const NATIVE_TAURI_COMMAND = 'native_ipc_request';
+export const NATIVE_TAURI_EVENT = 'native_media_event';
+
+export interface NativeAudioDevice {
+  id: string;
+  name: string;
+  is_default?: boolean;
+}
+
+export interface NativeDeviceList {
+  inputs: NativeAudioDevice[];
+  outputs: NativeAudioDevice[];
+}
+
+export interface NativeCaptureSource {
+  id: string;
+  title: string;
+  kind: string;
+}
+
+export interface NativeScreenShareOptions {
+  fps?: number;
+  width?: number;
+  height?: number;
+  bitrate_bps?: number;
+  source_id?: string;
+  show_cursor?: boolean;
+  include_system_audio?: boolean;
+}
+
+export interface NativeAudioSettings {
+  input_device_id?: string;
+  output_device_id?: string;
+  rnnoise_enabled?: boolean;
+  stereo_music_mode?: boolean;
+}
+
+export interface NativeStatus {
+  connected: boolean;
+  room?: string | null;
+  mic_muted?: boolean;
+  deafened?: boolean;
+  screen_sharing?: boolean;
+}
+
+/**
+ * Normalized media event emitted by the native engine (`MediaEvent` serialized with
+ * `#[serde(tag = "event", content = "data", rename_all = "snake_case")]`).
+ *
+ * The bridge itself also emits `{ event: 'bridge_disconnected' }` when the transport drops.
+ */
+export interface NativeBridgeEvent {
+  event: string;
+  data?: Record<string, unknown>;
+}
+
+export type NativeBridgeEventHandler = (ev: NativeBridgeEvent) => void;
+
+interface TauriInternals {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  transformCallback?: (cb: (payload: unknown) => void, once?: boolean) => number;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+type Transport = 'ws' | 'tauri' | null;
+
+export interface NativeBridgeOptions {
+  url?: string;
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+}
+
+function getTauriInternals(): TauriInternals | null {
+  if (typeof window === 'undefined') return null;
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals })
+    .__TAURI_INTERNALS__;
+  return internals && typeof internals.invoke === 'function' ? internals : null;
+}
+
+function normalizeEvent(raw: unknown): NativeBridgeEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  // Tauri event envelope: { event, payload }
+  if ('payload' in obj && obj.payload && typeof obj.payload === 'object') {
+    return normalizeEvent(obj.payload);
+  }
+  // JSON-RPC notification: { method: 'media_event', params: { event, data } }
+  if (obj.method === 'media_event') {
+    return normalizeEvent(obj.params);
+  }
+  if (typeof obj.event === 'string') {
+    const data =
+      obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : undefined;
+    return { event: obj.event, ...(data ? { data } : {}) };
+  }
+  return null;
+}
+
+export class NativeBridgeClient {
+  private readonly url: string;
+  private readonly connectTimeoutMs: number;
+  private readonly requestTimeoutMs: number;
+  private socket: WebSocket | null = null;
+  private transport: Transport = null;
+  private connecting: Promise<boolean> | null = null;
+  private nextId = 1;
+  private pending = new Map<number, PendingRequest>();
+  private handlers = new Set<NativeBridgeEventHandler>();
+  private tauriUnlisten: (() => void) | null = null;
+
+  constructor(opts: NativeBridgeOptions = {}) {
+    this.url = opts.url ?? NATIVE_BRIDGE_URL;
+    this.connectTimeoutMs = opts.connectTimeoutMs ?? 600;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 15_000;
+  }
+
+  isConnected(): boolean {
+    return this.transport !== null;
+  }
+
+  getTransport(): Transport {
+    return this.transport;
+  }
+
+  /** Attempts to reach the native client. Never rejects; resolves `false` if unavailable. */
+  connect(): Promise<boolean> {
+    if (this.transport) return Promise.resolve(true);
+    if (this.connecting) return this.connecting;
+    this.connecting = (async () => {
+      try {
+        if (await this.connectWebSocket()) {
+          this.transport = 'ws';
+          return true;
+        }
+        if (await this.connectTauri()) {
+          this.transport = 'tauri';
+          return true;
+        }
+        return false;
+      } finally {
+        this.connecting = null;
+      }
+    })();
+    return this.connecting;
+  }
+
+  /** Closes the transport (does not leave the native room). */
+  disconnect(): void {
+    const sock = this.socket;
+    this.socket = null;
+    this.transport = null;
+    this.tauriUnlisten?.();
+    this.tauriUnlisten = null;
+    this.rejectAllPending(new Error('Puente nativo cerrado'));
+    if (sock) {
+      sock.onclose = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  onEvent(cb: NativeBridgeEventHandler): () => void {
+    this.handlers.add(cb);
+    return () => {
+      this.handlers.delete(cb);
+    };
+  }
+
+  getStatus(): Promise<NativeStatus> {
+    return this.request<NativeStatus>('get_status');
+  }
+
+  joinRoom(url: string, token: string): Promise<unknown> {
+    return this.request('join_room', { url, token });
+  }
+
+  leaveRoom(): Promise<unknown> {
+    return this.request('leave_room');
+  }
+
+  setMicMuted(muted: boolean): Promise<unknown> {
+    return this.request('set_mic_muted', { muted });
+  }
+
+  setDeafened(deafened: boolean): Promise<unknown> {
+    return this.request('set_deafened', { deafened });
+  }
+
+  setParticipantVolume(identity: string, volume: number): Promise<unknown> {
+    return this.request('set_participant_volume', {
+      identity,
+      volume: Math.min(1, Math.max(0, volume)),
+    });
+  }
+
+  setParticipantMuted(identity: string, muted: boolean): Promise<unknown> {
+    return this.request('set_participant_muted', { identity, muted });
+  }
+
+  startScreenShare(opts: NativeScreenShareOptions = {}): Promise<unknown> {
+    return this.request('start_screen_share', { ...opts });
+  }
+
+  stopScreenShare(): Promise<unknown> {
+    return this.request('stop_screen_share');
+  }
+
+  async listDevices(): Promise<NativeDeviceList> {
+    const res = (await this.request<Partial<NativeDeviceList>>('list_devices')) ?? {};
+    return {
+      inputs: Array.isArray(res.inputs) ? res.inputs : [],
+      outputs: Array.isArray(res.outputs) ? res.outputs : [],
+    };
+  }
+
+  async listCaptureSources(): Promise<NativeCaptureSource[]> {
+    const res = (await this.request<{ sources?: NativeCaptureSource[] }>('list_capture_sources')) ?? {};
+    return Array.isArray(res.sources) ? res.sources : [];
+  }
+
+  setAudioSettings(settings: NativeAudioSettings): Promise<unknown> {
+    return this.request('set_audio_settings', { ...settings });
+  }
+
+  /** Sends a JSON-RPC request over the active transport. */
+  async request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (!this.transport) {
+      throw new Error('Cliente nativo no conectado');
+    }
+    const id = this.nextId++;
+    const payload = { jsonrpc: '2.0', id, method, params };
+
+    if (this.transport === 'tauri') {
+      const internals = getTauriInternals();
+      if (!internals) {
+        this.handleTransportLost();
+        throw new Error('Cliente nativo no conectado');
+      }
+      const raw = await internals.invoke(NATIVE_TAURI_COMMAND, { request: payload });
+      return this.unwrapResponse<T>(typeof raw === 'string' ? safeParse(raw) : raw);
+    }
+
+    const sock = this.socket;
+    if (!sock || sock.readyState !== 1) {
+      this.handleTransportLost();
+      throw new Error('Cliente nativo no conectado');
+    }
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Tiempo de espera agotado en ${method}`));
+      }, this.requestTimeoutMs);
+      this.pending.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+        timer,
+      });
+      try {
+        sock.send(JSON.stringify(payload));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private unwrapResponse<T>(raw: unknown): T {
+    if (raw && typeof raw === 'object') {
+      const obj = raw as { result?: unknown; error?: { message?: string } | null };
+      if (obj.error) {
+        throw new Error(obj.error.message || 'Error del cliente nativo');
+      }
+      if ('result' in obj) return obj.result as T;
+    }
+    return raw as T;
+  }
+
+  private connectWebSocket(): Promise<boolean> {
+    const WS = typeof WebSocket !== 'undefined' ? WebSocket : undefined;
+    if (!WS) return Promise.resolve(false);
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let sock: WebSocket;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!ok) {
+          try {
+            sock.onopen = null;
+            sock.onerror = null;
+            sock.onclose = null;
+            sock.close();
+          } catch {
+            // ignore
+          }
+        }
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), this.connectTimeoutMs);
+
+      try {
+        sock = new WS(this.url);
+      } catch {
+        clearTimeout(timer);
+        settled = true;
+        resolve(false);
+        return;
+      }
+
+      sock.onopen = () => {
+        if (settled) return;
+        this.socket = sock;
+        sock.onmessage = (e: MessageEvent) => this.handleMessage(e.data);
+        sock.onclose = () => {
+          if (this.socket === sock) this.handleTransportLost();
+        };
+        sock.onerror = () => undefined;
+        finish(true);
+      };
+      sock.onerror = () => finish(false);
+      sock.onclose = () => finish(false);
+    });
+  }
+
+  private async connectTauri(): Promise<boolean> {
+    const internals = getTauriInternals();
+    if (!internals) return false;
+    try {
+      const raw = await withTimeout(
+        internals.invoke(NATIVE_TAURI_COMMAND, {
+          request: { jsonrpc: '2.0', id: this.nextId++, method: 'get_status', params: {} },
+        }),
+        this.connectTimeoutMs * 3,
+      );
+      this.unwrapResponse(typeof raw === 'string' ? safeParse(raw) : raw);
+    } catch {
+      return false;
+    }
+
+    if (typeof internals.transformCallback === 'function') {
+      try {
+        const handlerId = internals.transformCallback((payload) => this.emit(normalizeEvent(payload)));
+        const eventId = await internals.invoke('plugin:event|listen', {
+          event: NATIVE_TAURI_EVENT,
+          target: { kind: 'Any' },
+          handler: handlerId,
+        });
+        this.tauriUnlisten = () => {
+          void internals
+            .invoke('plugin:event|unlisten', { event: NATIVE_TAURI_EVENT, eventId })
+            .catch(() => undefined);
+        };
+      } catch {
+        // Events are optional; control commands still work.
+      }
+    }
+    return true;
+  }
+
+  private handleMessage(data: unknown): void {
+    const parsed = typeof data === 'string' ? safeParse(data) : data;
+    if (!parsed || typeof parsed !== 'object') return;
+    const obj = parsed as { id?: unknown; result?: unknown; error?: { message?: string } | null };
+
+    if (typeof obj.id === 'number' && this.pending.has(obj.id)) {
+      const pending = this.pending.get(obj.id)!;
+      this.pending.delete(obj.id);
+      clearTimeout(pending.timer);
+      if (obj.error) {
+        pending.reject(new Error(obj.error.message || 'Error del cliente nativo'));
+      } else {
+        pending.resolve(obj.result);
+      }
+      return;
+    }
+
+    this.emit(normalizeEvent(parsed));
+  }
+
+  private emit(ev: NativeBridgeEvent | null): void {
+    if (!ev) return;
+    for (const handler of Array.from(this.handlers)) {
+      try {
+        handler(ev);
+      } catch {
+        // A faulty handler must not break the bridge.
+      }
+    }
+  }
+
+  private handleTransportLost(): void {
+    if (!this.transport && !this.socket) return;
+    this.socket = null;
+    this.transport = null;
+    this.tauriUnlisten?.();
+    this.tauriUnlisten = null;
+    this.rejectAllPending(new Error('Se perdió la conexión con el cliente nativo'));
+    this.emit({ event: 'bridge_disconnected' });
+  }
+
+  private rejectAllPending(err: Error): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pending.clear();
+  }
+}
+
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Returns true if a LiveKit participant is a viewer-only session (`*-viewer`). */
+export function isViewerParticipant(p: { identity?: string; metadata?: string | null }): boolean {
+  if (p.identity?.endsWith('-viewer')) return true;
+  if (p.metadata) {
+    try {
+      const meta = JSON.parse(p.metadata) as { isViewer?: unknown };
+      return meta?.isViewer === true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Shared singleton used by the UI. */
+export const nativeBridge = new NativeBridgeClient();

@@ -1,0 +1,98 @@
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cookie from '@fastify/cookie';
+import { loadConfig, type AppConfig } from './config.js';
+import { createDatabase, type DB } from './db.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerChannelRoutes } from './routes/channels.js';
+import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
+import { registerMediaRoutes } from './routes/media.js';
+import { registerUploadRoutes } from './routes/uploads.js';
+import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    db: DB;
+    hub: RoomHub;
+  }
+}
+
+/**
+ * Builds the Fastify app with REST routes and the `/ws` hub attached.
+ * The database is closed automatically when the app closes.
+ */
+export function buildApp(config: AppConfig, dbPath: string = config.dbPath): FastifyInstance {
+  const db = createDatabase(dbPath);
+  const app = Fastify({
+    logger: config.isProduction ? { level: 'info' } : false,
+    trustProxy: config.trustProxy,
+    bodyLimit: 6 * 1024 * 1024,
+  });
+
+  app.decorate('db', db);
+  app.register(cookie);
+
+  let hub: RoomHub | null = null;
+
+  app.get('/api/health', async () => ({ ok: true }));
+  registerAuthRoutes(app, db, config);
+  registerChannelRoutes(app, db, config, { onChannelsChanged: () => hub?.broadcastChannels() });
+  registerMediaRoutes(app, db, config);
+  registerUploadRoutes(app, db, config);
+  registerDiagnosticsRoutes(app, db, config);
+
+  hub = attachWebSocketHub(app, db, config);
+  app.decorate('hub', hub);
+
+  // Close WebSockets before the HTTP server stops, then the DB last.
+  app.addHook('preClose', async () => {
+    await hub?.close();
+  });
+  app.addHook('onClose', async () => {
+    db.close();
+  });
+
+  return app;
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const app = buildApp(config);
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.log.info({ signal }, 'shutting down');
+    const force = setTimeout(() => process.exit(1), 10_000);
+    force.unref();
+    try {
+      await app.close();
+      process.exit(0);
+    } catch (err) {
+      app.log.error({ err }, 'error during shutdown');
+      process.exit(1);
+    }
+  };
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+
+  await app.listen({ port: config.port, host: config.host });
+}
+
+function isEntrypoint(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntrypoint()) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

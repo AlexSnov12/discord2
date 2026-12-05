@@ -1,0 +1,328 @@
+import { useState, type FormEvent } from 'react';
+import {
+  Hash,
+  Volume2,
+  Plus,
+  Trash2,
+  ListMusic,
+  Globe,
+  LogOut,
+  PhoneOff,
+  Radio,
+  Settings,
+} from 'lucide-react';
+import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
+import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
+
+interface ChannelSidebarProps {
+  user: User;
+  channels: Channel[];
+  activeChannelId: number | null;
+  activeVoiceChannelId: number | null;
+  activeView: ActiveView;
+  wsStatus: WsStatus;
+  onlineUsers?: PresenceUser[];
+  playlistPlaying: boolean;
+  playlistCount: number;
+  onSelectTextChannel: (channelId: number) => void;
+  onJoinVoiceChannel: (channelId: number) => void;
+  onLeaveVoiceChannel?: () => void;
+  onSelectView: (view: ActiveView) => void;
+  onCreateChannel: (name: string, type: ChannelType) => Promise<void>;
+  onDeleteChannel: (channelId: number) => Promise<void>;
+  onOpenSettings?: () => void;
+  onLogout: () => void;
+}
+
+export function ChannelSidebar({
+  user,
+  channels,
+  activeChannelId,
+  activeVoiceChannelId,
+  activeView,
+  wsStatus,
+  onlineUsers = [],
+  playlistPlaying,
+  playlistCount,
+  onSelectTextChannel,
+  onJoinVoiceChannel,
+  onLeaveVoiceChannel,
+  onSelectView,
+  onCreateChannel,
+  onDeleteChannel,
+  onOpenSettings,
+  onLogout,
+}: ChannelSidebarProps) {
+  const [creatingType, setCreatingType] = useState<ChannelType | null>(null);
+  const [newName, setNewName] = useState('');
+  const [creatingError, setCreatingError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const isAdmin = user.role === 'admin';
+  const textChannels = channels.filter((c) => c.type === 'text');
+  const voiceChannels = channels.filter((c) => c.type === 'voice');
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!creatingType) return;
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+
+    setBusy(true);
+    setCreatingError(null);
+    try {
+      await onCreateChannel(trimmed, creatingType);
+      setNewName('');
+      setCreatingType(null);
+    } catch (err) {
+      setCreatingError(err instanceof Error ? err.message : 'No se pudo crear el canal');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <aside className="sidebar" aria-label="Navegación del servidor">
+      <div className="sidebar-header">
+        <div className="server-title">
+          <Radio size={18} className="accent-icon" />
+          <div className="server-title-text">
+            <span>Discord 2</span>
+            <small className="server-subtitle">Esta vez es personal</small>
+          </div>
+        </div>
+        <span className={`ws-pill ws-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
+          {wsStatus === 'connected' ? 'En línea' : 'Reconectando'}
+        </span>
+      </div>
+
+      <div className="sidebar-scroll">
+        <div className="sidebar-section">
+          <div className="section-label">Actividades compartidas</div>
+          <button
+            type="button"
+            className={`channel-item ${activeView === 'playlist' ? 'active' : ''}`}
+            onClick={() => onSelectView('playlist')}
+          >
+            <ListMusic size={17} />
+            <span className="channel-name">Playlist</span>
+            {playlistCount > 0 && (
+              <span className={`badge ${playlistPlaying ? 'badge-live' : ''}`}>
+                {playlistPlaying ? '▶ ' : ''}
+                {playlistCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`channel-item ${activeView === 'neko' ? 'active' : ''}`}
+            onClick={() => onSelectView('neko')}
+          >
+            <Globe size={17} />
+            <span className="channel-name">Navegador (Neko)</span>
+          </button>
+        </div>
+
+        <div className="sidebar-section">
+          <div className="section-header">
+            <span className="section-label">Canales de texto</span>
+            {isAdmin && (
+              <button
+                type="button"
+                className="icon-btn-sm"
+                aria-label="Crear canal de texto"
+                title="Crear canal de texto"
+                onClick={() => {
+                  setCreatingType('text');
+                  setCreatingError(null);
+                }}
+              >
+                <Plus size={15} />
+              </button>
+            )}
+          </div>
+
+          {textChannels.map((ch) => (
+            <div key={ch.id} className="channel-row">
+              <button
+                type="button"
+                className={`channel-item ${
+                  activeView === 'chat' && activeChannelId === ch.id ? 'active' : ''
+                }`}
+                onClick={() => onSelectTextChannel(ch.id)}
+              >
+                <Hash size={17} />
+                <span className="channel-name">{ch.name}</span>
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="icon-btn-sm danger"
+                  aria-label={`Eliminar canal ${ch.name}`}
+                  title={`Eliminar canal ${ch.name}`}
+                  onClick={() => void onDeleteChannel(ch.id)}
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="sidebar-section">
+          <div className="section-header">
+            <span className="section-label">Salas de voz</span>
+            {isAdmin && (
+              <button
+                type="button"
+                className="icon-btn-sm"
+                aria-label="Crear sala de voz"
+                title="Crear sala de voz"
+                onClick={() => {
+                  setCreatingType('voice');
+                  setCreatingError(null);
+                }}
+              >
+                <Plus size={15} />
+              </button>
+            )}
+          </div>
+
+          {voiceChannels.map((ch) => {
+            const isConnectedHere = activeVoiceChannelId === ch.id;
+            const voicePeers = onlineUsers.filter((u) => u.voiceChannelId === ch.id);
+
+            return (
+              <div key={ch.id} className="voice-channel-group">
+                <div className="channel-row">
+                  <button
+                    type="button"
+                    className={`channel-item ${
+                      isConnectedHere || (activeView === 'voice' && activeVoiceChannelId === ch.id)
+                        ? 'active'
+                        : ''
+                    }`}
+                    onClick={() => onJoinVoiceChannel(ch.id)}
+                  >
+                    <Volume2 size={17} />
+                    <span className="channel-name">{ch.name}</span>
+                    {isConnectedHere && <span className="badge badge-live">Conectado</span>}
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="icon-btn-sm danger"
+                      aria-label={`Eliminar canal ${ch.name}`}
+                      title={`Eliminar canal ${ch.name}`}
+                      onClick={() => void onDeleteChannel(ch.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {(voicePeers.length > 0 || isConnectedHere) && (
+                  <div className="voice-peer-list">
+                    {voicePeers.length > 0 ? (
+                      voicePeers.map((peer) => (
+                        <div key={`${ch.id}-${peer.username}`} className="voice-peer-chip">
+                          <span className="dot-online" />
+                          <span>{peer.username}</span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="voice-peer-chip">
+                        <span className="dot-online" />
+                        <span>{user.username}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {creatingType && isAdmin && (
+          <form className="create-channel-box" onSubmit={handleCreate}>
+            <div className="create-channel-title">
+              Nuevo canal ({creatingType === 'text' ? 'Texto' : 'Voz'})
+            </div>
+            {creatingError && <div className="error-text">{creatingError}</div>}
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={creatingType === 'text' ? 'ej. musica' : 'ej. Cine'}
+              disabled={busy}
+              autoFocus
+            />
+            <div className="create-channel-actions">
+              <button type="submit" className="btn-primary btn-xs" disabled={busy}>
+                Crear
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => setCreatingType(null)}
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      <div className="user-bar">
+        <div className="user-identity">
+          {user.avatarUrl ? (
+            <img src={user.avatarUrl} alt={user.displayName || user.username} className="avatar-circle avatar-img" />
+          ) : (
+            <div className="avatar-circle">{(user.displayName || user.username).slice(0, 1).toUpperCase()}</div>
+          )}
+          <div className="user-meta">
+            <span className="user-name">{user.displayName || user.username}</span>
+            <span className="user-role">
+              {user.displayName ? `@${user.username} · ` : ''}
+              {user.role === 'admin' ? 'Admin' : 'Miembro'}
+            </span>
+          </div>
+        </div>
+        <div className="user-actions">
+          {activeVoiceChannelId !== null && onLeaveVoiceChannel && (
+            <button
+              type="button"
+              className="icon-btn-sm danger"
+              aria-label="Desconectar de voz"
+              title="Desconectar de voz"
+              onClick={onLeaveVoiceChannel}
+            >
+              <PhoneOff size={16} />
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              className="icon-btn-sm"
+              aria-label="Configuración de perfil"
+              title="Configuración de perfil"
+              onClick={onOpenSettings}
+            >
+              <Settings size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn-sm"
+            aria-label="Cerrar sesión"
+            title="Cerrar sesión"
+            onClick={onLogout}
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

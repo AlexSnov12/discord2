@@ -1,0 +1,141 @@
+services:
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: discord2-gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${AIRVPN_PORT_HTTPS}:${AIRVPN_PORT_HTTPS}/tcp"
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/udp"
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/tcp"
+    environment:
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER:-airvpn}
+      - VPN_TYPE=${VPN_TYPE:-wireguard}
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY}
+      - WIREGUARD_PRESHARED_KEY=${WIREGUARD_PRESHARED_KEY}
+      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-Switzerland}
+      - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT},${AIRVPN_PORT_NEKO}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - gluetun_data:/gluetun
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  caddy:
+    build:
+      context: ./infra/caddy
+      dockerfile: Dockerfile
+    container_name: discord2-caddy
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
+      - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
+      - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: discord2-livekit
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    command:
+      - --config
+      - /etc/livekit.yaml
+      - --udp-port
+      - "${AIRVPN_PORT_LIVEKIT}"
+      - --rtc.tcp_port
+      - "${AIRVPN_PORT_LIVEKIT}"
+    environment:
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+      - "LIVEKIT_RTC_TCP_PORT=${AIRVPN_PORT_LIVEKIT}"
+    volumes:
+      - ./infra/livekit/livekit.yaml:/etc/livekit.yaml:ro
+
+  neko:
+    image: m1k1o/neko:chromium
+    container_name: discord2-neko
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    shm_size: "2gb"
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - NEKO_SCREEN=1280x720@30
+      - NEKO_VIDEO_BITRATE=1200
+      - NEKO_PASSWORD=${NEKO_PASSWORD}
+      - NEKO_PASSWORD_ADMIN=${NEKO_ADMIN_PASSWORD}
+      - NEKO_WEBRTC_UDPMUX=${AIRVPN_PORT_NEKO}
+      - NEKO_WEBRTC_TCPMUX=${AIRVPN_PORT_NEKO}
+      - NEKO_WEBRTC_ICELITE=0
+      - LIBVA_DRIVER_NAME=radeonsi
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: discord2-backend
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      - PORT=3000
+      - DB_PATH=/data/discord2.db
+      - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
+      - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
+      - SERVER_INVITE_CODE=${SERVER_INVITE_CODE}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - JWT_SECRET=${JWT_SECRET}
+      - LIVEKIT_URL=http://127.0.0.1:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+      - NEKO_URL=/neko/
+      - NEKO_PASSWORD=${NEKO_PASSWORD}
+      - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
+      - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}
+      - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
+    volumes:
+      - backend_data:/data
+      - ./cookies:/cookies
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: discord2-frontend
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+
+volumes:
+  gluetun_data:
+  caddy_data:
+  caddy_config:
+  backend_data:

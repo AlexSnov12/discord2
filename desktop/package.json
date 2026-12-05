@@ -1,0 +1,16 @@
+{
+  "name": "discord2-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Tauri v2 desktop wrapper for Discord 2 (WebView UI + native media sidecar).",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:windows": "tauri build --bundles nsis",
+    "build:linux": "tauri build --bundles appimage"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  }
+}
