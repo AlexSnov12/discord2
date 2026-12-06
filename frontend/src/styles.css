@@ -2588,3 +2588,21 @@ button.chat-image-wrap {
   max-height: 88vh;
   background: #000;
 }
+
+.sticker-search {
+  flex: 1;
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.sticker-more {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 0.25rem;
+}

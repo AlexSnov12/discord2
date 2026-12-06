@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Trash2, Upload, Volume2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { LayoutGrid, Trash2, Upload, Volume2 } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import type { StickerInfo, StickerPack, User } from '../types/discord.js';
 
@@ -60,6 +60,13 @@ export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
   );
 }
 
+export const ALL_TAB_ID = '__all__';
+/** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
+export const ALL_PAGE_SIZE = 120;
+
+/** Normalizes text for accent/case-insensitive matching. */
+const norm = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
 export function StickerPicker({ user, onPick, onClose, disabled, notice }: StickerPickerProps) {
   const [packs, setPacks] = useState<StickerPack[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -70,13 +77,18 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
   const soundFileRef = useRef<HTMLInputElement | null>(null);
   const [editSounds, setEditSounds] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [visible, setVisible] = useState(ALL_PAGE_SIZE);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const list = await api.listStickers();
       setPacks(list);
-      setActiveId((current) => (current && list.some((p) => p.id === current) ? current : (list[0]?.id ?? null)));
+      setActiveId((current) =>
+        current === ALL_TAB_ID || (current && list.some((p) => p.id === current)) ? current : (list[0]?.id ?? null),
+      );
     } catch (err) {
       setPacks([]);
       setError(err instanceof Error ? err.message : 'No se pudieron cargar los stickers');
@@ -153,12 +165,53 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
     }
   };
 
+  const showAll = activeId === ALL_TAB_ID;
   const active = packs?.find((p) => p.id === activeId) ?? null;
+  const allStickers = useMemo(() => {
+    const q = norm(query.trim());
+    const out: Array<{ sticker: StickerInfo; packName: string }> = [];
+    for (const p of packs ?? []) {
+      if (q && !norm(p.name).includes(q) && !norm(p.author ?? '').includes(q)) continue;
+      for (const sticker of p.stickers) out.push({ sticker, packName: p.name });
+    }
+    return out;
+  }, [packs, query]);
+  const shown = showAll ? allStickers.slice(0, visible) : [];
+  const hasMore = showAll && visible < allStickers.length;
+
+  useEffect(() => {
+    setVisible(ALL_PAGE_SIZE);
+  }, [query, showAll]);
+
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!hasMore || !node || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setVisible((v) => v + ALL_PAGE_SIZE);
+    });
+    io.observe(node);
+    return () => io.disconnect();
+  }, [hasMore, visible]);
   const canDelete = (p: StickerPack) => !!user && (user.role === 'admin' || p.userId === user.id);
 
   return (
     <div className="sticker-picker" ref={rootRef} role="dialog" aria-label="Stickers">
       <div className="sticker-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={showAll}
+          aria-label="Todos"
+          title={`Todos los stickers${packs ? ` (${packs.reduce((n, p) => n + p.stickers.length, 0)})` : ''}`}
+          className={`sticker-tab ${showAll ? 'active' : ''}`}
+          onClick={() => {
+            setActiveId(ALL_TAB_ID);
+            setEditSounds(false);
+            setSelectedId(null);
+          }}
+        >
+          <LayoutGrid size={16} />
+        </button>
         {(packs ?? []).map((p) => (
           <button
             key={p.id}
@@ -169,6 +222,9 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
             title={p.name}
             className={`sticker-tab ${p.id === activeId ? 'active' : ''}`}
             onClick={() => setActiveId(p.id)}
+            ref={(el) => {
+              if (el && p.id === activeId) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            }}
           >
             {p.stickers[0] ? <img src={stickerImageUrl(p.stickers[0].id)} alt="" loading="lazy" /> : p.name.slice(0, 2)}
           </button>
@@ -200,6 +256,47 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
 
       {packs === null ? (
         <p className="sticker-empty">Cargando…</p>
+      ) : showAll ? (
+        <>
+          <div className="sticker-pack-header">
+            <input
+              type="search"
+              className="sticker-search"
+              placeholder="Buscar paquete…"
+              aria-label="Buscar paquete"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <small>{allStickers.length}</small>
+          </div>
+          {allStickers.length === 0 ? (
+            <p className="sticker-empty">Sin resultados</p>
+          ) : (
+            <div className="sticker-grid" data-testid="sticker-grid-all">
+              {shown.map(({ sticker: s, packName }) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="sticker-cell"
+                  aria-label="Sticker"
+                  title={packName}
+                  disabled={disabled}
+                  onClick={() => onPick(s)}
+                >
+                  <StickerThumb sticker={s} />
+                  {s.hasSound && <Volume2 size={12} className="sticker-sound-badge" aria-label="Con sonido" />}
+                </button>
+              ))}
+              {hasMore && (
+                <div ref={sentinelRef} className="sticker-more">
+                  <button type="button" className="btn-ghost btn-sm" onClick={() => setVisible((v) => v + ALL_PAGE_SIZE)}>
+                    Mostrar más
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </>
       ) : !active ? (
         <p className="sticker-empty">Aún no hay stickers. Importa un paquete .wastickers</p>
       ) : (
