@@ -54,6 +54,30 @@ CREATE TABLE IF NOT EXISTS playlist_items (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_playlist_position ON playlist_items(position, id);
+
+-- Saved playlists: the track list is stored locally so opening one never queries YouTube again.
+CREATE TABLE IF NOT EXISTS saved_playlists (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'youtube' CHECK (source IN ('youtube', 'spotify')),
+  source_url TEXT    NOT NULL UNIQUE,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_playlist_items (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  playlist_id INTEGER NOT NULL REFERENCES saved_playlists(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  url         TEXT    NOT NULL,
+  title       TEXT    NOT NULL,
+  channel     TEXT,
+  duration_sec INTEGER,
+  thumbnail   TEXT,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_saved_items_playlist ON saved_playlist_items(playlist_id, position);
 `;
 
 /**
