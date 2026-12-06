@@ -22,6 +22,7 @@ export interface ChatMessage {
   channelId: number;
   userId: number;
   username: string;
+  avatarUrl?: string | null;
   content: string;
   attachmentUrl?: string | null;
   createdAt: number | string;
@@ -30,6 +31,7 @@ export interface ChatMessage {
 export interface PresenceUser {
   userId: number;
   username: string;
+  avatarUrl?: string | null;
   role?: UserRole;
   voiceChannelId?: number | null;
 }
@@ -59,6 +61,7 @@ export interface LiveKitTokenResponse {
 export interface NekoConfig {
   url: string;
   displayName: string;
+  avatarUrl?: string | null;
   isAdmin?: boolean;
   password?: string;
   adminPassword?: string;

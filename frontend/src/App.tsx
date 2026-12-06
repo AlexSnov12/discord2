@@ -149,6 +149,7 @@ export function App() {
               onExpand={() => store.setActiveView('voice')}
               onLeave={store.leaveVoiceChannel}
               onRingAll={() => store.ringAllInVoice(activeVoiceChannel.id)}
+              onlineUsers={store.onlineUsers}
             />
           )}
         </div>

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
+import { avatarRef } from '../avatar.js';
 import type { DB } from '../db.js';
 import { requireAdmin, requireAuth } from '../auth.js';
 
@@ -18,6 +19,7 @@ export interface ChatMessage {
   userId: number;
   username: string;
   content: string;
+  avatarUrl?: string | null;
   attachmentUrl?: string | null;
   createdAt: number;
 }
@@ -55,7 +57,7 @@ export function registerChannelRoutes(
   const insertChannel = db.prepare('INSERT INTO channels (name, type, position, created_at) VALUES (?, ?, ?, ?)');
   const deleteChannel = db.prepare('DELETE FROM channels WHERE id = ?');
   const messagesPage = db.prepare(`
-    SELECT m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt
+    SELECT m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt
     FROM messages m JOIN users u ON u.id = m.user_id
     WHERE m.channel_id = ? AND m.id < ?
     ORDER BY m.id DESC
@@ -130,8 +132,11 @@ export function registerChannelRoutes(
       const channel = getChannel.get(request.params.id) as Channel | undefined;
       if (!channel) return reply.code(404).send({ error: 'Channel not found' });
       const { limit, before } = request.query;
-      const rows = messagesPage.all(channel.id, before ?? Number.MAX_SAFE_INTEGER, limit) as ChatMessage[];
-      return { messages: rows.reverse() };
+      const rows = messagesPage.all(channel.id, before ?? Number.MAX_SAFE_INTEGER, limit) as Array<
+        ChatMessage & { avatarData?: string | null }
+      >;
+      const messages = rows.map(({ avatarData, ...m }) => ({ ...m, avatarUrl: avatarRef(m.userId, avatarData) }));
+      return { messages: messages.reverse() };
     },
   );
 }

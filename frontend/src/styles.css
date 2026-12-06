@@ -1940,3 +1940,12 @@ input {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.pill-quality .avatar-circle.small {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  font-size: 0.65rem;
+  vertical-align: middle;
+  margin-right: 0.25rem;
+}

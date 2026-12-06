@@ -54,6 +54,9 @@ function normalizePresenceList(rawList: unknown[]): PresenceUser[] {
               ? (obj.voice_channel_id as number | null)
               : null,
       };
+      if (typeof obj.avatarUrl === 'string' && obj.avatarUrl) {
+        presence.avatarUrl = obj.avatarUrl;
+      }
       if (obj.role === 'admin' || obj.role === 'member') {
         presence.role = obj.role;
       }
