@@ -72,6 +72,9 @@ export function normalizeMessage(raw: unknown): ChatMessage {
     userId: Number(candidate.userId ?? candidate.user_id ?? 0),
     username: String(candidate.username ?? candidate.author ?? 'Usuario'),
     content: String(candidate.content ?? ''),
+    ...(typeof candidate.avatarUrl === 'string' && candidate.avatarUrl
+      ? { avatarUrl: candidate.avatarUrl }
+      : {}),
     ...(typeof rawAttachment === 'string' && rawAttachment.length > 0
       ? { attachmentUrl: rawAttachment }
       : {}),
@@ -226,6 +229,7 @@ export const api = {
     return {
       url: typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : '/neko/',
       displayName: String(obj.displayName ?? obj.username ?? ''),
+      ...(typeof obj.avatarUrl === 'string' && obj.avatarUrl ? { avatarUrl: obj.avatarUrl } : {}),
       isAdmin: Boolean(obj.isAdmin),
       password: typeof obj.password === 'string' ? obj.password : undefined,
       adminPassword: typeof obj.adminPassword === 'string' ? obj.adminPassword : undefined,

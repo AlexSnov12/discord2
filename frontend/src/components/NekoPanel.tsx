@@ -1,3 +1,4 @@
+import { Avatar } from './Avatar.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Maximize2, RefreshCw, ExternalLink, Copy, Check } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -59,7 +60,9 @@ export function NekoPanel() {
           <Globe size={20} className="accent-icon" />
           <h2>Navegador Compartido (Neko)</h2>
           {config?.displayName && (
-            <span className="pill-quality">Usuario: {config.displayName}</span>
+            <span className="pill-quality">
+              <Avatar src={config.avatarUrl} name={config.displayName} className="small" /> Usuario: {config.displayName}
+            </span>
           )}
         </div>
 

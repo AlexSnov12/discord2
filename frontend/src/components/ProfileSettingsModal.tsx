@@ -1,3 +1,4 @@
+import { Avatar } from './Avatar.js';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Camera, Check, Copy, Link2, Mic, Trash2, User as UserIcon, X } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -183,7 +184,6 @@ export function ProfileSettingsModal({
     }
   };
 
-  const previewLabel = (displayName.trim() || username.trim() || '?').slice(0, 1).toUpperCase();
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Configuración">
@@ -221,11 +221,7 @@ export function ProfileSettingsModal({
         {tab === 'profile' ? (
           <form className="modal-form" onSubmit={(e) => void handleSubmitProfile(e)}>
             <div className="profile-avatar-row">
-              {avatarUrl ? (
-                <img src={avatarUrl} alt="Avatar" className="avatar-circle avatar-lg avatar-img" />
-              ) : (
-                <div className="avatar-circle avatar-lg">{previewLabel}</div>
-              )}
+              <Avatar src={avatarUrl} name={displayName.trim() || username.trim() || '?'} className="avatar-lg" />
               <div className="profile-avatar-actions">
                 <label className="btn-ghost btn-sm file-upload-btn">
                   <Camera size={14} />

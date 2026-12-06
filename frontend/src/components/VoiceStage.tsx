@@ -1,3 +1,4 @@
+import { Avatar } from './Avatar.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Room,
@@ -33,7 +34,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { Channel } from '../types/discord.js';
+import type { Channel, PresenceUser } from '../types/discord.js';
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptions,
@@ -65,6 +66,8 @@ interface VoiceStageProps {
   onExpand: () => void;
   onLeave: () => void;
   onRingAll?: () => void;
+  /** Presence list; supplies each participant's avatar (LiveKit identity is `user-<id>`). */
+  onlineUsers?: PresenceUser[];
 }
 
 interface TrackEntry {
@@ -369,7 +372,12 @@ export function VoiceStage({
   onExpand,
   onLeave,
   onRingAll,
+  onlineUsers = [],
 }: VoiceStageProps) {
+  const avatarByIdentity = useMemo(
+    () => new Map<string, string | null>(onlineUsers.map((u) => [`user-${u.userId}`, u.avatarUrl ?? null])),
+    [onlineUsers],
+  );
   const [ringSent, setRingSent] = useState(false);
   const roomRef = useRef<Room | null>(null);
   const audioSettingsRef = useRef(audioSettings);
@@ -1283,9 +1291,7 @@ export function VoiceStage({
                     data-speaking={isSpeaking ? 'true' : undefined}
                   >
                     <div className="participant-top">
-                      <div className="avatar-circle">
-                        {(p.name || '?').slice(0, 1).toUpperCase()}
-                      </div>
+                      <Avatar src={avatarByIdentity.get(p.identity)} name={p.name || '?'} />
                       <div>
                         <div className="participant-name">
                           {p.name}
