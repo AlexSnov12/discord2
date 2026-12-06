@@ -159,6 +159,11 @@ export function createDatabase(dbPath: string): Database.Database {
     db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT');
   }
 
+  const packCols = (db.prepare('PRAGMA table_info(sticker_packs)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!packCols.includes('personal')) db.exec('ALTER TABLE sticker_packs ADD COLUMN personal INTEGER NOT NULL DEFAULT 0');
+  const stickerCols = (db.prepare('PRAGMA table_info(stickers)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!stickerCols.includes('name')) db.exec('ALTER TABLE stickers ADD COLUMN name TEXT');
+
   const itemCols = (db.prepare('PRAGMA table_info(saved_playlist_items)').all() as Array<{ name: string }>).map((c) => c.name);
   const addCol = (name: string, def: string) => {
     if (!itemCols.includes(name)) db.exec(`ALTER TABLE saved_playlist_items ADD COLUMN ${name} ${def}`);

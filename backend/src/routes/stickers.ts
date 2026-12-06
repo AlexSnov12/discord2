@@ -6,7 +6,7 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { ensureFolder, FileHttpError, isInside, resolveFilesDir } from './files.js';
-import { sniffAudio, sniffImage, type AudioInfo } from '../stickerMedia.js';
+import { sniffAudio, sniffImage, webpSize, type AudioInfo } from '../stickerMedia.js';
 import { openZip, ZipError } from '../zip.js';
 
 const STICKER_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
@@ -41,6 +41,7 @@ const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, {
 
 export interface StickerInfo {
   id: string;
+  name: string | null;
   animated: boolean;
   hasSound: boolean;
   soundMs: number | null;
@@ -55,6 +56,9 @@ export interface PackInfo {
   createdAt: number;
   stickers: StickerInfo[];
 }
+
+export const PERSONAL_DIR = 'personales';
+const PERSONAL_SIZE = 512;
 
 interface StickerFileRow {
   mimeType: string;
@@ -74,7 +78,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   mkdirSync(filesRoot, { recursive: true });
   const realRoot = () => realpathSync(filesRoot);
 
-  const countPacks = db.prepare('SELECT COUNT(*) AS n FROM sticker_packs');
+  const countPacks = db.prepare('SELECT COUNT(*) AS n FROM sticker_packs WHERE personal = 0');
   const insertPack = db.prepare(
     'INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
   );
@@ -84,10 +88,11 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   const listPacks = db.prepare(`
     SELECT p.id, p.name, p.author, p.user_id AS userId, u.username, p.created_at AS createdAt
     FROM sticker_packs p LEFT JOIN users u ON u.id = p.user_id
+    WHERE p.personal = 0
     ORDER BY p.created_at, p.id
   `);
   const listStickers = db.prepare(
-    'SELECT id, pack_id AS packId, animated, sound_file IS NOT NULL AS hasSound, sound_ms AS soundMs FROM stickers ORDER BY pack_id, position',
+    'SELECT s.id, s.name, s.pack_id AS packId, s.animated, s.sound_file IS NOT NULL AS hasSound, s.sound_ms AS soundMs FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE p.personal = 0 ORDER BY s.pack_id, s.position',
   );
   const setSound = db.prepare(
     'UPDATE stickers SET sound_file = ?, sound_mime = ?, sound_size = ?, sound_ms = ? WHERE id = ?',
@@ -96,7 +101,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     SELECT s.id, s.sound_file AS soundFile, s.sound_mime AS soundMime, p.dir AS packDir, p.user_id AS packOwner
     FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
   `);
-  const getPack = db.prepare('SELECT id, dir, user_id AS userId FROM sticker_packs WHERE id = ?');
+  const getPack = db.prepare('SELECT id, dir, user_id AS userId, personal FROM sticker_packs WHERE id = ?');
   const deletePack = db.prepare('DELETE FROM sticker_packs WHERE id = ?');
   const findImage = db.prepare(`
     SELECT s.id, s.file_name AS fileName, s.mime_type AS mimeType, p.dir AS packDir
@@ -104,6 +109,27 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   `);
 
   const listFavorites = db.prepare('SELECT sticker_id AS id FROM sticker_favorites WHERE user_id = ? ORDER BY created_at, rowid');
+  const favoriteInfos = db.prepare(`
+    SELECT s.id, s.name, s.animated, s.sound_file IS NOT NULL AS hasSound, s.sound_ms AS soundMs, p.name AS packName, p.personal
+    FROM sticker_favorites f JOIN stickers s ON s.id = f.sticker_id JOIN sticker_packs p ON p.id = s.pack_id
+    WHERE f.user_id = ? ORDER BY f.created_at, f.rowid
+  `);
+  const listMine = db.prepare(`
+    SELECT s.id, s.name, s.animated, s.sound_file IS NOT NULL AS hasSound, s.sound_ms AS soundMs
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id
+    WHERE p.personal = 1 AND p.user_id = ? ORDER BY s.position, s.rowid
+  `);
+  const findPersonalPack = db.prepare('SELECT id, dir FROM sticker_packs WHERE personal = 1 AND user_id = ?');
+  const insertPersonalPack = db.prepare(
+    "INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at, personal) VALUES (?, 'Mis stickers', NULL, ?, ?, ?, 1)",
+  );
+  const countMine = db.prepare('SELECT COUNT(*) AS n FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE p.personal = 1 AND p.user_id = ?');
+  const nextPosition = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS n FROM stickers WHERE pack_id = ?');
+  const renameSticker = db.prepare('UPDATE stickers SET name = ? WHERE id = ?');
+  const findPersonal = db.prepare(`
+    SELECT s.id, s.file_name AS fileName, s.sound_file AS soundFile, p.dir AS packDir, p.user_id AS owner
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ? AND p.personal = 1
+  `);
   const countFavorites = db.prepare('SELECT COUNT(*) AS n FROM sticker_favorites WHERE user_id = ?');
   const hasFavorite = db.prepare('SELECT 1 FROM sticker_favorites WHERE user_id = ? AND sticker_id = ?');
   const addFavorite = db.prepare('INSERT OR IGNORE INTO sticker_favorites (user_id, sticker_id, created_at) VALUES (?, ?, ?)');
@@ -176,9 +202,9 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     reconcile();
     const rows = listPacks.all() as Omit<PackInfo, 'stickers'>[];
     const byPack = new Map<string, StickerInfo[]>();
-    for (const s of listStickers.all() as Array<{ id: string; packId: string; animated: number; hasSound: number; soundMs: number | null }>) {
+    for (const s of listStickers.all() as Array<{ id: string; name: string | null; packId: string; animated: number; hasSound: number; soundMs: number | null }>) {
       const list = byPack.get(s.packId) ?? [];
-      list.push({ id: s.id, animated: s.animated === 1, hasSound: s.hasSound === 1, soundMs: s.soundMs });
+      list.push({ id: s.id, name: s.name, animated: s.animated === 1, hasSound: s.hasSound === 1, soundMs: s.soundMs });
       byPack.set(s.packId, list);
     }
     return rows.map((p) => ({ ...p, stickers: byPack.get(p.id) ?? [] }));
@@ -387,10 +413,125 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       .send(createReadStream(path));
   });
 
+  // ---- Personal stickers: one private "Mis stickers" pack per user (image already 512x512 WebP) ----
+  const lastCreate = new Map<number, number>();
+  const personalOwned = (id: string, user: { id: number; role: string }) => {
+    const row = STICKER_ID_PATTERN.test(id)
+      ? (findPersonal.get(id) as { id: string; fileName: string; soundFile: string | null; packDir: string; owner: number | null } | undefined)
+      : undefined;
+    if (!row) throw new FileHttpError(404, 'Sticker not found');
+    if (user.role !== 'admin' && row.owner !== user.id) throw new FileHttpError(403, 'Only the owner or an admin can change this sticker');
+    return row;
+  };
+
+  app.register(async (scope) => {
+    scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: config.stickerMaxImageBytes }, (_req, body, done) => done(null, body));
+    scope.post<{ Querystring: { name?: string } }>(
+      '/api/stickers/personal',
+      {
+        preHandler: auth,
+        bodyLimit: config.stickerMaxImageBytes,
+        schema: { querystring: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } } } },
+      },
+      async (request, reply) => {
+        try {
+          const user = request.user!;
+          const body = request.body;
+          if (!Buffer.isBuffer(body) || body.length === 0) throw new FileHttpError(415, 'Send the WebP image as a raw request body');
+          const info = sniffImage(body);
+          const size = info?.ext === 'webp' ? webpSize(body) : null;
+          if (!info || info.ext !== 'webp' || !size) throw new FileHttpError(400, 'The image must be a valid WebP');
+          if (info.animated) throw new FileHttpError(400, 'Animated images are not allowed here');
+          if (size.width > PERSONAL_SIZE || size.height > PERSONAL_SIZE) {
+            throw new FileHttpError(400, `The image must be at most ${PERSONAL_SIZE}x${PERSONAL_SIZE}`);
+          }
+          const now = Date.now();
+          const wait = (lastCreate.get(user.id) ?? 0) + config.stickerPersonalCooldownMs - now;
+          if (wait > 0) {
+            return reply.code(429).header('retry-after', String(Math.ceil(wait / 1000))).send({ error: 'Wait a moment before creating another sticker' });
+          }
+          if ((countMine.get(user.id) as { n: number }).n >= config.stickerPersonalMax) {
+            throw new FileHttpError(409, `You can have at most ${config.stickerPersonalMax} personal stickers`);
+          }
+          lastCreate.set(user.id, now);
+          const name = cleanText(request.query.name, MAX_TITLE_LENGTH) || 'Sticker';
+          const root = realRoot();
+          let pack = findPersonalPack.get(user.id) as { id: string; dir: string } | undefined;
+          if (!pack) {
+            const id = randomUUID();
+            pack = { id, dir: `${PERSONAL_DIR}/${slug(user.username)}-${user.id}` };
+            insertPersonalPack.run(id, pack.dir, user.id, now);
+          }
+          const dir = ensureFolder(root, [STICKERS_DIR, PERSONAL_DIR, pack.dir.slice(PERSONAL_DIR.length + 1)]);
+          const id = randomUUID();
+          const fileName = `${id}.webp`;
+          writeFileSync(join(dir, fileName), body, { flag: 'wx', mode: 0o640 });
+          try {
+            insertSticker.run(id, pack.id, (nextPosition.get(pack.id) as { n: number }).n, fileName, 'image/webp', body.length, 0, null, null, null, null);
+            renameSticker.run(name, id);
+          } catch (err) {
+            rmSync(join(dir, fileName), { force: true });
+            throw err;
+          }
+          return reply.code(201).send({ sticker: { id, name, animated: false, hasSound: false, soundMs: null } });
+        } catch (err) {
+          if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+          request.log.error({ err }, 'personal sticker creation failed');
+          return reply.code(500).send({ error: 'Creation failed' });
+        }
+      },
+    );
+  });
+
+  app.patch<{ Params: { id: string }; Body: { name?: unknown } }>(
+    '/api/stickers/:id',
+    { preHandler: auth, schema: { body: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } }, required: ['name'] } } },
+    async (request, reply) => {
+      try {
+        const row = personalOwned(request.params.id, request.user!);
+        const name = cleanText(request.body.name as string, MAX_TITLE_LENGTH);
+        if (!name) throw new FileHttpError(400, 'The name cannot be empty');
+        renameSticker.run(name, row.id);
+        return { ok: true, name };
+      } catch (err) {
+        if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id', { preHandler: auth }, async (request, reply) => {
+    try {
+      const row = personalOwned(request.params.id, request.user!);
+      deleteStickerRow.run(row.id); // favorites cascade
+      for (const f of [row.fileName, row.soundFile]) {
+        if (!f) continue;
+        try {
+          rmSync(join(realRoot(), STICKERS_DIR, row.packDir, f), { force: true });
+        } catch {
+          /* already gone */
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+      throw err;
+    }
+  });
+
   // Favorites are per user: every query is scoped to request.user.
-  app.get('/api/stickers/favorites', { preHandler: auth }, async (request) => ({
-    ids: (listFavorites.all(request.user!.id) as Array<{ id: string }>).map((r) => r.id),
-  }));
+  app.get('/api/stickers/favorites', { preHandler: auth }, async (request) => {
+    const rows = favoriteInfos.all(request.user!.id) as Array<{
+      id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null; packName: string; personal: number;
+    }>;
+    return {
+      ids: rows.map((r) => r.id),
+      stickers: rows.map((r) => ({
+        id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs,
+        packName: r.personal === 1 ? 'Personal' : r.packName,
+      })),
+    };
+  });
 
   app.put<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
     const userId = request.user!.id;
@@ -409,13 +550,18 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     return reply.code(204).send();
   });
 
-  app.get('/api/stickers', { preHandler: auth }, async () => ({ packs: packInfos() }));
+  app.get('/api/stickers', { preHandler: auth }, async (request) => ({
+    packs: packInfos(),
+    personal: (listMine.all(request.user!.id) as Array<{ id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null }>).map(
+      (r) => ({ id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs }),
+    ),
+  }));
 
   app.delete<{ Params: { id: string } }>('/api/stickers/packs/:id', { preHandler: auth }, async (request, reply) => {
     const pack = STICKER_ID_PATTERN.test(request.params.id)
       ? (getPack.get(request.params.id) as { id: string; dir: string; userId: number | null } | undefined)
       : undefined;
-    if (!pack) return reply.code(404).send({ error: 'Pack not found' });
+    if (!pack || (pack as { personal?: number }).personal === 1) return reply.code(404).send({ error: 'Pack not found' });
     if (request.user!.role !== 'admin' && pack.userId !== request.user!.id) {
       return reply.code(403).send({ error: 'Only the person who imported it or an admin can delete this pack' });
     }
