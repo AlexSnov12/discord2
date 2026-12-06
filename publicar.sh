@@ -27,11 +27,14 @@ echo "[2/3] Reconstruyendo imágenes Docker y reempaquetando AppImage en paralel
 "${ROOT_DIR}/scripts/compose-build-sequential.sh" &
 DOCKER_PID=$!
 
+RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
+mkdir -p "${RELEASES_DIR}"
+
 # Huella del código que entra en el AppImage (motor nativo + cascarón + empaquetado).
-APPIMAGE_STAMP="${ROOT_DIR}/releases/.appimage-source-hash"
+APPIMAGE_STAMP="${RELEASES_DIR}/.appimage-source-hash"
 APPIMAGE_HASH="$(git -C "${ROOT_DIR}" ls-files -s -- native-client desktop scripts/build-linux-desktop.sh scripts/package-appimage.sh | sha256sum | cut -d' ' -f1)"
 APPIMAGE_PID=""
-if [ "${FORCE_APPIMAGE}" -eq 0 ] && [ -f "${ROOT_DIR}/releases/discord2.AppImage" ] \
+if [ "${FORCE_APPIMAGE}" -eq 0 ] && [ -f "${RELEASES_DIR}/discord2.AppImage" ] \
    && [ "$(cat "${APPIMAGE_STAMP}" 2>/dev/null || true)" = "${APPIMAGE_HASH}" ]; then
   echo "AppImage sin cambios en motor/cascarón: se reutiliza (usa --force-appimage para recompilar)."
 else
@@ -54,4 +57,4 @@ docker compose ps
 echo ""
 echo "Publicación completa."
 echo " - Web: https://disc2.duckdns.org:18178"
-echo " - AppImage: ${ROOT_DIR}/releases/discord2.AppImage"
+echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage"

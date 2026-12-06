@@ -20,16 +20,19 @@ const {
   Menu,
   Tray,
   desktopCapturer,
+  dialog,
   ipcMain,
   nativeImage,
   session,
   shell,
 } = require('electron');
+const { autoUpdater } = require('electron-updater');
 
 const { IPC, SIDECAR_NAME } = require('./config');
 const { SidecarManager } = require('./sidecar');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber } = require('./localRtc');
+const { createUpdater } = require('./updater');
 const {
   classifyNavigation,
   isPermissionAllowed,
@@ -78,6 +81,13 @@ const sidecar = new SidecarManager({
 
 const forwarder = new NativeForwarder({
   onEvent: (payload) => sendToRenderer(IPC.nativeEvent, payload),
+});
+
+const updater = createUpdater({
+  app,
+  dialog,
+  getMainWindow: () => mainWindow,
+  autoUpdater,
 });
 
 // --- Window ---------------------------------------------------------------------------------
@@ -149,6 +159,7 @@ function createWindow() {
   wc.on('did-navigate', (_event, url) => {
     const origin = originOf(url);
     serverOrigin = origin && origin.startsWith('https://') ? origin : null;
+    if (serverOrigin) updater.setServerOrigin(serverOrigin);
   });
   wc.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) void shell.openExternal(url);
@@ -219,6 +230,7 @@ function buildTray() {
       { label: 'Ocultar', click: () => mainWindow && mainWindow.hide() },
       { label: 'Recargar página', click: () => mainWindow && mainWindow.webContents.reload() },
       { label: 'Cambiar servidor…', click: openServerSetup },
+      { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
       { type: 'separator' },
       { label: 'Salir', click: () => app.quit() },
     ]),
@@ -255,6 +267,7 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null);
     setupPermissions();
     setupIpc();
+    updater.init();
     createWindow();
     try {
       buildTray();

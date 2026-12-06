@@ -36,3 +36,6 @@ win:
 nsis:
   oneClick: true
   perMachine: false
+publish:
+  provider: generic
+  url: https://disc2.duckdns.org:18178/download

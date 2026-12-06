@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="${ROOT_DIR}/releases"
+OUT_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
 CACHE_VOL="discord2-linux-build-cache"
 BUILDER_IMG="discord2-linux-builder:ubuntu24-v4"
 mkdir -p "${OUT_DIR}"
@@ -41,6 +41,7 @@ echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
 podman run --rm \
   --dns 1.1.1.1 --dns 9.9.9.9 \
   -v "${ROOT_DIR}:/src:Z" \
+  -v "${OUT_DIR}:/out:Z" \
   -v "${CACHE_VOL}:/cache" \
   "${BUILDER_IMG}" bash -lc '
     set -euo pipefail
@@ -81,7 +82,7 @@ podman run --rm \
     rm -rf dist
     npx electron-builder --linux dir --publish never
 
-    /src/scripts/package-appimage.sh /src/desktop/dist/linux-unpacked /src/releases/discord2.AppImage
+    /src/scripts/package-appimage.sh /src/desktop/dist/linux-unpacked /out/discord2.AppImage
     rm -rf /src/desktop/binaries /src/desktop/dist
   '
 

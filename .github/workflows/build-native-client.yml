@@ -66,6 +66,8 @@ jobs:
           if-no-files-found: error
           path: |
             desktop/dist/*.exe
+            desktop/dist/*.blockmap
+            desktop/dist/latest.yml
             native-client/target/release/discord2-native-client.exe
 
   build-linux:

@@ -23,7 +23,7 @@
 		reverse_proxy 127.0.0.1:8080
 	}
 
-	@allowed_downloads path /download/discord2.AppImage /download/discord2-setup.exe
+	@allowed_downloads path /download/*.AppImage /download/*.exe /download/*.blockmap /download/latest.yml /download/latest-linux.yml
 	handle @allowed_downloads {
 		uri strip_prefix /download
 		root * /srv/releases
