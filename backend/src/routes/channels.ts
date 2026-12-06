@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import { avatarRef } from '../avatar.js';
 import type { DB } from '../db.js';
 import { requireAdmin, requireAuth } from '../auth.js';
+import { MAX_PINS_PER_CHANNEL, getReactions, getReplyPreview, type ReactionGroup, type ReplyPreview } from '../chatExtras.js';
 
 export type ChannelType = 'text' | 'voice';
 
@@ -22,6 +23,12 @@ export interface ChatMessage {
   avatarUrl?: string | null;
   attachmentUrl?: string | null;
   createdAt: number;
+  editedAt?: number | null;
+  pinnedAt?: number | null;
+  /** Id of the quoted message; `reply` is null when that original was deleted. */
+  replyToId?: number | null;
+  reply?: ReplyPreview | null;
+  reactions?: ReactionGroup[];
 }
 
 export interface ChannelEvents {
@@ -36,6 +43,21 @@ const idParamSchema = {
 } as const;
 
 // Control characters are not allowed in channel names.
+export const MSG_COLUMNS = `m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt, m.edited_at AS editedAt, m.pinned_at AS pinnedAt, m.reply_to AS replyToId`;
+
+type MessageRow = ChatMessage & { avatarData?: string | null };
+
+/** Adds avatar ref, reply preview and reactions to raw message rows. */
+export function hydrateMessages(db: DB, rows: MessageRow[]): ChatMessage[] {
+  const reactions = getReactions(db, rows.map((r) => r.id));
+  return rows.map(({ avatarData, ...m }) => ({
+    ...m,
+    avatarUrl: avatarRef(m.userId, avatarData),
+    reply: getReplyPreview(db, m.replyToId),
+    reactions: reactions.get(m.id) ?? [],
+  }));
+}
+
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 export function listChannels(db: DB): Channel[] {
@@ -57,10 +79,18 @@ export function registerChannelRoutes(
   const insertChannel = db.prepare('INSERT INTO channels (name, type, position, created_at) VALUES (?, ?, ?, ?)');
   const deleteChannel = db.prepare('DELETE FROM channels WHERE id = ?');
   const messagesPage = db.prepare(`
-    SELECT m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt
+    SELECT ${MSG_COLUMNS}
     FROM messages m JOIN users u ON u.id = m.user_id
     WHERE m.channel_id = ? AND m.id < ?
     ORDER BY m.id DESC
+    LIMIT ?
+  `);
+
+  const pinsPage = db.prepare(`
+    SELECT ${MSG_COLUMNS}
+    FROM messages m JOIN users u ON u.id = m.user_id
+    WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL
+    ORDER BY m.pinned_at DESC, m.id DESC
     LIMIT ?
   `);
 
@@ -132,11 +162,19 @@ export function registerChannelRoutes(
       const channel = getChannel.get(request.params.id) as Channel | undefined;
       if (!channel) return reply.code(404).send({ error: 'Channel not found' });
       const { limit, before } = request.query;
-      const rows = messagesPage.all(channel.id, before ?? Number.MAX_SAFE_INTEGER, limit) as Array<
-        ChatMessage & { avatarData?: string | null }
-      >;
-      const messages = rows.map(({ avatarData, ...m }) => ({ ...m, avatarUrl: avatarRef(m.userId, avatarData) }));
-      return { messages: messages.reverse() };
+      const rows = messagesPage.all(channel.id, before ?? Number.MAX_SAFE_INTEGER, limit) as MessageRow[];
+      return { messages: hydrateMessages(db, rows).reverse() };
+    },
+  );
+
+  app.get<{ Params: { id: number } }>(
+    '/api/channels/:id/pins',
+    { preHandler: auth, schema: { params: idParamSchema } },
+    async (request, reply) => {
+      const channel = getChannel.get(request.params.id) as Channel | undefined;
+      if (!channel) return reply.code(404).send({ error: 'Channel not found' });
+      const rows = pinsPage.all(channel.id, MAX_PINS_PER_CHANNEL) as MessageRow[];
+      return { messages: hydrateMessages(db, rows) };
     },
   );
 }
