@@ -80,3 +80,27 @@ export function fakePng(extra = 0): Buffer {
   b.write('IHDR', 12, 'latin1');
   return b;
 }
+
+/** WebP with a declared pixel size (VP8X, lossless VP8L or lossy VP8 header). */
+export function sizedWebp(width: number, height: number, kind: 'VP8X' | 'VP8L' | 'VP8 ' = 'VP8X'): Buffer {
+  const b = Buffer.alloc(64);
+  b.write('RIFF', 0, 'latin1');
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write('WEBP', 8, 'latin1');
+  b.write(kind, 12, 'latin1');
+  b.writeUInt32LE(b.length - 20, 16);
+  if (kind === 'VP8X') {
+    b.writeUIntLE(width - 1, 24, 3);
+    b.writeUIntLE(height - 1, 27, 3);
+  } else if (kind === 'VP8L') {
+    b[20] = 0x2f;
+    b.writeUInt32LE(((width - 1) | ((height - 1) << 14)) >>> 0, 21);
+  } else {
+    b[23] = 0x9d;
+    b[24] = 0x01;
+    b[25] = 0x2a;
+    b.writeUInt16LE(width, 26);
+    b.writeUInt16LE(height, 28);
+  }
+  return b;
+}

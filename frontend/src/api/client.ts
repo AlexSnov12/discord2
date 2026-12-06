@@ -11,6 +11,8 @@ import type {
   SpotifyPreview,
   NekoConfig,
   StickerPack,
+  StickerInfo,
+  FavoriteSticker,
   User,
 } from '../types/discord.js';
 
@@ -377,9 +379,38 @@ export const api = {
     return Array.isArray(data.packs) ? data.packs : [];
   },
 
-  async listStickerFavorites(): Promise<string[]> {
-    const data = await requestJson<{ ids?: string[] }>('/api/stickers/favorites');
-    return Array.isArray(data.ids) ? data.ids : [];
+  async listStickerFavorites(): Promise<{ ids: string[]; stickers: FavoriteSticker[] }> {
+    const data = await requestJson<{ ids?: string[]; stickers?: FavoriteSticker[] }>('/api/stickers/favorites');
+    return {
+      ids: Array.isArray(data.ids) ? data.ids : [],
+      stickers: Array.isArray(data.stickers) ? data.stickers : [],
+    };
+  },
+
+  /** The current user's own (personal) stickers. */
+  async listMyStickers(): Promise<StickerInfo[]> {
+    const data = await requestJson<{ personal?: StickerInfo[] }>('/api/stickers');
+    return Array.isArray(data.personal) ? data.personal : [];
+  },
+
+  async createPersonalSticker(image: Blob, name: string): Promise<StickerInfo> {
+    const data = await requestJson<{ sticker: StickerInfo }>(
+      `/api/stickers/personal?name=${encodeURIComponent(name)}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: image },
+    );
+    return data.sticker;
+  },
+
+  async renameSticker(id: string, name: string): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  },
+
+  async deleteSticker(id: string): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   async setStickerFavorite(stickerId: string, favorite: boolean): Promise<void> {

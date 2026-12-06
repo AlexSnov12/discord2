@@ -6,8 +6,10 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import { LayoutGrid, Star, Trash2, Upload, Volume2 } from "lucide-react";
+import { LayoutGrid, Pencil, Plus, Star, Trash2, Upload, UserRound, Volume2 } from "lucide-react";
 import { api, stickerImageUrl } from "../api/client.js";
+import { refreshStickerFavorites, setStickerFavorite as setFavoriteSticker, useStickerFavorites } from "../utils/stickerFavorites.js";
+import { StickerCreator } from "./StickerCreator.js";
 import type { StickerInfo, StickerPack, User } from "../types/discord.js";
 
 interface StickerPickerProps {
@@ -79,6 +81,7 @@ export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
 
 export const ALL_TAB_ID = "__all__";
 export const FAV_TAB_ID = "__fav__";
+export const MINE_TAB_ID = "__mine__";
 /** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
 export const ALL_PAGE_SIZE = 120;
 
@@ -105,7 +108,10 @@ export function StickerPicker({
   const soundFileRef = useRef<HTMLInputElement | null>(null);
   const [editSounds, setEditSounds] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [favorites, setFavorites] = useState<string[]>([]);
+  const { ids: favorites, infos: favInfos } = useStickerFavorites();
+  const [mine, setMine] = useState<StickerInfo[] | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [renameTo, setRenameTo] = useState("");
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(ALL_PAGE_SIZE);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -119,6 +125,7 @@ export function StickerPicker({
       setActiveId((current) =>
         current === ALL_TAB_ID ||
         current === FAV_TAB_ID ||
+        current === MINE_TAB_ID ||
         (current && list.some((p) => p.id === current))
           ? current
           : (list[0]?.id ?? null),
@@ -138,39 +145,23 @@ export function StickerPicker({
   }, [load]);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .listStickerFavorites()
-      .then((ids) => !cancelled && setFavorites(ids))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+    void refreshStickerFavorites();
+  }, []);
+
+  const loadMine = useCallback(async () => {
+    try {
+      setMine(await api.listMyStickers());
+    } catch (err) {
+      setMine((cur) => cur ?? []);
+      setError(err instanceof Error ? err.message : "No se pudieron cargar tus stickers");
+    }
   }, []);
 
   const toggleFavorite = useCallback(async (id: string, value: boolean) => {
-    setFavorites((prev) =>
-      value
-        ? prev.includes(id)
-          ? prev
-          : [...prev, id]
-        : prev.filter((x) => x !== id),
-    );
     try {
-      await api.setStickerFavorite(id, value);
+      await setFavoriteSticker(id, value);
     } catch (err) {
-      setFavorites((prev) =>
-        value
-          ? prev.filter((x) => x !== id)
-          : prev.includes(id)
-            ? prev
-            : [...prev, id],
-      );
-      setError(
-        err instanceof Error
-          ? err.message
-          : "No se pudo actualizar el favorito",
-      );
+      setError(err instanceof Error ? err.message : "No se pudo actualizar el favorito");
     }
   }, []);
 
@@ -228,7 +219,7 @@ export function StickerPicker({
     setError(null);
     try {
       await api.putStickerSound(selectedId, file);
-      await load();
+      await Promise.all([load(), loadMine()]);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "No se pudo asignar el sonido",
@@ -242,7 +233,7 @@ export function StickerPicker({
     if (!selectedId) return;
     try {
       await api.deleteStickerSound(selectedId);
-      await load();
+      await Promise.all([load(), loadMine()]);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "No se pudo quitar el sonido",
@@ -253,13 +244,44 @@ export function StickerPicker({
   const showAll = activeId === ALL_TAB_ID;
   const showFav = activeId === FAV_TAB_ID;
   const favSet = useMemo(() => new Set(favorites), [favorites]);
+  const showMine = activeId === MINE_TAB_ID;
   const favStickers = useMemo(() => {
     const byId = new Map<string, { sticker: StickerInfo; packName: string }>();
+    for (const f of favInfos.values()) byId.set(f.id, { sticker: f, packName: f.packName });
     for (const p of packs ?? [])
       for (const sticker of p.stickers)
         byId.set(sticker.id, { sticker, packName: p.name });
     return favorites.flatMap((id) => byId.get(id) ?? []);
-  }, [packs, favorites]);
+  }, [packs, favorites, favInfos]);
+  useEffect(() => {
+    if (showMine) void loadMine();
+  }, [showMine, loadMine]);
+  const selectedMine = showMine ? (mine?.find((m) => m.id === selectedId) ?? null) : null;
+  useEffect(() => {
+    setRenameTo(selectedMine?.name ?? "");
+  }, [selectedMine?.id, selectedMine?.name]);
+
+  const handleRename = async () => {
+    if (!selectedMine || !renameTo.trim()) return;
+    try {
+      await api.renameSticker(selectedMine.id, renameTo.trim());
+      await loadMine();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo renombrar");
+    }
+  };
+
+  const handleDeleteMine = async () => {
+    if (!selectedMine || !window.confirm(`¿Borrar el sticker "${selectedMine.name ?? "Sticker"}" para todos?`)) return;
+    try {
+      await api.deleteSticker(selectedMine.id);
+      setSelectedId(null);
+      await Promise.all([loadMine(), refreshStickerFavorites()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo borrar el sticker");
+    }
+  };
+
   const active = packs?.find((p) => p.id === activeId) ?? null;
   const allStickers = useMemo(() => {
     const q = norm(query.trim());
@@ -385,9 +407,26 @@ export function StickerPicker({
             setActiveId(FAV_TAB_ID);
             setEditSounds(false);
             setSelectedId(null);
+            void refreshStickerFavorites();
           }}
         >
           <Star size={16} />
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={showMine}
+          aria-label="Mis stickers"
+          title="Mis stickers"
+          className={`sticker-tab ${showMine ? "active" : ""}`}
+          onClick={() => {
+            setActiveId(MINE_TAB_ID);
+            setEditSounds(false);
+            setSelectedId(null);
+            setCreating(false);
+          }}
+        >
+          <UserRound size={16} />
         </button>
         {(packs ?? []).map((p) => (
           <button
@@ -459,6 +498,85 @@ export function StickerPicker({
 
       {packs === null ? (
         <p className="sticker-empty">Cargando…</p>
+      ) : showMine ? (
+        creating ? (
+          <StickerCreator
+            onCancel={() => setCreating(false)}
+            onCreated={(sticker) => {
+              setCreating(false);
+              setMine((cur) => [...(cur ?? []), sticker]);
+            }}
+          />
+        ) : (
+          <>
+            <div className="sticker-pack-header">
+              <span className="sticker-pack-name">Mis stickers</span>
+              <button type="button" className="btn-ghost btn-sm" onClick={() => setCreating(true)}>
+                <Plus size={14} /> Crear sticker
+              </button>
+              {(mine?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className={`icon-btn-sm ${editSounds ? "active" : ""}`}
+                  aria-label="Editar mis stickers"
+                  aria-pressed={editSounds}
+                  title="Editar nombre, sonido o borrar"
+                  onClick={() => {
+                    setEditSounds((v) => !v);
+                    setSelectedId(null);
+                  }}
+                >
+                  <Pencil size={14} />
+                </button>
+              )}
+            </div>
+            {mine === null ? (
+              <p className="sticker-empty">Cargando…</p>
+            ) : mine.length === 0 ? (
+              <p className="sticker-empty">
+                Aún no has creado stickers. Pulsa «Crear sticker» para hacer uno con tu imagen y, si quieres, un sonido.
+                Los demás solo lo ven cuando lo envías, y pueden guardarlo en sus favoritos.
+              </p>
+            ) : (
+              <div className="sticker-grid" data-testid="sticker-grid-mine">
+                {mine.map((st) => renderCell(st, st.name ?? undefined, true))}
+              </div>
+            )}
+            {editSounds && selectedMine && (
+              <div className="sticker-sound-editor">
+                <input
+                  className="sticker-search"
+                  aria-label="Nombre"
+                  maxLength={40}
+                  value={renameTo}
+                  onChange={(e) => setRenameTo(e.target.value)}
+                />
+                <button type="button" className="btn-ghost btn-sm" disabled={!renameTo.trim()} onClick={() => void handleRename()}>
+                  Renombrar
+                </button>
+                <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={() => soundFileRef.current?.click()}>
+                  {selectedMine.hasSound ? "Cambiar sonido" : "Añadir sonido"}
+                </button>
+                {selectedMine.hasSound && (
+                  <button type="button" className="btn-ghost btn-sm" onClick={() => void handleRemoveSound()}>
+                    Quitar sonido
+                  </button>
+                )}
+                <button type="button" className="btn-ghost btn-sm" onClick={() => void handleDeleteMine()}>
+                  <Trash2 size={14} /> Borrar
+                </button>
+                <input
+                  ref={soundFileRef}
+                  type="file"
+                  accept=".mp3,.ogg,.opus,.m4a,audio/*"
+                  hidden
+                  onChange={(e) => void handleSoundFile(e)}
+                />
+              </div>
+            )}
+            {editSounds && !selectedMine && (mine?.length ?? 0) > 0 && <small className="sticker-notice">Elige un sticker para editarlo</small>}
+          </>
+        )
       ) : showFav ? (
         favStickers.length === 0 ? (
           <p className="sticker-empty">

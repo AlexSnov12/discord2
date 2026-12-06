@@ -51,7 +51,12 @@ export function createResolver(db: DB, config: AppConfig): Resolver {
       .finally(() => {
         running = null;
         // A track may have been queued while the loop was finishing.
-        if (next.get()) kick();
+        // The database may already be closed (shutdown); that must not become an unhandled rejection.
+        try {
+          if (next.get()) kick();
+        } catch {
+          /* closed database: nothing left to resolve */
+        }
       });
   };
   return { kick, idle: async () => { while (running) await running; } };

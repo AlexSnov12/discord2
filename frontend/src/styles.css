@@ -2638,6 +2638,87 @@ button.chat-image-wrap {
   }
 }
 
+.chat-sticker-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.chat-sticker-fav {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 3px;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.chat-sticker-wrap:hover .chat-sticker-fav,
+.chat-sticker-wrap:focus-within .chat-sticker-fav,
+.chat-sticker-fav.on {
+  opacity: 1;
+}
+
+.chat-sticker-fav.on {
+  color: #f5c542;
+}
+
+@media (hover: none) {
+  .chat-sticker-fav {
+    opacity: 0.75;
+  }
+}
+
+.sticker-creator {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.sticker-creator-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.sticker-creator-preview {
+  align-self: center;
+  width: 192px;
+  height: 192px;
+  border-radius: 8px;
+  background: repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+}
+
+.sticker-creator-sliders {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.sticker-creator-sliders label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sticker-creator-sliders input {
+  flex: 1;
+}
+
+.sticker-creator audio {
+  width: 100%;
+}
+
 /* --- Message context menu, reactions, replies, pins --- */
 .message-row {
   position: relative;

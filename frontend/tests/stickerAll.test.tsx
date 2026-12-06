@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { api } from '../src/api/client.js';
 import { StickerPicker, ALL_PAGE_SIZE } from '../src/components/StickerPicker.js';
+import { resetStickerFavorites } from '../src/utils/stickerFavorites.js';
 import type { StickerPack } from '../src/types/discord.js';
 
 const mkPack = (id: string, name: string, n: number): StickerPack => ({
@@ -15,7 +16,8 @@ const mkPack = (id: string, name: string, n: number): StickerPack => ({
 });
 
 const setup = async (packs: StickerPack[], onPick = vi.fn(), favs: string[] = []) => {
-  vi.spyOn(api, 'listStickerFavorites').mockResolvedValue(favs);
+  resetStickerFavorites();
+  vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: favs, stickers: [] });
   vi.spyOn(api, 'listStickers').mockResolvedValue(packs);
   render(<StickerPicker user={{ id: 1, username: 'alex', role: 'admin' }} onPick={onPick} onClose={() => {}} />);
   await screen.findByRole('tab', { name: 'Todos' });
@@ -61,6 +63,8 @@ describe('StickerPicker "Todos" tab', () => {
     expect(grid.querySelectorAll('.sticker-fav.on')).toHaveLength(1);
     fireEvent.click(grid.querySelectorAll('.sticker-fav')[2]!);
     expect(setFav).toHaveBeenCalledWith('a-s2', true);
+    // the server now has both; opening the tab refreshes from it
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['a-s1', 'a-s2'], stickers: [] });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Favoritos' }));
     const fav = await screen.findByTestId('sticker-grid-fav');

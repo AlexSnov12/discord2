@@ -214,7 +214,7 @@ describe('reactions', () => {
 
   it('offers the sticker picker for reactions', async () => {
     vi.spyOn(api, 'listStickers').mockResolvedValue([]);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue([]);
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
     setup([msg()]);
     fireEvent.click(screen.getByRole('button', { name: 'Más acciones' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /reaccionar con sticker/i }));
