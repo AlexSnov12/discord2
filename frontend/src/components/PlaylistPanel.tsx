@@ -729,7 +729,11 @@ export function PlaylistPanel({
             ) : (
               <video
                 ref={attachMedia}
-                src={currentItem.url}
+                src={
+                  mediaInfo?.kind === 'tiktok'
+                    ? `/api/media/video-proxy?url=${encodeURIComponent(currentItem.url)}`
+                    : currentItem.url
+                }
                 controls
                 className="direct-video"
                 onLoadedMetadata={() => syncDirectMedia(true)}

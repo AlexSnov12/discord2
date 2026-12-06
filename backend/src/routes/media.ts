@@ -1,4 +1,7 @@
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, readdir, stat, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
@@ -7,9 +10,32 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { requireAuth } from '../auth.js';
-import { isPublicFetchUrl, validateMediaUrl } from '../urls.js';
+import { isPublicFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
+import { cookieArgs, runYtDlp } from '../ytdlp.js';
 
 const FIRST_BYTE_TIMEOUT_MS = 30_000;
+const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
+const VIDEO_CACHE_TTL_MS = 60 * 60 * 1000;
+const VIDEO_MAX_FILESIZE = '150M';
+const VIDEO_MIME: Record<string, string> = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska' };
+
+/** Parses a single-range `Range: bytes=a-b` header; null = not satisfiable / malformed. */
+export function parseRange(header: string, size: number): { start: number; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (!(start <= end) || start >= size) return null;
+  return { start, end };
+}
 
 export function livekitRoomName(channelId: number): string {
   return `voice-${channelId}`;
@@ -132,14 +158,10 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       }
 
       activeAudioStreams++;
-      const cookieArgs =
-        config.ytdlpCookiesPath && existsSync(config.ytdlpCookiesPath)
-          ? ['--cookies', config.ytdlpCookiesPath]
-          : [];
       const child = spawn(
         config.ytDlpPath,
         [
-          ...cookieArgs,
+          ...cookieArgs(config),
           '--js-runtimes',
           'node',
           '--no-playlist',
@@ -194,6 +216,108 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
     },
   );
 
+  /**
+   * Video relay for sources with no embeddable player (TikTok). yt-dlp
+   * downloads the short clip once into a cache directory and the file is
+   * served with Range support, so every client can seek/sync like a plain
+   * <video src>. Restricted to TikTok hosts: it is not an open proxy.
+   */
+  const videoJobs = new Map<string, Promise<string | null>>();
+  const pruneVideoCache = async () => {
+    try {
+      const now = Date.now();
+      for (const name of await readdir(config.videoCacheDir)) {
+        const full = join(config.videoCacheDir, name);
+        const st = await stat(full).catch(() => null);
+        if (st && now - st.mtimeMs > VIDEO_CACHE_TTL_MS) await unlink(full).catch(() => undefined);
+      }
+    } catch {
+      // cache dir may not exist yet
+    }
+  };
+  const findCached = async (key: string): Promise<string | null> => {
+    try {
+      const name = (await readdir(config.videoCacheDir)).find((f) => f.startsWith(`${key}.`) && !f.endsWith('.part'));
+      return name ? join(config.videoCacheDir, name) : null;
+    } catch {
+      return null;
+    }
+  };
+  const fetchVideo = async (href: string, key: string): Promise<string | null> => {
+    const cached = await findCached(key);
+    if (cached) return cached;
+    const existing = videoJobs.get(key);
+    if (existing) return existing;
+    const job = (async () => {
+      await mkdir(config.videoCacheDir, { recursive: true });
+      void pruneVideoCache();
+      await runYtDlp(
+        config,
+        [
+          ...cookieArgs(config),
+          '--no-playlist',
+          '--quiet',
+          '--no-warnings',
+          '--max-filesize',
+          VIDEO_MAX_FILESIZE,
+          '-f',
+          'best[ext=mp4][height<=720]/best[ext=mp4]/best',
+          '-o',
+          join(config.videoCacheDir, `${key}.%(ext)s`),
+          '--',
+          href,
+        ],
+        { timeoutMs: VIDEO_DOWNLOAD_TIMEOUT_MS, maxBytes: 64 * 1024 },
+      );
+      return findCached(key);
+    })().finally(() => videoJobs.delete(key));
+    videoJobs.set(key, job);
+    return job;
+  };
+
+  app.get<{ Querystring: { url: string } }>(
+    '/api/media/video-proxy',
+    {
+      preHandler: auth,
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['url'],
+          properties: { url: { type: 'string', minLength: 1, maxLength: 2048 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const url = validateMediaUrl(request.query.url);
+      if (!url || !isPublicFetchUrl(url) || !isTikTokUrl(url)) {
+        return reply.code(400).send({ error: 'Invalid URL' });
+      }
+      const key = createHash('sha256').update(url.href).digest('hex').slice(0, 32);
+      if (!(await findCached(key)) && videoJobs.size >= config.audioProxyMaxConcurrent && !videoJobs.has(key)) {
+        return reply.code(429).send({ error: 'Too many active video downloads' });
+      }
+      const file = await fetchVideo(url.href, key);
+      if (!file) {
+        request.log.warn({ url: url.href }, 'video relay failed');
+        return reply.code(502).send({ error: 'Could not fetch video' });
+      }
+      const { size } = await stat(file);
+      const ext = file.split('.').pop() ?? 'mp4';
+      reply.header('content-type', VIDEO_MIME[ext] ?? 'video/mp4').header('accept-ranges', 'bytes').header('cache-control', 'private, max-age=300');
+      const rangeHeader = request.headers.range;
+      if (rangeHeader) {
+        const range = parseRange(rangeHeader, size);
+        if (!range) return reply.code(416).header('content-range', `bytes */${size}`).send();
+        return reply
+          .code(206)
+          .header('content-range', `bytes ${range.start}-${range.end}/${size}`)
+          .header('content-length', range.end - range.start + 1)
+          .send(createReadStream(file, { start: range.start, end: range.end }));
+      }
+      return reply.header('content-length', size).send(createReadStream(file));
+    },
+  );
+
   app.get<{ Querystring: { q?: string } }>(
     '/api/media/search',
     { preHandler: auth },
@@ -203,37 +327,11 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
         return reply.code(400).send({ error: 'Search query must be 1 to 120 characters' });
       }
 
-      const rawJson = await new Promise<string | null>((resolve) => {
-        const child = spawn(
-          'yt-dlp',
-          ['--flat-playlist', '--dump-single-json', '--no-warnings', `ytsearch8:${q}`],
-          { stdio: ['ignore', 'pipe', 'ignore'] },
-        );
-        const chunks: Buffer[] = [];
-        let totalBytes = 0;
-        const maxBytes = 1024 * 1024;
-        const timer = setTimeout(() => {
-          if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
-          resolve(null);
-        }, 12_000);
-
-        child.stdout.on('data', (chunk: Buffer) => {
-          totalBytes += chunk.length;
-          if (totalBytes <= maxBytes) chunks.push(chunk);
-        });
-        child.once('error', () => {
-          clearTimeout(timer);
-          resolve(null);
-        });
-        child.once('close', (code) => {
-          clearTimeout(timer);
-          if (code !== 0) {
-            resolve(null);
-            return;
-          }
-          resolve(Buffer.concat(chunks).toString('utf8'));
-        });
-      });
+      const rawJson = await runYtDlp(
+        config,
+        ['--flat-playlist', '--dump-single-json', '--no-warnings', `ytsearch8:${q}`],
+        { timeoutMs: 12_000, maxBytes: 1024 * 1024 },
+      );
 
       if (!rawJson) {
         return reply.code(502).send({ error: 'Media search unavailable' });

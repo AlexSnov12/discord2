@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 export interface AppConfig {
   /** HTTP port the backend listens on (behind Caddy). */
   port: number;
@@ -29,6 +32,8 @@ export interface AppConfig {
   audioProxyEnabled: boolean;
   ytDlpPath: string;
   ytdlpCookiesPath: string | null;
+  /** Directory where the video relay caches yt-dlp downloads (TikTok). */
+  videoCacheDir: string;
   uploadsDir: string;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
@@ -140,6 +145,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
     audioProxyMaxConcurrent,
+    videoCacheDir: nonEmpty(env.VIDEO_CACHE_DIR) ?? join(tmpdir(), 'discord2-video-cache'),
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',
     trustProxy: parseBool(env.TRUST_PROXY, true),
