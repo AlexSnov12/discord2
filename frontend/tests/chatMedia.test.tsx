@@ -52,30 +52,39 @@ describe('Drag and drop', () => {
   });
 });
 
+const openMenu = (row = 0) =>
+  fireEvent.click(screen.getAllByRole('button', { name: 'Más acciones' })[row]!);
+const menuLabels = () => screen.getAllByRole('menuitem').map((i) => i.textContent);
+
 describe('Deleting messages', () => {
   it('offers delete to the author and admins only, with confirmation', () => {
     const onDelete = vi.fn();
     const messages = [msg({ id: 1, userId: 7, content: 'mio' }), msg({ id: 2, userId: 9, content: 'ajeno' })];
     const { unmount } = renderChat({ messages, currentUserId: 7, onDeleteMessage: onDelete });
-    expect(screen.getAllByRole('button', { name: 'Borrar mensaje' })).toHaveLength(1);
+    openMenu(0);
+    expect(menuLabels()).toContain('Eliminar mensaje');
+    fireEvent.mouseDown(document.body); // click outside closes
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    openMenu(1);
+    expect(menuLabels()).not.toContain('Eliminar mensaje');
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Borrar mensaje' }));
+    openMenu(0);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Eliminar mensaje' }));
     const dialog = screen.getByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
     expect(onDelete).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Borrar mensaje' }));
+    openMenu(0);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Eliminar mensaje' }));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Borrar' }));
     expect(onDelete).toHaveBeenCalledWith(1);
     unmount();
 
     renderChat({ messages, currentUserId: 5, isAdmin: true, onDeleteMessage: onDelete });
-    expect(screen.getAllByRole('button', { name: 'Borrar mensaje' })).toHaveLength(2);
-  });
-
-  it('shows no delete button for other people\'s messages', () => {
-    renderChat({ messages: [msg({ userId: 9 })], currentUserId: 7, onDeleteMessage: vi.fn() });
-    expect(screen.queryByRole('button', { name: 'Borrar mensaje' })).not.toBeInTheDocument();
+    openMenu(1);
+    expect(menuLabels()).toContain('Eliminar mensaje');
   });
 });
 

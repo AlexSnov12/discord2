@@ -6,7 +6,16 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
-import { listChannels, type ChatMessage } from '../routes/channels.js';
+import { hydrateMessages, listChannels, MSG_COLUMNS, type ChatMessage } from '../routes/channels.js';
+import {
+  getReactions,
+  getReplyPreview,
+  isValidEmoji,
+  MAX_DISTINCT_REACTIONS,
+  MAX_PINS_PER_CHANNEL,
+  MAX_REACTIONS_PER_USER,
+  REACTION_COOLDOWN_MS,
+} from '../chatExtras.js';
 import { deleteAttachmentFile } from '../routes/files.js';
 import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
@@ -134,12 +143,47 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
     avatarRef(id, (getAvatar.get(id) as { avatarUrl: string | null } | undefined)?.avatarUrl);
   const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
   const insertMessage = db.prepare(
-    'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?)',
   );
   const getMessage = db.prepare(
     'SELECT id, channel_id AS channelId, user_id AS userId, attachment_url AS attachmentUrl FROM messages WHERE id = ?',
   );
   const deleteMessage = db.prepare('DELETE FROM messages WHERE id = ?');
+  const getFullMessage = db.prepare(
+    `SELECT ${MSG_COLUMNS} FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`,
+  );
+  const getMessageMeta = db.prepare(
+    'SELECT id, channel_id AS channelId, user_id AS userId, content, attachment_url AS attachmentUrl, pinned_at AS pinnedAt FROM messages WHERE id = ?',
+  );
+  type MessageMeta = {
+    id: number;
+    channelId: number;
+    userId: number;
+    content: string;
+    attachmentUrl: string | null;
+    pinnedAt: number | null;
+  };
+  const loadMessageMeta = (id: unknown): MessageMeta => {
+    const row = Number.isInteger(id) ? (getMessageMeta.get(id) as MessageMeta | undefined) : undefined;
+    if (!row) throw new HubError('NOT_FOUND', 'Message not found');
+    return row;
+  };
+  const updateContent = db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?');
+  const setPinned = db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?');
+  const countPins = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL');
+  const findReaction = db.prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND user_id = ? AND reaction_key = ?');
+  const countUserReactions = db.prepare('SELECT COUNT(*) AS n FROM message_reactions WHERE message_id = ? AND user_id = ?');
+  const reactionKeyExists = db.prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND reaction_key = ? LIMIT 1');
+  const countDistinctReactions = db.prepare(
+    'SELECT COUNT(DISTINCT reaction_key) AS n FROM message_reactions WHERE message_id = ?',
+  );
+  const insertReaction = db.prepare(
+    'INSERT INTO message_reactions (message_id, user_id, reaction_key, sticker_id, created_at) VALUES (?, ?, ?, ?, ?)',
+  );
+  const deleteReaction = db.prepare(
+    'DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND reaction_key = ?',
+  );
+  const lastChatReactAt = new Map<number, number>();
   const loadQueue = db.prepare(`
     SELECT p.id, p.url, p.title, u.username AS addedBy, p.created_at AS addedAt
     FROM playlist_items p LEFT JOIN users u ON u.id = p.added_by
@@ -272,9 +316,17 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       if ((!content && !attachmentUrl) || content.length > MAX_CHAT_LENGTH) {
         throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`);
       }
+      let replyTo: number | null = null;
+      if (msg.replyTo !== undefined && msg.replyTo !== null) {
+        const original = Number.isInteger(msg.replyTo) ? (getMessageMeta.get(msg.replyTo) as MessageMeta | undefined) : undefined;
+        if (!original || original.channelId !== channel.id) {
+          throw new HubError('INVALID_MESSAGE', 'The message you are replying to does not exist');
+        }
+        replyTo = original.id;
+      }
       const createdAt = Date.now();
       const id = Number(
-        insertMessage.run(channel.id, client.user.id, content, attachmentUrl, createdAt).lastInsertRowid,
+        insertMessage.run(channel.id, client.user.id, content, attachmentUrl, createdAt, replyTo).lastInsertRowid,
       );
       const message: ChatMessage = {
         id,
@@ -285,6 +337,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         content,
         attachmentUrl,
         createdAt,
+        replyToId: replyTo,
+        reply: getReplyPreview(db, replyTo),
+        reactions: [],
       };
       broadcast({ type: 'chat:message', message });
     },
@@ -303,6 +358,85 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       deleteMessage.run(row.id);
       deleteAttachmentFile(db, config, row.attachmentUrl);
       broadcast({ type: 'chat:deleted', channelId: row.channelId, messageId: row.id });
+    },
+
+    'chat:edit': (client, msg) => {
+      const row = loadMessageMeta(msg.messageId);
+      if (row.userId !== client.user.id) throw new HubError('FORBIDDEN', 'You can only edit your own messages');
+      if (row.attachmentUrl) throw new HubError('INVALID_MESSAGE', 'Only text messages can be edited');
+      const content = typeof msg.content === 'string' ? msg.content.trim() : '';
+      if (!content || content.length > MAX_CHAT_LENGTH) {
+        throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`);
+      }
+      if (content === row.content) return;
+      const editedAt = Date.now();
+      updateContent.run(content, editedAt, row.id);
+      broadcast({ type: 'chat:edited', channelId: row.channelId, messageId: row.id, content, editedAt });
+    },
+
+    /** Toggles the sender's reaction (emoji or existing sticker) on a message. */
+    'chat:react': (client, msg) => {
+      const row = loadMessageMeta(msg.messageId);
+      let key: string;
+      let stickerId: string | null = null;
+      if (typeof msg.stickerId === 'string') {
+        if (!stickerExists(db, msg.stickerId)) throw new HubError('NOT_FOUND', 'Sticker not found');
+        stickerId = msg.stickerId;
+        key = `sticker:${stickerId}`;
+      } else if (isValidEmoji(msg.emoji)) {
+        key = msg.emoji;
+      } else {
+        throw new HubError('INVALID_ACTION', 'Reaction must be an emoji or a sticker');
+      }
+      const now = Date.now();
+      const last = lastChatReactAt.get(client.user.id);
+      if (last !== undefined && now - last < REACTION_COOLDOWN_MS) {
+        throw new HubError('COOLDOWN', 'Reacting too fast', { retryAfterMs: REACTION_COOLDOWN_MS - (now - last) });
+      }
+      lastChatReactAt.set(client.user.id, now);
+      if (lastChatReactAt.size > 500) {
+        for (const [uid, at] of lastChatReactAt) if (now - at >= REACTION_COOLDOWN_MS) lastChatReactAt.delete(uid);
+      }
+
+      if (findReaction.get(row.id, client.user.id, key)) {
+        deleteReaction.run(row.id, client.user.id, key);
+      } else {
+        if ((countUserReactions.get(row.id, client.user.id) as { n: number }).n >= MAX_REACTIONS_PER_USER) {
+          throw new HubError('INVALID_ACTION', `You can add up to ${MAX_REACTIONS_PER_USER} reactions per message`);
+        }
+        if (
+          !reactionKeyExists.get(row.id, key) &&
+          (countDistinctReactions.get(row.id) as { n: number }).n >= MAX_DISTINCT_REACTIONS
+        ) {
+          throw new HubError('INVALID_ACTION', `A message can have up to ${MAX_DISTINCT_REACTIONS} different reactions`);
+        }
+        insertReaction.run(row.id, client.user.id, key, stickerId, now);
+      }
+      broadcast({
+        type: 'chat:reactions',
+        channelId: row.channelId,
+        messageId: row.id,
+        reactions: getReactions(db, [row.id]).get(row.id) ?? [],
+      });
+    },
+
+    'chat:pin': (client, msg) => {
+      const row = loadMessageMeta(msg.messageId);
+      if (row.userId !== client.user.id && client.user.role !== 'admin') {
+        throw new HubError('FORBIDDEN', 'Only the author or an admin can pin this message');
+      }
+      const pinned = msg.pinned !== false;
+      if (pinned === (row.pinnedAt !== null)) return;
+      if (pinned) {
+        if ((countPins.get(row.channelId) as { n: number }).n >= MAX_PINS_PER_CHANNEL) {
+          throw new HubError('INVALID_ACTION', `A channel can have up to ${MAX_PINS_PER_CHANNEL} pinned messages`);
+        }
+        setPinned.run(Date.now(), client.user.id, row.id);
+      } else {
+        setPinned.run(null, null, row.id);
+      }
+      const message = hydrateMessages(db, [getFullMessage.get(row.id) as never])[0]!;
+      broadcast({ type: 'chat:pinned', channelId: row.channelId, messageId: row.id, pinned, message });
     },
 
     'voice:join': (client, msg) => {

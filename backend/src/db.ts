@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
 
+-- Reactions on chat messages: an emoji, or a sticker (removed automatically with its sticker).
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction_key TEXT    NOT NULL,
+  sticker_id   TEXT    REFERENCES stickers(id) ON DELETE CASCADE,
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id, reaction_key)
+);
+
 CREATE TABLE IF NOT EXISTS chat_uploads (
   id         TEXT    PRIMARY KEY,
   mime_type  TEXT    NOT NULL,
@@ -163,6 +173,16 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!packCols.includes('personal')) db.exec('ALTER TABLE sticker_packs ADD COLUMN personal INTEGER NOT NULL DEFAULT 0');
   const stickerCols = (db.prepare('PRAGMA table_info(stickers)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!stickerCols.includes('name')) db.exec('ALTER TABLE stickers ADD COLUMN name TEXT');
+
+  for (const [name, def] of [
+    ['edited_at', 'INTEGER'],
+    ['reply_to', 'INTEGER'],
+    ['pinned_at', 'INTEGER'],
+    ['pinned_by', 'INTEGER'],
+  ] as const) {
+    if (!msgCols.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${def}`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_pinned ON messages(channel_id, pinned_at) WHERE pinned_at IS NOT NULL');
 
   const itemCols = (db.prepare('PRAGMA table_info(saved_playlist_items)').all() as Array<{ name: string }>).map((c) => c.name);
   const addCol = (name: string, def: string) => {
