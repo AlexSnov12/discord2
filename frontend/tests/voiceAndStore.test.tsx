@@ -222,6 +222,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     });
 
     // Per-participant volume slider capped safely at 100%
+    fireEvent.click((await screen.findAllByRole('button', { name: /^Opciones de/ }))[0]);
     const slider = await screen.findByRole('slider');
     expect(slider).toHaveAttribute('max', '1');
 
@@ -277,7 +278,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.queryByText(/user-3-viewer/)).not.toBeInTheDocument();
     expect(screen.queryByText(/ghost/)).not.toBeInTheDocument();
     // Only user-2 gets a volume slider (not self, not viewers)
-    expect(screen.getAllByRole('slider')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Opciones de/ })).toHaveLength(1);
 
     // Viewer joins/leaves never play peer cues; real peers do
     const room = roomFixture.instances[0]!;
@@ -328,9 +329,10 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(await screen.findAllByRole('button', { name: /dejar de compartir/i })).toHaveLength(2);
     expect(screen.getByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: /^Opciones de/ }));
     fireEvent.change(screen.getByRole('slider'), { target: { value: '0.5' } });
     expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.5);
-    fireEvent.click(screen.getByTitle('Mutear usuario localmente'));
+    fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));
     expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-2', true);
 
     // Audio settings are forwarded to the native engine
@@ -380,7 +382,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(await screen.findByText(/solo-audio/i)).toBeInTheDocument();
     expect(await screen.findByText('Alex (Tú)')).toBeInTheDocument();
     expect(screen.getByText('Marta')).toBeInTheDocument();
-    expect(screen.getAllByRole('slider')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Opciones de/ })).toHaveLength(1);
     expect(bridgeHandler).not.toBeNull();
 
     // Live roster updates from the native engine (viewer sessions ignored).
@@ -397,11 +399,11 @@ describe('VoiceStage and useRoomStore integration', () => {
         },
       });
     });
-    const card = (text: string) => screen.getByText(text).closest('.participant-card') as HTMLElement;
-    expect(card('Leo')).toHaveTextContent('Transmitiendo');
-    expect(card('Marta')).toHaveTextContent('Silenciado');
+    const card = (text: string) => screen.getByText(text).closest('.participant-tile') as HTMLElement;
+    expect(within(card('Leo')).getByRole('img', { name: 'Transmitiendo' })).toBeInTheDocument();
+    expect(within(card('Marta')).getByRole('img', { name: 'Micrófono silenciado' })).toBeInTheDocument();
     expect(screen.getAllByText(/^Leo/)).toHaveLength(1);
-    expect(screen.getAllByRole('slider')).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /^Opciones de/ })).toHaveLength(2);
 
     // Speaking indicators come from native active-speaker events.
     act(() => {
@@ -412,11 +414,14 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(card('Leo')).not.toHaveClass('speaking');
 
     // Per-user volume / mute go to the native mixer.
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
     fireEvent.change(screen.getByLabelText('Volumen de Marta'), { target: { value: '0.3' } });
     expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.3);
-    fireEvent.click(within(card('Leo')).getByTitle('Mutear usuario localmente'));
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Opciones de Leo' }));
+    fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));
     expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-3', true);
-    expect(card('Leo')).toHaveTextContent('Muteado por ti');
+    expect(within(card('Leo')).getByRole('img', { name: 'Silenciado por ti' })).toBeInTheDocument();
 
     // Own native broadcast is shown as a local tile with a quick stop button.
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
@@ -428,7 +433,7 @@ describe('VoiceStage and useRoomStore integration', () => {
       expect.objectContaining({ content_hint: 'detail', preview_frames: true }),
     );
     expect(screen.getByText('Audio del sistema')).toBeInTheDocument();
-    expect(card('Alex (Tú)')).toHaveTextContent('Transmitiendo');
+    expect(within(card('Alex (Tú)')).getByRole('img', { name: 'Transmitiendo' })).toBeInTheDocument();
 
     // Native engine preview frames render inside the local broadcast tile.
     act(() => {

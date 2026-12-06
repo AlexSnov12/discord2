@@ -161,7 +161,7 @@ export type ClientWsMessage =
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
-  | { type: 'sticker:react'; stickerId: string }
+  | { type: 'sticker:react'; stickerId: string; streamId?: string }
   | { type: 'playlist:add'; url: string; title?: string }
   | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
   | { type: 'playlist:remove'; itemId: string | number }
@@ -215,6 +215,7 @@ export interface StickerReaction {
   userId: number;
   username: string;
   stickerId: string;
+  streamId?: string | null;
   animated: boolean;
   hasSound: boolean;
   soundMs: number | null;
