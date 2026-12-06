@@ -52,7 +52,7 @@ function ChatImageAttachment({ url }: { url: string }) {
   const [open, setOpen] = useState(false);
 
   if (expired) {
-    return <div className="chat-image-expired">Imagen expirada (24h)</div>;
+    return <div className="chat-image-expired">Imagen no disponible</div>;
   }
 
   return (
@@ -170,7 +170,7 @@ export function TextChat({
       setUploading(true);
       setUploadError(null);
       try {
-        const { url } = await api.uploadChatImage(stagedImage);
+        const { url } = await api.uploadChatImage(stagedImage, channel.id);
         onSendMessage(channel.id, trimmed, url);
         setDraft('');
         setStagedImage(null);
@@ -250,7 +250,7 @@ export function TextChat({
             <img src={stagedImage} alt="Vista previa" />
             <div className="chat-attachment-info">
               <span>Imagen lista para enviar</span>
-              <small>Se borrará automáticamente en 24 horas</small>
+              <small>Se guarda de forma permanente</small>
             </div>
             <button
               type="button"

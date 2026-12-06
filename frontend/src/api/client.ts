@@ -263,10 +263,10 @@ export const api = {
     return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
   },
 
-  async uploadChatImage(dataUrl: string): Promise<{ url: string; expiresAt: number }> {
-    return requestJson<{ url: string; expiresAt: number }>('/api/uploads', {
+  async uploadChatImage(dataUrl: string, channelId?: number): Promise<{ url: string }> {
+    return requestJson<{ url: string }>('/api/uploads', {
       method: 'POST',
-      body: JSON.stringify({ dataUrl }),
+      body: JSON.stringify({ dataUrl, channelId }),
     });
   },
 

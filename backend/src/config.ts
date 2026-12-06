@@ -29,7 +29,6 @@ export interface AppConfig {
   audioProxyEnabled: boolean;
   ytDlpPath: string;
   ytdlpCookiesPath: string | null;
-  uploadsDir: string;
   /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
   filesDir: string;
   /** Maximum size in bytes of a single chat file upload. */
@@ -146,7 +145,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
     audioProxyMaxConcurrent,
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
-    uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,
     trustProxy: parseBool(env.TRUST_PROXY, true),

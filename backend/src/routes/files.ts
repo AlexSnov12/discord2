@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
@@ -28,7 +28,7 @@ class FileHttpError extends Error {
   }
 }
 
-function resolveFilesDir(config: AppConfig): string {
+export function resolveFilesDir(config: AppConfig): string {
   if (config.dbPath === ':memory:' && config.filesDir === '/data/files') {
     return join(tmpdir(), 'discord2-test-files');
   }
@@ -306,4 +306,32 @@ interface FileRow {
   folder: string;
   size: number;
   createdAt: number;
+}
+
+/**
+ * Stores an in-memory buffer (used for chat images) under the files root, in the channel's
+ * folder, with the same validation/naming as streamed uploads. Returns the new file id.
+ */
+export function saveBufferToFiles(
+  db: DB,
+  config: AppConfig,
+  input: { buffer: Buffer; name: string; mimeType: string; channelId?: number; userId: number },
+): { id: string; folder: string } {
+  mkdirSync(resolveFilesDir(config), { recursive: true });
+  const root = realpathSync(resolveFilesDir(config));
+  const channel =
+    input.channelId !== undefined && Number.isInteger(input.channelId)
+      ? (db.prepare("SELECT name FROM channels WHERE id = ? AND type = 'text'").get(input.channelId) as
+          | { name: string }
+          | undefined)
+      : undefined;
+  const folder = channel ? channelFolderName(channel.name) : DEFAULT_FOLDER;
+  const dir = ensureFolder(root, [folder]);
+  const id = randomUUID();
+  const finalPath = join(dir, `${id}-${sanitizeDiskName(input.name)}`);
+  writeFileSync(finalPath, input.buffer, { flag: 'wx', mode: 0o640 });
+  db.prepare(
+    'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.name, relative(root, finalPath), folder, input.buffer.length, input.mimeType, input.userId, Date.now());
+  return { id, folder };
 }
