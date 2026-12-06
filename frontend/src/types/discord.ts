@@ -17,6 +17,22 @@ export interface Channel {
   createdAt?: string;
 }
 
+export interface ChatReaction {
+  /** Emoji character, or `sticker:<id>`. */
+  key: string;
+  emoji?: string;
+  stickerId?: string;
+  users: Array<{ id: number; username: string }>;
+}
+
+export interface ChatReplyPreview {
+  id: number;
+  userId: number;
+  username: string;
+  content: string;
+  hasAttachment: boolean;
+}
+
 export interface ChatMessage {
   id: number;
   channelId: number;
@@ -26,6 +42,12 @@ export interface ChatMessage {
   content: string;
   attachmentUrl?: string | null;
   createdAt: number | string;
+  editedAt?: number | null;
+  pinnedAt?: number | null;
+  /** Quoted message id; `reply` is null when that original no longer exists. */
+  replyToId?: number | null;
+  reply?: ChatReplyPreview | null;
+  reactions?: ChatReaction[];
 }
 
 export interface PresenceUser {
@@ -131,7 +153,10 @@ export interface SpotifyPreview {
 }
 
 export type ClientWsMessage =
-  | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string }
+  | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string; replyTo?: number }
+  | { type: 'chat:edit'; messageId: number; content: string }
+  | { type: 'chat:react'; messageId: number; emoji?: string; stickerId?: string }
+  | { type: 'chat:pin'; messageId: number; pinned: boolean }
   | { type: 'chat:delete'; messageId: number }
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }

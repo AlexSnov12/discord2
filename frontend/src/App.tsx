@@ -112,6 +112,10 @@ export function App() {
               currentUserId={store.user.id}
               isAdmin={store.user.role === 'admin'}
               onDeleteMessage={store.deleteChatMessage}
+              onEditMessage={store.editChatMessage}
+              onReact={store.reactToMessage}
+              onPinMessage={store.pinChatMessage}
+              pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
             />
           )}
 

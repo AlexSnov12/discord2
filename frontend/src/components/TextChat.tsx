@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
-import { Hash, Minus, Paperclip, Plus, Send, Smile, Trash2, Upload, Users, X } from 'lucide-react';
+import { Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
 import { StickerPicker } from './StickerPicker.js';
+import { MENU_ICONS, MessageMenu, type MenuAction } from './MessageMenu.js';
+import { ReactionChips, ReplyQuote } from './ChatMessageExtras.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
@@ -14,12 +16,17 @@ interface TextChatProps {
   onlineUsers: PresenceUser[];
   wsConnected: boolean;
   currentUser?: User | null;
-  onSendMessage: (channelId: number, content: string, attachmentUrl?: string) => void;
+  onSendMessage: (channelId: number, content: string, attachmentUrl?: string, replyTo?: number) => void;
   /** Id of the signed-in user: enables deleting their own messages. */
   currentUserId?: number;
   /** Admins can delete any message. */
   isAdmin?: boolean;
   onDeleteMessage?: (messageId: number) => void;
+  onEditMessage?: (messageId: number, content: string) => void;
+  onReact?: (messageId: number, reaction: { emoji?: string; stickerId?: string }) => void;
+  onPinMessage?: (messageId: number, pinned: boolean) => void;
+  /** Pinned messages of the channel. */
+  pins?: ChatMessage[];
 }
 
 interface StagedItem {
@@ -125,12 +132,22 @@ export function TextChat({
   currentUserId,
   isAdmin = false,
   onDeleteMessage,
+  onEditMessage,
+  onReact,
+  onPinMessage,
+  pins = [],
 }: TextChatProps) {
   const [showStickers, setShowStickers] = useState(false);
   const [draft, setDraft] = useState('');
   const [staged, setStaged] = useState<StagedItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ChatMessage | null>(null);
+  const [menu, setMenu] = useState<{ msg: ChatMessage; x: number; y: number } | null>(null);
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [showPins, setShowPins] = useState(false);
+  const longPress = useRef<number | undefined>(undefined);
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const dragDepth = useRef(0);
   const chatScale = useChatScale();
   const [uploading, setUploading] = useState(false);
@@ -138,6 +155,13 @@ export function TextChat({
   const [showMembers, setShowMembers] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setReplyTo(null);
+    setEditing(null);
+    setMenu(null);
+    setShowPins(false);
+  }, [channel?.id]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -229,9 +253,12 @@ export function TextChat({
     const trimmed = draft.trim();
     if (!trimmed && staged.length === 0) return;
 
+    const replyId = replyTo?.id;
     if (staged.length === 0) {
-      onSendMessage(channel.id, trimmed);
+      if (replyId) onSendMessage(channel.id, trimmed, undefined, replyId);
+      else onSendMessage(channel.id, trimmed);
       setDraft('');
+      setReplyTo(null);
       return;
     }
 
@@ -244,7 +271,9 @@ export function TextChat({
         const { url } = item.preview
           ? await api.uploadChatImage(item.preview, channel.id)
           : await api.uploadChatFile(item.file, { channelId: channel.id });
-        onSendMessage(channel.id, text, url);
+        if (item === staged[0] && replyId) onSendMessage(channel.id, text, url, replyId);
+        else onSendMessage(channel.id, text, url);
+        if (item === staged[0]) setReplyTo(null);
         text = '';
         setStaged((prev) => prev.filter((p) => p.key !== item.key));
       }
@@ -254,6 +283,76 @@ export function TextChat({
     } finally {
       setUploading(false);
     }
+  };
+
+  const jumpTo = (id: number) => {
+    const el = feedRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    if (!el) {
+      setUploadError('Ese mensaje está más arriba en el historial y no está cargado.');
+      return;
+    }
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    el.classList.add('message-flash');
+    window.setTimeout(() => el.classList.remove('message-flash'), 1600);
+  };
+
+  const canCopy = typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function';
+
+  const openMenu = (msg: ChatMessage, x: number, y: number) => setMenu({ msg, x, y });
+  const closeMenu = () => setMenu(null);
+
+  const menuActions = (msg: ChatMessage): MenuAction[] => {
+    const actions: MenuAction[] = [];
+    const isAuthor = currentUserId !== undefined && msg.userId === currentUserId;
+    const run = (fn: () => void) => () => {
+      closeMenu();
+      fn();
+    };
+    actions.push({ id: 'reply', label: 'Responder', icon: MENU_ICONS.reply, onSelect: run(() => setReplyTo(msg)) });
+    if (isAuthor && onEditMessage && msg.content && !msg.attachmentUrl) {
+      actions.push({
+        id: 'edit',
+        label: 'Editar mensaje',
+        icon: MENU_ICONS.edit,
+        onSelect: run(() => setEditing({ id: msg.id, text: msg.content })),
+      });
+    }
+    if (msg.content && canCopy) {
+      actions.push({
+        id: 'copy',
+        label: 'Copiar texto',
+        icon: MENU_ICONS.copy,
+        onSelect: run(() => {
+          navigator.clipboard.writeText(msg.content).catch(() => setUploadError('No se pudo copiar el texto.'));
+        }),
+      });
+    }
+    if ((isAuthor || isAdmin) && onPinMessage) {
+      actions.push({
+        id: 'pin',
+        label: msg.pinnedAt ? 'Desfijar mensaje' : 'Fijar mensaje',
+        icon: msg.pinnedAt ? MENU_ICONS.unpin : MENU_ICONS.pin,
+        onSelect: run(() => onPinMessage(msg.id, !msg.pinnedAt)),
+      });
+    }
+    if (canDelete(msg)) {
+      actions.push({
+        id: 'delete',
+        label: 'Eliminar mensaje',
+        icon: MENU_ICONS.delete,
+        danger: true,
+        onSelect: run(() => setPendingDelete(msg)),
+      });
+    }
+    return actions;
+  };
+
+  const saveEdit = () => {
+    if (!editing) return;
+    const text = editing.text.trim();
+    const original = messages.find((m) => m.id === editing.id);
+    if (text && original && text !== original.content) onEditMessage?.(editing.id, text);
+    setEditing(null);
   };
 
   const canDelete = (msg: ChatMessage) =>
@@ -306,6 +405,17 @@ export function TextChat({
           </div>
           <button
             type="button"
+            className={`btn-ghost btn-sm ${showPins ? 'active' : ''}`}
+            onClick={() => setShowPins((v) => !v)}
+            aria-label="Mensajes fijados"
+            aria-expanded={showPins}
+            title="Mensajes fijados"
+          >
+            <Pin size={16} />
+            <span>{pins.length}</span>
+          </button>
+          <button
+            type="button"
             className={`btn-ghost btn-sm ${showMembers ? 'active' : ''}`}
             onClick={() => setShowMembers((v) => !v)}
             title="Mostrar/ocultar conectados"
@@ -315,7 +425,36 @@ export function TextChat({
           </button>
         </header>
 
-        <div className="message-feed" role="log" aria-label={`Mensajes de #${channel.name}`} onWheel={handleWheel}>
+        {showPins && (
+          <div className="pins-panel" role="region" aria-label="Mensajes fijados del canal">
+            <div className="pins-panel-head">
+              <strong>Mensajes fijados</strong>
+              <button type="button" className="icon-btn-sm" aria-label="Cerrar mensajes fijados" onClick={() => setShowPins(false)}>
+                <X size={14} />
+              </button>
+            </div>
+            {pins.length === 0 ? (
+              <p className="pins-empty">Aún no hay mensajes fijados en este canal.</p>
+            ) : (
+              pins.map((pin) => (
+                <button
+                  key={pin.id}
+                  type="button"
+                  className="pin-item"
+                  onClick={() => {
+                    jumpTo(pin.id);
+                    setShowPins(false);
+                  }}
+                >
+                  <strong>{pin.username}</strong>
+                  <span>{pin.content || (pin.attachmentUrl ? 'Archivo adjunto' : '')}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+
+        <div className="message-feed" role="log" aria-label={`Mensajes de #${channel.name}`} onWheel={handleWheel} ref={feedRef}>
           {messages.length === 0 ? (
             <div className="chat-welcome">
               <div className="chat-welcome-icon">
@@ -326,25 +465,72 @@ export function TextChat({
             </div>
           ) : (
             messages.map((msg) => (
-              <div key={msg.id} className="message-row">
+              <div
+                key={msg.id}
+                className={`message-row${msg.pinnedAt ? ' pinned' : ''}${menu?.msg.id === msg.id ? ' menu-open' : ''}`}
+                data-message-id={msg.id}
+                onContextMenu={(e) => {
+                  if (editing?.id === msg.id) return;
+                  e.preventDefault();
+                  openMenu(msg, e.clientX, e.clientY);
+                }}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (!t || editing?.id === msg.id) return;
+                  window.clearTimeout(longPress.current);
+                  longPress.current = window.setTimeout(() => openMenu(msg, t.clientX, t.clientY), 500);
+                }}
+                onTouchMove={() => window.clearTimeout(longPress.current)}
+                onTouchEnd={() => window.clearTimeout(longPress.current)}
+                onTouchCancel={() => window.clearTimeout(longPress.current)}
+              >
                 <ClickableAvatar src={msg.avatarUrl} name={msg.username} />
                 <div className="message-body">
                   <div className="message-meta">
                     <span className="message-author">{msg.username}</span>
                     <span className="message-time">{formatMessageTime(msg.createdAt)}</span>
-                    {canDelete(msg) && (
-                      <button
-                        type="button"
-                        className="icon-btn-sm message-delete"
-                        aria-label="Borrar mensaje"
-                        title="Borrar mensaje"
-                        onClick={() => setPendingDelete(msg)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
+                    {msg.editedAt ? <span className="message-edited">(editado)</span> : null}
+                    {msg.pinnedAt ? (
+                      <span className="message-pin-mark" title="Mensaje fijado">
+                        <Pin size={12} />
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="icon-btn-sm message-more"
+                      aria-label="Más acciones"
+                      aria-haspopup="menu"
+                      title="Más acciones"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openMenu(msg, r.left, r.bottom + 4);
+                      }}
+                    >
+                      <MoreHorizontal size={14} />
+                    </button>
                   </div>
-                  {msg.content && <div className="message-content">{msg.content}</div>}
+                  <ReplyQuote message={msg} onJump={jumpTo} />
+                  {editing?.id === msg.id ? (
+                    <input
+                      className="message-edit-input"
+                      aria-label="Editar mensaje"
+                      autoFocus
+                      value={editing.text}
+                      maxLength={2000}
+                      onChange={(e) => setEditing({ id: msg.id, text: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          saveEdit();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditing(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    msg.content && <div className="message-content">{msg.content}</div>
+                  )}
                   {msg.attachmentUrl &&
                     (msg.attachmentUrl.startsWith('/api/stickers/') ? (
                       <ChatSticker url={msg.attachmentUrl} />
@@ -353,6 +539,11 @@ export function TextChat({
                     ) : (
                       <ChatImageAttachment url={msg.attachmentUrl} />
                     ))}
+                  <ReactionChips
+                    reactions={msg.reactions ?? []}
+                    currentUserId={currentUserId}
+                    onToggle={(r) => onReact?.(msg.id, r.stickerId ? { stickerId: r.stickerId } : { emoji: r.emoji ?? r.key })}
+                  />
                 </div>
               </div>
             ))
@@ -363,6 +554,18 @@ export function TextChat({
         {uploadError && (
           <div className="alert-banner" role="alert">
             {uploadError}
+          </div>
+        )}
+
+        {replyTo && (
+          <div className="reply-bar">
+            <span>
+              Respondiendo a <strong>{replyTo.username}</strong>
+              <em>{replyTo.content ? ` ${replyTo.content.slice(0, 80)}` : ' (archivo adjunto)'}</em>
+            </span>
+            <button type="button" className="icon-btn-sm" aria-label="Cancelar respuesta" onClick={() => setReplyTo(null)}>
+              <X size={14} />
+            </button>
           </div>
         )}
 
@@ -451,6 +654,24 @@ export function TextChat({
           </button>
         </form>
       </div>
+
+      {menu && (
+        <MessageMenu
+          x={menu.x}
+          y={menu.y}
+          actions={menuActions(menu.msg)}
+          user={currentUser}
+          onReactEmoji={(emoji) => {
+            onReact?.(menu.msg.id, { emoji });
+            closeMenu();
+          }}
+          onReactSticker={(sticker) => {
+            onReact?.(menu.msg.id, { stickerId: sticker.id });
+            closeMenu();
+          }}
+          onClose={closeMenu}
+        />
+      )}
 
       {pendingDelete && (
         <div className="confirm-overlay" role="presentation" onClick={() => setPendingDelete(null)}>

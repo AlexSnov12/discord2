@@ -761,3 +761,203 @@ describe('chat:delete with sticker messages', () => {
     db.close();
   });
 });
+
+describe('chat menu actions (edit, react, reply, pin)', () => {
+  let app: FastifyInstance;
+  let db: DB;
+  let baseUrl: string;
+  let cookies: Record<string, string>;
+  const clients: TestClient[] = [];
+
+  beforeEach(async () => {
+    app = buildApp(testConfig(), ':memory:');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('no address');
+    baseUrl = `ws://127.0.0.1:${address.port}`;
+    db = (app as unknown as { db: DB }).db;
+    cookies = {
+      ana: await registerAndGetCookie(app, 'ana'), // admin
+      beto: await registerAndGetCookie(app, 'beto'),
+    };
+  });
+  afterEach(async () => {
+    for (const c of clients.splice(0)) c.ws.terminate();
+    await app.close();
+  });
+
+  const connectAs = async (name: string) => {
+    const c = new TestClient(`${baseUrl}/ws`, { cookie: cookies[name]! });
+    clients.push(c);
+    await c.opened;
+    await c.next((m) => m.type === 'playlist:state');
+    return c;
+  };
+  const userId = (name: string) => (db.prepare('SELECT id FROM users WHERE username = ?').get(name) as { id: number }).id;
+  const channelId = () => (db.prepare("SELECT id FROM channels WHERE type='text' LIMIT 1").get() as { id: number }).id;
+  const addMessage = (user: string, content = 'hola', attachmentUrl: string | null = null) =>
+    Number(
+      db
+        .prepare('INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(channelId(), userId(user), content, attachmentUrl, Date.now()).lastInsertRowid,
+    );
+  const addSticker = (id = 'aaaa1111-0000') => {
+    db.prepare("INSERT OR IGNORE INTO sticker_packs (id, name, dir, created_at) VALUES ('p1', 'p', 'p', 1)").run();
+    db.prepare("INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size) VALUES (?, 'p1', 0, 'a.png', 'image/png', 1)").run(id);
+    return id;
+  };
+  const err = (code: string) => (m: Msg) => m.type === 'error' && m.code === code;
+  const type = (t: string) => (m: Msg) => m.type === t;
+
+  it('lets only the author edit text messages and broadcasts the edit', async () => {
+    const beto = await connectAs('beto');
+    const ana = await connectAs('ana');
+    const id = addMessage('beto', 'original');
+    await ana.request({ type: 'chat:edit', messageId: id, content: 'x' }, err('FORBIDDEN')); // even admins can't
+    const mark = ana.messages.length;
+    const edited = await beto.request({ type: 'chat:edit', messageId: id, content: '  corregido ' }, type('chat:edited'));
+    expect(edited).toMatchObject({ messageId: id, content: 'corregido', channelId: channelId() });
+    await ana.next(type('chat:edited'), mark);
+    const row = db.prepare('SELECT content, edited_at AS e FROM messages WHERE id = ?').get(id) as { content: string; e: number };
+    expect(row.content).toBe('corregido');
+    expect(row.e).toBeGreaterThan(0);
+    await beto.request({ type: 'chat:edit', messageId: id, content: '' }, err('INVALID_MESSAGE'));
+    await beto.request({ type: 'chat:edit', messageId: 99999, content: 'x' }, err('NOT_FOUND'));
+  });
+
+  it('refuses to edit messages with attachments or stickers', async () => {
+    const beto = await connectAs('beto');
+    const id = addMessage('beto', '', '/api/files/abcdef12');
+    await beto.request({ type: 'chat:edit', messageId: id, content: 'x' }, err('INVALID_MESSAGE'));
+  });
+
+  it('toggles emoji and sticker reactions, validating input and limits', async () => {
+    const beto = await connectAs('beto');
+    const ana = await connectAs('ana');
+    const id = addMessage('ana');
+    const sticker = addSticker();
+    const reactions = (m: Msg) => m.type === 'chat:reactions' && m.messageId === id;
+    const wait = () => new Promise((r) => setTimeout(r, 270));
+
+    let r = await beto.request({ type: 'chat:react', messageId: id, emoji: '👍' }, reactions);
+    expect(r.reactions).toEqual([{ key: '👍', emoji: '👍', users: [{ id: userId('beto'), username: 'beto' }] }]);
+    await wait();
+    await ana.request({ type: 'chat:react', messageId: id, emoji: '👍' }, (m) => reactions(m) && (m.reactions as unknown[]).length === 1 && (m.reactions as { users: unknown[] }[])[0]!.users.length === 2);
+    await wait();
+    r = await beto.request({ type: 'chat:react', messageId: id, stickerId: sticker }, reactions);
+    expect((r.reactions as { key: string }[]).map((g) => g.key)).toEqual(['👍', `sticker:${sticker}`]);
+    await wait();
+    r = await beto.request({ type: 'chat:react', messageId: id, emoji: '👍' }, (m) => reactions(m) && (m.reactions as { key: string }[]).length === 2);
+    expect((r.reactions as { users: unknown[] }[])[0]!.users).toHaveLength(1); // beto toggled off
+
+    await wait();
+    await beto.request({ type: 'chat:react', messageId: id, emoji: 'hola' }, err('INVALID_ACTION'));
+    await wait();
+    await beto.request({ type: 'chat:react', messageId: id, emoji: '1' }, err('INVALID_ACTION'));
+    await wait();
+    await beto.request({ type: 'chat:react', messageId: id, stickerId: 'ffffffff-0000' }, err('NOT_FOUND'));
+    await wait();
+    await beto.request({ type: 'chat:react', messageId: 99999, emoji: '👍' }, err('NOT_FOUND'));
+  });
+
+  it('applies a soft cooldown and per-user / per-message limits', async () => {
+    const beto = await connectAs('beto');
+    const id = addMessage('ana');
+    await beto.request({ type: 'chat:react', messageId: id, emoji: '😀' }, type('chat:reactions'));
+    await beto.request({ type: 'chat:react', messageId: id, emoji: '😂' }, err('COOLDOWN'));
+
+    // Per-user limit (5) and distinct limit (20), bypassing the cooldown by seeding rows.
+    const ins = db.prepare('INSERT INTO message_reactions (message_id, user_id, reaction_key, created_at) VALUES (?, ?, ?, 1)');
+    const other = addMessage('ana');
+    for (let i = 0; i < 5; i += 1) ins.run(other, userId('beto'), `😀${i}`);
+    await new Promise((r) => setTimeout(r, 270));
+    await beto.request({ type: 'chat:react', messageId: other, emoji: '🎉' }, err('INVALID_ACTION'));
+
+    const crowded = addMessage('ana');
+    for (let i = 0; i < 20; i += 1) ins.run(crowded, userId('ana'), `🙂${i}`);
+    await new Promise((r) => setTimeout(r, 270));
+    await beto.request({ type: 'chat:react', messageId: crowded, emoji: '🎉' }, err('INVALID_ACTION'));
+  });
+
+  it('removes sticker reactions when the sticker is deleted', () => {
+    const id = addMessage('ana');
+    const sticker = addSticker('bbbb2222-0000');
+    db.prepare('INSERT INTO message_reactions (message_id, user_id, reaction_key, sticker_id, created_at) VALUES (?, ?, ?, ?, 1)').run(id, userId('ana'), `sticker:${sticker}`, sticker);
+    db.prepare('DELETE FROM stickers WHERE id = ?').run(sticker);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM message_reactions').get() as { n: number }).n).toBe(0);
+  });
+
+  it('stores replies, previews them in history and shows a deleted original as null', async () => {
+    const beto = await connectAs('beto');
+    const original = addMessage('ana', 'pregunta');
+    const sent = await beto.request(
+      { type: 'chat:send', channelId: channelId(), content: 'respuesta', replyTo: original },
+      type('chat:message'),
+    );
+    const message = sent.message as { id: number; replyToId: number; reply: { username: string; content: string } };
+    expect(message.replyToId).toBe(original);
+    expect(message.reply).toMatchObject({ username: 'ana', content: 'pregunta' });
+    await beto.request({ type: 'chat:send', channelId: channelId(), content: 'x', replyTo: 99999 }, err('INVALID_MESSAGE'));
+
+    const history = async () =>
+      ((await app.inject({ method: 'GET', url: `/api/channels/${channelId()}/messages`, headers: { cookie: cookies.beto! } })).json() as {
+        messages: Array<{ id: number; replyToId: number | null; reply: unknown }>;
+      }).messages.find((m) => m.id === message.id)!;
+    expect((await history()).reply).toMatchObject({ content: 'pregunta' });
+
+    db.prepare('DELETE FROM messages WHERE id = ?').run(original);
+    const after = await history();
+    expect(after.replyToId).toBe(original);
+    expect(after.reply).toBeNull();
+  });
+
+  it('rejects replying across channels', async () => {
+    const beto = await connectAs('beto');
+    const other = Number(db.prepare("INSERT INTO channels (name, type, position, created_at) VALUES ('otro','text',9,1)").run().lastInsertRowid);
+    const original = addMessage('ana');
+    await beto.request({ type: 'chat:send', channelId: other, content: 'x', replyTo: original }, err('INVALID_MESSAGE'));
+  });
+
+  it('lets authors and admins pin, forbids others, lists pins and enforces the limit', async () => {
+    const beto = await connectAs('beto');
+    const ana = await connectAs('ana');
+    const anas = addMessage('ana', 'importante');
+    const betos = addMessage('beto', 'mio');
+    await beto.request({ type: 'chat:pin', messageId: anas, pinned: true }, err('FORBIDDEN'));
+    const pinned = await beto.request({ type: 'chat:pin', messageId: betos, pinned: true }, type('chat:pinned'));
+    expect(pinned).toMatchObject({ messageId: betos, pinned: true });
+    expect((pinned.message as { pinnedAt: number }).pinnedAt).toBeGreaterThan(0);
+    await ana.request({ type: 'chat:pin', messageId: anas, pinned: true }, (m) => m.type === 'chat:pinned' && m.messageId === anas);
+
+    const pins = (await app.inject({ method: 'GET', url: `/api/channels/${channelId()}/pins`, headers: { cookie: cookies.beto! } })).json() as {
+      messages: Array<{ id: number }>;
+    };
+    expect(pins.messages.map((m) => m.id)).toEqual([anas, betos]);
+
+    const unpinned = await ana.request({ type: 'chat:pin', messageId: betos, pinned: false }, (m) => m.type === 'chat:pinned' && m.messageId === betos);
+    expect(unpinned.pinned).toBe(false); // admin can unpin someone else's
+
+    const ins = db.prepare('INSERT INTO messages (channel_id, user_id, content, created_at, pinned_at) VALUES (?, ?, ?, 1, 1)');
+    for (let i = 0; i < 49; i += 1) ins.run(channelId(), userId('ana'), `p${i}`);
+    await ana.request({ type: 'chat:pin', messageId: betos, pinned: true }, err('INVALID_ACTION'));
+  });
+
+  it('migrates an existing database without the new columns', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const { createDatabase } = await import('../src/db.js');
+    const dir = mkdtempSync(join(tmpdir(), 'd2-mig-'));
+    const path = join(dir, 'old.db');
+    const old = new Database(path);
+    old.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT, role TEXT, created_at INTEGER);
+      CREATE TABLE channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, type TEXT, position INTEGER, created_at INTEGER, UNIQUE(name,type));
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER, user_id INTEGER, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+      INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (1, 1, 'viejo', 1);`);
+    old.close();
+    const migrated = createDatabase(path);
+    const cols = (migrated.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(['attachment_url', 'edited_at', 'reply_to', 'pinned_at', 'pinned_by']));
+    expect((migrated.prepare('SELECT content FROM messages').get() as { content: string }).content).toBe('viejo');
+    migrated.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
