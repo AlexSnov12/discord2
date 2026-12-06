@@ -148,6 +148,21 @@ export function TextChat({
   const [showPins, setShowPins] = useState(false);
   const longPress = useRef<number | undefined>(undefined);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const draftRef = useRef<HTMLInputElement | null>(null);
+  const editRef = useRef<HTMLInputElement | null>(null);
+  const wasUploading = useRef(false);
+
+  /** Focuses an input with the caret at the end, after the closing menu has released focus. */
+  const focusLater = (target: { current: HTMLInputElement | null }) => {
+    window.setTimeout(() => {
+      const el = target.current;
+      if (!el || el.disabled) return;
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange?.(end, end);
+    }, 0);
+  };
+
   const dragDepth = useRef(0);
   const chatScale = useChatScale();
   const [uploading, setUploading] = useState(false);
@@ -155,6 +170,20 @@ export function TextChat({
   const [showMembers, setShowMembers] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Focus the in-place editor (caret at the end) once it is mounted.
+  const editingId = editing?.id;
+  useEffect(() => {
+    if (editingId !== undefined) focusLater(editRef);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingId]);
+
+  // Back to the text box when an upload/send finishes (the box is disabled while uploading).
+  useEffect(() => {
+    if (wasUploading.current && !uploading) focusLater(draftRef);
+    wasUploading.current = uploading;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uploading]);
 
   useEffect(() => {
     setReplyTo(null);
@@ -259,6 +288,7 @@ export function TextChat({
       else onSendMessage(channel.id, trimmed);
       setDraft('');
       setReplyTo(null);
+      focusLater(draftRef);
       return;
     }
 
@@ -308,7 +338,11 @@ export function TextChat({
       closeMenu();
       fn();
     };
-    actions.push({ id: 'reply', label: 'Responder', icon: MENU_ICONS.reply, onSelect: run(() => setReplyTo(msg)) });
+    actions.push({ id: 'reply', label: 'Responder', icon: MENU_ICONS.reply, onSelect: run(() => {
+        setReplyTo(msg);
+        focusLater(draftRef);
+      }),
+    });
     if (isAuthor && onEditMessage && msg.content && !msg.attachmentUrl) {
       actions.push({
         id: 'edit',
@@ -353,6 +387,7 @@ export function TextChat({
     const original = messages.find((m) => m.id === editing.id);
     if (text && original && text !== original.content) onEditMessage?.(editing.id, text);
     setEditing(null);
+    focusLater(draftRef);
   };
 
   const canDelete = (msg: ChatMessage) =>
@@ -514,7 +549,7 @@ export function TextChat({
                     <input
                       className="message-edit-input"
                       aria-label="Editar mensaje"
-                      autoFocus
+                      ref={editRef}
                       value={editing.text}
                       maxLength={2000}
                       onChange={(e) => setEditing({ id: msg.id, text: e.target.value })}
@@ -525,6 +560,7 @@ export function TextChat({
                         } else if (e.key === 'Escape') {
                           e.preventDefault();
                           setEditing(null);
+                          focusLater(draftRef);
                         }
                       }}
                     />
@@ -563,7 +599,11 @@ export function TextChat({
               Respondiendo a <strong>{replyTo.username}</strong>
               <em>{replyTo.content ? ` ${replyTo.content.slice(0, 80)}` : ' (archivo adjunto)'}</em>
             </span>
-            <button type="button" className="icon-btn-sm" aria-label="Cancelar respuesta" onClick={() => setReplyTo(null)}>
+            <button type="button" className="icon-btn-sm" aria-label="Cancelar respuesta" onClick={() => {
+                setReplyTo(null);
+                focusLater(draftRef);
+              }}
+            >
               <X size={14} />
             </button>
           </div>
@@ -633,6 +673,7 @@ export function TextChat({
             <Paperclip size={18} />
           </button>
           <input
+            ref={draftRef}
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
