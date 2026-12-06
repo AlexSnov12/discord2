@@ -76,6 +76,60 @@ export interface MediaSearchResult {
   thumbnail: string | null;
 }
 
+export type TrackStatus = 'ok' | 'doubtful' | 'pending' | 'unresolved' | 'manual';
+
+export interface PlaylistTrack {
+  /** Presente en listas guardadas. */
+  id?: number;
+  status?: TrackStatus;
+  /** Artista/título originales (listas de Spotify o pegadas). */
+  sourceArtist?: string | null;
+  sourceTitle?: string | null;
+  /** Vacío mientras la pista no está resuelta en YouTube. */
+  url: string;
+  title: string;
+  channel: string | null;
+  durationSec: number | null;
+  thumbnail: string | null;
+}
+
+/** Preview of an imported (YouTube) playlist. */
+export interface PlaylistPreview {
+  source: 'youtube';
+  sourceUrl: string;
+  title: string;
+  channel: string | null;
+  tracks: PlaylistTrack[];
+}
+
+export interface SavedPlaylistSummary {
+  id: number;
+  name: string;
+  source: 'youtube' | 'spotify' | 'paste';
+  sourceUrl: string;
+  /** Pistas aún sin buscar en YouTube y pistas dudosas o sin resultado. */
+  pendingCount?: number;
+  doubtfulCount?: number;
+  createdBy: string | null;
+  createdAt: number;
+  updatedAt: number;
+  trackCount: number;
+  totalDurationSec: number;
+  thumbnail: string | null;
+  canDelete: boolean;
+}
+
+export interface SavedPlaylistDetail extends SavedPlaylistSummary {
+  tracks: PlaylistTrack[];
+}
+
+export interface SpotifyPreview {
+  source: 'spotify';
+  sourceUrl: string;
+  title: string;
+  tracks: Array<{ artist: string; title: string; durationSec: number | null }>;
+}
+
 export type ClientWsMessage =
   | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string }
   | { type: 'voice:join'; channelId: number }
@@ -83,6 +137,7 @@ export type ClientWsMessage =
   | { type: 'voice:ring-all'; channelId: number }
   | { type: 'sticker:react'; stickerId: string }
   | { type: 'playlist:add'; url: string; title?: string }
+  | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
   | { type: 'playlist:remove'; itemId: string | number }
   | { type: 'playlist:clear' }
   | { type: 'playlist:ended'; itemId: string | number }

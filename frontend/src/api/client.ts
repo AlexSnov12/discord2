@@ -4,6 +4,10 @@ import type {
   ChatMessage,
   LiveKitTokenResponse,
   MediaSearchResult,
+  PlaylistPreview,
+  SavedPlaylistDetail,
+  SavedPlaylistSummary,
+  SpotifyPreview,
   NekoConfig,
   StickerPack,
   User,
@@ -255,6 +259,58 @@ export const api = {
       `/api/media/search?q=${encodeURIComponent(query)}`,
     );
     return Array.isArray(data.results) ? data.results : [];
+  },
+
+  async getPlaylistPreview(url: string): Promise<PlaylistPreview> {
+    return requestJson<PlaylistPreview>(`/api/media/playlist-info?url=${encodeURIComponent(url)}`);
+  },
+
+  async listSavedPlaylists(): Promise<SavedPlaylistSummary[]> {
+    const data = await requestJson<{ playlists?: SavedPlaylistSummary[] }>('/api/playlists');
+    return Array.isArray(data.playlists) ? data.playlists : [];
+  },
+
+  async getSavedPlaylist(id: number): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}`);
+  },
+
+  async saveYouTubePlaylist(url: string, name?: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists', {
+      method: 'POST',
+      body: JSON.stringify({ url, ...(name ? { name } : {}) }),
+    });
+  },
+
+  async getSpotifyPreview(url: string): Promise<SpotifyPreview> {
+    return requestJson<SpotifyPreview>(`/api/media/spotify-info?url=${encodeURIComponent(url)}`);
+  },
+
+  async saveSpotifyPlaylist(url: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists', { method: 'POST', body: JSON.stringify({ url }) });
+  },
+
+  async savePastedPlaylist(name: string, text: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists/paste', { method: 'POST', body: JSON.stringify({ name, text }) });
+  },
+
+  /** Cambia la coincidencia de YouTube de una pista; «Actualizar» no la sobrescribe. */
+  async replaceSavedTrack(
+    listId: number,
+    itemId: number,
+    pick: { url: string; title: string; channel: string | null; durationSec: number | null; thumbnail: string | null },
+  ): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${listId}/items/${itemId}`, {
+      method: 'PUT',
+      body: JSON.stringify(pick),
+    });
+  },
+
+  async refreshSavedPlaylist(id: number): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}/refresh`, { method: 'POST' });
+  },
+
+  async deleteSavedPlaylist(id: number): Promise<void> {
+    await requestJson<void>(`/api/playlists/${id}`, { method: 'DELETE' });
   },
 
   async updateProfile(input: {
