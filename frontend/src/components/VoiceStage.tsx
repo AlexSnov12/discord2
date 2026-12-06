@@ -32,9 +32,12 @@ import {
   Eye,
   Wifi,
   Radio,
+  Smile,
 } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { Channel, PresenceUser } from '../types/discord.js';
+import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
+import { StickerPicker } from './StickerPicker.js';
+import { StickerReactionLayer, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptions,
@@ -68,6 +71,13 @@ interface VoiceStageProps {
   onRingAll?: () => void;
   /** Presence list; supplies each participant's avatar (LiveKit identity is `user-<id>`). */
   onlineUsers?: PresenceUser[];
+  /** Sticker reactions (optional so the stage works without them). */
+  stickers?: {
+    user: User | null;
+    subscribe: (listener: (reaction: StickerReaction) => void) => () => void;
+    onReact: (stickerId: string) => void;
+    cooldownUntil: number;
+  };
 }
 
 interface TrackEntry {
@@ -373,7 +383,10 @@ export function VoiceStage({
   onLeave,
   onRingAll,
   onlineUsers = [],
+  stickers,
 }: VoiceStageProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const cooldownSec = useCooldownSeconds(stickers?.cooldownUntil ?? 0);
   const avatarByIdentity = useMemo(
     () => new Map<string, string | null>(onlineUsers.map((u) => [`user-${u.userId}`, u.avatarUrl ?? null])),
     [onlineUsers],
@@ -1038,6 +1051,8 @@ export function VoiceStage({
       className={compact ? 'voice-dock' : 'voice-stage'}
       aria-label={`Sala de voz ${channel.name}`}
     >
+      {stickers && <StickerReactionLayer subscribe={stickers.subscribe} />}
+
       {/* Keep remote audio tracks permanently mounted so voice survives tab switches */}
       <div className="sr-only" aria-hidden="true">
         {audioTracks.map((entry) => {
@@ -1376,6 +1391,37 @@ export function VoiceStage({
               {screenSharing ? <MonitorOff size={18} /> : <MonitorUp size={18} />}
               <span>{screenSharing ? 'Dejar de compartir' : 'Compartir pantalla'}</span>
             </button>
+
+            {stickers && (
+              <div className="sticker-react-anchor">
+                <button
+                  type="button"
+                  className={`control-btn ${pickerOpen ? 'active' : ''}`}
+                  aria-label="Reaccionar con sticker"
+                  aria-expanded={pickerOpen}
+                  onClick={() => setPickerOpen((v) => !v)}
+                >
+                  <Smile size={18} />
+                  <span>{cooldownSec > 0 ? `Reaccionar (${cooldownSec} s)` : 'Reaccionar'}</span>
+                </button>
+                {pickerOpen && (
+                  <StickerPicker
+                    user={stickers.user}
+                    disabled={cooldownSec > 0}
+                    notice={
+                      cooldownSec > 0
+                        ? `Espera ${cooldownSec} s para volver a reaccionar`
+                        : 'Un sticker cada 10 s'
+                    }
+                    onClose={() => setPickerOpen(false)}
+                    onPick={(sticker) => {
+                      stickers.onReact(sticker.id);
+                      setPickerOpen(false);
+                    }}
+                  />
+                )}
+              </div>
+            )}
 
             <button type="button" className="control-btn danger" onClick={onLeave}>
               <PhoneOff size={18} />

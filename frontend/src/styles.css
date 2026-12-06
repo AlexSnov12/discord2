@@ -2209,3 +2209,84 @@ button.chat-image-wrap {
   background: none;
   border: 0;
 }
+
+/* ---- Reacciones con sticker en la llamada ---- */
+.voice-stage,
+.voice-dock {
+  position: relative;
+}
+
+.sticker-reactions {
+  position: absolute;
+  right: 1rem;
+  bottom: 5.5rem;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+
+.voice-dock .sticker-reactions {
+  position: fixed;
+  bottom: 1rem;
+}
+
+.sticker-reaction {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: sticker-in 0.3s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+.sticker-reaction.leaving {
+  animation: sticker-out 0.35s ease-in both;
+}
+
+.sticker-reaction img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}
+
+.sticker-reaction figcaption {
+  max-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.4rem;
+  font-size: 0.7rem;
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
+}
+
+@keyframes sticker-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.4); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sticker-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-10px) scale(0.6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticker-reaction,
+  .sticker-reaction.leaving {
+    animation-duration: 0.01s;
+  }
+}
+
+.sticker-react-anchor {
+  position: relative;
+}
+
+.sticker-react-anchor .sticker-picker {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 0.6rem);
+}

@@ -151,6 +151,12 @@ export function App() {
               onLeave={store.leaveVoiceChannel}
               onRingAll={() => store.ringAllInVoice(activeVoiceChannel.id)}
               onlineUsers={store.onlineUsers}
+              stickers={{
+                user: store.user,
+                subscribe: store.subscribeStickerReactions,
+                onReact: store.sendStickerReaction,
+                cooldownUntil: store.stickerCooldownUntil,
+              }}
             />
           )}
         </div>

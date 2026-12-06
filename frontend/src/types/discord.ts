@@ -81,6 +81,7 @@ export type ClientWsMessage =
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
+  | { type: 'sticker:react'; stickerId: string }
   | { type: 'playlist:add'; url: string; title?: string }
   | { type: 'playlist:remove'; itemId: string | number }
   | { type: 'playlist:clear' }
@@ -116,4 +117,17 @@ export interface StickerPack {
   username: string | null;
   createdAt: number;
   stickers: StickerInfo[];
+}
+
+/** A sticker reaction broadcast by the server to everybody in the sender's voice channel. */
+export interface StickerReaction {
+  reactionId: string;
+  voiceChannelId: number;
+  userId: number;
+  username: string;
+  stickerId: string;
+  animated: boolean;
+  hasSound: boolean;
+  soundMs: number | null;
+  sentAtMs: number;
 }
