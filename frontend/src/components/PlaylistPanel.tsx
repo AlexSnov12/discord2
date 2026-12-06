@@ -32,13 +32,15 @@ import {
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
-import type { MediaSearchResult, PlaylistPreview, PlaylistState } from '../types/discord.js';
+import { SpotifyImportCard } from './SpotifyImportCard.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview } from '../types/discord.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
   extractYouTubeId,
   extractYouTubePlaylistId,
   formatTimeSec,
+  isSpotifyListUrl,
   shouldCorrectDrift,
 } from '../utils/playlistSync.js';
 
@@ -148,6 +150,7 @@ export function PlaylistPanel({
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
   const [preview, setPreview] = useState<PlaylistPreview | null>(null);
   const [savedReloadKey, setSavedReloadKey] = useState(0);
+  const [spotifyPreview, setSpotifyPreview] = useState<SpotifyPreview | null>(null);
   const [savingPreview, setSavingPreview] = useState(false);
   const [pendingVideoUrl, setPendingVideoUrl] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -447,6 +450,20 @@ export function PlaylistPanel({
     const trimmed = urlInput.trim();
     if (!trimmed) return;
 
+    if (isSpotifyListUrl(trimmed)) {
+      setSearching(true);
+      setSearchError(null);
+      try {
+        setSpotifyPreview(await api.getSpotifyPreview(trimmed));
+        setSearchResults([]);
+      } catch (err) {
+        setSearchError(err instanceof Error ? err.message : 'No se pudo leer la lista de Spotify');
+      } finally {
+        setSearching(false);
+      }
+      return;
+    }
+
     if (isDirectUrl(trimmed) && onAddMany && extractYouTubePlaylistId(trimmed)) {
       setSearching(true);
       setSearchError(null);
@@ -512,6 +529,22 @@ export function PlaylistPanel({
       closePreview();
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'No se pudo guardar la playlist');
+    } finally {
+      setSavingPreview(false);
+    }
+  };
+
+  const saveSpotify = async () => {
+    if (!spotifyPreview) return;
+    setSavingPreview(true);
+    setSearchError(null);
+    try {
+      await api.saveSpotifyPlaylist(spotifyPreview.sourceUrl);
+      setSavedReloadKey((k) => k + 1);
+      setSpotifyPreview(null);
+      setUrlInput('');
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'No se pudo guardar la lista de Spotify');
     } finally {
       setSavingPreview(false);
     }
@@ -668,6 +701,18 @@ export function PlaylistPanel({
           {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
         </button>
       </form>
+
+      {spotifyPreview && (
+        <SpotifyImportCard
+          preview={spotifyPreview}
+          saving={savingPreview}
+          onSave={() => void saveSpotify()}
+          onCancel={() => {
+            setSpotifyPreview(null);
+            setUrlInput('');
+          }}
+        />
+      )}
 
       {preview && (
         <PlaylistImportCard

@@ -7,6 +7,7 @@ import type {
   PlaylistPreview,
   SavedPlaylistDetail,
   SavedPlaylistSummary,
+  SpotifyPreview,
   NekoConfig,
   User,
 } from '../types/discord.js';
@@ -263,6 +264,30 @@ export const api = {
     return requestJson<SavedPlaylistDetail>('/api/playlists', {
       method: 'POST',
       body: JSON.stringify({ url, ...(name ? { name } : {}) }),
+    });
+  },
+
+  async getSpotifyPreview(url: string): Promise<SpotifyPreview> {
+    return requestJson<SpotifyPreview>(`/api/media/spotify-info?url=${encodeURIComponent(url)}`);
+  },
+
+  async saveSpotifyPlaylist(url: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists', { method: 'POST', body: JSON.stringify({ url }) });
+  },
+
+  async savePastedPlaylist(name: string, text: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists/paste', { method: 'POST', body: JSON.stringify({ name, text }) });
+  },
+
+  /** Cambia la coincidencia de YouTube de una pista; «Actualizar» no la sobrescribe. */
+  async replaceSavedTrack(
+    listId: number,
+    itemId: number,
+    pick: { url: string; title: string; channel: string | null; durationSec: number | null; thumbnail: string | null },
+  ): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${listId}/items/${itemId}`, {
+      method: 'PUT',
+      body: JSON.stringify(pick),
     });
   },
 

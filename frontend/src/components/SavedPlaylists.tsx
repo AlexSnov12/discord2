@@ -1,24 +1,42 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, ListPlus, Play, RefreshCw, Trash2, Bookmark } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, ListPlus, Play, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
+import type { MediaSearchResult, PlaylistTrack, SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
-import { TrackList } from './PlaylistImportCard.js';
+
+/** Texto con el que se muestra/encola una pista: el original de Spotify/pegado si existe. */
+const trackLabel = (t: PlaylistTrack) =>
+  t.sourceTitle ? (t.sourceArtist ? `${t.sourceArtist} - ${t.sourceTitle}` : t.sourceTitle) : t.title;
+
+const STATUS_TEXT: Partial<Record<NonNullable<PlaylistTrack['status']>, string>> = {
+  pending: 'Buscando en YouTube…',
+  doubtful: 'Coincidencia dudosa',
+  unresolved: 'Sin resultado',
+};
+
 
 interface SavedPlaylistsProps {
   onAddMany: (items: Array<{ url: string; title?: string }>, play?: boolean) => void;
   /** Cambia cuando se guarda una lista nueva desde otro sitio, para recargar. */
   reloadKey?: number;
+  /** Cada cuánto se consultan las listas con pistas pendientes (ms). */
+  pollMs?: number;
 }
 
 /** Sección plegable "Playlists guardadas": el contenido sale de la copia local del servidor. */
-export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps) {
+export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: SavedPlaylistsProps) {
   const [open, setOpen] = useState(false);
   const [lists, setLists] = useState<SavedPlaylistSummary[] | null>(null);
   const [details, setDetails] = useState<Record<number, SavedPlaylistDetail>>({});
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pasting, setPasting] = useState(false);
+  const [pasteName, setPasteName] = useState('');
+  const [pasteText, setPasteText] = useState('');
+  const [changingId, setChangingId] = useState<number | null>(null);
+  const expandedRef = useRef<number | null>(null);
+  expandedRef.current = expandedId;
 
   const load = useCallback(async () => {
     try {
@@ -33,6 +51,67 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
   useEffect(() => {
     if (open) void load();
   }, [open, load, reloadKey]);
+
+  const hasPending = Boolean(lists?.some((l) => (l.pendingCount ?? 0) > 0));
+  useEffect(() => {
+    if (!open || !hasPending) return;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          setLists(await api.listSavedPlaylists());
+          const id = expandedRef.current;
+          if (id !== null) {
+            const detail = await api.getSavedPlaylist(id);
+            setDetails((prev) => ({ ...prev, [id]: detail }));
+          }
+        } catch {
+          // transitorio: se reintenta en el siguiente ciclo
+        }
+      })();
+    }, pollMs);
+    return () => clearInterval(timer);
+  }, [open, hasPending, pollMs]);
+
+  const upsert = (detail: SavedPlaylistDetail) => {
+    setDetails((prev) => ({ ...prev, [detail.id]: detail }));
+    setLists((prev) => (prev?.some((l) => l.id === detail.id) ? prev.map((l) => (l.id === detail.id ? { ...l, ...detail } : l)) : prev));
+  };
+
+  const savePaste = async () => {
+    setError(null);
+    setBusyId(-1);
+    try {
+      const detail = await api.savePastedPlaylist(pasteName.trim(), pasteText);
+      setPasting(false);
+      setPasteName('');
+      setPasteText('');
+      await load();
+      setExpandedId(detail.id);
+      setDetails((prev) => ({ ...prev, [detail.id]: detail }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar la lista');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const changeTrack = async (listId: number, track: PlaylistTrack, pick: MediaSearchResult) => {
+    if (track.id === undefined) return;
+    try {
+      upsert(
+        await api.replaceSavedTrack(listId, track.id, {
+          url: pick.url,
+          title: pick.title,
+          channel: pick.channel,
+          durationSec: pick.durationSec,
+          thumbnail: pick.thumbnail,
+        }),
+      );
+      setChangingId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cambiar la pista');
+    }
+  };
 
   const fetchDetail = async (id: number): Promise<SavedPlaylistDetail | null> => {
     if (details[id]) return details[id]!;
@@ -59,8 +138,11 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
     setBusyId(id);
     const detail = await fetchDetail(id);
     setBusyId(null);
-    if (detail && detail.tracks.length > 0) {
-      onAddMany(detail.tracks.map((t) => ({ url: t.url, title: t.title })), play);
+    const playable = detail?.tracks.filter((t) => t.url) ?? [];
+    if (playable.length > 0) {
+      onAddMany(playable.map((t) => ({ url: t.url, title: trackLabel(t) })), play);
+    } else if (detail) {
+      setError(detail.trackCount > 0 ? 'Todavía no hay pistas resueltas en YouTube en esta lista.' : 'La lista está vacía.');
     }
   };
 
@@ -69,8 +151,7 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
     setError(null);
     try {
       const detail = await api.refreshSavedPlaylist(id);
-      setDetails((prev) => ({ ...prev, [id]: detail }));
-      setLists((prev) => prev?.map((l) => (l.id === id ? { ...l, ...detail } : l)) ?? prev);
+      upsert(detail);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo actualizar la playlist');
     } finally {
@@ -112,6 +193,39 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
               {error}
             </div>
           )}
+          <div className="playlist-import-actions">
+            <button type="button" className="btn-ghost btn-sm" aria-expanded={pasting} onClick={() => setPasting((v) => !v)}>
+              <ClipboardPaste size={14} />
+              Pegar lista
+            </button>
+          </div>
+          {pasting && (
+            <div className="saved-paste">
+              <input
+                type="text"
+                value={pasteName}
+                maxLength={120}
+                placeholder="Nombre de la lista"
+                aria-label="Nombre de la lista pegada"
+                onChange={(e) => setPasteName(e.target.value)}
+              />
+              <textarea
+                value={pasteText}
+                placeholder={'Una canción por línea: artista - título\n(o CSV: artista,título). Máximo 300 líneas.'}
+                aria-label="Canciones, una por línea"
+                onChange={(e) => setPasteText(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                disabled={busyId === -1 || !pasteName.trim() || !pasteText.trim()}
+                onClick={() => void savePaste()}
+              >
+                <Bookmark size={14} />
+                Guardar y buscar en YouTube
+              </button>
+            </div>
+          )}
           {lists && lists.length === 0 && (
             <p className="empty-state">
               Aún no hay listas guardadas. Pega un enlace de playlist de YouTube y pulsa «Guardar».
@@ -135,6 +249,8 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
                       {list.trackCount} pistas
                       {list.totalDurationSec > 0 ? ` · ${formatTimeSec(list.totalDurationSec)}` : ''}
                       {list.createdBy ? ` · ${list.createdBy}` : ''}
+                      {(list.pendingCount ?? 0) > 0 ? ` · buscando ${list.pendingCount} en YouTube…` : ''}
+                      {(list.pendingCount ?? 0) === 0 && (list.doubtfulCount ?? 0) > 0 ? ` · ${list.doubtfulCount} por revisar` : ''}
                     </small>
                   </button>
                   <button
@@ -180,13 +296,124 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0 }: SavedPlaylistsProps
                   )}
                 </div>
                 {expanded && (
-                  details[list.id] ? <TrackList tracks={details[list.id]!.tracks} /> : <p className="empty-state">Cargando…</p>
+                  details[list.id] ? (
+                    <SavedTrackList
+                      list={list}
+                      tracks={details[list.id]!.tracks}
+                      changingId={changingId}
+                      onChange={(id) => setChangingId((cur) => (cur === id ? null : id))}
+                      onPick={(track, pick) => void changeTrack(list.id, track, pick)}
+                    />
+                  ) : (
+                    <p className="empty-state">Cargando…</p>
+                  )
                 )}
               </div>
             );
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+function SavedTrackList({
+  list,
+  tracks,
+  changingId,
+  onChange,
+  onPick,
+}: {
+  list: SavedPlaylistSummary;
+  tracks: PlaylistTrack[];
+  changingId: number | null;
+  onChange: (trackId: number) => void;
+  onPick: (track: PlaylistTrack, pick: MediaSearchResult) => void;
+}) {
+  return (
+    <div className="search-results-list">
+      {tracks.map((t, i) => {
+        const status = t.status && t.status !== 'ok' && t.status !== 'manual' ? STATUS_TEXT[t.status] : null;
+        const resolved = Boolean(t.url);
+        return (
+          <div key={t.id ?? `${t.url}-${i}`}>
+            <div className="search-result-row">
+              {t.thumbnail && <img src={t.thumbnail} alt="" className="search-thumb" loading="lazy" />}
+              <div className="search-meta">
+                <div className="search-title">{trackLabel(t)}</div>
+                <div className="search-sub">
+                  {resolved && t.sourceTitle ? `→ ${t.title} · ` : ''}
+                  {t.channel ?? ''}
+                  {t.channel && t.durationSec !== null ? ' · ' : ''}
+                  {t.durationSec !== null ? formatTimeSec(t.durationSec) : ''}
+                </div>
+              </div>
+              {status && <span className="saved-track-status">{status}</span>}
+              {list.source !== 'youtube' && t.id !== undefined && t.status !== 'pending' && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  aria-label={`Cambiar ${trackLabel(t)}`}
+                  onClick={() => onChange(t.id!)}
+                >
+                  <Pencil size={12} />
+                  Cambiar
+                </button>
+              )}
+            </div>
+            {changingId !== null && changingId === t.id && <TrackChanger track={t} onPick={(pick) => onPick(t, pick)} />}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Búsqueda en YouTube para elegir a mano la pista correcta. */
+function TrackChanger({ track, onPick }: { track: PlaylistTrack; onPick: (pick: MediaSearchResult) => void }) {
+  const [query, setQuery] = useState(trackLabel(track).replace(' - ', ' '));
+  const [results, setResults] = useState<MediaSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const search = async () => {
+    setSearching(true);
+    setError(null);
+    try {
+      const found = await api.searchMedia(query.trim());
+      setResults(found);
+      if (found.length === 0) setError('Sin resultados.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al buscar en YouTube');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  return (
+    <div className="saved-track-change">
+      <div className="playlist-import-actions">
+        <input type="text" value={query} aria-label="Buscar en YouTube" onChange={(e) => setQuery(e.target.value)} />
+        <button type="button" className="btn-primary btn-sm" disabled={searching || !query.trim()} onClick={() => void search()}>
+          {searching ? 'Buscando…' : 'Buscar'}
+        </button>
+      </div>
+      {error && <small role="alert">{error}</small>}
+      {results.map((r) => (
+        <div key={r.id} className="search-result-row">
+          {r.thumbnail && <img src={r.thumbnail} alt="" className="search-thumb" loading="lazy" />}
+          <div className="search-meta">
+            <div className="search-title">{r.title}</div>
+            <div className="search-sub">
+              {r.channel}
+              {r.durationSec !== null ? ` · ${formatTimeSec(r.durationSec)}` : ''}
+            </div>
+          </div>
+          <button type="button" className="btn-primary btn-sm" aria-label={`Elegir ${r.title}`} onClick={() => onPick(r)}>
+            Elegir
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

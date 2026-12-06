@@ -141,3 +141,14 @@ export function formatTimeSec(seconds: number): string {
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+/** Enlace a una lista o álbum de Spotify (solo open.spotify.com). */
+export function isSpotifyListUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.hostname.toLowerCase() !== 'open.spotify.com') return false;
+    return /\/(playlist|album)\/[A-Za-z0-9]{22}/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}

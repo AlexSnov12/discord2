@@ -76,7 +76,16 @@ export interface MediaSearchResult {
   thumbnail: string | null;
 }
 
+export type TrackStatus = 'ok' | 'doubtful' | 'pending' | 'unresolved' | 'manual';
+
 export interface PlaylistTrack {
+  /** Presente en listas guardadas. */
+  id?: number;
+  status?: TrackStatus;
+  /** Artista/título originales (listas de Spotify o pegadas). */
+  sourceArtist?: string | null;
+  sourceTitle?: string | null;
+  /** Vacío mientras la pista no está resuelta en YouTube. */
   url: string;
   title: string;
   channel: string | null;
@@ -96,8 +105,11 @@ export interface PlaylistPreview {
 export interface SavedPlaylistSummary {
   id: number;
   name: string;
-  source: 'youtube' | 'spotify';
+  source: 'youtube' | 'spotify' | 'paste';
   sourceUrl: string;
+  /** Pistas aún sin buscar en YouTube y pistas dudosas o sin resultado. */
+  pendingCount?: number;
+  doubtfulCount?: number;
   createdBy: string | null;
   createdAt: number;
   updatedAt: number;
@@ -109,6 +121,13 @@ export interface SavedPlaylistSummary {
 
 export interface SavedPlaylistDetail extends SavedPlaylistSummary {
   tracks: PlaylistTrack[];
+}
+
+export interface SpotifyPreview {
+  source: 'spotify';
+  sourceUrl: string;
+  title: string;
+  tracks: Array<{ artist: string; title: string; durationSec: number | null }>;
 }
 
 export type ClientWsMessage =
