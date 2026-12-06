@@ -5,6 +5,7 @@ import type {
   LiveKitTokenResponse,
   MediaSearchResult,
   NekoConfig,
+  StickerPack,
   User,
 } from '../types/discord.js';
 
@@ -138,6 +139,9 @@ export interface ChatFileMeta {
   folder: string;
   createdAt: number;
 }
+
+export const stickerImageUrl = (id: string) => `/api/stickers/${id}/image`;
+export const stickerSoundUrl = (id: string) => `/api/stickers/${id}/sound`;
 
 export const api = {
   async register(input: {
@@ -296,5 +300,22 @@ export const api = {
 
   async listFileFolders(): Promise<string[]> {
     return (await requestJson<{ folders: string[] }>('/api/files/folders')).folders;
+  },
+
+  async listStickers(): Promise<StickerPack[]> {
+    const data = await requestJson<{ packs?: StickerPack[] }>('/api/stickers');
+    return Array.isArray(data.packs) ? data.packs : [];
+  },
+
+  async importStickerPack(file: File): Promise<StickerPack> {
+    const data = await requestJson<{ pack: StickerPack }>(
+      `/api/stickers/packs?name=${encodeURIComponent(file.name)}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file },
+    );
+    return data.pack;
+  },
+
+  async deleteStickerPack(id: string): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/packs/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 };

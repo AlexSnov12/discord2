@@ -107,6 +107,7 @@ export function App() {
               messages={activeMessages}
               onlineUsers={store.onlineUsers}
               wsConnected={store.wsStatus === 'connected'}
+              currentUser={store.user}
               onSendMessage={store.sendChatMessage}
             />
           )}
