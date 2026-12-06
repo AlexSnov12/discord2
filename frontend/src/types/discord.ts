@@ -63,8 +63,8 @@ export interface NekoConfig {
   displayName: string;
   avatarUrl?: string | null;
   isAdmin?: boolean;
-  password?: string;
-  adminPassword?: string;
+  /** Per-user Neko credentials; present when the backend could provision the member. */
+  login?: { usr: string; pwd: string };
 }
 
 export interface MediaSearchResult {

@@ -27,6 +27,7 @@ export interface AppConfig {
   nekoPath: string;
   nekoPassword: string | null;
   nekoAdminPassword: string | null;
+  nekoInternalUrl: string;
   /** Browser origins allowed to open the WebSocket. Empty = no Origin check. */
   allowedOrigins: string[];
   audioProxyEnabled: boolean;
@@ -36,7 +37,10 @@ export interface AppConfig {
   videoCacheDir: string;
   /** Minimum pause between YouTube searches made while resolving Spotify/pasted tracks. */
   ytSearchGapMs: number;
-  uploadsDir: string;
+  /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
+  filesDir: string;
+  /** Maximum size in bytes of a single chat file upload. */
+  maxFileBytes: number;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
 }
@@ -106,6 +110,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const port = parseIntInRange('PORT', env.PORT, 3000, 1, 65535, errors);
   const sessionTtlSec = parseIntInRange('SESSION_TTL_SEC', env.SESSION_TTL_SEC, 60 * 60 * 24 * 30, 60, 60 * 60 * 24 * 365, errors);
+  const maxFileBytes = parseIntInRange('MAX_FILE_BYTES', env.MAX_FILE_BYTES, 2 * 1024 ** 3, 1, 2 ** 40, errors);
   const audioProxyMaxConcurrent = parseIntInRange('AUDIO_PROXY_MAX_CONCURRENT', env.AUDIO_PROXY_MAX_CONCURRENT, 2, 1, 16, errors);
 
   if (errors.length > 0) {
@@ -143,6 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     nekoPath,
     nekoPassword: nonEmpty(env.NEKO_PASSWORD),
     nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),
+    nekoInternalUrl: (nonEmpty(env.NEKO_INTERNAL_URL) ?? 'http://127.0.0.1:8080').replace(/\/+$/, ''),
     allowedOrigins,
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
@@ -150,7 +156,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ytSearchGapMs: parseIntInRange('YT_SEARCH_GAP_MS', env.YT_SEARCH_GAP_MS, 1000, 0, 60_000, errors),
     videoCacheDir: nonEmpty(env.VIDEO_CACHE_DIR) ?? join(tmpdir(), 'discord2-video-cache'),
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
-    uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',
+    filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
+    maxFileBytes,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }

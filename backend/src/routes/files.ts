@@ -1,0 +1,337 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve, sep } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { FastifyInstance } from 'fastify';
+import type { AppConfig } from '../config.js';
+import type { DB } from '../db.js';
+import { requireAuth } from '../auth.js';
+
+const MAX_FOLDER_DEPTH = 3;
+const MAX_SEGMENT_LENGTH = 64;
+const MAX_NAME_LENGTH = 255;
+const MAX_DISK_NAME_LENGTH = 100;
+const MAX_LISTED_FOLDERS = 500;
+const SEGMENT_PATTERN = /^[\p{L}\p{N}_()-](?:[\p{L}\p{N}_ ().-]*[\p{L}\p{N}_()-])?$/u;
+const FILE_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
+const MAX_DEPTH_CHARS = MAX_FOLDER_DEPTH * (MAX_SEGMENT_LENGTH + 1);
+const DEFAULT_FOLDER = 'general';
+
+class FileHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function resolveFilesDir(config: AppConfig): string {
+  if (config.dbPath === ':memory:' && config.filesDir === '/data/files') {
+    return join(tmpdir(), 'discord2-test-files');
+  }
+  return config.filesDir;
+}
+
+/** Validates a user-supplied folder ("a/b/c"). Returns its segments or throws a 400. */
+export function parseFolder(raw: string): string[] {
+  if (raw.length === 0 || raw.length > MAX_DEPTH_CHARS) {
+    throw new FileHttpError(400, 'Invalid folder');
+  }
+  const segments = raw.split('/');
+  if (segments.length > MAX_FOLDER_DEPTH) {
+    throw new FileHttpError(400, `Folder depth is limited to ${MAX_FOLDER_DEPTH} levels`);
+  }
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment.length > MAX_SEGMENT_LENGTH ||
+      segment === '.' ||
+      segment === '..' ||
+      !SEGMENT_PATTERN.test(segment) ||
+      segment.endsWith('.')
+    ) {
+      throw new FileHttpError(400, 'Invalid folder name');
+    }
+  }
+  return segments;
+}
+
+/** Turns a channel name into a safe single folder segment. */
+function channelFolderName(name: string): string {
+  const cleaned = name
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SEGMENT_LENGTH);
+  return cleaned || DEFAULT_FOLDER;
+}
+
+/** Validates the display name of the uploaded file (kept verbatim in the DB). */
+function cleanOriginalName(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  const name = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!name) throw new FileHttpError(400, 'A file name is required');
+  return name.slice(0, MAX_NAME_LENGTH);
+}
+
+/** Builds the on-disk file name: only a sanitized basename, never a path. */
+export function sanitizeDiskName(original: string): string {
+  const base = original.split(/[\\/]/).pop() ?? '';
+  let safe = base.replace(/[^\p{L}\p{N}._ -]/gu, '_').replace(/^[.\s]+/, '');
+  if (safe.length > MAX_DISK_NAME_LENGTH) {
+    const dot = safe.lastIndexOf('.');
+    const ext = dot > 0 && safe.length - dot <= 12 ? safe.slice(dot) : '';
+    safe = safe.slice(0, MAX_DISK_NAME_LENGTH - ext.length) + ext;
+  }
+  return safe || 'archivo';
+}
+
+function isInside(root: string, target: string): boolean {
+  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/**
+ * Creates the folder one level at a time, refusing symlinks, so nothing is ever created
+ * outside the files root. Returns the real path of the final directory.
+ */
+function ensureFolder(root: string, segments: string[]): string {
+  let current = root;
+  for (const segment of segments) {
+    const next = join(current, segment);
+    let st = lstatSync(next, { throwIfNoEntry: false });
+    if (!st) {
+      mkdirSync(next);
+      st = lstatSync(next);
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new FileHttpError(400, 'Invalid folder');
+    current = next;
+  }
+  const real = realpathSync(current);
+  if (!isInside(root, real)) throw new FileHttpError(400, 'Invalid folder');
+  return real;
+}
+
+function asciiFallback(name: string): string {
+  return name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\%;]/g, '_');
+}
+
+function contentDisposition(name: string): string {
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${asciiFallback(name)}"; filename*=UTF-8''${encoded}`;
+}
+
+/** Lists existing sub-folders (relative, "/"-separated), without following symlinks. */
+function listFolders(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, prefix: string, depth: number) => {
+    if (depth > MAX_FOLDER_DEPTH || found.length >= MAX_LISTED_FOLDERS) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      if (found.length >= MAX_LISTED_FOLDERS) return;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      found.push(rel);
+      walk(join(dir, entry.name), rel, depth + 1);
+    }
+  };
+  walk(root, '', 1);
+  return found.sort((a, b) => a.localeCompare(b));
+}
+
+/** Authenticated generic file upload (streamed) and download (always as attachment). */
+export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+  const auth = requireAuth(db, config);
+  const filesRoot = resolveFilesDir(config);
+  mkdirSync(filesRoot, { recursive: true });
+
+  const insertFile = db.prepare(
+    'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const findFile = db.prepare(
+    'SELECT id, original_name AS name, stored_path AS storedPath, folder, size, created_at AS createdAt FROM chat_files WHERE id = ?',
+  );
+  const findChannel = db.prepare("SELECT name FROM channels WHERE id = ? AND type = 'text'");
+
+  /** Real path of the files root, resolved on demand (the directory may be remounted). */
+  const realRoot = () => realpathSync(filesRoot);
+
+  app.register(async (scope) => {
+    // Hand the raw request stream to the route: the body is never buffered in memory.
+    scope.addContentTypeParser('*', (_request, payload, done) => done(null, payload));
+
+    scope.post<{ Querystring: { name?: string; folder?: string; channelId?: string } }>(
+      '/api/files',
+      {
+        preHandler: auth,
+        schema: {
+          querystring: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', maxLength: 1024 },
+              folder: { type: 'string', maxLength: 512 },
+              channelId: { type: 'string', maxLength: 12 },
+            },
+          },
+        },
+      },
+      async (request, reply) => {
+        let partPath: string | null = null;
+        try {
+          const declared = Number(request.headers['content-length']);
+          if (Number.isFinite(declared) && declared > config.maxFileBytes) {
+            reply.header('connection', 'close');
+            throw new FileHttpError(413, `File exceeds the ${config.maxFileBytes} byte limit`);
+          }
+          const body = request.body as NodeJS.ReadableStream | undefined;
+          if (!body || typeof (body as { pipe?: unknown }).pipe !== 'function') {
+            throw new FileHttpError(415, 'Send the file as a raw request body');
+          }
+
+          const originalName = cleanOriginalName(request.query.name ?? '');
+          let folderSegments: string[];
+          if (request.query.folder !== undefined && request.query.folder !== '') {
+            folderSegments = parseFolder(request.query.folder);
+          } else {
+            const channelId = Number(request.query.channelId);
+            const channel = Number.isInteger(channelId)
+              ? (findChannel.get(channelId) as { name: string } | undefined)
+              : undefined;
+            folderSegments = [channel ? channelFolderName(channel.name) : DEFAULT_FOLDER];
+          }
+
+          const root = realRoot();
+          const dir = ensureFolder(root, folderSegments);
+
+          const id = randomUUID();
+          const diskName = `${id}-${sanitizeDiskName(originalName)}`;
+          const finalPath = join(dir, diskName);
+          partPath = `${finalPath}.part`;
+
+          let size = 0;
+          const limiter = new Transform({
+            transform(chunk: Buffer, _enc, cb) {
+              size += chunk.length;
+              if (size > config.maxFileBytes) {
+                cb(new FileHttpError(413, `File exceeds the ${config.maxFileBytes} byte limit`));
+              } else {
+                cb(null, chunk);
+              }
+            },
+          });
+          await pipeline(body, limiter, createWriteStream(partPath, { flags: 'wx', mode: 0o640 }));
+          if (size === 0) throw new FileHttpError(400, 'Empty files are not allowed');
+
+          renameSync(partPath, finalPath);
+          partPath = null;
+          const folder = folderSegments.join('/');
+          insertFile.run(
+            id,
+            originalName,
+            relative(root, finalPath),
+            folder,
+            size,
+            String(request.headers['content-type'] ?? 'application/octet-stream').slice(0, 200),
+            request.user!.id,
+            Date.now(),
+          );
+          return reply.code(201).send({ id, url: `/api/files/${id}`, name: originalName, size, folder });
+        } catch (err) {
+          if (partPath) rmSync(partPath, { force: true });
+          if (err instanceof FileHttpError) {
+            return reply.code(err.status).send({ error: err.message });
+          }
+          const cause = (err as { cause?: unknown }).cause;
+          if (cause instanceof FileHttpError) {
+            return reply.code(cause.status).send({ error: cause.message });
+          }
+          request.log.error({ err }, 'file upload failed');
+          return reply.code(500).send({ error: 'Upload failed' });
+        }
+      },
+    );
+  });
+
+  app.get('/api/files/folders', { preHandler: auth }, async () => {
+    return { folders: listFolders(realRoot()) };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/files/:id/meta', { preHandler: auth }, async (request, reply) => {
+    const row = FILE_ID_PATTERN.test(request.params.id)
+      ? (findFile.get(request.params.id) as FileRow | undefined)
+      : undefined;
+    if (!row) return reply.code(404).send({ error: 'File not found' });
+    return { id: row.id, name: row.name, size: row.size, folder: row.folder, createdAt: row.createdAt };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/files/:id', { preHandler: auth }, async (request, reply) => {
+    const row = FILE_ID_PATTERN.test(request.params.id)
+      ? (findFile.get(request.params.id) as FileRow | undefined)
+      : undefined;
+    if (!row) return reply.code(404).send({ error: 'File not found' });
+
+    let real: string;
+    try {
+      const root = realRoot();
+      real = realpathSync(resolve(root, row.storedPath));
+      if (!isInside(root, real)) return reply.code(404).send({ error: 'File not found' });
+      if (!statSync(real).isFile()) return reply.code(404).send({ error: 'File not found' });
+    } catch {
+      return reply.code(404).send({ error: 'File not found' });
+    }
+
+    // Never rendered or executed by the browser, whatever the type (exe, html, svg…).
+    return reply
+      .header('content-type', 'application/octet-stream')
+      .header('content-disposition', contentDisposition(row.name))
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, no-store')
+      .header('content-length', row.size)
+      .send(createReadStream(real));
+  });
+}
+
+interface FileRow {
+  id: string;
+  name: string;
+  storedPath: string;
+  folder: string;
+  size: number;
+  createdAt: number;
+}
+
+/**
+ * Stores an in-memory buffer (used for chat images) under the files root, in the channel's
+ * folder, with the same validation/naming as streamed uploads. Returns the new file id.
+ */
+export function saveBufferToFiles(
+  db: DB,
+  config: AppConfig,
+  input: { buffer: Buffer; name: string; mimeType: string; channelId?: number; userId: number },
+): { id: string; folder: string } {
+  mkdirSync(resolveFilesDir(config), { recursive: true });
+  const root = realpathSync(resolveFilesDir(config));
+  const channel =
+    input.channelId !== undefined && Number.isInteger(input.channelId)
+      ? (db.prepare("SELECT name FROM channels WHERE id = ? AND type = 'text'").get(input.channelId) as
+          | { name: string }
+          | undefined)
+      : undefined;
+  const folder = channel ? channelFolderName(channel.name) : DEFAULT_FOLDER;
+  const dir = ensureFolder(root, [folder]);
+  const id = randomUUID();
+  const finalPath = join(dir, `${id}-${sanitizeDiskName(input.name)}`);
+  writeFileSync(finalPath, input.buffer, { flag: 'wx', mode: 0o640 });
+  db.prepare(
+    'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.name, relative(root, finalPath), folder, input.buffer.length, input.mimeType, input.userId, Date.now());
+  return { id, folder };
+}

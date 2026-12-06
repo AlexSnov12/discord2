@@ -45,6 +45,17 @@ CREATE TABLE IF NOT EXISTS chat_uploads (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_uploads_expires ON chat_uploads(expires_at);
 
+CREATE TABLE IF NOT EXISTS chat_files (
+  id            TEXT    PRIMARY KEY,
+  original_name TEXT    NOT NULL,
+  stored_path   TEXT    NOT NULL,
+  folder        TEXT    NOT NULL,
+  size          INTEGER NOT NULL,
+  mime_type     TEXT    NOT NULL,
+  user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS playlist_items (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   url        TEXT    NOT NULL,

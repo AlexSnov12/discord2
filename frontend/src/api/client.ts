@@ -135,6 +135,14 @@ export function buildWebSocketUrl(
   return `${wsProto}//${loc.host}/ws`;
 }
 
+export interface ChatFileMeta {
+  id: string;
+  name: string;
+  size: number;
+  folder: string;
+  createdAt: number;
+}
+
 export const api = {
   async register(input: {
     username: string;
@@ -229,14 +237,16 @@ export const api = {
   async getNekoConfig(): Promise<NekoConfig> {
     const data = await requestJson<unknown>('/api/media/neko-config');
     const obj = asRecord(data);
+    const login = obj.login ? asRecord(obj.login) : null;
     const rawUrl = obj.url ?? obj.path ?? obj.wsPath ?? '/neko/';
     return {
       url: typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : '/neko/',
       displayName: String(obj.displayName ?? obj.username ?? ''),
       ...(typeof obj.avatarUrl === 'string' && obj.avatarUrl ? { avatarUrl: obj.avatarUrl } : {}),
       isAdmin: Boolean(obj.isAdmin),
-      password: typeof obj.password === 'string' ? obj.password : undefined,
-      adminPassword: typeof obj.adminPassword === 'string' ? obj.adminPassword : undefined,
+      ...(login && typeof login.usr === 'string' && typeof login.pwd === 'string'
+        ? { login: { usr: login.usr, pwd: login.pwd } }
+        : {}),
     };
   },
 
@@ -315,10 +325,32 @@ export const api = {
     return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
   },
 
-  async uploadChatImage(dataUrl: string): Promise<{ url: string; expiresAt: number }> {
-    return requestJson<{ url: string; expiresAt: number }>('/api/uploads', {
+  async uploadChatImage(dataUrl: string, channelId?: number): Promise<{ url: string }> {
+    return requestJson<{ url: string }>('/api/uploads', {
       method: 'POST',
-      body: JSON.stringify({ dataUrl }),
+      body: JSON.stringify({ dataUrl, channelId }),
     });
+  },
+
+  async uploadChatFile(
+    file: File,
+    opts: { folder?: string; channelId?: number } = {},
+  ): Promise<{ url: string; name: string; size: number; folder: string }> {
+    const query = new URLSearchParams({ name: file.name });
+    if (opts.folder?.trim()) query.set('folder', opts.folder.trim());
+    else if (opts.channelId !== undefined) query.set('channelId', String(opts.channelId));
+    return requestJson(`/api/files?${query.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  },
+
+  async getChatFileMeta(fileUrl: string): Promise<ChatFileMeta> {
+    return requestJson<ChatFileMeta>(`${fileUrl}/meta`);
+  },
+
+  async listFileFolders(): Promise<string[]> {
+    return (await requestJson<{ folders: string[] }>('/api/files/folders')).folders;
   },
 };

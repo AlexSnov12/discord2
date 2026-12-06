@@ -10,6 +10,7 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { requireAuth } from '../auth.js';
+import { absoluteAvatarUrl, nekoCredentials, provisionNekoMember } from '../neko.js';
 import { isPublicFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, runYtDlp } from '../ytdlp.js';
 
@@ -118,13 +119,21 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.get('/api/media/neko-config', { preHandler: auth }, async (request) => {
     const user = request.user!;
     const isAdmin = user.role === 'admin';
+    const avatarUrl = avatarRef(user.id, user.avatarUrl);
+    const absolute = absoluteAvatarUrl(config, avatarUrl, request.headers, request.protocol);
+    const provisioned = await provisionNekoMember(
+      config,
+      { id: user.id, username: user.username, displayName: user.displayName, isAdmin, avatarUrl: absolute },
+      absolute,
+    );
+    const { usr, pwd } = nekoCredentials(config, user.id);
     return {
       path: config.nekoPath,
-      displayName: user.username,
-      avatarUrl: avatarRef(user.id, user.avatarUrl),
+      displayName: user.displayName || user.username,
+      avatarUrl,
       isAdmin,
-      password: config.nekoPassword,
-      ...(isAdmin && config.nekoAdminPassword ? { adminPassword: config.nekoAdminPassword } : {}),
+      // Auto-login so Neko shows the Discord 2 name and avatar; null if Neko was unreachable.
+      ...(provisioned ? { login: { usr, pwd } } : {}),
     };
   });
 

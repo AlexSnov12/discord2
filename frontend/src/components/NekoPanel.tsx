@@ -1,16 +1,22 @@
 import { Avatar } from './Avatar.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Globe, Maximize2, RefreshCw, ExternalLink, Copy, Check } from 'lucide-react';
+import { Globe, Maximize2, RefreshCw, ExternalLink } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { NekoConfig } from '../types/discord.js';
+
+/** Neko v3 accepts `usr`/`pwd` query params to log in without the form. */
+export function nekoUrl(config: NekoConfig | null): string {
+  const base = config?.url || '/neko/';
+  if (!config?.login) return base;
+  const params = new URLSearchParams({ usr: config.login.usr, pwd: config.login.pwd });
+  return `${base}?${params.toString()}`;
+}
 
 export function NekoPanel() {
   const [config, setConfig] = useState<NekoConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [copiedPwd, setCopiedPwd] = useState(false);
-  const [copiedAdminPwd, setCopiedAdminPwd] = useState(false);
   const frameWrapRef = useRef<HTMLDivElement | null>(null);
 
   const loadConfig = useCallback(async () => {
@@ -37,21 +43,7 @@ export function NekoPanel() {
     }
   };
 
-  const handleCopyPassword = async () => {
-    if (!config?.password || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(config.password).catch(() => undefined);
-    setCopiedPwd(true);
-    window.setTimeout(() => setCopiedPwd(false), 2000);
-  };
-
-  const handleCopyAdminPassword = async () => {
-    if (!config?.adminPassword || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(config.adminPassword).catch(() => undefined);
-    setCopiedAdminPwd(true);
-    window.setTimeout(() => setCopiedAdminPwd(false), 2000);
-  };
-
-  const targetUrl = config?.url || '/neko/';
+  const targetUrl = nekoUrl(config);
 
   return (
     <section className="panel-stage" aria-label="Navegador Compartido Neko">
@@ -67,26 +59,6 @@ export function NekoPanel() {
         </div>
 
         <div className="stage-actions">
-          {config?.password && (
-            <button
-              type="button"
-              className="btn-ghost btn-sm"
-              onClick={() => void handleCopyPassword()}
-            >
-              {copiedPwd ? <Check size={14} /> : <Copy size={14} />}
-              {copiedPwd ? 'Clave copiada' : 'Copiar clave'}
-            </button>
-          )}
-          {config?.isAdmin && config?.adminPassword && (
-            <button
-              type="button"
-              className="btn-ghost btn-sm"
-              onClick={() => void handleCopyAdminPassword()}
-            >
-              {copiedAdminPwd ? <Check size={14} /> : <Copy size={14} />}
-              {copiedAdminPwd ? 'Clave admin copiada' : 'Copiar clave de admin'}
-            </button>
-          )}
           <button
             type="button"
             className="btn-ghost btn-sm"

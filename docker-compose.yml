@@ -104,8 +104,10 @@ services:
     environment:
       - NEKO_SCREEN=1280x720@30
       - NEKO_VIDEO_BITRATE=1200
-      - NEKO_PASSWORD=${NEKO_PASSWORD}
-      - NEKO_PASSWORD_ADMIN=${NEKO_ADMIN_PASSWORD}
+      # Provider `object`: the backend creates one member per Discord 2 user (name + avatar)
+      # through Neko's API, authenticating as `admin`. Do not use quotes or backslashes in NEKO_ADMIN_PASSWORD.
+      - NEKO_MEMBER_PROVIDER=object
+      - 'NEKO_MEMBER_OBJECT_USERS=[{"username":"admin","password":"${NEKO_ADMIN_PASSWORD}","profile":{"name":"admin","is_admin":true,"can_login":true,"can_connect":true,"can_watch":true,"can_host":true,"can_share_media":true,"can_access_clipboard":true}}]'
       - NEKO_WEBRTC_UDPMUX=${AIRVPN_PORT_NEKO}
       - NEKO_WEBRTC_TCPMUX=${AIRVPN_PORT_NEKO}
       - NEKO_WEBRTC_ICELITE=0
@@ -138,9 +140,14 @@ services:
       - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
       - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}
       - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
+      - FILES_DIR=/media/Discord2
+      - MAX_FILE_BYTES=${MAX_FILE_BYTES:-2147483648}
     volumes:
       - backend_data:/data
       - ./cookies:/cookies
+      # Archivos subidos al chat (persistentes, en el disco del anfitrión). El usuario del
+      # contenedor (node, uid 1000) debe poder escribir; ':z' reetiqueta para SELinux.
+      - ${FILES_HOST_DIR:-/mnt/media/Discord2}:/media/Discord2:z
 
   frontend:
     build:
