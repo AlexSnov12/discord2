@@ -133,6 +133,7 @@ export function useRoomStore() {
   const [activeView, setActiveView] = useState<ActiveView>('chat');
 
   const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
+  const [pinsByChannel, setPinsByChannel] = useState<Record<number, ChatMessage[]>>({});
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
   const [playlistJoined, setPlaylistJoined] = useState(false);
@@ -159,6 +160,10 @@ export function useRoomStore() {
         ...prev,
         [channelId]: history,
       }));
+      api
+        .getChannelPins(channelId)
+        .then((pins) => setPinsByChannel((prev) => ({ ...prev, [channelId]: pins })))
+        .catch(() => undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo cargar el historial del canal';
       setAppError(msg);
@@ -278,7 +283,50 @@ export function useRoomStore() {
                 [msg.channelId]: [...existing, msg],
               };
             });
+          } else if (type === 'chat:edited') {
+            const channelId = Number(data.channelId);
+            const messageId = Number(data.messageId);
+            const patch = (list: ChatMessage[] | undefined) =>
+              list?.map((m) =>
+                m.id === messageId ? { ...m, content: String(data.content ?? ''), editedAt: Number(data.editedAt) } : m,
+              );
+            setMessagesByChannel((prev) => (prev[channelId] ? { ...prev, [channelId]: patch(prev[channelId])! } : prev));
+            setPinsByChannel((prev) => (prev[channelId] ? { ...prev, [channelId]: patch(prev[channelId])! } : prev));
+          } else if (type === 'chat:reactions') {
+            const channelId = Number(data.channelId);
+            const messageId = Number(data.messageId);
+            const reactions = Array.isArray(data.reactions) ? (data.reactions as ChatMessage['reactions']) : [];
+            setMessagesByChannel((prev) =>
+              prev[channelId]
+                ? { ...prev, [channelId]: prev[channelId]!.map((m) => (m.id === messageId ? { ...m, reactions } : m)) }
+                : prev,
+            );
+          } else if (type === 'chat:pinned') {
+            const channelId = Number(data.channelId);
+            const messageId = Number(data.messageId);
+            const pinned = data.pinned === true;
+            const message = pinned && data.message ? normalizeMessage(data.message) : null;
+            setMessagesByChannel((prev) =>
+              prev[channelId]
+                ? {
+                    ...prev,
+                    [channelId]: prev[channelId]!.map((m) =>
+                      m.id === messageId ? { ...m, pinnedAt: pinned ? (message?.pinnedAt ?? Date.now()) : null } : m,
+                    ),
+                  }
+                : prev,
+            );
+            setPinsByChannel((prev) => {
+              const rest = (prev[channelId] ?? []).filter((m) => m.id !== messageId);
+              return { ...prev, [channelId]: message ? [message, ...rest] : rest };
+            });
           } else if (type === 'chat:deleted') {
+            setPinsByChannel((prev) => {
+              const channelId = Number(data.channelId);
+              return prev[channelId]
+                ? { ...prev, [channelId]: prev[channelId]!.filter((m) => m.id !== Number(data.messageId)) }
+                : prev;
+            });
             const channelId = Number(data.channelId);
             const messageId = Number(data.messageId);
             setMessagesByChannel((prev) => {
@@ -521,7 +569,7 @@ export function useRoomStore() {
   );
 
   const sendChatMessage = useCallback(
-    (channelId: number, content: string, attachmentUrl?: string) => {
+    (channelId: number, content: string, attachmentUrl?: string, replyTo?: number) => {
       const trimmed = content.trim();
       if (!trimmed && !attachmentUrl) return;
       sendWs({
@@ -529,7 +577,29 @@ export function useRoomStore() {
         channelId,
         content: trimmed,
         ...(attachmentUrl ? { attachmentUrl } : {}),
+        ...(replyTo ? { replyTo } : {}),
       });
+    },
+    [sendWs],
+  );
+
+  const editChatMessage = useCallback(
+    (messageId: number, content: string) => {
+      sendWs({ type: 'chat:edit', messageId, content });
+    },
+    [sendWs],
+  );
+
+  const reactToMessage = useCallback(
+    (messageId: number, reaction: { emoji?: string; stickerId?: string }) => {
+      sendWs({ type: 'chat:react', messageId, ...reaction });
+    },
+    [sendWs],
+  );
+
+  const pinChatMessage = useCallback(
+    (messageId: number, pinned: boolean) => {
+      sendWs({ type: 'chat:pin', messageId, pinned });
     },
     [sendWs],
   );
@@ -628,6 +698,7 @@ export function useRoomStore() {
     activeView,
     setActiveView,
     messagesByChannel,
+    pinsByChannel,
     onlineUsers,
     playlist,
     playlistJoined,
@@ -661,6 +732,9 @@ export function useRoomStore() {
     deleteChannel,
     sendChatMessage,
     deleteChatMessage,
+    editChatMessage,
+    reactToMessage,
+    pinChatMessage,
     addPlaylistItem,
     addPlaylistItems,
     controlPlaylist,

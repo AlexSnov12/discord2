@@ -2,6 +2,7 @@ import type {
   Channel,
   ChannelType,
   ChatMessage,
+  ChatReaction,
   LiveKitTokenResponse,
   MediaSearchResult,
   PlaylistPreview,
@@ -84,6 +85,11 @@ export function normalizeMessage(raw: unknown): ChatMessage {
       ? { attachmentUrl: rawAttachment }
       : {}),
     createdAt,
+    ...(typeof candidate.editedAt === 'number' ? { editedAt: candidate.editedAt } : {}),
+    ...(typeof candidate.pinnedAt === 'number' ? { pinnedAt: candidate.pinnedAt } : {}),
+    ...(typeof candidate.replyToId === 'number' ? { replyToId: candidate.replyToId } : {}),
+    ...(candidate.reply && typeof candidate.reply === 'object' ? { reply: candidate.reply as ChatMessage['reply'] } : {}),
+    ...(Array.isArray(candidate.reactions) ? { reactions: candidate.reactions as ChatReaction[] } : {}),
   };
 }
 
@@ -209,6 +215,11 @@ export const api = {
     await requestJson<unknown>(`/api/channels/${channelId}`, {
       method: 'DELETE',
     });
+  },
+
+  async getChannelPins(channelId: number): Promise<ChatMessage[]> {
+    const data = await requestJson<{ messages?: unknown[] }>(`/api/channels/${channelId}/pins`);
+    return (data.messages ?? []).map(normalizeMessage);
   },
 
   async getChannelMessages(channelId: number): Promise<ChatMessage[]> {
