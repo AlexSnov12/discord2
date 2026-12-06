@@ -400,16 +400,19 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   app.get<{ Params: { id: string } }>('/api/stickers/:id/sound', { preHandler: auth }, async (request, reply) => {
     const row = STICKER_ID_PATTERN.test(request.params.id)
-      ? (findSticker.get(request.params.id) as { soundFile: string | null; soundMime: string | null; packDir: string } | undefined)
+      ? (findSticker.get(request.params.id) as { id: string; soundFile: string | null; soundMime: string | null; packDir: string } | undefined)
       : undefined;
     const path = row?.soundFile ? resolveStored(row.packDir, row.soundFile) : null;
     if (row?.soundFile && !path) reconcile(true);
     if (!row || !path || !row.soundMime) return reply.code(404).send({ error: 'Sound not found' });
+    const soundTag = `"${row.id}-${row.soundFile}"`;
+    if (request.headers['if-none-match'] === soundTag) return reply.code(304).header('etag', soundTag).header('cache-control', 'private, no-cache').send();
     return reply
       .header('content-type', row.soundMime)
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "default-src 'none'; sandbox")
-      .header('cache-control', 'private, max-age=3600')
+      .header('etag', `"${row.id}-${row.soundFile}"`)
+      .header('cache-control', 'private, no-cache')
       .send(createReadStream(path));
   });
 
@@ -597,11 +600,16 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     const path = row ? resolveStored(row.packDir, row.fileName) : null;
     if (row && !path) reconcile(true);
     if (!row || !path) return reply.code(404).send({ error: 'Sticker not found' });
+    // Revalidate every time (cheap 304 once the file is confirmed to exist) so a deleted sticker
+    // stops showing from the browser cache instead of lingering for a day.
+    const etag = `"${row.id}"`;
+    if (request.headers['if-none-match'] === etag) return reply.code(304).header('etag', etag).header('cache-control', 'private, no-cache').send();
     return reply
       .header('content-type', row.mimeType)
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "default-src 'none'; sandbox")
-      .header('cache-control', 'private, max-age=86400, immutable')
+      .header('etag', etag)
+      .header('cache-control', 'private, no-cache')
       .send(createReadStream(path));
   });
 }

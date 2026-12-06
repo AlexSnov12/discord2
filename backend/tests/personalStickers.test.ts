@@ -168,6 +168,20 @@ describe('Personal stickers', () => {
     expect(readdirSync(join(filesDir, 'stickers', 'personales'))).toHaveLength(1);
   });
 
+  it('revalidates images (ETag/304) so a deleted sticker never lingers in the browser cache', async () => {
+    const { bea, cai, create, call, app } = await setup();
+    const { sticker } = (await create(bea)).json();
+    const first = await call('GET', `/api/stickers/${sticker.id}/image`, cai);
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+    const etag = first.headers.etag as string;
+    expect(etag).toBeTruthy();
+    const cond = () =>
+      app.inject({ method: 'GET', url: `/api/stickers/${sticker.id}/image`, headers: { cookie: cai, 'if-none-match': etag } });
+    expect((await cond()).statusCode).toBe(304);
+    await call('DELETE', `/api/stickers/${sticker.id}`, bea);
+    expect((await cond()).statusCode).toBe(404); // a matching ETag does not resurrect it
+  });
+
   it('removes the sticker row when its file is deleted by hand (disk coherence)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { bea, create, mine, filesDir } = await setup();
