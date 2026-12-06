@@ -34,6 +34,8 @@ export interface AppConfig {
   ytdlpCookiesPath: string | null;
   /** Directory where the video relay caches yt-dlp downloads (TikTok). */
   videoCacheDir: string;
+  /** Minimum pause between YouTube searches made while resolving Spotify/pasted tracks. */
+  ytSearchGapMs: number;
   uploadsDir: string;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
@@ -145,6 +147,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
     audioProxyMaxConcurrent,
+    ytSearchGapMs: parseIntInRange('YT_SEARCH_GAP_MS', env.YT_SEARCH_GAP_MS, 1000, 0, 60_000, errors),
     videoCacheDir: nonEmpty(env.VIDEO_CACHE_DIR) ?? join(tmpdir(), 'discord2-video-cache'),
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',

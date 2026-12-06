@@ -102,3 +102,20 @@ export function extractYouTubePlaylistId(url: URL): string | null {
   if (id.startsWith('RD')) return null;
   return id;
 }
+
+/** Canonical 11-char id of a single YouTube video link (watch, youtu.be, shorts, embed), or null. */
+export function youTubeVideoId(raw: unknown): string | null {
+  const url = validateMediaUrl(raw);
+  if (!url) return null;
+  const host = url.hostname.toLowerCase();
+  const ok = /^[A-Za-z0-9_-]{11}$/;
+  if (host === 'youtu.be') {
+    const id = url.pathname.split('/').filter(Boolean)[0] ?? '';
+    return ok.test(id) ? id : null;
+  }
+  if (!YOUTUBE_HOSTS.has(host)) return null;
+  const v = url.searchParams.get('v');
+  if (v && ok.test(v)) return v;
+  const [kind, id] = url.pathname.split('/').filter(Boolean);
+  return (kind === 'shorts' || kind === 'embed' || kind === 'live') && id && ok.test(id) ? id : null;
+}

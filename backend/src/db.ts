@@ -59,7 +59,7 @@ CREATE INDEX IF NOT EXISTS idx_playlist_position ON playlist_items(position, id)
 CREATE TABLE IF NOT EXISTS saved_playlists (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT    NOT NULL,
-  source     TEXT    NOT NULL DEFAULT 'youtube' CHECK (source IN ('youtube', 'spotify')),
+  source     TEXT    NOT NULL DEFAULT 'youtube' CHECK (source IN ('youtube', 'spotify', 'paste')),
   source_url TEXT    NOT NULL UNIQUE,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
@@ -75,7 +75,11 @@ CREATE TABLE IF NOT EXISTS saved_playlist_items (
   channel     TEXT,
   duration_sec INTEGER,
   thumbnail   TEXT,
-  created_at  INTEGER NOT NULL
+  created_at  INTEGER NOT NULL,
+  status      TEXT    NOT NULL DEFAULT 'ok',
+  source_artist TEXT,
+  source_title  TEXT,
+  source_duration_sec INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_saved_items_playlist ON saved_playlist_items(playlist_id, position);
 `;
@@ -112,6 +116,15 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!msgCols.includes('attachment_url')) {
     db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT');
   }
+
+  const itemCols = (db.prepare('PRAGMA table_info(saved_playlist_items)').all() as Array<{ name: string }>).map((c) => c.name);
+  const addCol = (name: string, def: string) => {
+    if (!itemCols.includes(name)) db.exec(`ALTER TABLE saved_playlist_items ADD COLUMN ${name} ${def}`);
+  };
+  addCol('status', "TEXT NOT NULL DEFAULT 'ok'");
+  addCol('source_artist', 'TEXT');
+  addCol('source_title', 'TEXT');
+  addCol('source_duration_sec', 'INTEGER');
 
   const seed = db.transaction(() => {
     const { n } = db.prepare('SELECT COUNT(*) AS n FROM channels').get() as { n: number };

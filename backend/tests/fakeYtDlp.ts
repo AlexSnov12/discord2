@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,8 @@ export interface FakeYtDlp {
   callsFile: string;
   /** JSON that `--dump-single-json` calls print. */
   setJson: (value: unknown) => void;
+  /** JSON for `ytsearchN:<query>` calls whose query (letters/digits only, lowercase) equals `query`. */
+  setSearch: (query: string, value: unknown) => void;
 }
 
 /**
@@ -38,6 +40,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ $json = 1 ]; then
+  q=$(printf '%s' "\${last#*:}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')
+  if [ -f "${dir}/q/$q.json" ]; then cat "${dir}/q/$q.json"; exit 0; fi
   [ -f "${jsonFile}" ] || exit 1
   cat "${jsonFile}"; exit 0
 fi
@@ -48,6 +52,7 @@ fi
 exit 1
 `,
   );
+  mkdirSync(join(dir, 'q'));
   chmodSync(bin, 0o755);
   return {
     dir,
@@ -55,5 +60,6 @@ exit 1
     cacheDir: join(dir, 'cache'),
     callsFile,
     setJson: (value) => writeFileSync(jsonFile, JSON.stringify(value)),
+    setSearch: (query, value) => writeFileSync(join(dir, 'q', `${query.toLowerCase().replace(/[^a-z0-9]/g, '')}.json`), JSON.stringify(value)),
   };
 }

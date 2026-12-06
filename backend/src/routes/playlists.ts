@@ -2,6 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
+import { randomUUID } from 'node:crypto';
+import { youTubeVideoId } from '../urls.js';
+import { createResolver } from '../resolver.js';
+import { fetchSpotifyList, parseSpotifyUrl, SpotifyError, type SpotifyTrack } from '../spotify.js';
+import { parseTrackLines, PasteError } from '../trackLines.js';
 import { canonicalPlaylistUrl, importYouTubePlaylist, type ImportedPlaylist } from '../playlistImport.js';
 
 const MAX_CONCURRENT_IMPORTS = 3;
@@ -9,10 +14,15 @@ const MAX_SAVED_PLAYLISTS = 100;
 
 export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
   const auth = requireAuth(db, config);
+  const resolver = createResolver(db, config);
+  resolver.kick(); // resume tracks left pending by a restart
   let activeImports = 0;
 
   const insertPlaylist = db.prepare(
-    "INSERT INTO saved_playlists (name, source, source_url, created_by, created_at, updated_at) VALUES (?, 'youtube', ?, ?, ?, ?)",
+    'INSERT INTO saved_playlists (name, source, source_url, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const insertPending = db.prepare(
+    "INSERT INTO saved_playlist_items (playlist_id, position, url, title, status, source_artist, source_title, source_duration_sec, created_at) VALUES (?, ?, '', ?, 'pending', ?, ?, ?, ?)",
   );
   const insertItem = db.prepare(
     'INSERT INTO saved_playlist_items (playlist_id, position, url, title, channel, duration_sec, thumbnail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -26,12 +36,15 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
             p.created_at AS createdAt, p.updated_at AS updatedAt,
             (SELECT COUNT(*) FROM saved_playlist_items i WHERE i.playlist_id = p.id) AS trackCount,
             (SELECT COALESCE(SUM(duration_sec), 0) FROM saved_playlist_items i WHERE i.playlist_id = p.id) AS totalDurationSec,
-            (SELECT thumbnail FROM saved_playlist_items i WHERE i.playlist_id = p.id ORDER BY position LIMIT 1) AS thumbnail
+            (SELECT COUNT(*) FROM saved_playlist_items i WHERE i.playlist_id = p.id AND i.status = 'pending') AS pendingCount,
+            (SELECT COUNT(*) FROM saved_playlist_items i WHERE i.playlist_id = p.id AND i.status IN ('doubtful', 'unresolved')) AS doubtfulCount,
+            (SELECT thumbnail FROM saved_playlist_items i WHERE i.playlist_id = p.id AND i.thumbnail IS NOT NULL ORDER BY position LIMIT 1) AS thumbnail
      FROM saved_playlists p LEFT JOIN users u ON u.id = p.created_by WHERE p.id = ?`,
   );
   const listPlaylists = db.prepare('SELECT id FROM saved_playlists ORDER BY updated_at DESC, id DESC');
   const getItems = db.prepare(
-    `SELECT url, title, channel, duration_sec AS durationSec, thumbnail
+    `SELECT id, url, title, channel, duration_sec AS durationSec, thumbnail, status,
+            source_artist AS sourceArtist, source_title AS sourceTitle
      FROM saved_playlist_items WHERE playlist_id = ? ORDER BY position, id`,
   );
   const deletePlaylist = db.prepare('DELETE FROM saved_playlists WHERE id = ?');
@@ -86,6 +99,168 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
     },
   );
 
+  /**
+   * Refresh for Spotify/pasted lists. Tracks already resolved (including manual
+   * choices) keep their YouTube match; new ones become pending; ones gone from
+   * the source are dropped; unresolved ones are retried. `fresh` = null keeps the list as is.
+   */
+  const mergeTracks = db.transaction((playlistId: number, fresh: SpotifyTrack[] | null) => {
+    const now = Date.now();
+    const key = (artist: string | null, title: string) => `${(artist ?? '').toLowerCase()}|${title.toLowerCase()}`;
+    const rows = db
+      .prepare('SELECT id, status, source_artist AS artist, source_title AS title FROM saved_playlist_items WHERE playlist_id = ? ORDER BY position, id')
+      .all(playlistId) as Array<{ id: number; status: string; artist: string | null; title: string }>;
+    if (fresh) {
+      const pool = new Map<string, number[]>();
+      for (const r of rows) pool.set(key(r.artist, r.title), [...(pool.get(key(r.artist, r.title)) ?? []), r.id]);
+      const keep = new Set<number>();
+      fresh.forEach((t, i) => {
+        const id = pool.get(key(t.artist || null, t.title))?.shift();
+        if (id !== undefined) {
+          keep.add(id);
+          db.prepare('UPDATE saved_playlist_items SET position = ? WHERE id = ?').run(i, id);
+        } else {
+          insertPending.run(playlistId, i, t.artist ? `${t.artist} - ${t.title}` : t.title, t.artist || null, t.title, t.durationSec, now);
+        }
+      });
+      for (const r of rows) if (!keep.has(r.id)) db.prepare('DELETE FROM saved_playlist_items WHERE id = ?').run(r.id);
+    }
+    db.prepare("UPDATE saved_playlist_items SET status = 'pending' WHERE playlist_id = ? AND status = 'unresolved'").run(playlistId);
+    db.prepare('UPDATE saved_playlists SET updated_at = ? WHERE id = ?').run(now, playlistId);
+  });
+
+  const spotifyFailure = (err: unknown) => {
+    if (err instanceof SpotifyError) {
+      const status = err.code === 'invalid_url' ? 400 : err.code === 'private_or_missing' ? 404 : err.code === 'empty' ? 422 : 502;
+      return { status, error: err.message, code: err.code };
+    }
+    throw err;
+  };
+
+  /** Stores tracks as pending and lets the background resolver find them on YouTube. */
+  const savePending = db.transaction(
+    (user: { id: number }, name: string, source: 'spotify' | 'paste', sourceUrl: string, tracks: SpotifyTrack[]) => {
+      const now = Date.now();
+      const id = Number(insertPlaylist.run(name, source, sourceUrl, user.id, now, now).lastInsertRowid);
+      tracks.forEach((t, i) =>
+        insertPending.run(id, i, t.artist ? `${t.artist} - ${t.title}` : t.title, t.artist || null, t.title, t.durationSec, now),
+      );
+      return id;
+    },
+  );
+
+  const checkCapacity = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }) =>
+    (countPlaylists.get() as { n: number }).n >= MAX_SAVED_PLAYLISTS
+      ? reply.code(409).send({ error: 'Too many saved playlists' })
+      : null;
+
+  /** Preview of a public Spotify list read from its embed page (title, artist, duration; no YouTube search yet). */
+  app.get<{ Querystring: { url: string } }>(
+    '/api/media/spotify-info',
+    {
+      preHandler: auth,
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['url'],
+          properties: { url: { type: 'string', minLength: 1, maxLength: 2048 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const list = await fetchSpotifyList(request.query.url);
+        return { source: 'spotify', sourceUrl: list.sourceUrl, title: list.name, tracks: list.tracks };
+      } catch (err) {
+        const f = spotifyFailure(err);
+        return reply.code(f.status).send({ error: f.error, code: f.code });
+      }
+    },
+  );
+
+  /** Saves a list typed/pasted by the user: one `artista - título` per line, or simple CSV. */
+  app.post<{ Body: { name: string; text: string } }>(
+    '/api/playlists/paste',
+    {
+      preHandler: auth,
+      bodyLimit: 128 * 1024,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['name', 'text'],
+          properties: { name: { type: 'string', minLength: 1, maxLength: 120 }, text: { type: 'string', minLength: 1, maxLength: 100_000 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = request.user!;
+      const name = request.body.name.trim();
+      if (!name) return reply.code(400).send({ error: 'Falta el nombre de la lista' });
+      let tracks;
+      try {
+        tracks = parseTrackLines(request.body.text);
+      } catch (err) {
+        if (err instanceof PasteError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
+      const full = checkCapacity(reply);
+      if (full) return full;
+      const id = savePending(user, name, 'paste', `paste:${randomUUID()}`, tracks);
+      resolver.kick();
+      return reply.code(201).send({ ...summarize(id, user), tracks: getItems.all(id) });
+    },
+  );
+
+  /** Manual correction: the user picked another YouTube video; refresh never overwrites it. */
+  app.put<{
+    Params: { id: number; itemId: number };
+    Body: { url: string; title?: string; channel?: string | null; durationSec?: number | null; thumbnail?: string | null };
+  }>(
+    '/api/playlists/:id/items/:itemId',
+    {
+      preHandler: auth,
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'itemId'],
+          properties: { id: { type: 'integer', minimum: 1 }, itemId: { type: 'integer', minimum: 1 } },
+        },
+        body: {
+          type: 'object',
+          required: ['url'],
+          properties: {
+            url: { type: 'string', maxLength: 2048 },
+            title: { type: 'string', maxLength: 200 },
+            channel: { type: ['string', 'null'], maxLength: 200 },
+            durationSec: { type: ['integer', 'null'], minimum: 0 },
+            thumbnail: { type: ['string', 'null'], maxLength: 2048 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id, itemId } = request.params;
+      const videoId = youTubeVideoId(request.body.url);
+      if (!videoId) return reply.code(400).send({ error: 'Debe ser un vídeo de YouTube' });
+      const thumb = request.body.thumbnail;
+      const info = db
+        .prepare('UPDATE saved_playlist_items SET url = ?, title = ?, channel = ?, duration_sec = ?, thumbnail = ?, status = ? WHERE id = ? AND playlist_id = ?')
+        .run(
+          `https://www.youtube.com/watch?v=${videoId}`,
+          request.body.title?.trim() || `https://www.youtube.com/watch?v=${videoId}`,
+          request.body.channel ?? null,
+          request.body.durationSec ?? null,
+          thumb && /^https?:\/\//.test(thumb) ? thumb : `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+          'manual',
+          itemId,
+          id,
+        );
+      if (info.changes === 0) return reply.code(404).send({ error: 'Track not found' });
+      touchPlaylist.run((getPlaylist.get(id) as { name: string }).name, Date.now(), id);
+      return { ...summarize(id, request.user!), tracks: getItems.all(id) };
+    },
+  );
+
   app.get('/api/playlists', { preHandler: auth }, async (request) => {
     const user = request.user!;
     const ids = listPlaylists.all() as Array<{ id: number }>;
@@ -126,8 +301,24 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
     },
     async (request, reply) => {
       const user = request.user!;
+      if (parseSpotifyUrl(request.body.url)) {
+        let list;
+        try {
+          list = await fetchSpotifyList(request.body.url);
+        } catch (err) {
+          const f = spotifyFailure(err);
+          return reply.code(f.status).send({ error: f.error, code: f.code });
+        }
+        const dup = findBySource.get(list.sourceUrl) as { id: number } | undefined;
+        if (dup) return reply.code(409).send({ error: 'Esta playlist ya está guardada', id: dup.id });
+        const full = checkCapacity(reply);
+        if (full) return full;
+        const id = savePending(user, request.body.name?.trim() || list.name, 'spotify', list.sourceUrl, list.tracks);
+        resolver.kick();
+        return reply.code(201).send({ ...summarize(id, user), tracks: getItems.all(id) });
+      }
       const sourceUrl = canonicalPlaylistUrl(request.body.url);
-      if (!sourceUrl) return reply.code(400).send({ error: 'Not a YouTube playlist link' });
+      if (!sourceUrl) return reply.code(400).send({ error: 'Enlace no válido: usa una playlist de YouTube o una lista/álbum público de Spotify' });
       const existing = findBySource.get(sourceUrl) as { id: number } | undefined;
       if (existing) {
         return reply.code(409).send({ error: 'Esta playlist ya está guardada', id: existing.id });
@@ -143,7 +334,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
         // Re-check inside the transaction: two imports of the same list may overlap.
         if (findBySource.get(sourceUrl)) return null;
         const now = Date.now();
-        const id = Number(insertPlaylist.run(name, sourceUrl, user.id, now, now).lastInsertRowid);
+        const id = Number(insertPlaylist.run(name, 'youtube', sourceUrl, user.id, now, now).lastInsertRowid);
         storeTracks(id, imported);
         return id;
       });
@@ -159,10 +350,25 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
     { preHandler: auth, schema: { params: idParams } },
     async (request, reply) => {
       const user = request.user!;
-      const row = db.prepare('SELECT id, name, source_url AS sourceUrl FROM saved_playlists WHERE id = ?').get(request.params.id) as
-        | { id: number; name: string; sourceUrl: string }
+      const row = db.prepare('SELECT id, name, source, source_url AS sourceUrl FROM saved_playlists WHERE id = ?').get(request.params.id) as
+        | { id: number; name: string; source: string; sourceUrl: string }
         | undefined;
       if (!row) return reply.code(404).send({ error: 'Playlist not found' });
+      if (row.source !== 'youtube') {
+        // Spotify: re-read the list and merge. Pasted: just retry what found no match.
+        let fresh: SpotifyTrack[] | null = null;
+        if (row.source === 'spotify') {
+          try {
+            fresh = (await fetchSpotifyList(row.sourceUrl, { force: true })).tracks;
+          } catch (err) {
+            const f = spotifyFailure(err);
+            return reply.code(f.status).send({ error: f.error, code: f.code });
+          }
+        }
+        mergeTracks(row.id, fresh);
+        resolver.kick();
+        return { ...summarize(row.id, user), tracks: getItems.all(row.id) };
+      }
       const result = await runImport(row.sourceUrl, true);
       if (result.status !== 200) return reply.code(result.status).send({ error: result.error });
       const replace = db.transaction(() => {
