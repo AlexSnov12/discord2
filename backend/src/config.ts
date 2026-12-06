@@ -30,6 +30,10 @@ export interface AppConfig {
   ytDlpPath: string;
   ytdlpCookiesPath: string | null;
   uploadsDir: string;
+  /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
+  filesDir: string;
+  /** Maximum size in bytes of a single chat file upload. */
+  maxFileBytes: number;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
 }
@@ -99,6 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const port = parseIntInRange('PORT', env.PORT, 3000, 1, 65535, errors);
   const sessionTtlSec = parseIntInRange('SESSION_TTL_SEC', env.SESSION_TTL_SEC, 60 * 60 * 24 * 30, 60, 60 * 60 * 24 * 365, errors);
+  const maxFileBytes = parseIntInRange('MAX_FILE_BYTES', env.MAX_FILE_BYTES, 2 * 1024 ** 3, 1, 2 ** 40, errors);
   const audioProxyMaxConcurrent = parseIntInRange('AUDIO_PROXY_MAX_CONCURRENT', env.AUDIO_PROXY_MAX_CONCURRENT, 2, 1, 16, errors);
 
   if (errors.length > 0) {
@@ -142,6 +147,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioProxyMaxConcurrent,
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     uploadsDir: nonEmpty(env.UPLOADS_DIR) ?? '/data/uploads',
+    filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
+    maxFileBytes,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }
