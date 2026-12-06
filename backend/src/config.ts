@@ -40,6 +40,8 @@ export interface AppConfig {
   stickerMaxImageBytes: number;
   stickerMaxSoundBytes: number;
   stickerMaxSoundSec: number;
+  /** Minimum time between sticker reactions of one user (server-enforced). */
+  stickerReactionCooldownMs: number;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
 }
@@ -118,6 +120,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const stickerMaxSoundBytes = parseIntInRange('STICKER_MAX_SOUND_BYTES', env.STICKER_MAX_SOUND_BYTES, 300 * 1024, 1024, 5 * 1024 * 1024, errors);
   const stickerMaxSoundSec = parseIntInRange('STICKER_MAX_SOUND_SEC', env.STICKER_MAX_SOUND_SEC, 10, 1, 60, errors);
 
+  const stickerReactionCooldownMs = parseIntInRange('STICKER_REACTION_COOLDOWN_MS', env.STICKER_REACTION_COOLDOWN_MS, 10_000, 0, 600_000, errors);
+
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
   }
@@ -166,6 +170,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     stickerMaxImageBytes,
     stickerMaxSoundBytes,
     stickerMaxSoundSec,
+    stickerReactionCooldownMs,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }
