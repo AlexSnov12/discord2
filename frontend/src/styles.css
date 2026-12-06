@@ -2081,3 +2081,77 @@ button.chat-image-wrap {
   vertical-align: middle;
   margin-right: 0.25rem;
 }
+
+.playlist-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.saved-playlists {
+  margin: 4px 0 8px;
+}
+.saved-playlists-toggle,
+.saved-playlist-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.saved-playlists-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 0 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.saved-playlist-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.saved-playlist-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.saved-playlist-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.saved-playlist-title small {
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.spotify-note {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 0.85em;
+  opacity: 0.8;
+}
+.saved-track-status {
+  font-size: 0.75em;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(255, 170, 0, 0.18);
+  white-space: nowrap;
+}
+.saved-track-change {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 4px 12px;
+}
+.saved-paste textarea {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+}

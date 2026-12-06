@@ -505,6 +505,15 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  const addPlaylistItems = useCallback(
+    (items: Array<{ url: string; title?: string }>, play = false) => {
+      if (items.length === 0) return;
+      setPlaylistError(null);
+      sendWs({ type: 'playlist:addMany', items: items.map((i) => ({ url: i.url, title: i.title })), play });
+    },
+    [sendWs],
+  );
+
   const controlPlaylist = useCallback(
     (
       action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
@@ -592,6 +601,7 @@ export function useRoomStore() {
     deleteChannel,
     sendChatMessage,
     addPlaylistItem,
+    addPlaylistItems,
     controlPlaylist,
     removePlaylistItem,
     movePlaylistItem,

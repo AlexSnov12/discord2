@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 export interface AppConfig {
   /** HTTP port the backend listens on (behind Caddy). */
   port: number;
@@ -30,6 +33,10 @@ export interface AppConfig {
   audioProxyEnabled: boolean;
   ytDlpPath: string;
   ytdlpCookiesPath: string | null;
+  /** Directory where the video relay caches yt-dlp downloads (TikTok). */
+  videoCacheDir: string;
+  /** Minimum pause between YouTube searches made while resolving Spotify/pasted tracks. */
+  ytSearchGapMs: number;
   /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
   filesDir: string;
   /** Maximum size in bytes of a single chat file upload. */
@@ -146,6 +153,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
     audioProxyMaxConcurrent,
+    ytSearchGapMs: parseIntInRange('YT_SEARCH_GAP_MS', env.YT_SEARCH_GAP_MS, 1000, 0, 60_000, errors),
+    videoCacheDir: nonEmpty(env.VIDEO_CACHE_DIR) ?? join(tmpdir(), 'discord2-video-cache'),
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,
