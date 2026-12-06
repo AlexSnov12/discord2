@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
-import { Hash, Minus, Paperclip, Plus, Send, Smile, Trash2, Upload, Users, X } from 'lucide-react';
+import { Hash, Minus, Paperclip, Plus, Send, Smile, Star, Trash2, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
+import { refreshStickerFavorites, setStickerFavorite, useStickerFavorites } from '../utils/stickerFavorites.js';
 import { StickerPicker } from './StickerPicker.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
@@ -82,8 +83,30 @@ async function prepareChatImage(file: File): Promise<string> {
 
 function ChatSticker({ url }: { url: string }) {
   const [broken, setBroken] = useState(false);
+  const { ids, loaded } = useStickerFavorites();
+  const id = /^\/api\/stickers\/([^/]+)\/image$/.exec(url)?.[1] ?? null;
+  useEffect(() => {
+    if (!loaded) void refreshStickerFavorites();
+  }, [loaded]);
   if (broken) return <div className="chat-image-expired">Sticker no disponible</div>;
-  return <img src={url} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />;
+  const fav = id !== null && ids.includes(id);
+  return (
+    <div className="chat-sticker-wrap">
+      <img src={url} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />
+      {id && (
+        <button
+          type="button"
+          className={`chat-sticker-fav ${fav ? 'on' : ''}`}
+          aria-label={fav ? 'Quitar de mis favoritos' : 'Añadir a mis favoritos'}
+          aria-pressed={fav}
+          title={fav ? 'Quitar de mis favoritos' : 'Añadir a mis favoritos'}
+          onClick={() => void setStickerFavorite(id, !fav).catch(() => undefined)}
+        >
+          <Star size={13} fill={fav ? 'currentColor' : 'none'} />
+        </button>
+      )}
+    </div>
+  );
 }
 
 function ChatImageAttachment({ url }: { url: string }) {

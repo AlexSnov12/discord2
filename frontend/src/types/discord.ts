@@ -161,9 +161,16 @@ export type ServerWsMessage =
 
 export interface StickerInfo {
   id: string;
+  /** Only personal stickers have a name. */
+  name?: string | null;
   animated: boolean;
   hasSound: boolean;
   soundMs: number | null;
+}
+
+/** A favorite as returned by the server (it may belong to somebody else's personal pack). */
+export interface FavoriteSticker extends StickerInfo {
+  packName: string;
 }
 
 export interface StickerPack {
