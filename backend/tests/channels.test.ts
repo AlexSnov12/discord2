@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createServer } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import { TokenVerifier } from 'livekit-server-sdk';
 import type { DB } from '../src/db.js';
-import { buildRestApp, registerAndGetCookie, testConfig } from './helpers.js';
+import { buildRestApp, register, registerAndGetCookie, sessionCookie, testConfig } from './helpers.js';
 
 describe('channel & media routes', () => {
   let app: FastifyInstance;
@@ -195,14 +196,66 @@ describe('channel & media routes', () => {
     ).toBe(404);
   });
 
-  it('returns Neko config with role-appropriate password', async () => {
+  it('provisions a Neko member with name and absolute avatar and returns auto-login credentials', async () => {
+    const calls: { method: string; url: string; auth?: string; body: Record<string, unknown> }[] = [];
+    const members = new Set<string>();
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        calls.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, body });
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/api/login') return void res.end(JSON.stringify({ token: 'tok' }));
+        const id = req.url!.split('/')[3];
+        if (req.method === 'GET') {
+          if (!members.has(id!)) return void res.writeHead(404).end('{}');
+          return void res.end('{}');
+        }
+        if (req.url === '/api/members') members.add(body.username as string);
+        res.writeHead(req.url === '/api/members' ? 200 : 204).end('{}');
+      });
+    });
+    await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
+    const port = (fake.address() as { port: number }).port;
+    try {
+      await app.close();
+      ({ app, db } = await buildRestApp(testConfig({ nekoInternalUrl: `http://127.0.0.1:${port}`, allowedOrigins: ['https://d2.example:4443'] })));
+      const cookie = sessionCookie(await register(app, 'member9'));
+      const userId = (db.prepare("SELECT id FROM users WHERE username='member9'").get() as { id: number }).id;
+      db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run('data:image/png;base64,iVBORw0KGgo=', userId);
+
+      const first = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } });
+      const cfg = first.json() as { login: { usr: string; pwd: string }; path: string };
+      expect(cfg.path).toBe('/neko/');
+      expect(cfg.login.usr).toBe(`u${userId}`);
+      expect(cfg.login.pwd).toMatch(/^[a-f0-9]{32}$/);
+      expect(first.json()).not.toHaveProperty('password');
+      const create = calls.find((c) => c.method === 'POST' && c.url === '/api/members')!;
+      expect(create.auth).toBe('Bearer tok');
+      expect(create.body).toMatchObject({ username: cfg.login.usr, password: cfg.login.pwd });
+      expect((create.body.profile as { avatar: string; name: string }).avatar).toMatch(
+        new RegExp(`^https://d2\\.example:4443/api/users/${userId}/avatar\\?v=[a-f0-9]{10}$`),
+      );
+
+      // Second call updates the existing member instead of creating it again, same credentials.
+      const second = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } });
+      expect(second.json().login).toEqual(cfg.login);
+      expect(calls.filter((c) => c.method === 'POST' && c.url === `/api/members/u${userId}`)).toHaveLength(1);
+    } finally {
+      await new Promise((r) => fake.close(r));
+    }
+  });
+
+  it('returns Neko config without login when Neko is unreachable', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/media/neko-config' })).statusCode).toBe(401);
-    const member = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie: memberCookie } });
-    expect(member.statusCode).toBe(200);
-    expect(member.json()).toMatchObject({ path: '/neko/', displayName: 'member1', password: 'neko-user', isAdmin: false });
-    expect(member.json()).not.toHaveProperty('adminPassword');
-    const admin = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie: adminCookie } });
-    expect(admin.json()).toMatchObject({ displayName: 'admin1', password: 'neko-user', adminPassword: 'neko-admin', isAdmin: true });
+    await app.close();
+    ({ app, db } = await buildRestApp(testConfig({ nekoInternalUrl: 'http://127.0.0.1:1' })));
+    const cookie = sessionCookie(await register(app, 'member8'));
+    const res = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ path: '/neko/', displayName: 'member8' });
+    expect(res.json()).not.toHaveProperty('login');
   });
 
   it('audio proxy is disabled by default and validates URLs', async () => {

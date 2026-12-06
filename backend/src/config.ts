@@ -24,6 +24,7 @@ export interface AppConfig {
   nekoPath: string;
   nekoPassword: string | null;
   nekoAdminPassword: string | null;
+  nekoInternalUrl: string;
   /** Browser origins allowed to open the WebSocket. Empty = no Origin check. */
   allowedOrigins: string[];
   audioProxyEnabled: boolean;
@@ -136,6 +137,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     nekoPath,
     nekoPassword: nonEmpty(env.NEKO_PASSWORD),
     nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),
+    nekoInternalUrl: (nonEmpty(env.NEKO_INTERNAL_URL) ?? 'http://127.0.0.1:8080').replace(/\/+$/, ''),
     allowedOrigins,
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
