@@ -298,8 +298,13 @@ describe('useRoomStore chat events', () => {
     expect(result.current.pinsByChannel[1]!.map((m) => m.id)).toEqual([10]);
     expect(result.current.messagesByChannel[1]![0]!.pinnedAt).toBe(55);
 
+    emit({ type: 'chat:message', message: { id: 11, channelId: 1, userId: 1, username: 'alex', content: 'resp', createdAt: 2, replyToId: 10, reply: { id: 10, userId: 1, username: 'alex', content: 'editado', hasAttachment: false } } });
+    expect(result.current.messagesByChannel[1]![1]!.reply).not.toBeNull();
     emit({ type: 'chat:pinned', channelId: 1, messageId: 10, pinned: false });
     expect(result.current.pinsByChannel[1]).toEqual([]);
     expect(result.current.messagesByChannel[1]![0]!.pinnedAt).toBeNull();
+
+    emit({ type: 'chat:deleted', channelId: 1, messageId: 10 });
+    expect(result.current.messagesByChannel[1]!.map((m) => [m.id, m.reply])).toEqual([[11, null]]);
   });
 });

@@ -331,8 +331,12 @@ export function useRoomStore() {
             const messageId = Number(data.messageId);
             setMessagesByChannel((prev) => {
               const existing = prev[channelId];
-              if (!existing || !existing.some((m) => m.id === messageId)) return prev;
-              return { ...prev, [channelId]: existing.filter((m) => m.id !== messageId) };
+              if (!existing) return prev;
+              // Replies to the deleted message now quote "mensaje eliminado".
+              const next = existing
+                .filter((m) => m.id !== messageId)
+                .map((m) => (m.replyToId === messageId && m.reply ? { ...m, reply: null } : m));
+              return { ...prev, [channelId]: next };
             });
           } else if (type === 'presence:state') {
             const list = Array.isArray(data.users)
