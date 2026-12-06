@@ -1,4 +1,3 @@
-import { Avatar } from './Avatar.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Room,
@@ -31,9 +30,10 @@ import {
   EyeOff,
   Eye,
   Wifi,
-  Radio,
   Smile,
 } from 'lucide-react';
+import { AdaptiveGrid } from './AdaptiveGrid.js';
+import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { StickerPicker } from './StickerPicker.js';
@@ -93,15 +93,6 @@ interface TrackEntry {
   isLocal: boolean;
   source: Track.Source;
   track: Track;
-}
-
-/** Participant card view-model (WebRTC participants or native-engine roster). */
-interface ParticipantCardModel {
-  identity: string;
-  name: string;
-  isLocal: boolean;
-  micEnabled: boolean;
-  screenSharing: boolean;
 }
 
 function screenShareQualityLabel(quality: ScreenShareQuality): string {
@@ -1021,16 +1012,33 @@ export function VoiceStage({
         // Our own mic state is authoritative locally (instant feedback on toggle).
         micEnabled: p.is_local ? micEnabled : !p.mic_muted,
         screenSharing: p.is_local ? screenSharing : p.screen_sharing,
+        deafened: p.is_local ? deafened : false,
+        mutedByMe: !p.is_local && Boolean(mutedUsers[p.identity]),
       }));
     }
-    return participants.map((p) => ({
-      identity: p.identity,
-      name: p.name || p.identity,
-      isLocal: p.isLocal || (selfIdentity !== null && p.identity === selfIdentity),
-      micEnabled: p.isMicrophoneEnabled,
-      screenSharing: p.isScreenShareEnabled ?? false,
-    }));
-  }, [useNativeRoster, nativeParticipants, participants, selfIdentity, micEnabled, screenSharing]);
+    return participants.map((p) => {
+      const isLocal = p.isLocal || (selfIdentity !== null && p.identity === selfIdentity);
+      return {
+        identity: p.identity,
+        name: p.name || p.identity,
+        isLocal,
+        micEnabled: isLocal && nativeMode ? micEnabled : p.isMicrophoneEnabled,
+        screenSharing: isLocal && nativeMode ? screenSharing : (p.isScreenShareEnabled ?? false),
+        deafened: isLocal ? deafened : false,
+        mutedByMe: !isLocal && Boolean(mutedUsers[p.identity]),
+      };
+    });
+  }, [
+    useNativeRoster,
+    nativeParticipants,
+    participants,
+    selfIdentity,
+    micEnabled,
+    screenSharing,
+    deafened,
+    mutedUsers,
+    nativeMode,
+  ]);
 
   // Native mode: your own screen share comes back from the SFU and is shown inside the
   // local broadcast tile (with its controls), never as a separate remote-style tile.
@@ -1041,6 +1049,7 @@ export function VoiceStage({
     (t) => !hiddenTrackKeys[t.key] && t !== nativeSelfScreen,
   );
   const showLocalBroadcast = nativeMode && screenSharing;
+  const hasStreams = visibleVideoTracks.length > 0 || showLocalBroadcast;
 
   const statusLabel = useMemo(() => {
     switch (connState) {
@@ -1214,117 +1223,88 @@ export function VoiceStage({
               </div>
             )}
 
-            {(visibleVideoTracks.length > 0 || showLocalBroadcast) && (
-              <div className="video-grid">
-                {showLocalBroadcast && (
-                  <LocalNativeBroadcastTile
-                    qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
-                    systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
-                    previewTrack={nativeSelfScreen?.track ?? null}
-                    previewUrl={nativePreviewUrl}
-                    onStop={() => void toggleScreenShare()}
-                  />
-                )}
-                {visibleVideoTracks.map((entry) => {
-                    const isScreen = entry.source === Track.Source.ScreenShare;
-                    const tileMuted = isScreen
-                      ? Boolean(mutedStreams[entry.participantIdentity])
-                      : Boolean(mutedUsers[entry.participantIdentity]);
-                    const tileVolume = isScreen
-                      ? (streamVolumes[entry.participantIdentity] ?? 1)
-                      : (volumes[entry.participantIdentity] ?? 1);
-                    return (
-                      <TrackVideoTile
-                        key={entry.key}
-                        entry={entry}
-                        isSpeaking={speakerIds.has(entry.participantIdentity)}
-                        isPinned={pinnedTrackKey === entry.key}
-                        isMuted={tileMuted}
-                        volume={tileVolume}
-                        onTogglePin={() =>
-                          setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
-                        }
-                        onToggleMute={() =>
-                          isScreen
-                            ? toggleStreamMuted(entry.participantIdentity)
-                            : toggleUserMuted(entry.participantIdentity)
-                        }
-                        onVolumeChange={(vol) =>
-                          isScreen
-                            ? setStreamVolume(entry.participantIdentity, vol)
-                            : setUserVolume(entry.participantIdentity, vol)
-                        }
-                        onHide={() => {
-                          const match = remoteStreams.find((s) => s.key === entry.key);
-                          if (match) {
-                            setStreamSubscribed(match, false);
-                          } else {
-                            setHiddenTrackKeys((prev) => ({ ...prev, [entry.key]: true }));
+            <div className={`stage-area ${hasStreams ? 'has-streams' : 'no-streams'}`}>
+              {hasStreams && (
+                <div className="stage-streams">
+                  <div className="video-grid">
+                    {showLocalBroadcast && (
+                      <LocalNativeBroadcastTile
+                        qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
+                        systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                        previewTrack={nativeSelfScreen?.track ?? null}
+                        previewUrl={nativePreviewUrl}
+                        onStop={() => void toggleScreenShare()}
+                      />
+                    )}
+                    {visibleVideoTracks.map((entry) => {
+                      const isScreen = entry.source === Track.Source.ScreenShare;
+                      const tileMuted = isScreen
+                        ? Boolean(mutedStreams[entry.participantIdentity])
+                        : Boolean(mutedUsers[entry.participantIdentity]);
+                      const tileVolume = isScreen
+                        ? (streamVolumes[entry.participantIdentity] ?? 1)
+                        : (volumes[entry.participantIdentity] ?? 1);
+                      return (
+                        <TrackVideoTile
+                          key={entry.key}
+                          entry={entry}
+                          isSpeaking={speakerIds.has(entry.participantIdentity)}
+                          isPinned={pinnedTrackKey === entry.key}
+                          isMuted={tileMuted}
+                          volume={tileVolume}
+                          onTogglePin={() =>
+                            setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
                           }
-                        }}
+                          onToggleMute={() =>
+                            isScreen
+                              ? toggleStreamMuted(entry.participantIdentity)
+                              : toggleUserMuted(entry.participantIdentity)
+                          }
+                          onVolumeChange={(vol) =>
+                            isScreen
+                              ? setStreamVolume(entry.participantIdentity, vol)
+                              : setUserVolume(entry.participantIdentity, vol)
+                          }
+                          onHide={() => {
+                            const match = remoteStreams.find((s) => s.key === entry.key);
+                            if (match) {
+                              setStreamSubscribed(match, false);
+                            } else {
+                              setHiddenTrackKeys((prev) => ({ ...prev, [entry.key]: true }));
+                            }
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className={`stage-participants ${hasStreams ? 'is-strip' : 'is-full'}`}>
+                <AdaptiveGrid
+                  gap={hasStreams ? 8 : 12}
+                  maxTileWidth={hasStreams ? 280 : 480}
+                  ariaLabel="Participantes en la sala de voz"
+                >
+                  {participantCards.map((p) => {
+                    const isSpeaking = speakerIds.has(p.identity);
+                    const isMuted = Boolean(mutedUsers[p.identity]);
+                    const vol = volumes[p.identity] ?? 1;
+                    return (
+                      <ParticipantTile
+                        key={p.identity}
+                        participant={p}
+                        avatarSrc={avatarByIdentity.get(p.identity)}
+                        isSpeaking={isSpeaking}
+                        isMuted={isMuted}
+                        volume={vol}
+                        onToggleMute={() => toggleUserMuted(p.identity)}
+                        onVolumeChange={(nextVol) => setUserVolume(p.identity, nextVol)}
                       />
                     );
                   })}
+                </AdaptiveGrid>
               </div>
-            )}
-
-            <div className="participant-cards">
-              {participantCards.map((p) => {
-                const isLocal = p.isLocal;
-                const isSpeaking = speakerIds.has(p.identity);
-                const isMuted = Boolean(mutedUsers[p.identity]);
-                const vol = isMuted ? 0 : (volumes[p.identity] ?? 1);
-                return (
-                  <div
-                    key={p.identity}
-                    className={`participant-card ${isSpeaking ? 'speaking' : ''}`}
-                    data-speaking={isSpeaking ? 'true' : undefined}
-                  >
-                    <div className="participant-top">
-                      <Avatar src={avatarByIdentity.get(p.identity)} name={p.name || '?'} />
-                      <div>
-                        <div className="participant-name">
-                          {p.name}
-                          {isLocal ? ' (Tú)' : ''}
-                        </div>
-                        <div className="participant-state">
-                          {p.micEnabled ? 'Micrófono activo' : 'Silenciado'}
-                          {p.screenSharing ? ' · Transmitiendo' : ''}
-                          {isMuted && !isLocal ? ' · Muteado por ti' : ''}
-                        </div>
-                      </div>
-                      {p.screenSharing && (
-                        <Radio size={14} className="accent-green participant-live" aria-label="Transmitiendo" />
-                      )}
-                    </div>
-
-                    {!isLocal && (
-                      <div className="participant-volume-bar">
-                        <button
-                          type="button"
-                          className={`icon-btn-sm ${isMuted ? 'is-off' : ''}`}
-                          onClick={() => toggleUserMuted(p.identity)}
-                          title={isMuted ? 'Desmutear usuario' : 'Mutear usuario localmente'}
-                        >
-                          {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                        </button>
-                        <label className="volume-slider-row">
-                          <span>{Math.round(vol * 100)}%</span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.05}
-                            value={vol}
-                            onChange={(e) => setUserVolume(p.identity, Number(e.target.value))}
-                            aria-label={`Volumen de ${p.name}`}
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
             </div>
           </div>
 

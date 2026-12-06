@@ -747,11 +747,270 @@ input {
 
 .voice-content {
   flex: 1;
-  overflow-y: auto;
-  padding: 1.15rem;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0.9rem 1.15rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.75rem;
+}
+
+.stage-area {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 0.75rem;
+}
+
+.stage-streams {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stage-streams .video-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.stage-streams .video-tile {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.stage-streams .video-tile-screen,
+.stage-streams .video-tile.is-pinned,
+.stage-streams .local-broadcast-tile {
+  max-height: 100%;
+  min-height: 0;
+}
+
+.stage-participants {
+  min-height: 0;
+  display: flex;
+}
+
+.stage-participants.is-full {
+  flex: 1;
+}
+
+.stage-participants.is-strip {
+  flex: 0 0 auto;
+  height: clamp(120px, 24vh, 220px);
+}
+
+.adaptive-grid {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.adaptive-grid-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.adaptive-grid-item {
+  flex: 0 0 auto;
+  width: var(--tile-w, 220px);
+  height: var(--tile-h, 124px);
+  transition: width 160ms ease, height 160ms ease;
+}
+
+.participant-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-elevated);
+  border: 2px solid var(--border-subtle);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.participant-tile.is-menu-open {
+  z-index: 30;
+}
+
+.participant-tile-center {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.participant-tile .participant-tile-avatar {
+  width: clamp(40px, calc(var(--tile-h, 140px) * 0.44), 120px);
+  height: clamp(40px, calc(var(--tile-h, 140px) * 0.44), 120px);
+  font-size: clamp(1rem, calc(var(--tile-h, 140px) * 0.2), 2.5rem);
+  transition: width 160ms ease, height 160ms ease, font-size 160ms ease;
+}
+
+.participant-tile-statuses {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.participant-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.participant-status-icon.is-mic-off,
+.participant-status-icon.is-deafened,
+.participant-status-icon.is-muted-by-me {
+  color: #ff8a8e;
+}
+
+.participant-status-icon.is-live {
+  color: var(--green);
+}
+
+.participant-tile-name-pill {
+  position: absolute;
+  left: 0.45rem;
+  bottom: 0.45rem;
+  max-width: calc(100% - 2.9rem);
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.66);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.participant-tile-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.participant-tile-menu-anchor {
+  position: absolute;
+  right: 0.45rem;
+  bottom: 0.45rem;
+  z-index: 5;
+}
+
+.participant-tile-menu-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.85;
+}
+
+.participant-tile-menu-btn:hover,
+.participant-tile-menu-btn:focus-visible,
+.participant-tile-menu-btn.active {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.86);
+}
+
+.participant-tile-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.4rem);
+  z-index: 40;
+  min-width: 205px;
+  padding: 0.55rem;
+  border-radius: 10px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.participant-menu-mute {
+  width: 100%;
+  border: none;
+  border-radius: 7px;
+  padding: 0.42rem 0.55rem;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  text-align: left;
+}
+
+.participant-menu-mute:hover {
+  background: var(--bg-hover);
+}
+
+.participant-menu-mute.is-off {
+  background: rgba(218, 55, 60, 0.22);
+  color: #ffb0b3;
+}
+
+.participant-menu-volume {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.participant-menu-volume-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.participant-menu-volume input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adaptive-grid-item,
+  .participant-tile,
+  .participant-tile .participant-tile-avatar {
+    transition: none;
+  }
 }
 
 .video-grid {
@@ -775,8 +1034,13 @@ input {
 }
 
 .video-tile.speaking,
-.participant-card.speaking {
+.participant-card.speaking,
+.participant-tile.speaking {
   border-color: var(--green);
+}
+
+.participant-tile.speaking {
+  box-shadow: 0 0 0 2px rgba(35, 165, 90, 0.28);
 }
 
 /* Native-mode local broadcast. Same 16:9 box with or without a preview (no size jump when the
@@ -1827,12 +2091,12 @@ input {
 }
 
 .streams-selector-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 0.6rem;
   padding: 0.55rem 0.75rem;
-  margin-bottom: 0.75rem;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.07);
