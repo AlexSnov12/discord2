@@ -1940,3 +1940,135 @@ input {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+/* --- Image lightbox & chat file cards --- */
+button.chat-image-wrap {
+  padding: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(0, 0, 0, 0.82);
+  outline: none;
+}
+
+.lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  padding: 0.6rem 0.9rem;
+  z-index: 1;
+}
+
+.lightbox-zoom {
+  margin-right: auto;
+  font-size: 0.85rem;
+  color: #dbdee1;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  color: #f2f3f5;
+  background: rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.lightbox-btn:hover,
+.lightbox-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.22);
+  outline: 2px solid #8ea1ff;
+  outline-offset: 1px;
+}
+
+.lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.lightbox-image {
+  flex: none;
+  max-width: none;
+  max-height: none;
+  cursor: grab;
+  user-select: none;
+  transform-origin: center center;
+  transition: transform 0.12s ease-out;
+}
+
+.lightbox-image.dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-image {
+    transition: none;
+  }
+}
+
+.chat-file-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: min(420px, 100%);
+  margin-top: 0.35rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.chat-file-icon {
+  display: inline-flex;
+  color: var(--text-muted, #949ba4);
+}
+
+.chat-file-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.chat-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.chat-file-info small {
+  font-size: 0.75rem;
+  color: var(--text-muted, #949ba4);
+}
+
+.chat-folder-input {
+  margin-top: 0.3rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  font-size: 0.8rem;
+}
