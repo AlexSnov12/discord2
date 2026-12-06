@@ -227,7 +227,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
       const rawAttachment = typeof msg.attachmentUrl === 'string' ? msg.attachmentUrl.trim() : '';
       const attachmentUrl = rawAttachment
-        ? /^\/api\/uploads\/[a-f0-9-]{8,64}$/i.test(rawAttachment)
+        ? /^\/api\/(?:uploads|files)\/[a-f0-9-]{8,64}$/i.test(rawAttachment)
           ? rawAttachment
           : null
         : null;

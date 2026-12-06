@@ -140,9 +140,14 @@ services:
       - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
       - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}
       - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
+      - FILES_DIR=/media/Discord2
+      - MAX_FILE_BYTES=${MAX_FILE_BYTES:-2147483648}
     volumes:
       - backend_data:/data
       - ./cookies:/cookies
+      # Archivos subidos al chat (persistentes, en el disco del anfitrión). El usuario del
+      # contenedor (node, uid 1000) debe poder escribir; ':z' reetiqueta para SELinux.
+      - ${FILES_HOST_DIR:-/mnt/media/Discord2}:/media/Discord2:z
 
   frontend:
     build:

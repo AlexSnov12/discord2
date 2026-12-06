@@ -131,6 +131,14 @@ export function buildWebSocketUrl(
   return `${wsProto}//${loc.host}/ws`;
 }
 
+export interface ChatFileMeta {
+  id: string;
+  name: string;
+  size: number;
+  folder: string;
+  createdAt: number;
+}
+
 export const api = {
   async register(input: {
     username: string;
@@ -261,10 +269,32 @@ export const api = {
     return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
   },
 
-  async uploadChatImage(dataUrl: string): Promise<{ url: string; expiresAt: number }> {
-    return requestJson<{ url: string; expiresAt: number }>('/api/uploads', {
+  async uploadChatImage(dataUrl: string, channelId?: number): Promise<{ url: string }> {
+    return requestJson<{ url: string }>('/api/uploads', {
       method: 'POST',
-      body: JSON.stringify({ dataUrl }),
+      body: JSON.stringify({ dataUrl, channelId }),
     });
+  },
+
+  async uploadChatFile(
+    file: File,
+    opts: { folder?: string; channelId?: number } = {},
+  ): Promise<{ url: string; name: string; size: number; folder: string }> {
+    const query = new URLSearchParams({ name: file.name });
+    if (opts.folder?.trim()) query.set('folder', opts.folder.trim());
+    else if (opts.channelId !== undefined) query.set('channelId', String(opts.channelId));
+    return requestJson(`/api/files?${query.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  },
+
+  async getChatFileMeta(fileUrl: string): Promise<ChatFileMeta> {
+    return requestJson<ChatFileMeta>(`${fileUrl}/meta`);
+  },
+
+  async listFileFolders(): Promise<string[]> {
+    return (await requestJson<{ folders: string[] }>('/api/files/folders')).folders;
   },
 };

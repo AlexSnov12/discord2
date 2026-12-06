@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from 'react';
-import { Hash, ImagePlus, Send, Users, X } from 'lucide-react';
+import { Hash, Paperclip, Send, Users, X } from 'lucide-react';
 import { api } from '../api/client.js';
+import { ImageLightbox } from './ImageLightbox.js';
+import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
 import type { Channel, ChatMessage, PresenceUser } from '../types/discord.js';
 
@@ -48,21 +50,30 @@ async function prepareChatImage(file: File): Promise<string> {
 
 function ChatImageAttachment({ url }: { url: string }) {
   const [expired, setExpired] = useState(false);
+  const [open, setOpen] = useState(false);
 
   if (expired) {
-    return <div className="chat-image-expired">Imagen expirada (24h)</div>;
+    return <div className="chat-image-expired">Imagen no disponible</div>;
   }
 
   return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="chat-image-wrap">
-      <img
-        src={url}
-        alt="Imagen adjunta"
-        className="chat-image"
-        loading="lazy"
-        onError={() => setExpired(true)}
-      />
-    </a>
+    <>
+      <button
+        type="button"
+        className="chat-image-wrap"
+        aria-label="Ver imagen ampliada"
+        onClick={() => setOpen(true)}
+      >
+        <img
+          src={url}
+          alt="Imagen adjunta"
+          className="chat-image"
+          loading="lazy"
+          onError={() => setExpired(true)}
+        />
+      </button>
+      {open && <ImageLightbox src={url} alt="Imagen adjunta" onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -75,6 +86,9 @@ export function TextChat({
 }: TextChatProps) {
   const [draft, setDraft] = useState('');
   const [stagedImage, setStagedImage] = useState<string | null>(null);
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [folder, setFolder] = useState('');
+  const [folders, setFolders] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(true);
@@ -95,10 +109,13 @@ export function TextChat({
 
   const stageFile = async (file: File) => {
     setUploadError(null);
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Solo se permiten imágenes (PNG, JPG, WebP, GIF).');
+    if (!/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) {
+      setStagedImage(null);
+      setStagedFile(file);
+      void api.listFileFolders().then(setFolders).catch(() => setFolders([]));
       return;
     }
+    setStagedFile(null);
     try {
       const dataUrl = await prepareChatImage(file);
       setStagedImage(dataUrl);
@@ -131,13 +148,30 @@ export function TextChat({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed && !stagedImage) return;
+    if (!trimmed && !stagedImage && !stagedFile) return;
+
+    if (stagedFile) {
+      setUploading(true);
+      setUploadError(null);
+      try {
+        const { url } = await api.uploadChatFile(stagedFile, { folder, channelId: channel.id });
+        onSendMessage(channel.id, trimmed, url);
+        setDraft('');
+        setStagedFile(null);
+        setFolder('');
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Error al subir el archivo');
+      } finally {
+        setUploading(false);
+      }
+      return;
+    }
 
     if (stagedImage) {
       setUploading(true);
       setUploadError(null);
       try {
-        const { url } = await api.uploadChatImage(stagedImage);
+        const { url } = await api.uploadChatImage(stagedImage, channel.id);
         onSendMessage(channel.id, trimmed, url);
         setDraft('');
         setStagedImage(null);
@@ -191,7 +225,12 @@ export function TextChat({
                     <span className="message-time">{formatMessageTime(msg.createdAt)}</span>
                   </div>
                   {msg.content && <div className="message-content">{msg.content}</div>}
-                  {msg.attachmentUrl && <ChatImageAttachment url={msg.attachmentUrl} />}
+                  {msg.attachmentUrl &&
+                    (msg.attachmentUrl.startsWith('/api/files/') ? (
+                      <ChatFileCard url={msg.attachmentUrl} />
+                    ) : (
+                      <ChatImageAttachment url={msg.attachmentUrl} />
+                    ))}
                 </div>
               </div>
             ))
@@ -210,7 +249,7 @@ export function TextChat({
             <img src={stagedImage} alt="Vista previa" />
             <div className="chat-attachment-info">
               <span>Imagen lista para enviar</span>
-              <small>Se borrará automáticamente en 24 horas</small>
+              <small>Se guarda de forma permanente</small>
             </div>
             <button
               type="button"
@@ -223,23 +262,58 @@ export function TextChat({
           </div>
         )}
 
+        {stagedFile && (
+          <div className="chat-attachment-preview">
+            <span className="chat-file-icon" aria-hidden="true">
+              <FileTypeIcon name={stagedFile.name} />
+            </span>
+            <div className="chat-attachment-info">
+              <span>{stagedFile.name}</span>
+              <small>{formatBytes(stagedFile.size)} · se guarda de forma permanente</small>
+              <input
+                type="text"
+                className="chat-folder-input"
+                list="chat-folder-options"
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
+                placeholder={`Carpeta (vacío = #${channel.name})`}
+                aria-label="Carpeta de destino"
+                maxLength={200}
+                disabled={uploading}
+              />
+              <datalist id="chat-folder-options">
+                {folders.map((f) => (
+                  <option key={f} value={f} />
+                ))}
+              </datalist>
+            </div>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              onClick={() => setStagedFile(null)}
+              aria-label="Quitar archivo"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         <form className="chat-composer" onSubmit={(e) => void handleSubmit(e)}>
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
             onChange={handleFileSelect}
             hidden
           />
           <button
             type="button"
             className="icon-btn"
-            aria-label="Adjuntar imagen"
-            title="Adjuntar imagen (expira en 24h)"
+            aria-label="Adjuntar archivo"
+            title="Adjuntar archivo o imagen"
             disabled={!wsConnected || uploading}
             onClick={() => fileInputRef.current?.click()}
           >
-            <ImagePlus size={18} />
+            <Paperclip size={18} />
           </button>
           <input
             type="text"
@@ -257,7 +331,7 @@ export function TextChat({
             type="submit"
             className="btn-primary"
             aria-label="Enviar mensaje"
-            disabled={!wsConnected || uploading || (!draft.trim() && !stagedImage)}
+            disabled={!wsConnected || uploading || (!draft.trim() && !stagedImage && !stagedFile)}
           >
             <Send size={16} />
           </button>
