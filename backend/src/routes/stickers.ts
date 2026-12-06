@@ -11,6 +11,7 @@ import { openZip, ZipError } from '../zip.js';
 
 const STICKER_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
 const MAX_PACKS = 200;
+export const MAX_FAVORITES = 500;
 const MAX_ZIP_ENTRIES = 300;
 const MAX_TEXT_BYTES = 2048;
 const MAX_TITLE_LENGTH = 40;
@@ -99,6 +100,12 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     SELECT s.id, s.file_name AS fileName, s.mime_type AS mimeType, p.dir AS packDir
     FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
   `);
+
+  const listFavorites = db.prepare('SELECT sticker_id AS id FROM sticker_favorites WHERE user_id = ? ORDER BY created_at, rowid');
+  const countFavorites = db.prepare('SELECT COUNT(*) AS n FROM sticker_favorites WHERE user_id = ?');
+  const hasFavorite = db.prepare('SELECT 1 FROM sticker_favorites WHERE user_id = ? AND sticker_id = ?');
+  const addFavorite = db.prepare('INSERT OR IGNORE INTO sticker_favorites (user_id, sticker_id, created_at) VALUES (?, ?, ?)');
+  const removeFavorite = db.prepare('DELETE FROM sticker_favorites WHERE user_id = ? AND sticker_id = ?');
 
   const packInfos = (): PackInfo[] => {
     const rows = listPacks.all() as Omit<PackInfo, 'stickers'>[];
@@ -311,6 +318,28 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       .header('content-security-policy', "default-src 'none'; sandbox")
       .header('cache-control', 'private, max-age=3600')
       .send(createReadStream(path));
+  });
+
+  // Favorites are per user: every query is scoped to request.user.
+  app.get('/api/stickers/favorites', { preHandler: auth }, async (request) => ({
+    ids: (listFavorites.all(request.user!.id) as Array<{ id: string }>).map((r) => r.id),
+  }));
+
+  app.put<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
+    const userId = request.user!.id;
+    if (!stickerExists(db, request.params.id)) return reply.code(404).send({ error: 'Sticker not found' });
+    if (!hasFavorite.get(userId, request.params.id)) {
+      if ((countFavorites.get(userId) as { n: number }).n >= MAX_FAVORITES) {
+        return reply.code(409).send({ error: `Favorites limit reached (${MAX_FAVORITES})` });
+      }
+      addFavorite.run(userId, request.params.id, Date.now());
+    }
+    return reply.code(204).send();
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
+    removeFavorite.run(request.user!.id, request.params.id);
+    return reply.code(204).send();
   });
 
   app.get('/api/stickers', { preHandler: auth }, async () => ({ packs: packInfos() }));

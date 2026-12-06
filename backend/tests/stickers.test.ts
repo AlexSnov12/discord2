@@ -183,6 +183,30 @@ describe('Sticker packs', () => {
     expect((await app.inject({ method: 'GET', url: `/api/stickers/${second.stickers[0].id}/image`, headers: { cookie: ana } })).statusCode).toBe(404);
   });
 
+  it('keeps favorites per user, idempotent, capped, and drops them with the sticker', async () => {
+    const { app, ana, bea, good, importPack } = await setup();
+    const pack = (await importPack(ana, good())).json().pack;
+    const [a, b] = [pack.stickers[0].id, pack.stickers[1].id];
+    const req = (method: 'GET' | 'PUT' | 'DELETE', url: string, cookie?: string) =>
+      app.inject({ method, url, headers: cookie ? { cookie } : {} });
+    expect((await req('GET', '/api/stickers/favorites')).statusCode).toBe(401);
+    expect((await req('PUT', `/api/stickers/${a}/favorite`)).statusCode).toBe(401);
+    expect((await req('PUT', '/api/stickers/aaaaaaaa-bbbb/favorite', ana)).statusCode).toBe(404);
+
+    expect((await req('PUT', `/api/stickers/${a}/favorite`, ana)).statusCode).toBe(204);
+    expect((await req('PUT', `/api/stickers/${a}/favorite`, ana)).statusCode).toBe(204);
+    expect((await req('PUT', `/api/stickers/${b}/favorite`, ana)).statusCode).toBe(204);
+    expect((await req('GET', '/api/stickers/favorites', ana)).json().ids).toEqual([a, b]);
+    expect((await req('GET', '/api/stickers/favorites', bea)).json().ids).toEqual([]);
+
+    expect((await req('DELETE', `/api/stickers/${a}/favorite`, ana)).statusCode).toBe(204);
+    expect((await req('DELETE', `/api/stickers/${a}/favorite`, bea)).statusCode).toBe(204);
+    expect((await req('GET', '/api/stickers/favorites', ana)).json().ids).toEqual([b]);
+
+    await req('DELETE', `/api/stickers/packs/${pack.id}`, ana);
+    expect((await req('GET', '/api/stickers/favorites', ana)).json().ids).toEqual([]);
+  });
+
   it('answers 404 for malformed sticker ids', async () => {
     const { app, ana } = await setup();
     for (const id of ['..', '%2e%2e', 'zzzzzzzz', 'a'.repeat(100)]) {
