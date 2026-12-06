@@ -468,6 +468,10 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         ? (getStickerForReaction.get(stickerId) as { id: string; animated: number; hasSound: number; soundMs: number | null } | undefined)
         : undefined;
       if (!sticker) throw new HubError('NOT_FOUND', 'Sticker not found');
+      // Optional id of the stream the sticker is shown over (`<identity>:<source>`); anything
+      // malformed is dropped so the reaction falls back to the whole room.
+      const streamId =
+        typeof msg.streamId === 'string' && /^[\w:.-]{1,100}$/.test(msg.streamId) ? msg.streamId : null;
 
       const now = Date.now();
       const last = lastReactionAt.get(client.user.id);
@@ -488,6 +492,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         userId: client.user.id,
         username: client.user.displayName || client.user.username,
         stickerId: sticker.id,
+        streamId,
         animated: sticker.animated === 1,
         hasSound: sticker.hasSound === 1,
         soundMs: sticker.soundMs,

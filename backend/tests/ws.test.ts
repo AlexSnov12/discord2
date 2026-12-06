@@ -555,6 +555,24 @@ describe('WebSocket hub', () => {
       expect(outsider.messages.some(isReaction)).toBe(false);
     });
 
+    it('forwards a valid streamId to everybody and drops malformed ones', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      ana.send({ type: 'voice:join', channelId: voiceChannelId() });
+      beto.send({ type: 'voice:join', channelId: voiceChannelId() });
+      await beto.next((m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[]).filter((u) => u.voiceChannelId).length === 2);
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'user-3:screen_share' }, isReaction);
+      expect(mine.streamId).toBe('user-3:screen_share');
+      expect((await beto.next(isReaction)).streamId).toBe('user-3:screen_share');
+      // Malformed ids are dropped (the reaction still goes out, room-wide); beto's own cooldown is separate.
+      for (const [i, bad] of ['a b', '<x>', 'x'.repeat(101), 42].entries()) {
+        const r = await beto.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: bad }, reactOrError);
+        if (i === 0) expect(r).toMatchObject({ type: 'sticker:reaction', streamId: null });
+        else expect(r.type === 'error' && r.code === 'COOLDOWN').toBe(true);
+      }
+    });
+
     it('requires being in a voice channel and a valid sticker', async () => {
       seedSticker();
       const ana = await connectReady(anaCookie);

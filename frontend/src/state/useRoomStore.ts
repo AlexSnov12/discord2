@@ -108,12 +108,17 @@ export const STICKER_COOLDOWN_MS = 10_000;
 
 export function normalizeStickerReaction(raw: Record<string, unknown>): StickerReaction | null {
   if (typeof raw.stickerId !== 'string' || typeof raw.reactionId !== 'string') return null;
+  const streamId =
+    typeof raw.streamId === 'string' && /^[\w:.-]{1,100}$/.test(raw.streamId)
+      ? raw.streamId
+      : null;
   return {
     reactionId: raw.reactionId,
     voiceChannelId: Number(raw.voiceChannelId ?? 0),
     userId: Number(raw.userId ?? 0),
     username: String(raw.username ?? ''),
     stickerId: raw.stickerId,
+    streamId,
     animated: raw.animated === true,
     hasSound: raw.hasSound === true,
     soundMs: typeof raw.soundMs === 'number' ? raw.soundMs : null,
@@ -668,8 +673,11 @@ export function useRoomStore() {
   }, []);
 
   const sendStickerReaction = useCallback(
-    (stickerId: string) => {
-      if (sendWs({ type: 'sticker:react', stickerId })) {
+    (stickerId: string, streamId?: string) => {
+      const payload: ClientWsMessage = streamId
+        ? { type: 'sticker:react', stickerId, streamId }
+        : { type: 'sticker:react', stickerId };
+      if (sendWs(payload)) {
         setStickerCooldownUntil(Date.now() + STICKER_COOLDOWN_MS);
       }
     },

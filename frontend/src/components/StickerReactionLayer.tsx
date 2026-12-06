@@ -42,14 +42,19 @@ export function StickerReactionLayer({
   subscribe,
   displayMs = REACTION_DISPLAY_MS,
   soundsEnabled = true,
+  accept,
 }: {
   subscribe: (listener: (reaction: StickerReaction) => void) => () => void;
   displayMs?: number;
   /** False while the listener is deafened: reactions still show, but stay silent. */
   soundsEnabled?: boolean;
+  /** Optional filter: rejected reactions are ignored before `seen`, sound, or rendering. */
+  accept?: (reaction: StickerReaction) => boolean;
 }) {
   const soundsEnabledRef = useRef(soundsEnabled);
   soundsEnabledRef.current = soundsEnabled;
+  const acceptRef = useRef(accept);
+  acceptRef.current = accept;
   const [shown, setShown] = useState<Shown[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>[]>());
   const seen = useRef(new Set<string>());
@@ -60,6 +65,7 @@ export function StickerReactionLayer({
       timers.current.delete(id);
     };
     const unsubscribe = subscribe((reaction) => {
+      if (acceptRef.current && !acceptRef.current(reaction)) return;
       if (seen.current.has(reaction.reactionId)) return; // never show the same event twice
       seen.current.add(reaction.reactionId);
       if (reaction.hasSound && soundsEnabledRef.current) {
