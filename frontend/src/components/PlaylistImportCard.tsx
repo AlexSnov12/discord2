@@ -1,4 +1,4 @@
-import { ListPlus, Play, X } from 'lucide-react';
+import { Bookmark, ListPlus, Play, X } from 'lucide-react';
 import type { PlaylistPreview } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
 
@@ -7,10 +7,10 @@ interface PlaylistImportCardProps {
   onAddAll: () => void;
   onPlayAll: () => void;
   onCancel: () => void;
+  onSave?: () => void;
+  saving?: boolean;
   /** Present when the pasted link also pointed at one video (`watch?v=…&list=…`). */
   onOnlyVideo?: () => void;
-  /** Extra actions (e.g. "Guardar"). */
-  children?: React.ReactNode;
 }
 
 export function PlaylistImportCard({
@@ -18,8 +18,9 @@ export function PlaylistImportCard({
   onAddAll,
   onPlayAll,
   onCancel,
+  onSave,
+  saving = false,
   onOnlyVideo,
-  children,
 }: PlaylistImportCardProps) {
   const totalSec = preview.tracks.reduce((acc, t) => acc + (t.durationSec ?? 0), 0);
   return (
@@ -42,7 +43,12 @@ export function PlaylistImportCard({
           <Play size={14} />
           Añadir y reproducir
         </button>
-        {children}
+        {onSave && (
+          <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={onSave}>
+            <Bookmark size={14} />
+            {saving ? 'Guardando…' : 'Guardar'}
+          </button>
+        )}
         {onOnlyVideo && (
           <button type="button" className="btn-ghost btn-sm" onClick={onOnlyVideo}>
             Solo este vídeo

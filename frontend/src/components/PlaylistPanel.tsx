@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
+import { SavedPlaylists } from './SavedPlaylists.js';
 import type { MediaSearchResult, PlaylistPreview, PlaylistState } from '../types/discord.js';
 import {
   classifyMediaUrl,
@@ -146,6 +147,8 @@ export function PlaylistPanel({
   const [titleInput, setTitleInput] = useState('');
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
   const [preview, setPreview] = useState<PlaylistPreview | null>(null);
+  const [savedReloadKey, setSavedReloadKey] = useState(0);
+  const [savingPreview, setSavingPreview] = useState(false);
   const [pendingVideoUrl, setPendingVideoUrl] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -499,6 +502,21 @@ export function PlaylistPanel({
     closePreview();
   };
 
+  const savePreview = async () => {
+    if (!preview) return;
+    setSavingPreview(true);
+    setSearchError(null);
+    try {
+      await api.saveYouTubePlaylist(preview.sourceUrl);
+      setSavedReloadKey((k) => k + 1);
+      closePreview();
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'No se pudo guardar la playlist');
+    } finally {
+      setSavingPreview(false);
+    }
+  };
+
   const handleResync = () => {
     setAutoplayBlocked(false);
     if (isYouTubeClientMode) {
@@ -657,6 +675,8 @@ export function PlaylistPanel({
           onAddAll={() => addPreview(false)}
           onPlayAll={() => addPreview(true)}
           onCancel={closePreview}
+          onSave={() => void savePreview()}
+          saving={savingPreview}
           onOnlyVideo={
             pendingVideoUrl
               ? () => {
@@ -711,6 +731,8 @@ export function PlaylistPanel({
           </div>
         </div>
       )}
+
+      {onAddMany && <SavedPlaylists onAddMany={onAddMany} reloadKey={savedReloadKey} />}
 
       <div className="playlist-body">
         <div className="player-column">

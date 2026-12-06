@@ -5,6 +5,8 @@ import type {
   LiveKitTokenResponse,
   MediaSearchResult,
   PlaylistPreview,
+  SavedPlaylistDetail,
+  SavedPlaylistSummary,
   NekoConfig,
   User,
 } from '../types/discord.js';
@@ -246,6 +248,30 @@ export const api = {
 
   async getPlaylistPreview(url: string): Promise<PlaylistPreview> {
     return requestJson<PlaylistPreview>(`/api/media/playlist-info?url=${encodeURIComponent(url)}`);
+  },
+
+  async listSavedPlaylists(): Promise<SavedPlaylistSummary[]> {
+    const data = await requestJson<{ playlists?: SavedPlaylistSummary[] }>('/api/playlists');
+    return Array.isArray(data.playlists) ? data.playlists : [];
+  },
+
+  async getSavedPlaylist(id: number): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}`);
+  },
+
+  async saveYouTubePlaylist(url: string, name?: string): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists', {
+      method: 'POST',
+      body: JSON.stringify({ url, ...(name ? { name } : {}) }),
+    });
+  },
+
+  async refreshSavedPlaylist(id: number): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}/refresh`, { method: 'POST' });
+  },
+
+  async deleteSavedPlaylist(id: number): Promise<void> {
+    await requestJson<void>(`/api/playlists/${id}`, { method: 'DELETE' });
   },
 
   async updateProfile(input: {

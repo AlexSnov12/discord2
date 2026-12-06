@@ -1,0 +1,138 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { api } from '../src/api/client.js';
+import { SavedPlaylists } from '../src/components/SavedPlaylists.js';
+import { PlaylistPanel } from '../src/components/PlaylistPanel.js';
+import type { SavedPlaylistDetail, SavedPlaylistSummary } from '../src/types/discord.js';
+
+const summary = (over: Partial<SavedPlaylistSummary> = {}): SavedPlaylistSummary => ({
+  id: 1,
+  name: 'Mi lista',
+  source: 'youtube',
+  sourceUrl: 'https://www.youtube.com/playlist?list=PLabcdefghijk123',
+  createdBy: 'ana',
+  createdAt: 1,
+  updatedAt: 1,
+  trackCount: 2,
+  totalDurationSec: 125,
+  thumbnail: null,
+  canDelete: true,
+  ...over,
+});
+const detail = (over: Partial<SavedPlaylistDetail> = {}): SavedPlaylistDetail => ({
+  ...summary(),
+  tracks: [
+    { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Uno', channel: 'Canal A', durationSec: 61, thumbnail: 'https://i.ytimg.com/a.jpg' },
+    { url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb', title: 'Dos', channel: null, durationSec: 64, thumbnail: null },
+  ],
+  ...over,
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+async function openSection(onAddMany = vi.fn()) {
+  render(<SavedPlaylists onAddMany={onAddMany} />);
+  fireEvent.click(screen.getByRole('button', { name: /Playlists guardadas/ }));
+  await screen.findByText('Mi lista');
+  return onAddMany;
+}
+
+describe('SavedPlaylists', () => {
+  it('does not query the server until the section is opened', () => {
+    const list = vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([]);
+    render(<SavedPlaylists onAddMany={vi.fn()} />);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('lists saved playlists and expands one to show title, channel, duration and thumbnail', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    const get = vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());
+    await openSection();
+    fireEvent.click(screen.getByRole('button', { name: /Mi lista/, expanded: false }));
+    await screen.findByText('Uno');
+    expect(get).toHaveBeenCalledWith(1);
+    expect(screen.getByText(/Canal A · 1:01/)).toBeTruthy();
+    expect(document.querySelector('img.search-thumb')?.getAttribute('src')).toBe('https://i.ytimg.com/a.jpg');
+  });
+
+  it('adds the whole list to the queue, or plays it, in a single call', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());
+    const onAddMany = await openSection();
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir Mi lista a la cola' }));
+    await waitFor(() => expect(onAddMany).toHaveBeenCalledTimes(1));
+    expect(onAddMany.mock.calls[0]).toEqual([
+      [
+        { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Uno' },
+        { url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb', title: 'Dos' },
+      ],
+      false,
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Reproducir Mi lista' }));
+    await waitFor(() => expect(onAddMany).toHaveBeenCalledTimes(2));
+    expect(onAddMany.mock.calls[1]![1]).toBe(true);
+  });
+
+  it('refresh updates the contents through the API', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    const refresh = vi.spyOn(api, 'refreshSavedPlaylist').mockResolvedValue(
+      detail({ trackCount: 1, tracks: [{ url: 'https://www.youtube.com/watch?v=ccccccccccc', title: 'Nueva', channel: null, durationSec: null, thumbnail: null }] }),
+    );
+    await openSection();
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar Mi lista' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith(1));
+    await screen.findByText(/1 pistas/);
+  });
+
+  it('only shows delete when allowed and confirms before deleting', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary({ id: 1, canDelete: false }), summary({ id: 2, name: 'Mía', canDelete: true })]);
+    const del = vi.spyOn(api, 'deleteSavedPlaylist').mockResolvedValue();
+    render(<SavedPlaylists onAddMany={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Playlists guardadas/ }));
+    await screen.findByText('Mía');
+    expect(screen.queryByRole('button', { name: 'Borrar Mi lista' })).toBeNull();
+
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Borrar Mía' }));
+    expect(del).not.toHaveBeenCalled();
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Borrar Mía' }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(screen.queryByText('Mía')).toBeNull());
+  });
+});
+
+describe('Guardar from the import preview', () => {
+  it('saves the previewed playlist through the API and closes the preview', async () => {
+    vi.spyOn(api, 'getPlaylistPreview').mockResolvedValue({
+      source: 'youtube',
+      sourceUrl: 'https://www.youtube.com/playlist?list=PLabcdefghijk123',
+      title: 'Previa',
+      channel: null,
+      tracks: [{ url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Uno', channel: null, durationSec: null, thumbnail: null }],
+    });
+    const save = vi.spyOn(api, 'saveYouTubePlaylist').mockResolvedValue(detail());
+    render(
+      <PlaylistPanel
+        playlist={{ queue: [], currentIndex: -1, isPlaying: false, positionSec: 0, updatedAtMs: 0 }}
+        error={null}
+        joined={false}
+        onJoin={vi.fn()}
+        onLeave={vi.fn()}
+        onAdd={vi.fn()}
+        onAddMany={vi.fn()}
+        onControl={vi.fn()}
+        onRemove={vi.fn()}
+        onMove={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/Busca una canción/), {
+      target: { value: 'https://www.youtube.com/playlist?list=PLabcdefghijk123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Añadir/ }));
+    await screen.findByText('Previa');
+    fireEvent.click(screen.getByRole('button', { name: /Guardar/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith('https://www.youtube.com/playlist?list=PLabcdefghijk123'));
+    await waitFor(() => expect(screen.queryByText('Previa')).toBeNull());
+  });
+});

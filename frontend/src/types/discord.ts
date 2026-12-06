@@ -93,6 +93,24 @@ export interface PlaylistPreview {
   tracks: PlaylistTrack[];
 }
 
+export interface SavedPlaylistSummary {
+  id: number;
+  name: string;
+  source: 'youtube' | 'spotify';
+  sourceUrl: string;
+  createdBy: string | null;
+  createdAt: number;
+  updatedAt: number;
+  trackCount: number;
+  totalDurationSec: number;
+  thumbnail: string | null;
+  canDelete: boolean;
+}
+
+export interface SavedPlaylistDetail extends SavedPlaylistSummary {
+  tracks: PlaylistTrack[];
+}
+
 export type ClientWsMessage =
   | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string }
   | { type: 'voice:join'; channelId: number }
