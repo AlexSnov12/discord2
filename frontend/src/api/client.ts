@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   LiveKitTokenResponse,
   MediaSearchResult,
+  PlaylistPreview,
   NekoConfig,
   User,
 } from '../types/discord.js';
@@ -241,6 +242,10 @@ export const api = {
       `/api/media/search?q=${encodeURIComponent(query)}`,
     );
     return Array.isArray(data.results) ? data.results : [];
+  },
+
+  async getPlaylistPreview(url: string): Promise<PlaylistPreview> {
+    return requestJson<PlaylistPreview>(`/api/media/playlist-info?url=${encodeURIComponent(url)}`);
   },
 
   async updateProfile(input: {

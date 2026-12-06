@@ -76,12 +76,30 @@ export interface MediaSearchResult {
   thumbnail: string | null;
 }
 
+export interface PlaylistTrack {
+  url: string;
+  title: string;
+  channel: string | null;
+  durationSec: number | null;
+  thumbnail: string | null;
+}
+
+/** Preview of an imported (YouTube) playlist. */
+export interface PlaylistPreview {
+  source: 'youtube';
+  sourceUrl: string;
+  title: string;
+  channel: string | null;
+  tracks: PlaylistTrack[];
+}
+
 export type ClientWsMessage =
   | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string }
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
   | { type: 'playlist:add'; url: string; title?: string }
+  | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
   | { type: 'playlist:remove'; itemId: string | number }
   | { type: 'playlist:clear' }
   | { type: 'playlist:ended'; itemId: string | number }

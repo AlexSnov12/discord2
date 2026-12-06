@@ -187,6 +187,32 @@ describe('WebSocket hub', () => {
     expect(queueRows()).toBe(0);
   });
 
+  it('playlist:addMany adds valid tracks in one broadcast, skips bad URLs and can start playback', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const items = [
+      { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Uno' },
+      { url: 'javascript:alert(1)', title: 'Malo' },
+      { url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' },
+    ];
+    await ana.request({ type: 'playlist:add', url: 'https://example.com/previa.mp3', title: 'Previa' }, (m) => m.type === 'playlist:state');
+    const res = await ana.request({ type: 'playlist:addMany', items, play: true }, (m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 3);
+    const state = res.state as { queue: { title: string; addedBy: string }[]; currentIndex: number; isPlaying: boolean };
+    expect(state.queue.map((i) => i.title)).toEqual(['Previa', 'Uno', 'https://www.youtube.com/watch?v=bbbbbbbbbbb']);
+    expect(state.queue[1]).toMatchObject({ addedBy: 'ana' });
+    expect(state.currentIndex).toBe(1);
+    expect(state.isPlaying).toBe(true);
+    expect(queueRows()).toBe(3);
+    const seen = await beto.next((m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 3);
+    expect((seen.state as { currentIndex: number }).currentIndex).toBe(1);
+
+    for (const bad of [{ items: [] }, { items: 'x' }, { items: [{ url: 'file:///etc/passwd' }] }]) {
+      const err = await ana.request({ type: 'playlist:addMany', ...bad }, (m) => m.type === 'error');
+      expect(err.code).toMatch(/INVALID_ACTION|INVALID_URL/);
+    }
+    expect(queueRows()).toBe(3);
+  });
+
   it('adds to the playlist and applies play control with authoritative server state', async () => {
     const ana = await connectReady(anaCookie);
     const beto = await connectReady(betoCookie);

@@ -120,6 +120,7 @@ export function App() {
               clockOffsetMs={store.serverClockOffsetMs}
               isAdmin={store.user.role === 'admin'}
               onAdd={store.addPlaylistItem}
+              onAddMany={store.addPlaylistItems}
               onControl={store.controlPlaylist}
               onRemove={store.removePlaylistItem}
               onMove={store.movePlaylistItem}

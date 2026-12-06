@@ -30,11 +30,13 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { MediaSearchResult, PlaylistState } from '../types/discord.js';
+import { PlaylistImportCard } from './PlaylistImportCard.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState } from '../types/discord.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
   extractYouTubeId,
+  extractYouTubePlaylistId,
   formatTimeSec,
   shouldCorrectDrift,
 } from '../utils/playlistSync.js';
@@ -45,6 +47,8 @@ interface PlaylistPanelProps {
   clockOffsetMs?: number;
   isAdmin?: boolean;
   onAdd: (url: string, title?: string) => void;
+  /** Añade varias pistas de una vez; `play` empieza por la primera añadida. */
+  onAddMany?: (items: Array<{ url: string; title?: string }>, play?: boolean) => void;
   onControl: (
     action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
     opts?: { positionSec?: number; index?: number },
@@ -126,6 +130,7 @@ export function PlaylistPanel({
   clockOffsetMs = 0,
   isAdmin = false,
   onAdd,
+  onAddMany,
   onControl,
   onRemove,
   onMove,
@@ -140,6 +145,8 @@ export function PlaylistPanel({
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
+  const [preview, setPreview] = useState<PlaylistPreview | null>(null);
+  const [pendingVideoUrl, setPendingVideoUrl] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [audioOnlyRelay, setAudioOnlyRelay] = useState(false);
@@ -437,6 +444,21 @@ export function PlaylistPanel({
     const trimmed = urlInput.trim();
     if (!trimmed) return;
 
+    if (isDirectUrl(trimmed) && onAddMany && extractYouTubePlaylistId(trimmed)) {
+      setSearching(true);
+      setSearchError(null);
+      try {
+        setPreview(await api.getPlaylistPreview(trimmed));
+        setPendingVideoUrl(extractYouTubeId(trimmed) ? trimmed : null);
+        setSearchResults([]);
+      } catch (err) {
+        setSearchError(err instanceof Error ? err.message : 'No se pudo importar la playlist');
+      } finally {
+        setSearching(false);
+      }
+      return;
+    }
+
     if (isDirectUrl(trimmed)) {
       onAdd(trimmed, titleInput.trim() || undefined);
       setUrlInput('');
@@ -459,6 +481,22 @@ export function PlaylistPanel({
     } finally {
       setSearching(false);
     }
+  };
+
+  const closePreview = () => {
+    setPreview(null);
+    setPendingVideoUrl(null);
+    setUrlInput('');
+    setTitleInput('');
+  };
+
+  const addPreview = (play: boolean) => {
+    if (!preview || !onAddMany) return;
+    onAddMany(
+      preview.tracks.map((t) => ({ url: t.url, title: t.title })),
+      play,
+    );
+    closePreview();
   };
 
   const handleResync = () => {
@@ -612,6 +650,23 @@ export function PlaylistPanel({
           {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
         </button>
       </form>
+
+      {preview && (
+        <PlaylistImportCard
+          preview={preview}
+          onAddAll={() => addPreview(false)}
+          onPlayAll={() => addPreview(true)}
+          onCancel={closePreview}
+          onOnlyVideo={
+            pendingVideoUrl
+              ? () => {
+                  onAdd(pendingVideoUrl, titleInput.trim() || undefined);
+                  closePreview();
+                }
+              : undefined
+          }
+        />
+      )}
 
       {searchResults.length > 0 && (
         <div className="search-results-panel">

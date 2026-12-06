@@ -305,6 +305,37 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       broadcastPlaylist();
     },
 
+    /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */
+    'playlist:addMany': (client, msg) => {
+      if (!Array.isArray(msg.items) || msg.items.length === 0 || msg.items.length > MAX_QUEUE_LENGTH) {
+        throw new HubError('INVALID_ACTION', 'items must be a non-empty list');
+      }
+      const room = MAX_QUEUE_LENGTH - playlist.queue.length;
+      if (room <= 0) throw new HubError('QUEUE_FULL', 'Playlist is full');
+      const valid: Array<{ url: string; title: string }> = [];
+      for (const raw of msg.items as Array<{ url?: unknown; title?: unknown }>) {
+        const url = validateMediaUrl(raw?.url);
+        if (!url) continue;
+        const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
+        valid.push({ url: url.href, title: (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH) });
+        if (valid.length >= room) break;
+      }
+      if (valid.length === 0) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
+      const firstIndex = playlist.queue.length;
+      const addedAt = Date.now();
+      const insertAll = db.transaction(() => {
+        let { p } = nextQueuePosition.get() as { p: number };
+        for (const item of valid) {
+          const id = Number(insertItem.run(item.url, item.title, client.user.id, p++, addedAt).lastInsertRowid);
+          playlist.queue.push({ id, url: item.url, title: item.title, addedBy: client.user.username, addedAt });
+        }
+      });
+      insertAll();
+      if (msg.play === true) setPlayback({ currentIndex: firstIndex, isPlaying: true, positionSec: 0 });
+      else if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
+      broadcastPlaylist();
+    },
+
     'playlist:remove': (client, msg) => {
       const itemId = msg.itemId;
       const index = playlist.queue.findIndex((item) => item.id === itemId);

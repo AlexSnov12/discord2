@@ -5,6 +5,7 @@ import { createDatabase, type DB } from '../src/db.js';
 import { registerAuthRoutes } from '../src/routes/auth.js';
 import { registerChannelRoutes } from '../src/routes/channels.js';
 import { registerMediaRoutes } from '../src/routes/media.js';
+import { registerPlaylistRoutes } from '../src/routes/playlists.js';
 
 export const INVITE = 'codigo-secreto';
 
@@ -40,6 +41,7 @@ export async function buildRestApp(
   if (opts.channels !== false) {
     registerChannelRoutes(app, db, config);
     registerMediaRoutes(app, db, config);
+    registerPlaylistRoutes(app, db, config);
   }
   await app.ready();
   app.addHook('onClose', async () => db.close());

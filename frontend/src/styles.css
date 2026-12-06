@@ -1949,3 +1949,10 @@ input {
   vertical-align: middle;
   margin-right: 0.25rem;
 }
+
+.playlist-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}

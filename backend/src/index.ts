@@ -8,6 +8,7 @@ import { registerAuthRoutes } from './routes/auth.js';
 import { registerChannelRoutes } from './routes/channels.js';
 import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
 import { registerMediaRoutes } from './routes/media.js';
+import { registerPlaylistRoutes } from './routes/playlists.js';
 import { registerUploadRoutes } from './routes/uploads.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 
@@ -39,6 +40,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerAuthRoutes(app, db, config);
   registerChannelRoutes(app, db, config, { onChannelsChanged: () => hub?.broadcastChannels() });
   registerMediaRoutes(app, db, config);
+  registerPlaylistRoutes(app, db, config);
   registerUploadRoutes(app, db, config);
   registerDiagnosticsRoutes(app, db, config);
 
