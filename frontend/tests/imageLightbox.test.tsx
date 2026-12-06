@@ -98,9 +98,8 @@ describe('Chat file attachments', () => {
     expect(screen.getByRole('link', { name: /descargar informe\.pdf/i })).toHaveAttribute('href', '/api/files/abc12345');
   });
 
-  it('uploads a non-image file with the chosen folder and sends its url', async () => {
-    vi.spyOn(api, 'listFileFolders').mockResolvedValue(['docs']);
-    const upload = vi.spyOn(api, 'uploadChatFile').mockResolvedValue({ url: '/api/files/ffff0000', name: 'a.zip', size: 3, folder: 'docs' });
+  it('uploads a non-image file into the channel folder (no folder prompt) and sends its url', async () => {
+    const upload = vi.spyOn(api, 'uploadChatFile').mockResolvedValue({ url: '/api/files/ffff0000', name: 'a.zip', size: 3, folder: 'general' });
     const onSend = vi.fn();
     const { container } = render(
       <TextChat channel={channel} messages={[]} onlineUsers={[]} wsConnected onSendMessage={onSend} />,
@@ -109,10 +108,11 @@ describe('Chat file attachments', () => {
     expect(input.accept).toBe('');
     const file = new File(['abc'], 'a.zip', { type: 'application/zip' });
     fireEvent.change(input, { target: { files: [file] } });
-    const folder = await screen.findByLabelText('Carpeta de destino');
-    fireEvent.change(folder, { target: { value: 'docs' } });
+    expect(await screen.findByText('a.zip')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Carpeta de destino')).not.toBeInTheDocument();
+    expect(screen.queryByText(/se guarda de forma permanente/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /enviar mensaje/i }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(1, '', '/api/files/ffff0000'));
-    expect(upload).toHaveBeenCalledWith(file, { folder: 'docs', channelId: 1 });
+    expect(upload).toHaveBeenCalledWith(file, { channelId: 1 });
   });
 });

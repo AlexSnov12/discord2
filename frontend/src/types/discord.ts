@@ -78,6 +78,7 @@ export interface MediaSearchResult {
 
 export type ClientWsMessage =
   | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string }
+  | { type: 'chat:delete'; messageId: number }
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
@@ -96,6 +97,7 @@ export type ClientWsMessage =
 export type ServerWsMessage =
   | { type: 'hello'; user: User; serverNowMs?: number }
   | { type: 'chat:message'; message?: Record<string, unknown>; [key: string]: unknown }
+  | { type: 'chat:deleted'; channelId: number; messageId: number }
   | { type: 'presence:state'; users?: unknown[]; onlineUsers?: unknown[] }
   | { type: 'channels:updated'; channels?: unknown[] }
   | { type: 'playlist:state'; state?: Partial<PlaylistState>; serverNowMs?: number; [key: string]: unknown }

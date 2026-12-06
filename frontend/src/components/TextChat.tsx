@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from 'react';
-import { Hash, Paperclip, Send, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
+import { Hash, Minus, Paperclip, Plus, Send, Trash2, Upload, Users, X } from 'lucide-react';
 import { api } from '../api/client.js';
+import { useChatScale } from '../utils/chatScale.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
@@ -12,6 +13,35 @@ interface TextChatProps {
   onlineUsers: PresenceUser[];
   wsConnected: boolean;
   onSendMessage: (channelId: number, content: string, attachmentUrl?: string) => void;
+  /** Id of the signed-in user: enables deleting their own messages. */
+  currentUserId?: number;
+  /** Admins can delete any message. */
+  isAdmin?: boolean;
+  onDeleteMessage?: (messageId: number) => void;
+}
+
+interface StagedItem {
+  key: number;
+  file: File;
+  /** Data URL preview for images (already downscaled); absent for other files. */
+  preview?: string;
+}
+
+const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
+let stagedKey = 0;
+
+/** Avatar that opens the enlarged view (same lightbox as chat images) when it has a picture. */
+function ClickableAvatar({ src, name }: { src?: string | null; name: string }) {
+  const [open, setOpen] = useState(false);
+  if (!src) return <Avatar src={src} name={name} className="small" />;
+  return (
+    <>
+      <button type="button" className="avatar-button" aria-label={`Ver foto de perfil de ${name}`} onClick={() => setOpen(true)}>
+        <Avatar src={src} name={name} className="small" />
+      </button>
+      {open && <ImageLightbox src={src} alt={`Foto de perfil de ${name}`} onClose={() => setOpen(false)} />}
+    </>
+  );
 }
 
 function formatMessageTime(value: number | string): string {
@@ -83,12 +113,16 @@ export function TextChat({
   onlineUsers,
   wsConnected,
   onSendMessage,
+  currentUserId,
+  isAdmin = false,
+  onDeleteMessage,
 }: TextChatProps) {
   const [draft, setDraft] = useState('');
-  const [stagedImage, setStagedImage] = useState<string | null>(null);
-  const [stagedFile, setStagedFile] = useState<File | null>(null);
-  const [folder, setFolder] = useState('');
-  const [folders, setFolders] = useState<string[]>([]);
+  const [staged, setStaged] = useState<StagedItem[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<ChatMessage | null>(null);
+  const dragDepth = useRef(0);
+  const chatScale = useChatScale();
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(true);
@@ -109,25 +143,27 @@ export function TextChat({
 
   const stageFile = async (file: File) => {
     setUploadError(null);
-    if (!/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) {
-      setStagedImage(null);
-      setStagedFile(file);
-      void api.listFileFolders().then(setFolders).catch(() => setFolders([]));
+    const key = (stagedKey += 1);
+    if (!IMAGE_TYPE.test(file.type)) {
+      setStaged((prev) => [...prev, { key, file }]);
       return;
     }
-    setStagedFile(null);
     try {
-      const dataUrl = await prepareChatImage(file);
-      setStagedImage(dataUrl);
+      const preview = await prepareChatImage(file);
+      setStaged((prev) => [...prev, { key, file, preview }]);
     } catch {
       setUploadError('No se pudo leer esa imagen.');
     }
   };
 
+  const stageFiles = (files: Iterable<File>) => {
+    for (const file of files) void stageFile(file);
+  };
+
   const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (file) void stageFile(file);
+    stageFiles(files);
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
@@ -145,55 +181,118 @@ export function TextChat({
     }
   };
 
+  const canAttach = wsConnected && !uploading;
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+  const handleDragEnter = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  };
+  const handleDragOver = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = canAttach ? 'copy' : 'none';
+  };
+  const handleDragLeave = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  };
+  const handleDrop = (e: DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    if (canAttach) stageFiles(Array.from(e.dataTransfer.files));
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    chatScale.step(e.deltaY < 0 ? 1 : -1);
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed && !stagedImage && !stagedFile) return;
+    if (!trimmed && staged.length === 0) return;
 
-    if (stagedFile) {
-      setUploading(true);
-      setUploadError(null);
-      try {
-        const { url } = await api.uploadChatFile(stagedFile, { folder, channelId: channel.id });
-        onSendMessage(channel.id, trimmed, url);
-        setDraft('');
-        setStagedFile(null);
-        setFolder('');
-      } catch (err) {
-        setUploadError(err instanceof Error ? err.message : 'Error al subir el archivo');
-      } finally {
-        setUploading(false);
-      }
+    if (staged.length === 0) {
+      onSendMessage(channel.id, trimmed);
+      setDraft('');
       return;
     }
 
-    if (stagedImage) {
-      setUploading(true);
-      setUploadError(null);
-      try {
-        const { url } = await api.uploadChatImage(stagedImage, channel.id);
-        onSendMessage(channel.id, trimmed, url);
-        setDraft('');
-        setStagedImage(null);
-      } catch (err) {
-        setUploadError(err instanceof Error ? err.message : 'Error al subir la imagen');
-      } finally {
-        setUploading(false);
+    // One message per file; the typed text goes with the first one.
+    setUploading(true);
+    setUploadError(null);
+    let text = trimmed;
+    try {
+      for (const item of staged) {
+        const { url } = item.preview
+          ? await api.uploadChatImage(item.preview, channel.id)
+          : await api.uploadChatFile(item.file, { channelId: channel.id });
+        onSendMessage(channel.id, text, url);
+        text = '';
+        setStaged((prev) => prev.filter((p) => p.key !== item.key));
       }
-      return;
+      setDraft('');
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Error al subir el archivo');
+    } finally {
+      setUploading(false);
     }
-
-    onSendMessage(channel.id, trimmed);
-    setDraft('');
   };
 
+  const canDelete = (msg: ChatMessage) =>
+    !!onDeleteMessage && (isAdmin || (currentUserId !== undefined && msg.userId === currentUserId));
+
   return (
-    <div className="chat-layout">
+    <div
+      className="chat-layout"
+      style={{ '--chat-scale': chatScale.scale.value } as CSSProperties}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div className="chat-main">
+        {dragging && (
+          <div className="chat-drop-zone" aria-live="polite">
+            <Upload size={40} />
+            <strong>{canAttach ? 'Suelta para adjuntar' : 'No se puede adjuntar ahora'}</strong>
+            <span>Imágenes, vídeos y archivos (puedes soltar varios)</span>
+          </div>
+        )}
         <header className="stage-header">
           <div className="stage-title">
             <Hash size={20} className="muted-icon" />
             <h2>{channel.name}</h2>
+          </div>
+          <div className="chat-size-control" role="group" aria-label="Tamaño del chat">
+            <button
+              type="button"
+              className="icon-btn-sm"
+              aria-label="Reducir tamaño del chat"
+              title="Reducir tamaño (Ctrl + rueda)"
+              disabled={!chatScale.canShrink}
+              onClick={() => chatScale.step(-1)}
+            >
+              <Minus size={14} />
+            </button>
+            <span className="chat-size-label" aria-live="polite">{chatScale.scale.label}</span>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              aria-label="Aumentar tamaño del chat"
+              title="Aumentar tamaño (Ctrl + rueda)"
+              disabled={!chatScale.canGrow}
+              onClick={() => chatScale.step(1)}
+            >
+              <Plus size={14} />
+            </button>
           </div>
           <button
             type="button"
@@ -206,7 +305,7 @@ export function TextChat({
           </button>
         </header>
 
-        <div className="message-feed" role="log" aria-label={`Mensajes de #${channel.name}`}>
+        <div className="message-feed" role="log" aria-label={`Mensajes de #${channel.name}`} onWheel={handleWheel}>
           {messages.length === 0 ? (
             <div className="chat-welcome">
               <div className="chat-welcome-icon">
@@ -218,11 +317,22 @@ export function TextChat({
           ) : (
             messages.map((msg) => (
               <div key={msg.id} className="message-row">
-                <Avatar src={msg.avatarUrl} name={msg.username} className="small" />
+                <ClickableAvatar src={msg.avatarUrl} name={msg.username} />
                 <div className="message-body">
                   <div className="message-meta">
                     <span className="message-author">{msg.username}</span>
                     <span className="message-time">{formatMessageTime(msg.createdAt)}</span>
+                    {canDelete(msg) && (
+                      <button
+                        type="button"
+                        className="icon-btn-sm message-delete"
+                        aria-label="Borrar mensaje"
+                        title="Borrar mensaje"
+                        onClick={() => setPendingDelete(msg)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                   {msg.content && <div className="message-content">{msg.content}</div>}
                   {msg.attachmentUrl &&
@@ -244,65 +354,37 @@ export function TextChat({
           </div>
         )}
 
-        {stagedImage && (
-          <div className="chat-attachment-preview">
-            <img src={stagedImage} alt="Vista previa" />
+        {staged.map((item) => (
+          <div className="chat-attachment-preview" key={item.key}>
+            {item.preview ? (
+              <img src={item.preview} alt="Vista previa" />
+            ) : (
+              <span className="chat-file-icon" aria-hidden="true">
+                <FileTypeIcon name={item.file.name} />
+              </span>
+            )}
             <div className="chat-attachment-info">
-              <span>Imagen lista para enviar</span>
-              <small>Se guarda de forma permanente</small>
+              <span>{item.preview ? 'Imagen lista para enviar' : item.file.name}</span>
+              {!item.preview && <small>{formatBytes(item.file.size)}</small>}
             </div>
             <button
               type="button"
               className="icon-btn-sm"
-              onClick={() => setStagedImage(null)}
-              aria-label="Quitar imagen"
+              onClick={() => setStaged((prev) => prev.filter((p) => p.key !== item.key))}
+              aria-label={item.preview ? 'Quitar imagen' : 'Quitar archivo'}
+              disabled={uploading}
             >
               <X size={14} />
             </button>
           </div>
-        )}
-
-        {stagedFile && (
-          <div className="chat-attachment-preview">
-            <span className="chat-file-icon" aria-hidden="true">
-              <FileTypeIcon name={stagedFile.name} />
-            </span>
-            <div className="chat-attachment-info">
-              <span>{stagedFile.name}</span>
-              <small>{formatBytes(stagedFile.size)} · se guarda de forma permanente</small>
-              <input
-                type="text"
-                className="chat-folder-input"
-                list="chat-folder-options"
-                value={folder}
-                onChange={(e) => setFolder(e.target.value)}
-                placeholder={`Carpeta (vacío = #${channel.name})`}
-                aria-label="Carpeta de destino"
-                maxLength={200}
-                disabled={uploading}
-              />
-              <datalist id="chat-folder-options">
-                {folders.map((f) => (
-                  <option key={f} value={f} />
-                ))}
-              </datalist>
-            </div>
-            <button
-              type="button"
-              className="icon-btn-sm"
-              onClick={() => setStagedFile(null)}
-              aria-label="Quitar archivo"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
+        ))}
 
         <form className="chat-composer" onSubmit={(e) => void handleSubmit(e)}>
           <input
             ref={fileInputRef}
             type="file"
             onChange={handleFileSelect}
+            multiple
             hidden
           />
           <button
@@ -322,7 +404,7 @@ export function TextChat({
             onPaste={handlePaste}
             placeholder={
               wsConnected
-                ? `Enviar mensaje a #${channel.name} (o pega una imagen)`
+                ? `Enviar mensaje a #${channel.name} (pega o arrastra archivos)`
                 : 'Reconectando chat en tiempo real...'
             }
             disabled={!wsConnected || uploading}
@@ -331,12 +413,47 @@ export function TextChat({
             type="submit"
             className="btn-primary"
             aria-label="Enviar mensaje"
-            disabled={!wsConnected || uploading || (!draft.trim() && !stagedImage && !stagedFile)}
+            disabled={!wsConnected || uploading || (!draft.trim() && staged.length === 0)}
           >
             <Send size={16} />
           </button>
         </form>
       </div>
+
+      {pendingDelete && (
+        <div className="confirm-overlay" role="presentation" onClick={() => setPendingDelete(null)}>
+          <div
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-title"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.key === 'Escape' && setPendingDelete(null)}
+          >
+            <h3 id="confirm-delete-title">¿Borrar este mensaje?</h3>
+            <p>
+              {pendingDelete.attachmentUrl
+                ? 'Se borrará para todos y también el archivo adjunto del servidor. No se puede deshacer.'
+                : 'Se borrará para todos. No se puede deshacer.'}
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="btn-ghost" autoFocus onClick={() => setPendingDelete(null)}>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => {
+                  onDeleteMessage?.(pendingDelete.id);
+                  setPendingDelete(null);
+                }}
+              >
+                Borrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showMembers && (
         <aside className="members-drawer" aria-label="Usuarios conectados">
@@ -344,7 +461,7 @@ export function TextChat({
           <div className="members-list">
             {onlineUsers.map((member) => (
               <div key={`${member.userId}-${member.username}`} className="member-item">
-                <Avatar src={member.avatarUrl} name={member.username} className="small" />
+                <ClickableAvatar src={member.avatarUrl} name={member.username} />
                 <span className="member-name">{member.username}</span>
                 {member.role === 'admin' && <span className="role-tag">ADMIN</span>}
               </div>

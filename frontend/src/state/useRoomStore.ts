@@ -256,6 +256,14 @@ export function useRoomStore() {
                 [msg.channelId]: [...existing, msg],
               };
             });
+          } else if (type === 'chat:deleted') {
+            const channelId = Number(data.channelId);
+            const messageId = Number(data.messageId);
+            setMessagesByChannel((prev) => {
+              const existing = prev[channelId];
+              if (!existing || !existing.some((m) => m.id === messageId)) return prev;
+              return { ...prev, [channelId]: existing.filter((m) => m.id !== messageId) };
+            });
           } else if (type === 'presence:state') {
             const list = Array.isArray(data.users)
               ? data.users
@@ -497,6 +505,13 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  const deleteChatMessage = useCallback(
+    (messageId: number) => {
+      sendWs({ type: 'chat:delete', messageId });
+    },
+    [sendWs],
+  );
+
   const addPlaylistItem = useCallback(
     (url: string, title?: string) => {
       setPlaylistError(null);
@@ -591,6 +606,7 @@ export function useRoomStore() {
     createChannel,
     deleteChannel,
     sendChatMessage,
+    deleteChatMessage,
     addPlaylistItem,
     controlPlaylist,
     removePlaylistItem,
