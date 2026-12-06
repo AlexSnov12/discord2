@@ -1,19 +1,8 @@
 name: Build Desktop App (Electron + Native Media Client)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'native-client/**'
-      - 'desktop/**'
-      - 'scripts/package-appimage.sh'
-      - '.github/workflows/build-native-client.yml'
-  pull_request:
-    paths:
-      - 'native-client/**'
-      - 'desktop/**'
-      - 'scripts/package-appimage.sh'
-      - '.github/workflows/build-native-client.yml'
+  # Solo manual (pestaña Actions → Run workflow): el motor nativo y el AppImage
+  # no se recompilan en cada push, solo cuando cambia el motor o el cascarón.
   workflow_dispatch:
 
 env:

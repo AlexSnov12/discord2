@@ -3,6 +3,7 @@ import { Hash, Paperclip, Send, Users, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
+import { Avatar } from './Avatar.js';
 import type { Channel, ChatMessage, PresenceUser } from '../types/discord.js';
 
 interface TextChatProps {
@@ -217,9 +218,7 @@ export function TextChat({
           ) : (
             messages.map((msg) => (
               <div key={msg.id} className="message-row">
-                <div className="avatar-circle small">
-                  {msg.username.slice(0, 1).toUpperCase()}
-                </div>
+                <Avatar src={msg.avatarUrl} name={msg.username} className="small" />
                 <div className="message-body">
                   <div className="message-meta">
                     <span className="message-author">{msg.username}</span>
@@ -345,7 +344,7 @@ export function TextChat({
           <div className="members-list">
             {onlineUsers.map((member) => (
               <div key={`${member.userId}-${member.username}`} className="member-item">
-                <span className="dot-online" />
+                <Avatar src={member.avatarUrl} name={member.username} className="small" />
                 <span className="member-name">{member.username}</span>
                 {member.role === 'admin' && <span className="role-tag">ADMIN</span>}
               </div>

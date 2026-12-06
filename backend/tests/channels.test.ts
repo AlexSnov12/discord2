@@ -90,6 +90,21 @@ describe('channel & media routes', () => {
     }
   });
 
+  it('exposes the author avatar as a short URL in history and neko-config', async () => {
+    const channelId = textChannelId();
+    const userId = (db.prepare("SELECT id FROM users WHERE username='member1'").get() as { id: number }).id;
+    db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run('data:image/png;base64,iVBORw0KGgo=', userId);
+    db.prepare('INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, ?, ?)').run(channelId, userId, 'hola', 1);
+
+    const res = await app.inject({ method: 'GET', url: `/api/channels/${channelId}/messages`, headers: { cookie: memberCookie } });
+    const [msg] = (res.json() as { messages: Record<string, unknown>[] }).messages;
+    expect(msg!.avatarUrl).toMatch(new RegExp(`^/api/users/${userId}/avatar\\?v=[a-f0-9]{10}$`));
+    expect(msg).not.toHaveProperty('avatarData');
+
+    const neko = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie: memberCookie } });
+    expect((neko.json() as { avatarUrl: string }).avatarUrl).toBe(msg!.avatarUrl);
+  });
+
   it('returns paginated message history in chronological order', async () => {
     const channelId = textChannelId();
     const userId = (db.prepare("SELECT id FROM users WHERE username='member1'").get() as { id: number }).id;

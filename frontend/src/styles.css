@@ -2072,3 +2072,12 @@ button.chat-image-wrap {
   color: inherit;
   font-size: 0.8rem;
 }
+
+.pill-quality .avatar-circle.small {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  font-size: 0.65rem;
+  vertical-align: middle;
+  margin-right: 0.25rem;
+}

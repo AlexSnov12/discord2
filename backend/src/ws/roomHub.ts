@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
+import { avatarRef } from '../avatar.js';
 import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
 import { listChannels, type ChatMessage } from '../routes/channels.js';
 import { validateMediaUrl } from '../urls.js';
@@ -45,6 +46,7 @@ export interface PresenceUser {
   id: number;
   username: string;
   role: AuthUser['role'];
+  avatarUrl: string | null;
   voiceChannelId: number | null;
 }
 
@@ -118,6 +120,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   const clients = new Set<Client>();
 
   // ---- prepared statements -------------------------------------------------
+  const getAvatar = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
+  const avatarOfUser = (id: number) =>
+    avatarRef(id, (getAvatar.get(id) as { avatarUrl: string | null } | undefined)?.avatarUrl);
   const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
   const insertMessage = db.prepare(
     'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -192,7 +197,13 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       if (existing) {
         existing.voiceChannelId ??= c.voiceChannelId;
       } else {
-        byUser.set(c.user.id, { ...c.user, voiceChannelId: c.voiceChannelId });
+        byUser.set(c.user.id, {
+          id: c.user.id,
+          username: c.user.username,
+          role: c.user.role,
+          avatarUrl: avatarOfUser(c.user.id),
+          voiceChannelId: c.voiceChannelId,
+        });
       }
     }
     return [...byUser.values()].sort((a, b) => a.username.localeCompare(b.username));
@@ -235,6 +246,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         channelId: channel.id,
         userId: client.user.id,
         username: client.user.username,
+        avatarUrl: avatarOfUser(client.user.id),
         content,
         attachmentUrl,
         createdAt,

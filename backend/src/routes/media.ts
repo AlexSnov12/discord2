@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
+import { avatarRef } from '../avatar.js';
 import { requireAuth } from '../auth.js';
 import { isPublicFetchUrl, validateMediaUrl } from '../urls.js';
 
@@ -94,6 +95,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
     return {
       path: config.nekoPath,
       displayName: user.username,
+      avatarUrl: avatarRef(user.id, user.avatarUrl),
       isAdmin,
       password: config.nekoPassword,
       ...(isAdmin && config.nekoAdminPassword ? { adminPassword: config.nekoAdminPassword } : {}),

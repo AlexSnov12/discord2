@@ -206,6 +206,27 @@ describe('auth routes', () => {
     });
   });
 
+  it('serves the stored avatar at /api/users/:id/avatar', async () => {
+    const reg = await register(app, 'ana');
+    const cookie = sessionCookie(reg);
+    const id = reg.json().user.id as number;
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+
+    const none = await app.inject({ method: 'GET', url: `/api/users/${id}/avatar`, headers: { cookie } });
+    expect(none.statusCode).toBe(404);
+
+    await app.inject({ method: 'PATCH', url: '/api/auth/profile', headers: { cookie }, payload: { avatarUrl: png } });
+
+    const anon = await app.inject({ method: 'GET', url: `/api/users/${id}/avatar` });
+    expect(anon.statusCode).toBe(401);
+
+    const res = await app.inject({ method: 'GET', url: `/api/users/${id}/avatar`, headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('image/png');
+    expect(res.rawPayload.equals(Buffer.from('iVBORw0KGgo=', 'base64'))).toBe(true);
+
+  });
+
   it('exposes GET /api/auth/invite-info only to admin', async () => {
     const adminReg = await register(app, 'ana');
     const memberReg = await register(app, 'luis');

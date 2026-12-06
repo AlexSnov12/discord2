@@ -11,8 +11,8 @@ Este repositorio contiene **Discord 2**, una aplicación de voz, video y navegad
 3. **Modelo y esfuerzo adecuados:** Usa el modelo y nivel de esfuerzo acorde a la complejidad de la tarea (tareas simples/búsquedas con esfuerzo ligero; arquitectura, debugging complejo o refactors multi-módulo con razonamiento profundo).
 4. **Colaboración multi-agente (Claude + Antigravity):** Ambos agentes operan sobre este mismo repo. Mantén commits limpios, mensajes claros y actualiza la documentación/tests para que cualquiera de los dos pueda continuar sin fricción.
 5. **Publicación con los scripts del proyecto:**
-   - `./publicar.sh` — Ejecuta tests del frontend y reconstruye **en paralelo** las imágenes Docker (`scripts/compose-build-sequential.sh`: compila cada imagen por separado para evitar el error de BuildKit `only one connection allowed`) y el paquete Linux (`releases/discord2.AppImage` vía `scripts/build-linux-desktop.sh`). Admite `--skip-tests`.
-   - `./rearmar.sh` — Ejecuta tests del frontend y reconstruye **solo** las imágenes Docker (`scripts/compose-build-sequential.sh`), sin reempaquetar la app de escritorio. Admite `--skip-tests`.
+   - `./publicar.sh` — Ejecuta tests del frontend y reconstruye **en paralelo** las imágenes Docker (`scripts/compose-build-sequential.sh`: compila cada imagen por separado para evitar el error de BuildKit `only one connection allowed`) y el paquete Linux (`releases/discord2.AppImage` vía `scripts/build-linux-desktop.sh`). Admite `--skip-tests`. El AppImage solo se recompila si cambió `native-client/`, `desktop/` o sus scripts de empaquetado (huella en `releases/.appimage-source-hash`); `--force-appimage` lo fuerza. El flujo de Windows de GitHub Actions es solo manual.
+   - `./rearmar.sh` — Ejecuta tests del frontend y reconstruye **solo** las imágenes Docker (`scripts/compose-build-sequential.sh`), sin reempaquetar la app de escritorio. Admite `--skip-tests`. Es lo habitual cuando no cambió el motor nativo ni el cascarón de escritorio (frontend, backend, infra).
    - `./iniciar.sh` / `./apagar.sh` / `./estado.sh` — Gestión básica del stack Docker Compose.
 
 ---
