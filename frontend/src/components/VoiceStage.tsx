@@ -38,7 +38,7 @@ import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
 import { StreamFrame } from './StreamFrame.js';
 import { useElementSize } from '../utils/useElementSize.js';
-import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip } from '../utils/fullscreenStage.js';
+import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip, isStreamAutoMuted } from '../utils/fullscreenStage.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
@@ -425,11 +425,14 @@ function RemoteAudioRenderer({
   entry,
   volume,
   deafened,
+  autoMuted = false,
   outputDeviceId,
 }: {
   entry: TrackEntry;
   volume: number;
   deafened: boolean;
+  /** Silencio automático (otra transmisión en pantalla completa); no altera `volume`. */
+  autoMuted?: boolean;
   outputDeviceId: string;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -448,12 +451,12 @@ function RemoteAudioRenderer({
     const el = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     if (!el) return;
     const clamped = Math.min(1, Math.max(0, volume));
-    el.muted = deafened || clamped === 0;
+    el.muted = deafened || autoMuted || clamped === 0;
     el.volume = clamped;
     if (outputDeviceId && typeof el.setSinkId === 'function') {
       void el.setSinkId(outputDeviceId).catch(() => undefined);
     }
-  }, [volume, deafened, outputDeviceId]);
+  }, [volume, deafened, autoMuted, outputDeviceId]);
 
   return <audio ref={audioRef} autoPlay playsInline />;
 }
@@ -1159,6 +1162,14 @@ export function VoiceStage({
     availableStreamKeys,
   });
 
+  // Identity whose stream is shown fullscreen; every other stream's audio is auto-muted.
+  const fullscreenAudioIdentity =
+    fullscreenStreamKey === null
+      ? null
+      : fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY
+        ? (selfIdentity ?? LOCAL_NATIVE_STREAM_KEY)
+        : (visibleVideoTracks.find((t) => t.key === fullscreenStreamKey)?.participantIdentity ?? null);
+
   const stageSize = useElementSize(stageRef, !compact);
   const effectiveStageWidth =
     stageSize.width > 0
@@ -1204,6 +1215,7 @@ export function VoiceStage({
               entry={entry}
               volume={vol}
               deafened={deafened || muted}
+              autoMuted={isStreamAutoMuted(entry.source, entry.participantIdentity, fullscreenAudioIdentity)}
               outputDeviceId={audioSettings.outputDeviceId}
             />
           );

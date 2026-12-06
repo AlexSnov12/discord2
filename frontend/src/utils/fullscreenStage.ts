@@ -172,3 +172,18 @@ export function exitDocumentFullscreen(doc: Document = document): void {
     // Ignorar si el documento no estaba en pantalla completa.
   }
 }
+
+/**
+ * Silencio automático en pantalla completa: solo se silencia el audio de las OTRAS
+ * transmisiones (pistas de audio de pantalla compartida de otra identidad). Las voces de la
+ * llamada nunca se tocan, ni el volumen/silencio que fijó el usuario.
+ */
+export function isStreamAutoMuted(
+  source: string,
+  participantIdentity: string,
+  fullscreenIdentity: string | null,
+): boolean {
+  if (fullscreenIdentity === null) return false;
+  if (source !== 'screen_share_audio') return false;
+  return participantIdentity !== fullscreenIdentity;
+}

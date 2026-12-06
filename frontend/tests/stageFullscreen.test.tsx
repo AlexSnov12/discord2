@@ -5,6 +5,7 @@ import {
   isEditableKeyboardTarget,
   isFullscreenSideStrip,
   isParticipantsToggleShortcut,
+  isStreamAutoMuted,
   shouldShowParticipantsPanelByDefault,
 } from '../src/utils/fullscreenStage.js';
 import { LocalNativeBroadcastTile, TrackVideoTile, VoiceStage } from '../src/components/VoiceStage.js';
@@ -528,5 +529,74 @@ describe('VoiceStage pantalla completa del escenario', () => {
       expect(fs.exitFullscreen).toHaveBeenCalledTimes(1);
       expect(stageArea).not.toHaveClass('is-fullscreen');
     });
+  });
+});
+
+describe('isStreamAutoMuted', () => {
+  it('solo silencia el audio de pantalla de otras identidades mientras hay pantalla completa', () => {
+    expect(isStreamAutoMuted(Track.Source.ScreenShareAudio, 'user-3', 'user-2')).toBe(true);
+    expect(isStreamAutoMuted(Track.Source.ScreenShareAudio, 'user-2', 'user-2')).toBe(false);
+    expect(isStreamAutoMuted(Track.Source.Microphone, 'user-3', 'user-2')).toBe(false);
+    expect(isStreamAutoMuted(Track.Source.ScreenShareAudio, 'user-3', null)).toBe(false);
+  });
+});
+
+describe('Silencio automático de otras transmisiones en pantalla completa', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setViewportSize(1280, 720);
+    vi.spyOn(nativeBridge, 'connect').mockResolvedValue(false);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'fake-token', url: 'wss://livekit.test' });
+    const withAudio = (identity: string, name: string) => {
+      const p = createScreenShareRemote(identity, name, `screen-${identity}`);
+      const audioPub = (sid: string, source: Track.Source): MockPublication => ({
+        trackSid: sid,
+        kind: Track.Kind.Audio,
+        source,
+        isMuted: false,
+        isSubscribed: true,
+        setSubscribed: vi.fn(),
+        setVideoQuality: vi.fn(),
+        track: { attach: vi.fn(), detach: vi.fn() },
+      });
+      p.trackPublications.set(`sa-${identity}`, audioPub(`sa-${identity}`, Track.Source.ScreenShareAudio));
+      p.trackPublications.set(`mic-${identity}`, audioPub(`mic-${identity}`, Track.Source.Microphone));
+      return p;
+    };
+    mockRoomState.initialRemotes = () =>
+      new Map([
+        ['user-2', withAudio('user-2', 'Ana')],
+        ['user-3', withAudio('user-3', 'Luis')],
+      ]);
+  });
+
+  afterEach(() => {
+    delete (Element.prototype as unknown as Record<string, unknown>).requestFullscreen;
+    delete (document as unknown as Record<string, unknown>).exitFullscreen;
+    delete (document as unknown as Record<string, unknown>).fullscreenElement;
+  });
+
+  it('silencia solo las otras transmisiones, no toca voces ni volumen, y restaura al salir', async () => {
+    const fs = installFullscreenMock();
+    const { container } = render(
+      <VoiceStage
+        channel={{ id: 10, name: 'General', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('.sr-only audio')).toHaveLength(4));
+    // Order: Ana screen audio, Ana mic, Luis screen audio, Luis mic.
+    const audios = () => Array.from(container.querySelectorAll<HTMLAudioElement>('.sr-only audio'));
+    expect(audios().map((a) => a.muted)).toEqual([false, false, false, false]);
+
+    // Ana's stream is the first fullscreen button.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Pantalla completa' })[0]!);
+    await waitFor(() => expect(audios().map((a) => a.muted)).toEqual([false, false, true, false]));
+    expect(audios().map((a) => a.volume)).toEqual([1, 1, 1, 1]);
+
+    act(() => fs.setFullscreenElement(null));
+    await waitFor(() => expect(audios().map((a) => a.muted)).toEqual([false, false, false, false]));
   });
 });
