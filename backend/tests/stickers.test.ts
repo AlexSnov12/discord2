@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/index.js';
 import { loadConfig } from '../src/config.js';
@@ -205,6 +205,98 @@ describe('Sticker packs', () => {
 
     await req('DELETE', `/api/stickers/packs/${pack.id}`, ana);
     expect((await req('GET', '/api/stickers/favorites', ana)).json().ids).toEqual([]);
+  });
+
+  describe('disk coherence', () => {
+    const list = async (app: FastifyInstance, cookie: string) =>
+      (await app.inject({ method: 'GET', url: '/api/stickers', headers: { cookie } })).json().packs as Array<{
+        id: string;
+        stickers: Array<{ id: string; hasSound: boolean }>;
+      }>;
+    const favs = async (app: FastifyInstance, cookie: string) =>
+      (await app.inject({ method: 'GET', url: '/api/stickers/favorites', headers: { cookie } })).json().ids as string[];
+    const fav = (app: FastifyInstance, cookie: string, id: string) =>
+      app.inject({ method: 'PUT', url: `/api/stickers/${id}/favorite`, headers: { cookie } });
+    const packDir = (filesDir: string) => join(filesDir, 'stickers', readdirSync(join(filesDir, 'stickers'))[0]!);
+    /** Jumps past the short reconcile cache without really waiting. */
+    const pastCache = () => vi.setSystemTime(Date.now() + 6000);
+    beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+    afterEach(() => vi.useRealTimers());
+
+    it('drops stickers deleted from disk with their favorites, and the pack once empty', async () => {
+      const { app, ana, good, importPack, filesDir } = await setup();
+      const pack = (await importPack(ana, good())).json().pack;
+      for (const s of pack.stickers) await fav(app, ana, s.id);
+      const dir = packDir(filesDir);
+      const files = readdirSync(dir);
+      expect(files).toHaveLength(3);
+
+      rmSync(join(dir, files[0]!));
+      pastCache();
+      const afterOne = await list(app, ana);
+      expect(afterOne[0]!.stickers).toHaveLength(2);
+      expect((await favs(app, ana)).sort()).toEqual(afterOne[0]!.stickers.map((s) => s.id).sort());
+
+      for (const f of files.slice(1)) rmSync(join(dir, f));
+      pastCache();
+      expect(await list(app, ana)).toEqual([]);
+      expect(await favs(app, ana)).toEqual([]);
+    });
+
+    it('serves 404 for a missing image and forgets it immediately; clears missing sounds', async () => {
+      const { app, ana, importPack, filesDir } = await setup();
+      const zip = buildZip([
+        { name: 'title.txt', data: 'Sonoro' },
+        { name: 'hola.webp', data: fakeWebp() },
+        { name: 'adios.webp', data: fakeWebp() },
+        { name: 'hola.mp3', data: audio('a.mp3') },
+      ]);
+      const pack = (await importPack(ana, zip)).json().pack;
+      const withSound = pack.stickers.find((s: { hasSound: boolean }) => s.hasSound);
+      const other = pack.stickers.find((s: { hasSound: boolean }) => !s.hasSound);
+      const dir = packDir(filesDir);
+      rmSync(join(dir, readdirSync(dir).find((f) => f.includes('.sound.'))!));
+      const get = (path: string) => app.inject({ method: 'GET', url: path, headers: { cookie: ana } });
+      expect((await get(`/api/stickers/${withSound.id}/sound`)).statusCode).toBe(404);
+      expect((await list(app, ana))[0]!.stickers.find((s) => s.id === withSound.id)!.hasSound).toBe(false);
+
+      for (const f of readdirSync(dir)) if (f.startsWith(other.id)) rmSync(join(dir, f));
+      expect((await get(`/api/stickers/${other.id}/image`)).statusCode).toBe(404);
+      expect((await list(app, ana))[0]!.stickers.map((s) => s.id)).not.toContain(other.id);
+    });
+
+    it('touches nothing when the stickers folder is unavailable (e.g. unmounted volume)', async () => {
+      const { app, ana, good, importPack, filesDir } = await setup();
+      await importPack(ana, good());
+      renameSync(join(filesDir, 'stickers'), join(filesDir, 'stickers-away'));
+      pastCache();
+      expect(await list(app, ana)).toHaveLength(1);
+      renameSync(join(filesDir, 'stickers-away'), join(filesDir, 'stickers'));
+      pastCache();
+      expect((await list(app, ana))[0]!.stickers).toHaveLength(3);
+    });
+
+    it('stays fast with thousands of stickers', async () => {
+      const { app, ana, good, importPack } = await setup();
+      const first = (await importPack(ana, good())).json().pack;
+      const db = (app as unknown as { db: import('../src/db.js').DB }).db;
+      const insP = db.prepare("INSERT INTO sticker_packs (id, name, dir, created_at) VALUES (?, 'bulk', ?, 1)");
+      const insS = db.prepare(
+        "INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size) VALUES (?, ?, ?, ?, 'image/webp', 1)",
+      );
+      db.transaction(() => {
+        for (let p = 0; p < 20; p++) {
+          insP.run(`bulk-pack-${p}`, `bulk-${p}`);
+          for (let i = 0; i < 100; i++) insS.run(`bulk-${p}-${i}-aaaa`, `bulk-pack-${p}`, i, `${i}.webp`);
+        }
+      })();
+      pastCache();
+      const t0 = performance.now();
+      const packs = await list(app, ana); // all bulk files are missing: ~2000 rows reconciled in one pass
+      const ms = performance.now() - t0;
+      expect(packs.map((p) => p.id)).toEqual([first.id]);
+      expect(ms).toBeLessThan(1000);
+    });
   });
 
   it('answers 404 for malformed sticker ids', async () => {

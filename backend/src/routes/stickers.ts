@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
@@ -16,6 +16,8 @@ const MAX_ZIP_ENTRIES = 300;
 const MAX_TEXT_BYTES = 2048;
 const MAX_TITLE_LENGTH = 40;
 export const STICKERS_DIR = 'stickers';
+const RECONCILE_TTL_MS = 5_000;
+const SWEEP_INTERVAL_MS = 10 * 60_000;
 
 // eslint-disable-next-line no-control-regex
 const stripControl = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -107,7 +109,71 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   const addFavorite = db.prepare('INSERT OR IGNORE INTO sticker_favorites (user_id, sticker_id, created_at) VALUES (?, ?, ?)');
   const removeFavorite = db.prepare('DELETE FROM sticker_favorites WHERE user_id = ? AND sticker_id = ?');
 
+  const allStickerFiles = db.prepare(
+    'SELECT s.id, s.pack_id AS packId, s.file_name AS fileName, s.sound_file AS soundFile, p.dir AS packDir FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id',
+  );
+  const deleteStickerRow = db.prepare('DELETE FROM stickers WHERE id = ?');
+  const clearSound = db.prepare('UPDATE stickers SET sound_file = NULL, sound_mime = NULL, sound_size = NULL, sound_ms = NULL WHERE id = ?');
+  const countPackStickers = db.prepare('SELECT COUNT(*) AS n FROM stickers WHERE pack_id = ?');
+
+  /**
+   * Keeps the index coherent with the disk: stickers whose image was deleted by hand are removed
+   * (favorites cascade), missing sounds are cleared and packs left without stickers are dropped.
+   * Read-only on disk (one readdir per pack, no per-file stat) and throttled by a short TTL.
+   * If the stickers folder itself is unreadable (e.g. an unmounted volume) nothing is touched.
+   */
+  let lastReconcile = 0;
+  const reconcile = (force = false): void => {
+    const now = Date.now();
+    if (!force && now - lastReconcile < RECONCILE_TTL_MS) return;
+    lastReconcile = now;
+    let stickersRoot: string;
+    try {
+      stickersRoot = join(realRoot(), STICKERS_DIR);
+      readdirSync(stickersRoot);
+    } catch {
+      return;
+    }
+    const listings = new Map<string, Set<string> | null>();
+    const listing = (packDir: string): Set<string> | null => {
+      if (listings.has(packDir)) return listings.get(packDir)!;
+      let names: Set<string> | null = null;
+      try {
+        const dir = resolve(stickersRoot, packDir);
+        if (isInside(stickersRoot, dir) && dir !== stickersRoot) names = new Set(readdirSync(dir));
+      } catch (err) {
+        // Only a vanished pack folder means "everything is gone"; anything else (EACCES...) is skipped.
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') names = new Set();
+        else names = null;
+      }
+      listings.set(packDir, names);
+      return names;
+    };
+    const touched = new Set<string>();
+    const rows = allStickerFiles.all() as Array<{ id: string; packId: string; fileName: string; soundFile: string | null; packDir: string }>;
+    db.transaction(() => {
+      for (const r of rows) {
+        const names = listing(r.packDir);
+        if (!names) continue;
+        if (!names.has(r.fileName)) {
+          deleteStickerRow.run(r.id);
+          touched.add(r.packId);
+        } else if (r.soundFile && !names.has(r.soundFile)) {
+          clearSound.run(r.id);
+        }
+      }
+      for (const packId of touched) {
+        if ((countPackStickers.get(packId) as { n: number }).n === 0) deletePack.run(packId);
+      }
+    })();
+  };
+  reconcile(true);
+  const sweep = setInterval(() => reconcile(true), SWEEP_INTERVAL_MS);
+  sweep.unref();
+  app.addHook('onClose', async () => clearInterval(sweep));
+
   const packInfos = (): PackInfo[] => {
+    reconcile();
     const rows = listPacks.all() as Omit<PackInfo, 'stickers'>[];
     const byPack = new Map<string, StickerInfo[]>();
     for (const s of listStickers.all() as Array<{ id: string; packId: string; animated: number; hasSound: number; soundMs: number | null }>) {
@@ -311,6 +377,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       ? (findSticker.get(request.params.id) as { soundFile: string | null; soundMime: string | null; packDir: string } | undefined)
       : undefined;
     const path = row?.soundFile ? resolveStored(row.packDir, row.soundFile) : null;
+    if (row?.soundFile && !path) reconcile(true);
     if (!row || !path || !row.soundMime) return reply.code(404).send({ error: 'Sound not found' });
     return reply
       .header('content-type', row.soundMime)
@@ -382,6 +449,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       ? (findImage.get(request.params.id) as StickerFileRow | undefined)
       : undefined;
     const path = row ? resolveStored(row.packDir, row.fileName) : null;
+    if (row && !path) reconcile(true);
     if (!row || !path) return reply.code(404).send({ error: 'Sticker not found' });
     return reply
       .header('content-type', row.mimeType)
