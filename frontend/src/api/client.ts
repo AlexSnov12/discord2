@@ -225,14 +225,16 @@ export const api = {
   async getNekoConfig(): Promise<NekoConfig> {
     const data = await requestJson<unknown>('/api/media/neko-config');
     const obj = asRecord(data);
+    const login = obj.login ? asRecord(obj.login) : null;
     const rawUrl = obj.url ?? obj.path ?? obj.wsPath ?? '/neko/';
     return {
       url: typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : '/neko/',
       displayName: String(obj.displayName ?? obj.username ?? ''),
       ...(typeof obj.avatarUrl === 'string' && obj.avatarUrl ? { avatarUrl: obj.avatarUrl } : {}),
       isAdmin: Boolean(obj.isAdmin),
-      password: typeof obj.password === 'string' ? obj.password : undefined,
-      adminPassword: typeof obj.adminPassword === 'string' ? obj.adminPassword : undefined,
+      ...(login && typeof login.usr === 'string' && typeof login.pwd === 'string'
+        ? { login: { usr: login.usr, pwd: login.pwd } }
+        : {}),
     };
   },
 

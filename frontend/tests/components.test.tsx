@@ -192,4 +192,18 @@ describe('Frontend UI components', () => {
     });
     expect(screen.getByText(/alex/i)).toBeInTheDocument();
   });
+
+  it('NekoPanel logs in with the per-user Neko credentials when the backend provides them', async () => {
+    vi.spyOn(api, 'getNekoConfig').mockResolvedValueOnce({
+      url: '/neko/',
+      displayName: 'alex',
+      login: { usr: 'u7', pwd: 'abc123' },
+    });
+
+    render(<NekoPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/navegador compartido neko/i)).toHaveAttribute('src', '/neko/?usr=u7&pwd=abc123');
+    });
+  });
 });
