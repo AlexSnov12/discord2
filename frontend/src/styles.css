@@ -2290,3 +2290,39 @@ button.chat-image-wrap {
   transform: translateX(-50%);
   bottom: calc(100% + 0.6rem);
 }
+
+.sticker-sound-control {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sticker-sound-control input[type='range'] {
+  width: 5.5rem;
+}
+
+.sticker-pack-header .icon-btn-sm:first-of-type {
+  margin-left: auto;
+}
+
+.sticker-cell {
+  position: relative;
+}
+
+.sticker-sound-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 2px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 50%;
+}
+
+.sticker-sound-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-secondary);
+}

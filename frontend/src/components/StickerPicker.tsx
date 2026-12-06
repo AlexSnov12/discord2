@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Trash2, Upload } from 'lucide-react';
+import { Trash2, Upload, Volume2 } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import type { StickerInfo, StickerPack, User } from '../types/discord.js';
 
@@ -67,6 +67,9 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const soundFileRef = useRef<HTMLInputElement | null>(null);
+  const [editSounds, setEditSounds] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -121,6 +124,32 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo borrar el paquete');
+    }
+  };
+
+  const handleSoundFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.putStickerSound(selectedId, file);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo asignar el sonido');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveSound = async () => {
+    if (!selectedId) return;
+    try {
+      await api.deleteStickerSound(selectedId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo quitar el sonido');
     }
   };
 
@@ -181,6 +210,21 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
             {canDelete(active) && (
               <button
                 type="button"
+                className={`icon-btn-sm ${editSounds ? 'active' : ''}`}
+                aria-label="Editar sonidos"
+                aria-pressed={editSounds}
+                title="Asignar sonidos a los stickers"
+                onClick={() => {
+                  setEditSounds((v) => !v);
+                  setSelectedId(null);
+                }}
+              >
+                <Volume2 size={14} />
+              </button>
+            )}
+            {canDelete(active) && (
+              <button
+                type="button"
                 className="icon-btn-sm"
                 aria-label="Borrar paquete"
                 title="Borrar paquete"
@@ -197,13 +241,34 @@ export function StickerPicker({ user, onPick, onClose, disabled, notice }: Stick
                 type="button"
                 className="sticker-cell"
                 aria-label="Sticker"
-                disabled={disabled}
-                onClick={() => onPick(s)}
+                aria-pressed={editSounds ? selectedId === s.id : undefined}
+                disabled={disabled && !editSounds}
+                onClick={() => (editSounds ? setSelectedId(s.id) : onPick(s))}
               >
                 <StickerThumb sticker={s} />
+                {s.hasSound && <Volume2 size={12} className="sticker-sound-badge" aria-label="Con sonido" />}
               </button>
             ))}
           </div>
+          {editSounds && canDelete(active) && (
+            <div className="sticker-sound-editor">
+              {selectedId ? (
+                <>
+                  <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={() => soundFileRef.current?.click()}>
+                    Subir sonido (mp3, ogg, opus, m4a · máx. 10 s)
+                  </button>
+                  {active.stickers.find((s) => s.id === selectedId)?.hasSound && (
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => void handleRemoveSound()}>
+                      Quitar sonido
+                    </button>
+                  )}
+                </>
+              ) : (
+                <small>Elige un sticker para cambiar su sonido</small>
+              )}
+              <input ref={soundFileRef} type="file" accept=".mp3,.ogg,.opus,.m4a,audio/*" hidden onChange={(e) => void handleSoundFile(e)} />
+            </div>
+          )}
         </>
       )}
     </div>

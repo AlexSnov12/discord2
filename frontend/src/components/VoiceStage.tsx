@@ -37,7 +37,7 @@ import {
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { StickerPicker } from './StickerPicker.js';
-import { StickerReactionLayer, useCooldownSeconds } from './StickerReactionLayer.js';
+import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptions,
@@ -1051,7 +1051,7 @@ export function VoiceStage({
       className={compact ? 'voice-dock' : 'voice-stage'}
       aria-label={`Sala de voz ${channel.name}`}
     >
-      {stickers && <StickerReactionLayer subscribe={stickers.subscribe} />}
+      {stickers && <StickerReactionLayer subscribe={stickers.subscribe} soundsEnabled={!deafened} />}
 
       {/* Keep remote audio tracks permanently mounted so voice survives tab switches */}
       <div className="sr-only" aria-hidden="true">
@@ -1422,6 +1422,8 @@ export function VoiceStage({
                 )}
               </div>
             )}
+
+            {stickers && <StickerSoundControl />}
 
             <button type="button" className="control-btn danger" onClick={onLeave}>
               <PhoneOff size={18} />

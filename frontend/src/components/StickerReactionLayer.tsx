@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
 import { stickerImageUrl } from '../api/client.js';
 import type { StickerReaction } from '../types/discord.js';
+import {
+  getStickerSoundPrefs,
+  playStickerSound,
+  setStickerSoundPrefs,
+  subscribeStickerSoundPrefs,
+} from '../utils/stickerSound.js';
 
 export const REACTION_DISPLAY_MS = 4000;
 export const REACTION_LEAVE_MS = 350;
@@ -34,10 +41,15 @@ export function useCooldownSeconds(until: number): number {
 export function StickerReactionLayer({
   subscribe,
   displayMs = REACTION_DISPLAY_MS,
+  soundsEnabled = true,
 }: {
   subscribe: (listener: (reaction: StickerReaction) => void) => () => void;
   displayMs?: number;
+  /** False while the listener is deafened: reactions still show, but stay silent. */
+  soundsEnabled?: boolean;
 }) {
+  const soundsEnabledRef = useRef(soundsEnabled);
+  soundsEnabledRef.current = soundsEnabled;
   const [shown, setShown] = useState<Shown[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>[]>());
   const seen = useRef(new Set<string>());
@@ -50,6 +62,9 @@ export function StickerReactionLayer({
     const unsubscribe = subscribe((reaction) => {
       if (seen.current.has(reaction.reactionId)) return; // never show the same event twice
       seen.current.add(reaction.reactionId);
+      if (reaction.hasSound && soundsEnabledRef.current) {
+        void playStickerSound(reaction.stickerId, reaction.userId);
+      }
       if (seen.current.size > 200) seen.current = new Set([...seen.current].slice(-50));
 
       setShown((prev) => {
@@ -92,6 +107,35 @@ export function StickerReactionLayer({
           <figcaption>{r.username}</figcaption>
         </figure>
       ))}
+    </div>
+  );
+}
+
+/** Mute toggle + volume for sticker sounds (stored per browser; never touches voice audio). */
+export function StickerSoundControl() {
+  const prefs = useSyncExternalStore(subscribeStickerSoundPrefs, getStickerSoundPrefs);
+  const silent = prefs.muted || prefs.volume <= 0;
+  return (
+    <div className="sticker-sound-control">
+      <button
+        type="button"
+        className={`control-btn ${silent ? 'off' : ''}`}
+        aria-label={prefs.muted ? 'Activar sonidos de stickers' : 'Silenciar sonidos de stickers'}
+        aria-pressed={prefs.muted}
+        title="Sonidos de stickers"
+        onClick={() => setStickerSoundPrefs({ ...prefs, muted: !prefs.muted })}
+      >
+        {silent ? <VolumeX size={18} /> : <Volume2 size={18} />}
+      </button>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={5}
+        aria-label="Volumen de sonidos de stickers"
+        value={Math.round(prefs.volume * 100)}
+        onChange={(e) => setStickerSoundPrefs({ muted: false, volume: Number(e.target.value) / 100 })}
+      />
     </div>
   );
 }

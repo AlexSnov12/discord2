@@ -315,6 +315,18 @@ export const api = {
     return data.pack;
   },
 
+  async putStickerSound(stickerId: string, file: File): Promise<{ soundMs: number }> {
+    return requestJson(`/api/stickers/${encodeURIComponent(stickerId)}/sound`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  },
+
+  async deleteStickerSound(stickerId: string): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/${encodeURIComponent(stickerId)}/sound`, { method: 'DELETE' });
+  },
+
   async deleteStickerPack(id: string): Promise<void> {
     await requestJson<unknown>(`/api/stickers/packs/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
