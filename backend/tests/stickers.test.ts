@@ -1,0 +1,190 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/index.js';
+import { loadConfig } from '../src/config.js';
+import { register, registerAndGetCookie, sessionCookie, testConfig } from './helpers.js';
+import { buildZip, fakePng, fakeWebp } from './stickerFixtures.js';
+
+describe('Sticker packs', () => {
+  const apps: FastifyInstance[] = [];
+  const dirs: string[] = [];
+  afterEach(async () => {
+    while (apps.length) await apps.pop()?.close();
+    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  async function setup(overrides: Parameters<typeof testConfig>[0] = {}) {
+    const filesDir = mkdtempSync(join(tmpdir(), 'd2-stickers-'));
+    dirs.push(filesDir);
+    const app = buildApp(testConfig({ filesDir, ...overrides }));
+    await app.ready();
+    apps.push(app);
+    const ana = sessionCookie(await register(app, 'ana')); // first user = admin
+    const bea = await registerAndGetCookie(app, 'bea');
+    const cai = await registerAndGetCookie(app, 'cai');
+    const importPack = (cookie: string, zip: Buffer | string, name = 'pack.wastickers') =>
+      app.inject({
+        method: 'POST',
+        url: `/api/stickers/packs?name=${encodeURIComponent(name)}`,
+        headers: { cookie, 'content-type': 'application/octet-stream' },
+        payload: zip,
+      });
+    const good = () =>
+      buildZip([
+        { name: 'title.txt', data: 'Gatitos\n' },
+        { name: 'author.txt', data: 'Ana' },
+        { name: 'tray.png', data: fakePng() },
+        { name: '2.webp', data: fakeWebp({ animated: true }) },
+        { name: '10.webp', data: fakeWebp() },
+        { name: '1.webp', data: fakeWebp() },
+      ]);
+    return { app, filesDir, ana, bea, cai, importPack, good };
+  }
+
+  it('requires authentication', async () => {
+    const { app } = await setup();
+    for (const [method, url] of [
+      ['POST', '/api/stickers/packs'],
+      ['GET', '/api/stickers'],
+      ['GET', '/api/stickers/aaaaaaaa-bbbb/image'],
+      ['DELETE', '/api/stickers/packs/aaaaaaaa-bbbb'],
+    ] as const) {
+      expect((await app.inject({ method, url, payload: method === 'POST' ? 'x' : undefined })).statusCode).toBe(401);
+    }
+  });
+
+  it('imports a valid pack, ordering stickers naturally and ignoring the tray icon', async () => {
+    const { app, bea, good, importPack, filesDir } = await setup();
+    const res = await importPack(bea, good());
+    expect(res.statusCode).toBe(201);
+    const { pack } = res.json();
+    expect(pack).toMatchObject({ name: 'Gatitos', author: 'Ana', username: 'bea' });
+    expect(pack.stickers).toHaveLength(3);
+    expect(pack.stickers.map((s: { animated: boolean }) => s.animated)).toEqual([false, true, false]);
+
+    const list = (await app.inject({ method: 'GET', url: '/api/stickers', headers: { cookie: bea } })).json();
+    expect(list.packs).toHaveLength(1);
+
+    const img = await app.inject({ method: 'GET', url: `/api/stickers/${pack.stickers[0].id}/image`, headers: { cookie: bea } });
+    expect(img.statusCode).toBe(200);
+    expect(img.headers['content-type']).toBe('image/webp');
+    expect(img.headers['x-content-type-options']).toBe('nosniff');
+    expect(img.rawPayload.equals(fakeWebp())).toBe(true);
+
+    const files = readdirSync(join(filesDir, 'stickers'), { recursive: true });
+    expect(files.filter((f) => String(f).endsWith('.webp'))).toHaveLength(3);
+  });
+
+  it('falls back to the file name when there is no title and accepts loose png/webp zips', async () => {
+    const { ana, importPack } = await setup();
+    const zip = buildZip([
+      { name: 'a.png', data: fakePng(), store: true },
+      { name: 'carpeta/b.webp', data: fakeWebp() },
+    ]);
+    const res = await importPack(ana, zip, 'Mi paquete.zip');
+    expect(res.statusCode).toBe(201);
+    expect(res.json().pack.name).toBe('Mi paquete');
+    expect(res.json().pack.stickers).toHaveLength(2);
+  });
+
+  it('rejects non-zip bodies, empty zips and zips without stickers', async () => {
+    const { ana, importPack } = await setup();
+    expect((await importPack(ana, 'esto no es un zip')).statusCode).toBe(400);
+    expect((await importPack(ana, buildZip([]))).statusCode).toBe(400);
+    expect((await importPack(ana, buildZip([{ name: 'title.txt', data: 'x' }]))).statusCode).toBe(400);
+  });
+
+  it('validates image type by bytes, not by extension', async () => {
+    const { ana, importPack } = await setup();
+    const html = buildZip([{ name: 'x.webp', data: '<script>alert(1)</script>' }]);
+    const res = await importPack(ana, html);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain('not a valid');
+    const svg = buildZip([{ name: 'x.svg', data: '<svg onload=alert(1)/>' }, { name: 'ok.webp', data: fakeWebp() }]);
+    const ok = await importPack(ana, svg);
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().pack.stickers).toHaveLength(1); // svg ignored, never stored
+  });
+
+  it.each(['../../evil.webp', '/etc/evil.webp', 'a/../../b.webp', 'c:/x.webp', 'a\\b.webp'])(
+    'rejects an archive with the unsafe entry name %s and writes nothing',
+    async (name) => {
+      const { ana, importPack, filesDir } = await setup();
+      const res = await importPack(ana, buildZip([{ name, data: fakeWebp() }, { name: 'ok.webp', data: fakeWebp() }]));
+      expect(res.statusCode).toBe(400);
+      expect(existsSync(join(filesDir, 'stickers')) ? readdirSync(join(filesDir, 'stickers')) : []).toEqual([]);
+    },
+  );
+
+  it('never uses stored names for disk paths', async () => {
+    const { ana, importPack, filesDir } = await setup();
+    const res = await importPack(ana, buildZip([{ name: 'weird name;$(x).webp', data: fakeWebp() }]), '../../../x.zip');
+    expect(res.statusCode).toBe(201);
+    const names = readdirSync(join(filesDir, 'stickers'), { recursive: true }).map(String);
+    expect(names.every((n) => /^[\p{L}\p{N}_/.-]+$/u.test(n))).toBe(true);
+    expect(existsSync(join(filesDir, '..', 'x'))).toBe(false);
+  });
+
+  it('enforces limits: zip size, sticker count, image size', async () => {
+    const { ana, importPack } = await setup({ stickerMaxZipBytes: 2048, stickerMaxCount: 2, stickerMaxImageBytes: 1500 });
+    expect((await importPack(ana, Buffer.alloc(4096, 1))).statusCode).toBe(413);
+
+    const three = buildZip([1, 2, 3].map((n) => ({ name: `${n}.webp`, data: fakeWebp() })));
+    const tooMany = await importPack(ana, three);
+    expect(tooMany.statusCode).toBe(400);
+    expect(tooMany.json().error).toContain('at most 2');
+
+    const big = buildZip([{ name: 'big.webp', data: fakeWebp({ size: 2000 }) }]);
+    const tooBig = await importPack(ana, big);
+    expect(tooBig.statusCode).toBe(400);
+    expect(tooBig.json().error).toContain('too large');
+  });
+
+  it('survives zip bombs and archives with lying headers', async () => {
+    const { ana, importPack } = await setup();
+    // Declares 100 bytes but inflates to 5 MB.
+    const bomb = buildZip([{ name: 'a.webp', data: Buffer.alloc(5 * 1024 * 1024), declaredSize: 100 }]);
+    expect((await importPack(ana, bomb)).statusCode).toBe(400);
+    // Declares a huge size.
+    const huge = buildZip([{ name: 'a.webp', data: fakeWebp(), declaredSize: 900_000_000 }]);
+    expect((await importPack(ana, huge)).statusCode).toBe(400);
+    // Truncated archive.
+    const cut = buildZip([{ name: 'a.webp', data: fakeWebp() }]);
+    expect((await importPack(ana, cut.subarray(0, cut.length - 10))).statusCode).toBe(400);
+  });
+
+  it('loads the limits from the environment', () => {
+    const cfg = loadConfig({
+      JWT_SECRET: 'x'.repeat(20), SERVER_INVITE_CODE: 'a', LIVEKIT_API_KEY: 'k', LIVEKIT_API_SECRET: 's',
+      STICKER_MAX_COUNT: '10', STICKER_MAX_ZIP_BYTES: '4096',
+    });
+    expect(cfg.stickerMaxCount).toBe(10);
+    expect(cfg.stickerMaxZipBytes).toBe(4096);
+    expect(cfg.stickerMaxImageBytes).toBe(500 * 1024);
+  });
+
+  it('only the importer or an admin can delete a pack', async () => {
+    const { app, ana, bea, cai, good, importPack, filesDir } = await setup();
+    const { pack } = (await importPack(bea, good())).json();
+    const del = (cookie: string) =>
+      app.inject({ method: 'DELETE', url: `/api/stickers/packs/${pack.id}`, headers: { cookie } });
+    expect((await del(cai)).statusCode).toBe(403);
+    expect((await del(bea)).statusCode).toBe(200);
+    expect((await del(bea)).statusCode).toBe(404);
+    expect(readdirSync(join(filesDir, 'stickers'))).toEqual([]);
+
+    const second = (await importPack(bea, good())).json().pack;
+    expect((await app.inject({ method: 'DELETE', url: `/api/stickers/packs/${second.id}`, headers: { cookie: ana } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `/api/stickers/${second.stickers[0].id}/image`, headers: { cookie: ana } })).statusCode).toBe(404);
+  });
+
+  it('answers 404 for malformed sticker ids', async () => {
+    const { app, ana } = await setup();
+    for (const id of ['..', '%2e%2e', 'zzzzzzzz', 'a'.repeat(100)]) {
+      expect((await app.inject({ method: 'GET', url: `/api/stickers/${id}/image`, headers: { cookie: ana } })).statusCode).toBe(404);
+    }
+  });
+});

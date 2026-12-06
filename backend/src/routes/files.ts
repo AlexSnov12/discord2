@@ -19,7 +19,7 @@ const FILE_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
 const MAX_DEPTH_CHARS = MAX_FOLDER_DEPTH * (MAX_SEGMENT_LENGTH + 1);
 const DEFAULT_FOLDER = 'general';
 
-class FileHttpError extends Error {
+export class FileHttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -89,7 +89,7 @@ export function sanitizeDiskName(original: string): string {
   return safe || 'archivo';
 }
 
-function isInside(root: string, target: string): boolean {
+export function isInside(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
@@ -97,7 +97,7 @@ function isInside(root: string, target: string): boolean {
  * Creates the folder one level at a time, refusing symlinks, so nothing is ever created
  * outside the files root. Returns the real path of the final directory.
  */
-function ensureFolder(root: string, segments: string[]): string {
+export function ensureFolder(root: string, segments: string[]): string {
   let current = root;
   for (const segment of segments) {
     const next = join(current, segment);

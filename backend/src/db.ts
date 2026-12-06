@@ -56,6 +56,30 @@ CREATE TABLE IF NOT EXISTS chat_files (
   created_at    INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sticker_packs (
+  id         TEXT    PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  author     TEXT,
+  dir        TEXT    NOT NULL UNIQUE,
+  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stickers (
+  id          TEXT    PRIMARY KEY,
+  pack_id     TEXT    NOT NULL REFERENCES sticker_packs(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  file_name   TEXT    NOT NULL,
+  mime_type   TEXT    NOT NULL,
+  size        INTEGER NOT NULL,
+  animated    INTEGER NOT NULL DEFAULT 0,
+  sound_file  TEXT,
+  sound_mime  TEXT,
+  sound_size  INTEGER,
+  sound_ms    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_stickers_pack ON stickers(pack_id, position);
+
 CREATE TABLE IF NOT EXISTS playlist_items (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   url        TEXT    NOT NULL,

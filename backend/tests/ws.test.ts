@@ -482,6 +482,30 @@ describe('WebSocket hub', () => {
     const update = await beto.next((m) => m.type === 'channels:updated', mark);
     expect((update.channels as { name: string }[]).map((c) => c.name)).toContain('musica');
   });
+  const seedSticker = () => {
+    db.prepare("INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at) VALUES ('pack-1','P',NULL,'p-1',NULL,1)").run();
+    db.prepare("INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size, animated) VALUES ('aaaaaaaa-0001','pack-1',0,'a.webp','image/webp',10,0)").run();
+    return '/api/stickers/aaaaaaaa-0001/image';
+  };
+
+  it('chat:send accepts an existing sticker as attachment and rejects unknown ones', async () => {
+    const url = seedSticker();
+    const ana = await connectReady(anaCookie);
+    const ok = await ana.request(
+      { type: 'chat:send', channelId: textChannelId(), content: '', attachmentUrl: url },
+      (m) => m.type === 'chat:message' || m.type === 'error',
+    );
+    expect(ok.type).toBe('chat:message');
+    expect((ok.message as { attachmentUrl: string }).attachmentUrl).toBe(url);
+
+    for (const bad of ['/api/stickers/bbbbbbbb-0002/image', '/api/stickers/aaaaaaaa-0001', '/api/stickers/../x/image']) {
+      const err = await ana.request(
+        { type: 'chat:send', channelId: textChannelId(), content: 'x', attachmentUrl: bad },
+        (m) => m.type === 'error',
+      );
+      expect(err.code).toBe('INVALID_MESSAGE');
+    }
+  });
 });
 
 describe('validateMediaUrl', () => {

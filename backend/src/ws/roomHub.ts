@@ -8,6 +8,7 @@ import { avatarRef } from '../avatar.js';
 import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
 import { listChannels, type ChatMessage } from '../routes/channels.js';
 import { validateMediaUrl } from '../urls.js';
+import { stickerExists } from '../routes/stickers.js';
 
 export { validateMediaUrl };
 
@@ -105,6 +106,11 @@ function parseCookies(header: string | undefined): Record<string, string> {
     }
   }
   return out;
+}
+
+/** Extracts the id from "/api/stickers/<id>/image", or null. */
+function stickerImageId(url: string): string | null {
+  return /^\/api\/stickers\/([a-f0-9-]{8,64})\/image$/i.exec(url)?.[1] ?? null;
 }
 
 function isFiniteNonNegative(v: unknown): v is number {
@@ -229,7 +235,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       const attachmentUrl = rawAttachment
         ? /^\/api\/(?:uploads|files)\/[a-f0-9-]{8,64}$/i.test(rawAttachment)
           ? rawAttachment
-          : null
+          : stickerImageId(rawAttachment) && stickerExists(db, stickerImageId(rawAttachment)!)
+            ? rawAttachment
+            : null
         : null;
       if (rawAttachment && !attachmentUrl) {
         throw new HubError('INVALID_MESSAGE', 'Invalid attachment URL');

@@ -34,6 +34,12 @@ export interface AppConfig {
   filesDir: string;
   /** Maximum size in bytes of a single chat file upload. */
   maxFileBytes: number;
+  /** Sticker import limits (STICKER_* env vars). */
+  stickerMaxZipBytes: number;
+  stickerMaxCount: number;
+  stickerMaxImageBytes: number;
+  stickerMaxSoundBytes: number;
+  stickerMaxSoundSec: number;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
 }
@@ -106,6 +112,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const maxFileBytes = parseIntInRange('MAX_FILE_BYTES', env.MAX_FILE_BYTES, 2 * 1024 ** 3, 1, 2 ** 40, errors);
   const audioProxyMaxConcurrent = parseIntInRange('AUDIO_PROXY_MAX_CONCURRENT', env.AUDIO_PROXY_MAX_CONCURRENT, 2, 1, 16, errors);
 
+  const stickerMaxZipBytes = parseIntInRange('STICKER_MAX_ZIP_BYTES', env.STICKER_MAX_ZIP_BYTES, 10 * 1024 * 1024, 1024, 200 * 1024 * 1024, errors);
+  const stickerMaxCount = parseIntInRange('STICKER_MAX_COUNT', env.STICKER_MAX_COUNT, 60, 1, 500, errors);
+  const stickerMaxImageBytes = parseIntInRange('STICKER_MAX_IMAGE_BYTES', env.STICKER_MAX_IMAGE_BYTES, 500 * 1024, 1024, 10 * 1024 * 1024, errors);
+  const stickerMaxSoundBytes = parseIntInRange('STICKER_MAX_SOUND_BYTES', env.STICKER_MAX_SOUND_BYTES, 300 * 1024, 1024, 5 * 1024 * 1024, errors);
+  const stickerMaxSoundSec = parseIntInRange('STICKER_MAX_SOUND_SEC', env.STICKER_MAX_SOUND_SEC, 10, 1, 60, errors);
+
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
   }
@@ -149,6 +161,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,
+    stickerMaxZipBytes,
+    stickerMaxCount,
+    stickerMaxImageBytes,
+    stickerMaxSoundBytes,
+    stickerMaxSoundSec,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }
