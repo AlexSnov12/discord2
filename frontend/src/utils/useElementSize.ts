@@ -17,10 +17,14 @@ function readElementSize(el: HTMLElement): ElementSize {
  * Mide el tamaño de un elemento mediante ResizeObserver, con respaldo seguro
  * si ResizeObserver no está disponible (por ejemplo, en entornos jsdom).
  */
-export function useElementSize<T extends HTMLElement>(ref: RefObject<T | null>): ElementSize {
+export function useElementSize<T extends HTMLElement>(
+  ref: RefObject<T | null>,
+  active = true,
+): ElementSize {
   const [size, setSize] = useState<ElementSize>({ width: 0, height: 0 });
 
   useLayoutEffect(() => {
+    if (!active) return;
     const el = ref.current;
     if (!el) return;
 
@@ -50,7 +54,7 @@ export function useElementSize<T extends HTMLElement>(ref: RefObject<T | null>):
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [ref]);
+  }, [ref, active]);
 
   return size;
 }

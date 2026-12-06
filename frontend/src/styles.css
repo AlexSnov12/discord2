@@ -1176,6 +1176,100 @@ input {
   }
 }
 
+/* Pantalla completa del escenario de voz (transmisión + tira de participantes) */
+.stage-area.is-fullscreen,
+.stage-area:fullscreen {
+  background: #000;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  gap: 0;
+}
+
+.stage-area.is-fullscreen.is-fullscreen-side {
+  flex-direction: row;
+}
+
+.stage-area.is-fullscreen.is-fullscreen-bottom {
+  flex-direction: column;
+}
+
+.stage-area.is-fullscreen .stage-streams {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: #000;
+}
+
+.stage-area.is-fullscreen .stage-streams .video-grid {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  gap: 0;
+}
+
+.stage-area.is-fullscreen .stream-frame.is-hidden-by-fullscreen {
+  display: none;
+}
+
+.stage-area.is-fullscreen .stage-streams .video-tile,
+.stage-area.is-fullscreen .stage-streams .video-tile-screen,
+.stage-area.is-fullscreen .stage-streams .video-tile.is-pinned,
+.stage-area.is-fullscreen .stage-streams .local-broadcast-tile {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: auto;
+  border: none;
+  border-radius: 0;
+  background: #000;
+}
+
+.stage-area.is-fullscreen .stream-media {
+  border-radius: 0;
+  background: #000;
+}
+
+.stage-area.is-fullscreen .stream-bar {
+  border-radius: 0;
+}
+
+.stage-area.is-fullscreen .tile-video,
+.stage-area.is-fullscreen .local-broadcast-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.stage-area.is-fullscreen .stream-frame.controls-hidden {
+  cursor: none;
+}
+
+.stage-area.is-fullscreen .stage-participants {
+  flex: 0 0 auto;
+  background: #0a0b0e;
+  padding: 0.5rem;
+}
+
+.stage-area.is-fullscreen .stage-participants.is-side {
+  width: clamp(188px, 18vw, 232px);
+  height: 100%;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.stage-area.is-fullscreen .stage-participants.is-bottom {
+  width: 100%;
+  height: clamp(104px, 20vh, 156px);
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* Native-mode local broadcast. Same 16:9 box with or without a preview (no size jump when the
    first frame arrives); the preview fills it and the controls float over the bottom edge. */
 .local-broadcast-tile {
@@ -1242,6 +1336,14 @@ input {
   gap: 0.6rem;
   padding: 1.25rem;
   text-align: center;
+}
+
+.local-broadcast-body-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
 }
 
 .local-broadcast-icon {

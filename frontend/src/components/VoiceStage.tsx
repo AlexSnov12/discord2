@@ -25,16 +25,21 @@ import {
   Volume2,
   VolumeX,
   Maximize2,
+  Minimize2,
   Pin,
   PinOff,
   EyeOff,
   Eye,
   Wifi,
   Smile,
+  Users,
 } from 'lucide-react';
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
 import { StreamFrame } from './StreamFrame.js';
+import { useElementSize } from '../utils/useElementSize.js';
+import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip } from '../utils/fullscreenStage.js';
+import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { StickerPicker } from './StickerPicker.js';
@@ -113,12 +118,22 @@ export function LocalNativeBroadcastTile({
   systemAudio,
   previewTrack,
   previewUrl,
+  isFullscreen = false,
+  isHiddenByFullscreen = false,
+  participantsPanelOpen = false,
+  onToggleFullscreen,
+  onToggleParticipantsPanel,
   onStop,
 }: {
   qualityLabel: string;
   systemAudio: boolean;
   previewTrack: Track | null;
   previewUrl: string | null;
+  isFullscreen?: boolean;
+  isHiddenByFullscreen?: boolean;
+  participantsPanelOpen?: boolean;
+  onToggleFullscreen?: () => void;
+  onToggleParticipantsPanel?: () => void;
   onStop: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -142,9 +157,41 @@ export function LocalNativeBroadcastTile({
     </span>
   );
 
+  const participantsToggleButton =
+    isFullscreen && onToggleParticipantsPanel ? (
+      <button
+        type="button"
+        className={`icon-btn-sm ${participantsPanelOpen ? 'active' : ''}`.trim()}
+        onClick={onToggleParticipantsPanel}
+        aria-label={participantsPanelOpen ? 'Ocultar participantes' : 'Mostrar participantes'}
+        aria-pressed={participantsPanelOpen}
+        title={participantsPanelOpen ? 'Ocultar participantes (P)' : 'Mostrar participantes (P)'}
+      >
+        <Users size={14} aria-hidden="true" />
+      </button>
+    ) : null;
+
+  const fullscreenButton = (
+    <button
+      type="button"
+      className={`icon-btn-sm ${isFullscreen ? 'active' : ''}`.trim()}
+      onClick={() => onToggleFullscreen?.()}
+      aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+      title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+    >
+      {isFullscreen ? (
+        <Minimize2 size={14} aria-hidden="true" />
+      ) : (
+        <Maximize2 size={14} aria-hidden="true" />
+      )}
+    </button>
+  );
+
   return (
     <StreamFrame
-      className={`video-tile video-tile-screen local-broadcast-tile${hasPreview ? ' has-preview' : ''}`}
+      className={`video-tile video-tile-screen local-broadcast-tile${
+        hasPreview ? ' has-preview' : ''
+      }${isHiddenByFullscreen ? ' is-hidden-by-fullscreen' : ''}`}
       role="status"
       ariaLabel="Tu transmisión de pantalla está activa"
       topLeft={liveBadge}
@@ -158,6 +205,8 @@ export function LocalNativeBroadcastTile({
               <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
                 {systemAudioLabel}
               </span>
+              {participantsToggleButton}
+              {fullscreenButton}
               <button type="button" className="btn-danger btn-sm" onClick={onStop}>
                 <MonitorOff size={14} aria-hidden="true" />
                 Dejar de compartir
@@ -193,10 +242,14 @@ export function LocalNativeBroadcastTile({
               {systemAudioLabel}
             </span>
           </div>
-          <button type="button" className="btn-danger btn-sm" onClick={onStop}>
-            <MonitorOff size={14} aria-hidden="true" />
-            Dejar de compartir
-          </button>
+          <div className="local-broadcast-body-actions">
+            {participantsToggleButton}
+            {fullscreenButton}
+            <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+              <MonitorOff size={14} aria-hidden="true" />
+              Dejar de compartir
+            </button>
+          </div>
         </div>
       )}
     </StreamFrame>
@@ -218,9 +271,14 @@ export function TrackVideoTile({
   isPinned,
   isMuted,
   volume,
+  isFullscreen = false,
+  isHiddenByFullscreen = false,
+  participantsPanelOpen = false,
   onTogglePin,
   onToggleMute,
   onVolumeChange,
+  onToggleFullscreen,
+  onToggleParticipantsPanel,
   onHide,
 }: {
   entry: TrackEntry;
@@ -228,12 +286,16 @@ export function TrackVideoTile({
   isPinned: boolean;
   isMuted: boolean;
   volume: number;
+  isFullscreen?: boolean;
+  isHiddenByFullscreen?: boolean;
+  participantsPanelOpen?: boolean;
   onTogglePin: () => void;
   onToggleMute: () => void;
   onVolumeChange: (vol: number) => void;
+  onToggleFullscreen?: () => void;
+  onToggleParticipantsPanel?: () => void;
   onHide: () => void;
 }) {
-  const tileRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -247,22 +309,13 @@ export function TrackVideoTile({
 
   const isScreen = entry.source === Track.Source.ScreenShare;
 
-  const handleFullscreen = () => {
-    const el = tileRef.current;
-    if (!el) return;
-    if (document.fullscreenElement === el) {
-      void document.exitFullscreen?.();
-    } else {
-      void el.requestFullscreen?.();
-    }
-  };
-
   return (
     <StreamFrame
-      ref={tileRef}
       className={`video-tile ${isScreen ? 'video-tile-screen' : ''} ${
         isSpeaking ? 'speaking' : ''
-      } ${isPinned ? 'is-pinned' : ''}`}
+      } ${isPinned ? 'is-pinned' : ''} ${
+        isHiddenByFullscreen ? 'is-hidden-by-fullscreen' : ''
+      }`.trim()}
       bar={
         <div className="stream-bar-content tile-label">
           <span className="stream-bar-title">
@@ -314,13 +367,34 @@ export function TrackVideoTile({
             >
               {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
             </button>
+            {isFullscreen && onToggleParticipantsPanel && (
+              <button
+                type="button"
+                className={`icon-btn-sm ${participantsPanelOpen ? 'active' : ''}`.trim()}
+                onClick={onToggleParticipantsPanel}
+                aria-label={participantsPanelOpen ? 'Ocultar participantes' : 'Mostrar participantes'}
+                aria-pressed={participantsPanelOpen}
+                title={
+                  participantsPanelOpen
+                    ? 'Ocultar participantes (P)'
+                    : 'Mostrar participantes (P)'
+                }
+              >
+                <Users size={14} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
-              className="icon-btn-sm"
-              onClick={handleFullscreen}
-              title="Pantalla completa"
+              className={`icon-btn-sm ${isFullscreen ? 'active' : ''}`.trim()}
+              onClick={() => onToggleFullscreen?.()}
+              aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
             >
-              <Maximize2 size={14} />
+              {isFullscreen ? (
+                <Minimize2 size={14} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={14} aria-hidden="true" />
+              )}
             </button>
             {!entry.isLocal && (
               <button
@@ -401,6 +475,7 @@ export function VoiceStage({
     [onlineUsers],
   );
   const [ringSent, setRingSent] = useState(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<Room | null>(null);
   const audioSettingsRef = useRef(audioSettings);
   audioSettingsRef.current = audioSettings;
@@ -1063,6 +1138,36 @@ export function VoiceStage({
   const showLocalBroadcast = nativeMode && screenSharing;
   const hasStreams = visibleVideoTracks.length > 0 || showLocalBroadcast;
 
+  const availableStreamKeys = useMemo(() => {
+    const keys: string[] = [];
+    if (showLocalBroadcast) keys.push(LOCAL_NATIVE_STREAM_KEY);
+    for (const entry of visibleVideoTracks) {
+      keys.push(entry.key);
+    }
+    return keys;
+  }, [showLocalBroadcast, visibleVideoTracks]);
+
+  const {
+    fullscreenStreamKey,
+    isFullscreen,
+    participantsPanelOpen,
+    toggleFullscreen,
+    toggleParticipantsPanel,
+  } = useStageFullscreen({
+    stageRef,
+    stageMounted: !compact,
+    availableStreamKeys,
+  });
+
+  const stageSize = useElementSize(stageRef, !compact);
+  const effectiveStageWidth =
+    stageSize.width > 0
+      ? stageSize.width
+      : typeof window !== 'undefined'
+        ? window.innerWidth
+        : 0;
+  const isFullscreenSide = isFullscreenSideStrip(effectiveStageWidth);
+
   const statusLabel = useMemo(() => {
     switch (connState) {
       case ConnectionState.Connected:
@@ -1235,7 +1340,14 @@ export function VoiceStage({
               </div>
             )}
 
-            <div className={`stage-area ${hasStreams ? 'has-streams' : 'no-streams'}`}>
+            <div
+              ref={stageRef}
+              className={`stage-area ${hasStreams ? 'has-streams' : 'no-streams'}${
+                isFullscreen
+                  ? ` is-fullscreen ${isFullscreenSide ? 'is-fullscreen-side' : 'is-fullscreen-bottom'}`
+                  : ''
+              }`}
+            >
               {hasStreams && (
                 <div className="stage-streams">
                   <div className="video-grid">
@@ -1245,6 +1357,13 @@ export function VoiceStage({
                         systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
                         previewTrack={nativeSelfScreen?.track ?? null}
                         previewUrl={nativePreviewUrl}
+                        isFullscreen={fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY}
+                        isHiddenByFullscreen={
+                          isFullscreen && fullscreenStreamKey !== LOCAL_NATIVE_STREAM_KEY
+                        }
+                        participantsPanelOpen={participantsPanelOpen}
+                        onToggleFullscreen={() => toggleFullscreen(LOCAL_NATIVE_STREAM_KEY)}
+                        onToggleParticipantsPanel={toggleParticipantsPanel}
                         onStop={() => void toggleScreenShare()}
                       />
                     )}
@@ -1256,6 +1375,7 @@ export function VoiceStage({
                       const tileVolume = isScreen
                         ? (streamVolumes[entry.participantIdentity] ?? 1)
                         : (volumes[entry.participantIdentity] ?? 1);
+                      const tileIsFullscreen = fullscreenStreamKey === entry.key;
                       return (
                         <TrackVideoTile
                           key={entry.key}
@@ -1264,6 +1384,9 @@ export function VoiceStage({
                           isPinned={pinnedTrackKey === entry.key}
                           isMuted={tileMuted}
                           volume={tileVolume}
+                          isFullscreen={tileIsFullscreen}
+                          isHiddenByFullscreen={isFullscreen && !tileIsFullscreen}
+                          participantsPanelOpen={participantsPanelOpen}
                           onTogglePin={() =>
                             setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
                           }
@@ -1277,6 +1400,8 @@ export function VoiceStage({
                               ? setStreamVolume(entry.participantIdentity, vol)
                               : setUserVolume(entry.participantIdentity, vol)
                           }
+                          onToggleFullscreen={() => toggleFullscreen(entry.key)}
+                          onToggleParticipantsPanel={toggleParticipantsPanel}
                           onHide={() => {
                             const match = remoteStreams.find((s) => s.key === entry.key);
                             if (match) {
@@ -1292,31 +1417,43 @@ export function VoiceStage({
                 </div>
               )}
 
-              <div className={`stage-participants ${hasStreams ? 'is-strip' : 'is-full'}`}>
-                <AdaptiveGrid
-                  gap={hasStreams ? 8 : 12}
-                  maxTileWidth={hasStreams ? 280 : 480}
-                  ariaLabel="Participantes en la sala de voz"
+              {(!isFullscreen || participantsPanelOpen) && (
+                <div
+                  className={`stage-participants ${
+                    isFullscreen
+                      ? isFullscreenSide
+                        ? 'is-side'
+                        : 'is-bottom'
+                      : hasStreams
+                        ? 'is-strip'
+                        : 'is-full'
+                  }`}
                 >
-                  {participantCards.map((p) => {
-                    const isSpeaking = speakerIds.has(p.identity);
-                    const isMuted = Boolean(mutedUsers[p.identity]);
-                    const vol = volumes[p.identity] ?? 1;
-                    return (
-                      <ParticipantTile
-                        key={p.identity}
-                        participant={p}
-                        avatarSrc={avatarByIdentity.get(p.identity)}
-                        isSpeaking={isSpeaking}
-                        isMuted={isMuted}
-                        volume={vol}
-                        onToggleMute={() => toggleUserMuted(p.identity)}
-                        onVolumeChange={(nextVol) => setUserVolume(p.identity, nextVol)}
-                      />
-                    );
-                  })}
-                </AdaptiveGrid>
-              </div>
+                  <AdaptiveGrid
+                    gap={isFullscreen || hasStreams ? 8 : 12}
+                    maxTileWidth={isFullscreen ? 200 : hasStreams ? 280 : 480}
+                    ariaLabel="Participantes en la sala de voz"
+                  >
+                    {participantCards.map((p) => {
+                      const isSpeaking = speakerIds.has(p.identity);
+                      const isMuted = Boolean(mutedUsers[p.identity]);
+                      const vol = volumes[p.identity] ?? 1;
+                      return (
+                        <ParticipantTile
+                          key={p.identity}
+                          participant={p}
+                          avatarSrc={avatarByIdentity.get(p.identity)}
+                          isSpeaking={isSpeaking}
+                          isMuted={isMuted}
+                          volume={vol}
+                          onToggleMute={() => toggleUserMuted(p.identity)}
+                          onVolumeChange={(nextVol) => setUserVolume(p.identity, nextVol)}
+                        />
+                      );
+                    })}
+                  </AdaptiveGrid>
+                </div>
+              )}
             </div>
           </div>
 
