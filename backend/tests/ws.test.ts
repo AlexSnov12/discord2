@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { buildApp } from '../src/index.js';
 import { validateMediaUrl } from '../src/ws/roomHub.js';
 import type { DB } from '../src/db.js';
+import { saveBufferToFiles } from '../src/routes/files.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
 
 type Msg = { type: string; [k: string]: unknown };
@@ -602,5 +603,161 @@ describe('validateMediaUrl', () => {
     expect(validateMediaUrl('https://user:pass@example.com/')).toBeNull();
     expect(validateMediaUrl('')).toBeNull();
     expect(validateMediaUrl('https://example.com/' + 'a'.repeat(3000))).toBeNull();
+  });
+});
+
+describe('chat:delete', () => {
+  let app: FastifyInstance;
+  let db: DB;
+  let baseUrl: string;
+  let filesDir: string;
+  let outsideDir: string;
+  const clients: TestClient[] = [];
+  let cookies: Record<string, string>;
+
+  beforeEach(async () => {
+    filesDir = mkdtempSync(join(tmpdir(), 'd2-del-files-'));
+    outsideDir = mkdtempSync(join(tmpdir(), 'd2-del-out-'));
+    app = buildApp(testConfig({ filesDir }), ':memory:');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('no address');
+    baseUrl = `ws://127.0.0.1:${address.port}`;
+    db = (app as unknown as { db: DB }).db;
+    cookies = {
+      ana: await registerAndGetCookie(app, 'ana'), // admin
+      beto: await registerAndGetCookie(app, 'beto'),
+      cris: await registerAndGetCookie(app, 'cris'),
+    };
+  });
+
+  afterEach(async () => {
+    for (const c of clients.splice(0)) c.ws.terminate();
+    await app.close();
+    rmSync(filesDir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  const connectAs = async (name: string) => {
+    const c = new TestClient(`${baseUrl}/ws`, { cookie: cookies[name]! });
+    clients.push(c);
+    await c.opened;
+    await c.next((m) => m.type === 'playlist:state');
+    return c;
+  };
+  const userId = (name: string) => (db.prepare('SELECT id FROM users WHERE username = ?').get(name) as { id: number }).id;
+  const channelId = () => (db.prepare("SELECT id FROM channels WHERE type='text' LIMIT 1").get() as { id: number }).id;
+  const addMessage = (user: string, attachmentUrl: string | null = null) =>
+    Number(
+      db
+        .prepare('INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(channelId(), userId(user), 'hola', attachmentUrl, Date.now()).lastInsertRowid,
+    );
+  const messageExists = (id: number) => db.prepare('SELECT 1 FROM messages WHERE id = ?').get(id) !== undefined;
+  const fileRows = () => (db.prepare('SELECT COUNT(*) AS n FROM chat_files').get() as { n: number }).n;
+  const del = (c: TestClient, messageId: unknown, pred: (m: Msg) => boolean) =>
+    c.request({ type: 'chat:delete', messageId }, pred);
+  const deleted = (id: number) => (m: Msg) => m.type === 'chat:deleted' && m.messageId === id;
+  const errorCode = (code: string) => (m: Msg) => m.type === 'error' && m.code === code;
+
+  it('lets authors delete their own message and broadcasts it to everyone', async () => {
+    const beto = await connectAs('beto');
+    const cris = await connectAs('cris');
+    const id = addMessage('beto');
+    const mark = cris.messages.length;
+    const reply = await del(beto, id, deleted(id));
+    expect(reply.channelId).toBe(channelId());
+    await cris.next(deleted(id), mark);
+    expect(messageExists(id)).toBe(false);
+  });
+
+  it('forbids deleting someone else\'s message unless admin', async () => {
+    const beto = await connectAs('beto');
+    const ana = await connectAs('ana');
+    const anas = addMessage('ana');
+    await del(beto, anas, errorCode('FORBIDDEN'));
+    expect(messageExists(anas)).toBe(true);
+
+    const betos = addMessage('beto');
+    await del(ana, betos, deleted(betos));
+    expect(messageExists(betos)).toBe(false);
+  });
+
+  it('rejects unknown or malformed ids', async () => {
+    const beto = await connectAs('beto');
+    await del(beto, 99999, errorCode('NOT_FOUND'));
+    await del(beto, 'abc', errorCode('NOT_FOUND'));
+  });
+
+  it('deletes the stored file and its row along with the message', async () => {
+    const beto = await connectAs('beto');
+    const { id } = saveBufferToFiles(db, testConfig({ filesDir }), {
+      buffer: Buffer.from('video'), name: 'clip.mp4', mimeType: 'video/mp4', userId: userId('beto'),
+    });
+    const path = (db.prepare('SELECT stored_path AS p FROM chat_files WHERE id = ?').get(id) as { p: string }).p;
+    expect(existsSync(join(filesDir, path))).toBe(true);
+    const msg = addMessage('beto', `/api/files/${id}`);
+    await del(beto, msg, deleted(msg));
+    expect(existsSync(join(filesDir, path))).toBe(false);
+    expect(fileRows()).toBe(0);
+  });
+
+  it('keeps the file while another message still references it', async () => {
+    const beto = await connectAs('beto');
+    const { id } = saveBufferToFiles(db, testConfig({ filesDir }), {
+      buffer: Buffer.from('shared'), name: 'a.txt', mimeType: 'text/plain', userId: userId('beto'),
+    });
+    const path = (db.prepare('SELECT stored_path AS p FROM chat_files WHERE id = ?').get(id) as { p: string }).p;
+    const first = addMessage('beto', `/api/files/${id}`);
+    const second = addMessage('beto', `/api/files/${id}`);
+    await del(beto, first, deleted(first));
+    expect(existsSync(join(filesDir, path))).toBe(true);
+    expect(fileRows()).toBe(1);
+    await del(beto, second, deleted(second));
+    expect(existsSync(join(filesDir, path))).toBe(false);
+  });
+
+  it('never deletes anything outside the files directory (path traversal)', async () => {
+    const beto = await connectAs('beto');
+    const victim = join(outsideDir, 'victim.txt');
+    writeFileSync(victim, 'precious');
+    const id = '11111111-2222-3333-4444-555555555555';
+    const evilPath = relative(realpathSync(filesDir), victim);
+    expect(evilPath.startsWith('..')).toBe(true);
+    db.prepare(
+      'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, 'victim.txt', evilPath, 'general', 8, 'text/plain', userId('beto'), Date.now());
+    const msg = addMessage('beto', `/api/files/${id}`);
+    await del(beto, msg, deleted(msg));
+    expect(existsSync(victim)).toBe(true);
+    expect(fileRows()).toBe(0);
+  });
+
+  it('does not follow a symlink planted inside the files directory', async () => {
+    const beto = await connectAs('beto');
+    const victim = join(outsideDir, 'victim2.txt');
+    writeFileSync(victim, 'precious');
+    mkdirSync(join(filesDir, 'general'), { recursive: true });
+    symlinkSync(victim, join(filesDir, 'general', 'link.txt'));
+    const id = '99999999-2222-3333-4444-555555555555';
+    db.prepare(
+      'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, 'link.txt', 'general/link.txt', 'general', 8, 'text/plain', userId('beto'), Date.now());
+    const msg = addMessage('beto', `/api/files/${id}`);
+    await del(beto, msg, deleted(msg));
+    expect(existsSync(victim)).toBe(true);
+  });
+});
+
+describe('chat:delete with sticker messages', () => {
+  it('only removes the message, never the sticker', async () => {
+    const { deleteAttachmentFile } = await import('../src/routes/files.js');
+    const { createDatabase } = await import('../src/db.js');
+    const db = createDatabase(':memory:');
+    db.prepare("INSERT INTO users (username, password_hash, role, created_at) VALUES ('a','x','member',1)").run();
+    const before = (db.prepare('SELECT COUNT(*) AS n FROM chat_files').get() as { n: number }).n;
+    expect(deleteAttachmentFile(db, testConfig(), '/api/stickers/abcdef12')).toBe(false);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM chat_files').get() as { n: number }).n).toBe(before);
+    db.close();
   });
 });

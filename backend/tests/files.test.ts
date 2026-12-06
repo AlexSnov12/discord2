@@ -200,3 +200,79 @@ describe('file upload config', () => {
     expect(() => loadConfig({ ...base, MAX_FILE_BYTES: '-5' })).toThrow(/MAX_FILE_BYTES/);
   });
 });
+
+describe('Video streaming with Range', () => {
+  const apps: FastifyInstance[] = [];
+  const dirs: string[] = [];
+  afterEach(async () => {
+    while (apps.length) await apps.pop()?.close();
+    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  async function setup() {
+    const filesDir = mkdtempSync(join(tmpdir(), 'd2-vid-'));
+    dirs.push(filesDir);
+    const app = buildApp(testConfig({ filesDir }));
+    await app.ready();
+    apps.push(app);
+    const cookie = sessionCookie(await register(app, 'ana'));
+    const upload = async (name: string, body: Buffer) =>
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/files?${new URLSearchParams({ name }).toString()}`,
+          headers: { cookie, 'content-type': 'application/octet-stream' },
+          payload: body,
+        })
+      ).json() as { id: string };
+    return { app, cookie, upload };
+  }
+
+  const data = Buffer.from('0123456789'.repeat(10)); // 100 bytes
+
+  it('requires auth and only streams video types', async () => {
+    const { app, cookie, upload } = await setup();
+    const video = await upload('clip.mp4', data);
+    const doc = await upload('doc.txt', data);
+    expect((await app.inject({ method: 'GET', url: `/api/files/${video.id}/stream` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `/api/files/${doc.id}/stream`, headers: { cookie } })).statusCode).toBe(404);
+    const meta = (await app.inject({ method: 'GET', url: `/api/files/${video.id}/meta`, headers: { cookie } })).json();
+    expect(meta).toMatchObject({ kind: 'video', mimeType: 'video/mp4' });
+    const docMeta = (await app.inject({ method: 'GET', url: `/api/files/${doc.id}/meta`, headers: { cookie } })).json();
+    expect(docMeta.kind).toBeUndefined();
+  });
+
+  it('serves the full body with safe headers', async () => {
+    const { app, cookie, upload } = await setup();
+    const { id } = await upload('clip.webm', data);
+    const res = await app.inject({ method: 'GET', url: `/api/files/${id}/stream`, headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('video/webm');
+    expect(res.headers['accept-ranges']).toBe('bytes');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toContain('sandbox');
+    expect(res.rawPayload.equals(data)).toBe(true);
+  });
+
+  it.each([
+    ['bytes=0-9', 0, 9],
+    ['bytes=90-', 90, 99],
+    ['bytes=-5', 95, 99],
+    ['bytes=50-5000', 50, 99],
+  ])('answers Range %s with 206', async (range, start, end) => {
+    const { app, cookie, upload } = await setup();
+    const { id } = await upload('clip.mp4', data);
+    const res = await app.inject({ method: 'GET', url: `/api/files/${id}/stream`, headers: { cookie, range } });
+    expect(res.statusCode).toBe(206);
+    expect(res.headers['content-range']).toBe(`bytes ${start}-${end}/100`);
+    expect(res.rawPayload.equals(data.subarray(start, end + 1))).toBe(true);
+  });
+
+  it.each(['bytes=200-300', 'bytes=abc', 'bytes=-', 'bytes=5-2'])('rejects Range %s with 416', async (range) => {
+    const { app, cookie, upload } = await setup();
+    const { id } = await upload('clip.mp4', data);
+    const res = await app.inject({ method: 'GET', url: `/api/files/${id}/stream`, headers: { cookie, range } });
+    expect(res.statusCode).toBe(416);
+    expect(res.headers['content-range']).toBe('bytes */100');
+  });
+});

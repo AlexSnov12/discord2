@@ -109,6 +109,9 @@ export function App() {
               wsConnected={store.wsStatus === 'connected'}
               currentUser={store.user}
               onSendMessage={store.sendChatMessage}
+              currentUserId={store.user.id}
+              isAdmin={store.user.role === 'admin'}
+              onDeleteMessage={store.deleteChatMessage}
             />
           )}
 

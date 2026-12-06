@@ -142,6 +142,9 @@ export interface ChatFileMeta {
   size: number;
   folder: string;
   createdAt: number;
+  /** Set by the server for files the browser may play inline. */
+  kind?: 'video';
+  mimeType?: string;
 }
 
 export const stickerImageUrl = (id: string) => `/api/stickers/${id}/image`;
