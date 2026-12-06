@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,8 @@ import { buildApp } from '../src/index.js';
 import { loadConfig } from '../src/config.js';
 import { register, registerAndGetCookie, sessionCookie, testConfig } from './helpers.js';
 import { buildZip, fakePng, fakeWebp } from './stickerFixtures.js';
+
+const audio = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 
 describe('Sticker packs', () => {
   const apps: FastifyInstance[] = [];
@@ -187,4 +189,82 @@ describe('Sticker packs', () => {
       expect((await app.inject({ method: 'GET', url: `/api/stickers/${id}/image`, headers: { cookie: ana } })).statusCode).toBe(404);
     }
   });
+
+  describe('sounds', () => {
+    const soundZip = (extra: Array<{ name: string; data: Buffer | string }> = []) =>
+      buildZip([
+        { name: 'title.txt', data: 'Con sonido' },
+        { name: 'hola.webp', data: fakeWebp() },
+        { name: 'adios.webp', data: fakeWebp() },
+        { name: 'hola.mp3', data: audio('a.mp3') },
+        { name: 'suelto.ogg', data: audio('a.ogg') }, // no sticker with that name: ignored
+        ...extra,
+      ]);
+
+    it('pairs sounds with stickers by base name when importing', async () => {
+      const { app, bea, importPack } = await setup();
+      const res = await importPack(bea, soundZip());
+      expect(res.statusCode).toBe(201);
+      const stickers = res.json().pack.stickers as Array<{ id: string; hasSound: boolean; soundMs: number }>;
+      expect(stickers.map((s) => s.hasSound)).toEqual([false, true]); // adios, hola (natural order)
+      expect(stickers[1]!.soundMs).toBeGreaterThan(1900);
+      const snd = await app.inject({ method: 'GET', url: `/api/stickers/${stickers[1]!.id}/sound`, headers: { cookie: bea } });
+      expect(snd.statusCode).toBe(200);
+      expect(snd.headers['content-type']).toBe('audio/mpeg');
+      expect(snd.headers['x-content-type-options']).toBe('nosniff');
+      expect(snd.rawPayload.equals(audio('a.mp3'))).toBe(true);
+      expect((await app.inject({ method: 'GET', url: `/api/stickers/${stickers[0]!.id}/sound`, headers: { cookie: bea } })).statusCode).toBe(404);
+    });
+
+    it.each([
+      ['disguised html', 'x.mp3', () => Buffer.from('<script>alert(1)</script>'), 'not a valid'],
+      ['too long', 'x.mp3', () => audio('long.mp3'), 'longer than 10 s'],
+    ])('rejects a %s sound in the zip', async (_label, name, data, msg) => {
+      const { ana, importPack } = await setup();
+      const res = await importPack(ana, soundZip([{ name, data: data() }]));
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toContain(msg);
+    });
+
+    it('rejects an oversized sound in the zip', async () => {
+      const { ana, importPack } = await setup({ stickerMaxSoundBytes: 4096 });
+      const res = await importPack(ana, soundZip());
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toContain('too large');
+    });
+
+    it('assigns, replaces and removes a sound by hand, with permissions', async () => {
+      const { app, ana, bea, cai, good, importPack, filesDir } = await setup();
+      const pack = (await importPack(bea, good())).json().pack;
+      const id = pack.stickers[0].id as string;
+      const put = (cookie: string, body: Buffer) =>
+        app.inject({ method: 'PUT', url: `/api/stickers/${id}/sound`, headers: { cookie, 'content-type': 'application/octet-stream' }, payload: body });
+      const soundFiles = () => readdirSync(join(filesDir, 'stickers'), { recursive: true }).map(String).filter((f) => f.includes('.sound.'));
+
+      expect((await put(cai, audio('a.mp3'))).statusCode).toBe(403);
+      expect((await app.inject({ method: 'PUT', url: `/api/stickers/${id}/sound`, payload: audio('a.mp3') })).statusCode).toBe(401);
+      expect((await put(bea, audio('a.mp3'))).statusCode).toBe(200);
+      expect(soundFiles()).toHaveLength(1);
+
+      // Replace with another format: the old file disappears.
+      expect((await put(ana, audio('a.opus'))).statusCode).toBe(200); // admin
+      expect(soundFiles()).toHaveLength(1);
+      expect(soundFiles()[0]).toMatch(/\.sound\.ogg$/);
+      const list = (await app.inject({ method: 'GET', url: '/api/stickers', headers: { cookie: bea } })).json();
+      expect(list.packs[0].stickers[0]).toMatchObject({ hasSound: true });
+
+      // Invalid / too long / too big are refused and keep the previous sound.
+      expect((await put(bea, Buffer.from('nope'))).statusCode).toBe(400);
+      expect((await put(bea, audio('long.mp3'))).statusCode).toBe(400);
+      expect((await put(bea, Buffer.alloc(config300k(), 1))).statusCode).toBe(413);
+      expect(soundFiles()).toHaveLength(1);
+
+      expect((await app.inject({ method: 'DELETE', url: `/api/stickers/${id}/sound`, headers: { cookie: cai } })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'DELETE', url: `/api/stickers/${id}/sound`, headers: { cookie: bea } })).statusCode).toBe(200);
+      expect(soundFiles()).toHaveLength(0);
+      expect((await app.inject({ method: 'GET', url: `/api/stickers/${id}/sound`, headers: { cookie: bea } })).statusCode).toBe(404);
+    });
+  });
 });
+
+const config300k = () => 300 * 1024 + 1;
