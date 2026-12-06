@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS stickers (
 );
 CREATE INDEX IF NOT EXISTS idx_stickers_pack ON stickers(pack_id, position);
 
+CREATE TABLE IF NOT EXISTS sticker_favorites (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sticker_id TEXT    NOT NULL REFERENCES stickers(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, sticker_id)
+);
+
 CREATE TABLE IF NOT EXISTS playlist_items (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   url        TEXT    NOT NULL,

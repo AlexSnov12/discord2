@@ -366,6 +366,17 @@ export const api = {
     return Array.isArray(data.packs) ? data.packs : [];
   },
 
+  async listStickerFavorites(): Promise<string[]> {
+    const data = await requestJson<{ ids?: string[] }>('/api/stickers/favorites');
+    return Array.isArray(data.ids) ? data.ids : [];
+  },
+
+  async setStickerFavorite(stickerId: string, favorite: boolean): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/${encodeURIComponent(stickerId)}/favorite`, {
+      method: favorite ? 'PUT' : 'DELETE',
+    });
+  },
+
   async importStickerPack(file: File): Promise<StickerPack> {
     const data = await requestJson<{ pack: StickerPack }>(
       `/api/stickers/packs?name=${encodeURIComponent(file.name)}`,

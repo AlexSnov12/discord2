@@ -14,11 +14,12 @@ const mkPack = (id: string, name: string, n: number): StickerPack => ({
   stickers: Array.from({ length: n }, (_, i) => ({ id: `${id}-s${i}`, animated: false, hasSound: false, soundMs: null })),
 });
 
-const setup = async (packs: StickerPack[], onPick = vi.fn()) => {
+const setup = async (packs: StickerPack[], onPick = vi.fn(), favs: string[] = []) => {
+  vi.spyOn(api, 'listStickerFavorites').mockResolvedValue(favs);
   vi.spyOn(api, 'listStickers').mockResolvedValue(packs);
   render(<StickerPicker user={{ id: 1, username: 'alex', role: 'admin' }} onPick={onPick} onClose={() => {}} />);
   await screen.findByRole('tab', { name: 'Todos' });
-  await waitFor(() => expect(screen.getAllByRole('tab').length).toBeGreaterThan(1));
+  await waitFor(() => expect(screen.getAllByRole('tab').length).toBeGreaterThan(2));
   return onPick;
 };
 
@@ -50,5 +51,31 @@ describe('StickerPicker "Todos" tab', () => {
     expect(screen.getByTestId('sticker-grid-all').querySelectorAll('button.sticker-cell')).toHaveLength(3);
     fireEvent.change(screen.getByLabelText('Buscar paquete'), { target: { value: 'zzz' } });
     expect(screen.getByText('Sin resultados')).toBeTruthy();
+  });
+
+  it('favorites: empty state, star toggles in Todos, Favoritos tab lists and picks them', async () => {
+    const onPick = await setup([mkPack('a', 'Gatos', 3)], vi.fn(), ['a-s1']);
+    const setFav = vi.spyOn(api, 'setStickerFavorite').mockResolvedValue();
+    fireEvent.click(screen.getByRole('tab', { name: 'Todos' }));
+    const grid = await screen.findByTestId('sticker-grid-all');
+    expect(grid.querySelectorAll('.sticker-fav.on')).toHaveLength(1);
+    fireEvent.click(grid.querySelectorAll('.sticker-fav')[2]!);
+    expect(setFav).toHaveBeenCalledWith('a-s2', true);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Favoritos' }));
+    const fav = await screen.findByTestId('sticker-grid-fav');
+    expect(fav.querySelectorAll('button.sticker-cell')).toHaveLength(2);
+    fireEvent.click(fav.querySelector('button.sticker-cell')!);
+    expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: 'a-s1' }));
+
+    fireEvent.contextMenu(fav.querySelector('.sticker-item')!);
+    expect(setFav).toHaveBeenCalledWith('a-s1', false);
+    await waitFor(() => expect(screen.getByTestId('sticker-grid-fav').querySelectorAll('button.sticker-cell')).toHaveLength(1));
+  });
+
+  it('favorites: shows an explanatory empty state', async () => {
+    await setup([mkPack('a', 'Gatos', 2)]);
+    fireEvent.click(screen.getByRole('tab', { name: 'Favoritos' }));
+    expect(screen.getByText(/Marca con la estrella/)).toBeTruthy();
   });
 });
