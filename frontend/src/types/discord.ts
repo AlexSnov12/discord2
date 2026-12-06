@@ -135,6 +135,7 @@ export type ClientWsMessage =
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
+  | { type: 'sticker:react'; stickerId: string }
   | { type: 'playlist:add'; url: string; title?: string }
   | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
   | { type: 'playlist:remove'; itemId: string | number }
@@ -155,3 +156,33 @@ export type ServerWsMessage =
   | { type: 'channels:updated'; channels?: unknown[] }
   | { type: 'playlist:state'; state?: Partial<PlaylistState>; serverNowMs?: number; [key: string]: unknown }
   | { type: 'error'; code?: string; message?: string };
+
+export interface StickerInfo {
+  id: string;
+  animated: boolean;
+  hasSound: boolean;
+  soundMs: number | null;
+}
+
+export interface StickerPack {
+  id: string;
+  name: string;
+  author: string | null;
+  userId: number | null;
+  username: string | null;
+  createdAt: number;
+  stickers: StickerInfo[];
+}
+
+/** A sticker reaction broadcast by the server to everybody in the sender's voice channel. */
+export interface StickerReaction {
+  reactionId: string;
+  voiceChannelId: number;
+  userId: number;
+  username: string;
+  stickerId: string;
+  animated: boolean;
+  hasSound: boolean;
+  soundMs: number | null;
+  sentAtMs: number;
+}

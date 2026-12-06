@@ -1,0 +1,365 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import type { AppConfig } from '../config.js';
+import type { DB } from '../db.js';
+import { requireAuth } from '../auth.js';
+import { ensureFolder, FileHttpError, isInside, resolveFilesDir } from './files.js';
+import { sniffAudio, sniffImage, type AudioInfo } from '../stickerMedia.js';
+import { openZip, ZipError } from '../zip.js';
+
+const STICKER_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
+const MAX_PACKS = 200;
+const MAX_ZIP_ENTRIES = 300;
+const MAX_TEXT_BYTES = 2048;
+const MAX_TITLE_LENGTH = 40;
+export const STICKERS_DIR = 'stickers';
+
+// eslint-disable-next-line no-control-regex
+const stripControl = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+
+function cleanText(raw: string | undefined, max: number): string {
+  return stripControl((raw ?? '').split(/\r?\n/)[0] ?? '').slice(0, max);
+}
+
+function slug(name: string): string {
+  const s = name
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return s || 'paquete';
+}
+
+const soundFileName = (stickerId: string, ext: string) => `${stickerId}.sound.${ext}`;
+
+const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+
+export interface StickerInfo {
+  id: string;
+  animated: boolean;
+  hasSound: boolean;
+  soundMs: number | null;
+}
+
+export interface PackInfo {
+  id: string;
+  name: string;
+  author: string | null;
+  userId: number | null;
+  username: string | null;
+  createdAt: number;
+  stickers: StickerInfo[];
+}
+
+interface StickerFileRow {
+  mimeType: string;
+  packDir: string;
+  id: string;
+  fileName: string;
+}
+
+export function stickerExists(db: DB, id: string): boolean {
+  return STICKER_ID_PATTERN.test(id) && db.prepare('SELECT 1 FROM stickers WHERE id = ?').get(id) !== undefined;
+}
+
+/** Sticker packs: authenticated import (zip), listing, serving and deletion. */
+export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+  const auth = requireAuth(db, config);
+  const filesRoot = resolveFilesDir(config);
+  mkdirSync(filesRoot, { recursive: true });
+  const realRoot = () => realpathSync(filesRoot);
+
+  const countPacks = db.prepare('SELECT COUNT(*) AS n FROM sticker_packs');
+  const insertPack = db.prepare(
+    'INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const insertSticker = db.prepare(
+    'INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size, animated, sound_file, sound_mime, sound_size, sound_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const listPacks = db.prepare(`
+    SELECT p.id, p.name, p.author, p.user_id AS userId, u.username, p.created_at AS createdAt
+    FROM sticker_packs p LEFT JOIN users u ON u.id = p.user_id
+    ORDER BY p.created_at, p.id
+  `);
+  const listStickers = db.prepare(
+    'SELECT id, pack_id AS packId, animated, sound_file IS NOT NULL AS hasSound, sound_ms AS soundMs FROM stickers ORDER BY pack_id, position',
+  );
+  const setSound = db.prepare(
+    'UPDATE stickers SET sound_file = ?, sound_mime = ?, sound_size = ?, sound_ms = ? WHERE id = ?',
+  );
+  const findSticker = db.prepare(`
+    SELECT s.id, s.sound_file AS soundFile, s.sound_mime AS soundMime, p.dir AS packDir, p.user_id AS packOwner
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
+  `);
+  const getPack = db.prepare('SELECT id, dir, user_id AS userId FROM sticker_packs WHERE id = ?');
+  const deletePack = db.prepare('DELETE FROM sticker_packs WHERE id = ?');
+  const findImage = db.prepare(`
+    SELECT s.id, s.file_name AS fileName, s.mime_type AS mimeType, p.dir AS packDir
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
+  `);
+
+  const packInfos = (): PackInfo[] => {
+    const rows = listPacks.all() as Omit<PackInfo, 'stickers'>[];
+    const byPack = new Map<string, StickerInfo[]>();
+    for (const s of listStickers.all() as Array<{ id: string; packId: string; animated: number; hasSound: number; soundMs: number | null }>) {
+      const list = byPack.get(s.packId) ?? [];
+      list.push({ id: s.id, animated: s.animated === 1, hasSound: s.hasSound === 1, soundMs: s.soundMs });
+      byPack.set(s.packId, list);
+    }
+    return rows.map((p) => ({ ...p, stickers: byPack.get(p.id) ?? [] }));
+  };
+
+  /** Validates a sound by its bytes, size and duration. Throws FileHttpError(400) otherwise. */
+  const checkSound = (data: Buffer, label: string): AudioInfo => {
+    if (data.length === 0) throw new FileHttpError(400, `"${label}" is empty`);
+    if (data.length > config.stickerMaxSoundBytes) {
+      throw new FileHttpError(400, `"${label}" is too large (max ${config.stickerMaxSoundBytes} bytes)`);
+    }
+    const info = sniffAudio(data);
+    if (!info) throw new FileHttpError(400, `"${label}" is not a valid MP3, OGG/Opus or M4A sound`);
+    if (info.durationMs > config.stickerMaxSoundSec * 1000) {
+      throw new FileHttpError(400, `"${label}" is longer than ${config.stickerMaxSoundSec} s`);
+    }
+    return info;
+  };
+
+  /** Validates and stores a zip as a new pack. Throws FileHttpError(400) on anything suspicious. */
+  const importPack = (zip: Buffer, fallbackName: string, userId: number): PackInfo => {
+    if ((countPacks.get() as { n: number }).n >= MAX_PACKS) {
+      throw new FileHttpError(409, 'The sticker pack limit has been reached');
+    }
+    let entries;
+    try {
+      entries = openZip(zip, { maxEntries: MAX_ZIP_ENTRIES });
+    } catch (err) {
+      if (err instanceof ZipError) throw new FileHttpError(400, err.message);
+      throw err;
+    }
+
+    const images: Array<{ base: string; data: Buffer; info: NonNullable<ReturnType<typeof sniffImage>> }> = [];
+    const sounds = new Map<string, { data: Buffer; info: AudioInfo }>();
+    let title = '';
+    let author = '';
+    try {
+      for (const entry of entries) {
+        const lower = entry.base.toLowerCase();
+        if (entry.name.startsWith('__MACOSX/') || entry.base.startsWith('.')) continue;
+        if (lower === 'title.txt') title = cleanText(entry.read(MAX_TEXT_BYTES).toString('utf8'), MAX_TITLE_LENGTH);
+        else if (lower === 'author.txt') author = cleanText(entry.read(MAX_TEXT_BYTES).toString('utf8'), MAX_TITLE_LENGTH);
+        else if (/\.(webp|png)$/.test(lower) && !lower.startsWith('tray')) {
+          if (images.length >= config.stickerMaxCount) {
+            throw new FileHttpError(400, `A pack can have at most ${config.stickerMaxCount} stickers`);
+          }
+          const data = entry.read(config.stickerMaxImageBytes);
+          const info = sniffImage(data);
+          if (!info) throw new FileHttpError(400, `"${entry.base}" is not a valid WebP or PNG image`);
+          images.push({ base: entry.base, data, info });
+        } else if (/\.(mp3|ogg|opus|m4a)$/.test(lower)) {
+          const stem = lower.replace(/\.[^.]+$/, '');
+          if (sounds.has(stem)) throw new FileHttpError(400, `Two sounds share the name "${stem}"`);
+          const data = entry.read(config.stickerMaxSoundBytes);
+          sounds.set(stem, { data, info: checkSound(data, entry.base) });
+        }
+      }
+    } catch (err) {
+      if (err instanceof ZipError) throw new FileHttpError(400, err.message);
+      throw err;
+    }
+    if (images.length === 0) throw new FileHttpError(400, 'The archive contains no WebP or PNG stickers');
+    images.sort((a, b) => naturalCompare(a.base, b.base));
+
+    const name = title || cleanText(fallbackName.replace(/\.(wastickers|zip)$/i, ''), MAX_TITLE_LENGTH) || 'Paquete';
+    const packId = randomUUID();
+    const dirName = `${slug(name)}-${packId.slice(0, 8)}`;
+    const root = realRoot();
+    const dir = ensureFolder(root, [STICKERS_DIR, dirName]);
+    try {
+      const rows = images.map((img, i) => {
+        const id = randomUUID();
+        const fileName = `${id}.${img.info.ext}`;
+        writeFileSync(join(dir, fileName), img.data, { flag: 'wx', mode: 0o640 });
+        const sound = sounds.get(img.base.toLowerCase().replace(/\.[^.]+$/, ''));
+        let soundFile: string | null = null;
+        if (sound) {
+          soundFile = soundFileName(id, sound.info.ext);
+          writeFileSync(join(dir, soundFile), sound.data, { flag: 'wx', mode: 0o640 });
+        }
+        return { id, fileName, img, position: i, sound, soundFile };
+      });
+      db.transaction(() => {
+        insertPack.run(packId, name, author || null, dirName, userId, Date.now());
+        for (const r of rows) {
+          insertSticker.run(r.id, packId, r.position, r.fileName, r.img.info.mime, r.img.data.length, r.img.info.animated ? 1 : 0, r.soundFile, r.sound?.info.mime ?? null, r.sound?.data.length ?? null, r.sound?.info.durationMs ?? null);
+        }
+      })();
+    } catch (err) {
+      rmSync(dir, { recursive: true, force: true });
+      throw err;
+    }
+    return packInfos().find((p) => p.id === packId)!;
+  };
+
+  app.register(async (scope) => {
+    scope.addContentTypeParser(
+      '*',
+      { parseAs: 'buffer', bodyLimit: config.stickerMaxZipBytes },
+      (_req, body, done) => done(null, body),
+    );
+
+    scope.post<{ Querystring: { name?: string } }>(
+      '/api/stickers/packs',
+      {
+        preHandler: auth,
+        schema: { querystring: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } } } },
+      },
+      async (request, reply) => {
+        try {
+          const body = request.body;
+          if (!Buffer.isBuffer(body) || body.length === 0) {
+            throw new FileHttpError(415, 'Send the .wastickers or .zip file as a raw request body');
+          }
+          const pack = importPack(body, request.query.name ?? '', request.user!.id);
+          return reply.code(201).send({ pack });
+        } catch (err) {
+          if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+          request.log.error({ err }, 'sticker import failed');
+          return reply.code(500).send({ error: 'Import failed' });
+        }
+      },
+    );
+  });
+
+  /** Pack owner or admin may manage a sticker's sound. */
+  const loadManageable = (id: string, user: { id: number; role: string }) => {
+    const row = STICKER_ID_PATTERN.test(id)
+      ? (findSticker.get(id) as
+          | { id: string; soundFile: string | null; soundMime: string | null; packDir: string; packOwner: number | null }
+          | undefined)
+      : undefined;
+    if (!row) throw new FileHttpError(404, 'Sticker not found');
+    if (user.role !== 'admin' && row.packOwner !== user.id) {
+      throw new FileHttpError(403, 'Only the person who imported the pack or an admin can change its sounds');
+    }
+    return row;
+  };
+
+  const removeSoundFile = (packDir: string, soundFile: string | null) => {
+    if (!soundFile) return;
+    try {
+      rmSync(join(realRoot(), STICKERS_DIR, packDir, soundFile), { force: true });
+    } catch {
+      /* already gone */
+    }
+  };
+
+  app.register(async (scope) => {
+    scope.addContentTypeParser(
+      '*',
+      { parseAs: 'buffer', bodyLimit: config.stickerMaxSoundBytes },
+      (_req, body, done) => done(null, body),
+    );
+
+    scope.put<{ Params: { id: string } }>(
+      '/api/stickers/:id/sound',
+      { preHandler: auth, bodyLimit: config.stickerMaxSoundBytes },
+      async (request, reply) => {
+        try {
+          const row = loadManageable(request.params.id, request.user!);
+          const body = request.body;
+          if (!Buffer.isBuffer(body)) throw new FileHttpError(415, 'Send the sound as a raw request body');
+          const info = checkSound(body, 'sound');
+          const file = soundFileName(row.id, info.ext);
+          const dir = ensureFolder(realRoot(), [STICKERS_DIR, row.packDir]);
+          const tmp = join(dir, `${file}.part`);
+          writeFileSync(tmp, body, { flag: 'w', mode: 0o640 });
+          renameSync(tmp, join(dir, file));
+          if (row.soundFile && row.soundFile !== file) removeSoundFile(row.packDir, row.soundFile);
+          setSound.run(file, info.mime, body.length, info.durationMs, row.id);
+          return { ok: true, soundMs: info.durationMs };
+        } catch (err) {
+          if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+          request.log.error({ err }, 'sticker sound upload failed');
+          return reply.code(500).send({ error: 'Upload failed' });
+        }
+      },
+    );
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id/sound', { preHandler: auth }, async (request, reply) => {
+    try {
+      const row = loadManageable(request.params.id, request.user!);
+      setSound.run(null, null, null, null, row.id);
+      removeSoundFile(row.packDir, row.soundFile);
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/stickers/:id/sound', { preHandler: auth }, async (request, reply) => {
+    const row = STICKER_ID_PATTERN.test(request.params.id)
+      ? (findSticker.get(request.params.id) as { soundFile: string | null; soundMime: string | null; packDir: string } | undefined)
+      : undefined;
+    const path = row?.soundFile ? resolveStored(row.packDir, row.soundFile) : null;
+    if (!row || !path || !row.soundMime) return reply.code(404).send({ error: 'Sound not found' });
+    return reply
+      .header('content-type', row.soundMime)
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, max-age=3600')
+      .send(createReadStream(path));
+  });
+
+  app.get('/api/stickers', { preHandler: auth }, async () => ({ packs: packInfos() }));
+
+  app.delete<{ Params: { id: string } }>('/api/stickers/packs/:id', { preHandler: auth }, async (request, reply) => {
+    const pack = STICKER_ID_PATTERN.test(request.params.id)
+      ? (getPack.get(request.params.id) as { id: string; dir: string; userId: number | null } | undefined)
+      : undefined;
+    if (!pack) return reply.code(404).send({ error: 'Pack not found' });
+    if (request.user!.role !== 'admin' && pack.userId !== request.user!.id) {
+      return reply.code(403).send({ error: 'Only the person who imported it or an admin can delete this pack' });
+    }
+    deletePack.run(pack.id);
+    try {
+      const root = realRoot();
+      const target = resolve(root, STICKERS_DIR, pack.dir);
+      if (isInside(join(root, STICKERS_DIR), target) && target !== join(root, STICKERS_DIR)) {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } catch {
+      /* files already gone */
+    }
+    return { ok: true };
+  });
+
+  /** Resolves a stored sticker file to a real path that is guaranteed to be inside the files root. */
+  const resolveStored = (packDir: string, fileName: string): string | null => {
+    try {
+      const root = realRoot();
+      const real = realpathSync(resolve(root, STICKERS_DIR, packDir, fileName));
+      if (!isInside(root, real) || !statSync(real).isFile()) return null;
+      return real;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get<{ Params: { id: string } }>('/api/stickers/:id/image', { preHandler: auth }, async (request, reply) => {
+    const row = STICKER_ID_PATTERN.test(request.params.id)
+      ? (findImage.get(request.params.id) as StickerFileRow | undefined)
+      : undefined;
+    const path = row ? resolveStored(row.packDir, row.fileName) : null;
+    if (!row || !path) return reply.code(404).send({ error: 'Sticker not found' });
+    return reply
+      .header('content-type', row.mimeType)
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, max-age=86400, immutable')
+      .send(createReadStream(path));
+  });
+}
+

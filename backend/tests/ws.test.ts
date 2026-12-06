@@ -508,6 +508,87 @@ describe('WebSocket hub', () => {
     const update = await beto.next((m) => m.type === 'channels:updated', mark);
     expect((update.channels as { name: string }[]).map((c) => c.name)).toContain('musica');
   });
+  const seedSticker = () => {
+    db.prepare("INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at) VALUES ('pack-1','P',NULL,'p-1',NULL,1)").run();
+    db.prepare("INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size, animated) VALUES ('aaaaaaaa-0001','pack-1',0,'a.webp','image/webp',10,0)").run();
+    return '/api/stickers/aaaaaaaa-0001/image';
+  };
+
+  it('chat:send accepts an existing sticker as attachment and rejects unknown ones', async () => {
+    const url = seedSticker();
+    const ana = await connectReady(anaCookie);
+    const ok = await ana.request(
+      { type: 'chat:send', channelId: textChannelId(), content: '', attachmentUrl: url },
+      (m) => m.type === 'chat:message' || m.type === 'error',
+    );
+    expect(ok.type).toBe('chat:message');
+    expect((ok.message as { attachmentUrl: string }).attachmentUrl).toBe(url);
+
+    for (const bad of ['/api/stickers/bbbbbbbb-0002/image', '/api/stickers/aaaaaaaa-0001', '/api/stickers/../x/image']) {
+      const err = await ana.request(
+        { type: 'chat:send', channelId: textChannelId(), content: 'x', attachmentUrl: bad },
+        (m) => m.type === 'error',
+      );
+      expect(err.code).toBe('INVALID_MESSAGE');
+    }
+  });
+  describe('sticker reactions', () => {
+    const voiceChannelId = () => (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
+    const isReaction = (m: Msg) => m.type === 'sticker:reaction';
+    const reactOrError = (m: Msg) => m.type === 'sticker:reaction' || m.type === 'error';
+
+    it('broadcasts to everybody in the same voice channel, sender included, and nobody else', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      const outsider = await connectReady(await registerAndGetCookie(app, 'cata'));
+      ana.send({ type: 'voice:join', channelId: voiceChannelId() });
+      beto.send({ type: 'voice:join', channelId: voiceChannelId() });
+      await beto.next((m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[]).filter((u) => u.voiceChannelId).length === 2);
+
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001' }, isReaction);
+      expect(mine).toMatchObject({ userId: expect.any(Number), username: 'ana', stickerId: 'aaaaaaaa-0001', hasSound: false, voiceChannelId: voiceChannelId() });
+      const theirs = await beto.next(isReaction);
+      expect(theirs.reactionId).toBe(mine.reactionId);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(outsider.messages.some(isReaction)).toBe(false);
+    });
+
+    it('requires being in a voice channel and a valid sticker', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const notInVoice = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001' }, reactOrError);
+      expect(notInVoice).toMatchObject({ type: 'error', code: 'INVALID_ACTION' });
+      ana.send({ type: 'voice:join', channelId: voiceChannelId() });
+      for (const stickerId of ['bbbbbbbb-0002', '../x', 42, null, undefined]) {
+        const err = await ana.request({ type: 'sticker:react', stickerId }, reactOrError);
+        expect(err).toMatchObject({ type: 'error', code: 'NOT_FOUND' });
+      }
+    });
+
+    it('enforces the per-user cooldown on the server, across connections, and recovers after it', async () => {
+      seedSticker();
+      const first = await connectReady(anaCookie);
+      const second = await connectReady(anaCookie); // same user, other tab
+      first.send({ type: 'voice:join', channelId: voiceChannelId() });
+      await first.next((m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[]).some((u) => u.voiceChannelId));
+      second.send({ type: 'voice:join', channelId: voiceChannelId() });
+      await new Promise((r) => setTimeout(r, 100));
+      const react = { type: 'sticker:react', stickerId: 'aaaaaaaa-0001' };
+      expect((await first.request(react, reactOrError)).type).toBe('sticker:reaction');
+      await second.next(isReaction); // the first reaction reached the other tab
+      const blocked = await second.request(react, reactOrError);
+      expect(blocked).toMatchObject({ type: 'error', code: 'COOLDOWN', status: 429 });
+      expect(blocked.retryAfterMs as number).toBeGreaterThan(0);
+      expect(blocked.retryAfterMs as number).toBeLessThanOrEqual(10_000);
+      expect(second.messages.filter(isReaction)).toHaveLength(1); // only the first reached everyone
+
+      // Another person is not affected.
+      const beto = await connectReady(betoCookie);
+      beto.send({ type: 'voice:join', channelId: voiceChannelId() });
+      expect((await beto.request(react, reactOrError)).type).toBe('sticker:reaction');
+    });
+  });
 });
 
 describe('validateMediaUrl', () => {

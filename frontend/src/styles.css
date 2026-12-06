@@ -688,6 +688,7 @@ input {
 }
 
 .chat-composer {
+  position: relative;
   padding: 0.85rem 1.25rem;
   border-top: 1px solid var(--border-subtle);
   display: flex;
@@ -2080,6 +2081,250 @@ button.chat-image-wrap {
   font-size: 0.65rem;
   vertical-align: middle;
   margin-right: 0.25rem;
+}
+
+/* ---- Stickers ---- */
+.sticker-picker {
+  position: absolute;
+  left: 1.25rem;
+  bottom: calc(100% + 0.25rem);
+  z-index: 30;
+  width: min(25rem, calc(100vw - 2.5rem));
+  max-height: 22rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.sticker-tabs {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.sticker-tab {
+  flex: 0 0 auto;
+  width: 2.2rem;
+  height: 2.2rem;
+  padding: 0.2rem;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sticker-tab img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.sticker-tab:hover,
+.sticker-tab.active {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.sticker-pack-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.sticker-pack-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sticker-pack-header .icon-btn-sm {
+  margin-left: auto;
+}
+
+.sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.25rem;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.sticker-cell {
+  aspect-ratio: 1;
+  padding: 0.2rem;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sticker-cell:hover:not(:disabled),
+.sticker-cell:focus-visible {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.sticker-cell:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sticker-cell img,
+.sticker-cell canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.sticker-empty,
+.sticker-notice {
+  margin: 0.5rem;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.sticker-notice {
+  margin: 0;
+  padding: 0.3rem 0.5rem;
+  background: var(--bg-surface);
+  border-radius: 6px;
+}
+
+.chat-sticker {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  background: none;
+  border: 0;
+}
+
+/* ---- Reacciones con sticker en la llamada ---- */
+.voice-stage,
+.voice-dock {
+  position: relative;
+}
+
+.sticker-reactions {
+  position: absolute;
+  right: 1rem;
+  bottom: 5.5rem;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+
+.voice-dock .sticker-reactions {
+  position: fixed;
+  bottom: 1rem;
+}
+
+.sticker-reaction {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: sticker-in 0.3s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+.sticker-reaction.leaving {
+  animation: sticker-out 0.35s ease-in both;
+}
+
+.sticker-reaction img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}
+
+.sticker-reaction figcaption {
+  max-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.4rem;
+  font-size: 0.7rem;
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
+}
+
+@keyframes sticker-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.4); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sticker-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-10px) scale(0.6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticker-reaction,
+  .sticker-reaction.leaving {
+    animation-duration: 0.01s;
+  }
+}
+
+.sticker-react-anchor {
+  position: relative;
+}
+
+.sticker-react-anchor .sticker-picker {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 0.6rem);
+}
+
+.sticker-sound-control {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sticker-sound-control input[type='range'] {
+  width: 5.5rem;
+}
+
+.sticker-pack-header .icon-btn-sm:first-of-type {
+  margin-left: auto;
+}
+
+.sticker-cell {
+  position: relative;
+}
+
+.sticker-sound-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 2px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 50%;
+}
+
+.sticker-sound-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-secondary);
 }
 
 .playlist-import-actions {
