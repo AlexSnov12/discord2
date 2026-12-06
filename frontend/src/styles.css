@@ -2956,3 +2956,63 @@ button.chat-image-wrap {
   border: 0;
   box-shadow: none;
 }
+
+/* Screen-share options popover (anchored above the footer button) */
+.screen-share-anchor {
+  position: relative;
+}
+
+.screen-share-summary {
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+
+.screen-share-popover {
+  position: absolute;
+  bottom: calc(100% + 0.6rem);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(320px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 8rem);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.9rem;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-size: 0.84rem;
+}
+
+.screen-share-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  color: var(--text-secondary);
+}
+
+.screen-share-field select {
+  width: 100%;
+}
+
+.screen-share-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.screen-share-check small {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+}
+
+.screen-share-confirm {
+  align-self: stretch;
+  justify-content: center;
+}

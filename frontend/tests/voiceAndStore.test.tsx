@@ -173,6 +173,7 @@ function StoreHarness() {
 
 describe('VoiceStage and useRoomStore integration', () => {
   beforeEach(() => {
+    window.localStorage.clear();
     vi.restoreAllMocks();
     mockRoomConnect.mockClear();
     mockRoomDisconnect.mockClear();
@@ -225,6 +226,9 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(slider).toHaveAttribute('max', '1');
 
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    // Opening the menu does not request the screen yet; only confirming does.
+    expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
     await waitFor(() => {
       expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
         true,
@@ -303,8 +307,9 @@ describe('VoiceStage and useRoomStore integration', () => {
 
     // Game mode favours framerate; with a working viewer session the preview comes from the
     // SFU, so the engine skips the still preview frames.
-    fireEvent.click(screen.getByLabelText('Modo juego'));
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByLabelText(/Modo juego/));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
     await waitFor(() =>
       expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith({
         fps: 30,
@@ -316,7 +321,8 @@ describe('VoiceStage and useRoomStore integration', () => {
         preview_frames: false,
       }),
     );
-    expect(screen.getByLabelText('Modo juego')).toBeDisabled();
+    // Settings are locked while sharing: the menu is gone.
+    expect(screen.queryByLabelText(/Modo juego/)).not.toBeInTheDocument();
     expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
     // Footer toggle + the local broadcast tile's quick stop button.
     expect(await screen.findAllByRole('button', { name: /dejar de compartir/i })).toHaveLength(2);
@@ -414,6 +420,7 @@ describe('VoiceStage and useRoomStore integration', () => {
 
     // Own native broadcast is shown as a local tile with a quick stop button.
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
     expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
     expect(screen.getByText(/720p · 30 fps · 2\.5 Mbps/)).toBeInTheDocument();
     // Without WebRTC in the WebView the engine must keep sending still preview frames.
@@ -502,6 +509,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.queryByText(/\(Tú\) · Pantalla/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
     const tile = await screen.findByRole('status', { name: /tu transmisión/i });
     const video = within(tile).getByLabelText('Vista previa de tu transmisión');
     expect(video.tagName).toBe('VIDEO');
