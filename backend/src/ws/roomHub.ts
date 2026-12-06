@@ -7,6 +7,7 @@ import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
 import { listChannels, type ChatMessage } from '../routes/channels.js';
+import { deleteAttachmentFile } from '../routes/files.js';
 import { validateMediaUrl } from '../urls.js';
 
 export { validateMediaUrl };
@@ -127,6 +128,10 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   const insertMessage = db.prepare(
     'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at) VALUES (?, ?, ?, ?, ?)',
   );
+  const getMessage = db.prepare(
+    'SELECT id, channel_id AS channelId, user_id AS userId, attachment_url AS attachmentUrl FROM messages WHERE id = ?',
+  );
+  const deleteMessage = db.prepare('DELETE FROM messages WHERE id = ?');
   const loadQueue = db.prepare(`
     SELECT p.id, p.url, p.title, u.username AS addedBy, p.created_at AS addedAt
     FROM playlist_items p LEFT JOIN users u ON u.id = p.added_by
@@ -252,6 +257,22 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         createdAt,
       };
       broadcast({ type: 'chat:message', message });
+    },
+
+    'chat:delete': (client, msg) => {
+      const messageId = msg.messageId;
+      const row = Number.isInteger(messageId)
+        ? (getMessage.get(messageId) as
+            | { id: number; channelId: number; userId: number; attachmentUrl: string | null }
+            | undefined)
+        : undefined;
+      if (!row) throw new HubError('NOT_FOUND', 'Message not found');
+      if (row.userId !== client.user.id && client.user.role !== 'admin') {
+        throw new HubError('FORBIDDEN', 'You can only delete your own messages');
+      }
+      deleteMessage.run(row.id);
+      deleteAttachmentFile(db, config, row.attachmentUrl);
+      broadcast({ type: 'chat:deleted', channelId: row.channelId, messageId: row.id });
     },
 
     'voice:join': (client, msg) => {

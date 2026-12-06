@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
@@ -18,6 +18,16 @@ const SEGMENT_PATTERN = /^[\p{L}\p{N}_()-](?:[\p{L}\p{N}_ ().-]*[\p{L}\p{N}_()-]
 const FILE_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
 const MAX_DEPTH_CHARS = MAX_FOLDER_DEPTH * (MAX_SEGMENT_LENGTH + 1);
 const DEFAULT_FOLDER = 'general';
+
+/** Video containers the chat can play inline (served with Range support). */
+export const VIDEO_MIME_BY_EXT: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.ogv': 'video/ogg',
+};
 
 class FileHttpError extends Error {
   constructor(
@@ -268,7 +278,72 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       ? (findFile.get(request.params.id) as FileRow | undefined)
       : undefined;
     if (!row) return reply.code(404).send({ error: 'File not found' });
-    return { id: row.id, name: row.name, size: row.size, folder: row.folder, createdAt: row.createdAt };
+    const videoType = VIDEO_MIME_BY_EXT[extname(row.name).toLowerCase()];
+    return {
+      id: row.id,
+      name: row.name,
+      size: row.size,
+      folder: row.folder,
+      createdAt: row.createdAt,
+      ...(videoType ? { kind: 'video', mimeType: videoType } : {}),
+    };
+  });
+
+  // Inline playback of videos with HTTP Range support (seeking). Only known video
+  // extensions are served this way; everything else stays download-only.
+  app.get<{ Params: { id: string } }>('/api/files/:id/stream', { preHandler: auth }, async (request, reply) => {
+    const row = FILE_ID_PATTERN.test(request.params.id)
+      ? (findFile.get(request.params.id) as FileRow | undefined)
+      : undefined;
+    const videoType = row ? VIDEO_MIME_BY_EXT[extname(row.name).toLowerCase()] : undefined;
+    if (!row || !videoType) return reply.code(404).send({ error: 'File not found' });
+
+    let real: string;
+    let total: number;
+    try {
+      const root = realRoot();
+      real = realpathSync(resolve(root, row.storedPath));
+      if (!isInside(root, real)) return reply.code(404).send({ error: 'File not found' });
+      const st = statSync(real);
+      if (!st.isFile()) return reply.code(404).send({ error: 'File not found' });
+      total = st.size;
+    } catch {
+      return reply.code(404).send({ error: 'File not found' });
+    }
+
+    reply
+      .header('content-type', videoType)
+      .header('accept-ranges', 'bytes')
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, max-age=3600');
+
+    const rangeHeader = request.headers.range;
+    if (!rangeHeader) {
+      return reply.header('content-length', total).send(createReadStream(real));
+    }
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    let start = 0;
+    let end = total - 1;
+    if (match && (match[1] || match[2])) {
+      if (match[1] === '') {
+        // Suffix range: the last N bytes.
+        start = Math.max(0, total - Number(match[2]));
+      } else {
+        start = Number(match[1]);
+        if (match[2]) end = Math.min(end, Number(match[2]));
+      }
+    } else {
+      return reply.code(416).header('content-range', `bytes */${total}`).send();
+    }
+    if (!Number.isFinite(start) || start >= total || start > end) {
+      return reply.code(416).header('content-range', `bytes */${total}`).send();
+    }
+    return reply
+      .code(206)
+      .header('content-range', `bytes ${start}-${end}/${total}`)
+      .header('content-length', end - start + 1)
+      .send(createReadStream(real, { start, end }));
   });
 
   app.get<{ Params: { id: string } }>('/api/files/:id', { preHandler: auth }, async (request, reply) => {
@@ -334,4 +409,44 @@ export function saveBufferToFiles(
     'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(id, input.name, relative(root, finalPath), folder, input.buffer.length, input.mimeType, input.userId, Date.now());
   return { id, folder };
+}
+
+const ATTACHMENT_URL_PATTERN = /^\/api\/(?:uploads|files)\/([a-f0-9-]{8,64})$/i;
+
+/**
+ * Removes the stored file behind a message attachment URL, unless another message still
+ * references it. The path is re-validated to live inside the files root (no traversal,
+ * no symlink escape); a row pointing outside is dropped but the target is never touched.
+ * Returns true when the registry row was removed.
+ */
+export function deleteAttachmentFile(db: DB, config: AppConfig, attachmentUrl: string | null | undefined): boolean {
+  const match = attachmentUrl ? ATTACHMENT_URL_PATTERN.exec(attachmentUrl) : null;
+  if (!match) return false;
+  const id = match[1]!;
+
+  const stillUsed = db
+    .prepare('SELECT 1 FROM messages WHERE attachment_url IN (?, ?) LIMIT 1')
+    .get(`/api/files/${id}`, `/api/uploads/${id}`);
+  if (stillUsed) return false;
+
+  const row = db.prepare('SELECT stored_path AS storedPath FROM chat_files WHERE id = ?').get(id) as
+    | { storedPath: string }
+    | undefined;
+  if (!row) return false;
+
+  try {
+    const root = realpathSync(resolveFilesDir(config));
+    const target = resolve(root, row.storedPath);
+    // Check the literal path first (so ".." never reaches the disk), then the symlink-free one.
+    if (isInside(root, target) && target !== root) {
+      const st = lstatSync(target, { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink() && st.isFile() && isInside(root, realpathSync(target))) {
+        unlinkSync(target);
+      }
+    }
+  } catch {
+    // Missing or unreadable file: nothing to remove on disk.
+  }
+  db.prepare('DELETE FROM chat_files WHERE id = ?').run(id);
+  return true;
 }
