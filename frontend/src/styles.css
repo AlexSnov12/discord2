@@ -1043,6 +1043,139 @@ input {
   box-shadow: 0 0 0 2px rgba(35, 165, 90, 0.28);
 }
 
+/* Marco de transmisión con barra inferior auto-ocultable */
+.stream-frame,
+.video-tile.stream-frame {
+  position: relative;
+  overflow: visible;
+}
+
+.stream-media {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stream-top-left {
+  position: absolute;
+  top: 0.65rem;
+  left: 0.65rem;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.stream-top-left .local-broadcast-live {
+  position: static;
+}
+
+.stream-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  padding: 1.5rem 0.75rem 0.6rem;
+  border-radius: 0 0 10px 10px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.84) 0%,
+    rgba(0, 0, 0, 0.52) 65%,
+    transparent 100%
+  );
+  opacity: 1;
+  transition: opacity 220ms ease;
+}
+
+.stream-bar.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stream-bar-content {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.stream-bar-title {
+  padding: 0.22rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.stream-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.stream-bar-actions .pill-quality.is-muted {
+  opacity: 0.7;
+}
+
+.stream-bar .tile-label {
+  position: static;
+  left: auto;
+  bottom: auto;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: 0.8rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.stream-bar .icon-btn-sm {
+  background: rgba(0, 0, 0, 0.5);
+  color: var(--text-primary);
+}
+
+.stream-bar .icon-btn-sm:hover,
+.stream-bar .icon-btn-sm:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+.stream-bar .icon-btn-sm.is-off {
+  background: rgba(218, 55, 60, 0.35);
+  color: #ffb0b3;
+}
+
+.stream-bar .icon-btn-sm.active {
+  background: rgba(88, 101, 242, 0.45);
+  color: #fff;
+}
+
+/* Las reacciones de sticker sobre una transmisión van arriba a la derecha, nunca tapadas por la barra */
+.stream-frame .sticker-reactions {
+  top: 0.65rem;
+  right: 0.75rem;
+  bottom: auto;
+  z-index: 20;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-bar {
+    transition: none;
+  }
+}
+
 /* Native-mode local broadcast. Same 16:9 box with or without a preview (no size jump when the
    first frame arrives); the preview fills it and the controls float over the bottom edge. */
 .local-broadcast-tile {

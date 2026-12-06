@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
+import { StreamFrame } from './StreamFrame.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { StickerPicker } from './StickerPicker.js';
@@ -86,7 +87,7 @@ interface VoiceStageProps {
   };
 }
 
-interface TrackEntry {
+export interface TrackEntry {
   key: string;
   participantIdentity: string;
   participantName: string;
@@ -107,7 +108,7 @@ function screenShareQualityLabel(quality: ScreenShareQuality): string {
  *  2. `previewUrl`: throttled still frames sent by the native engine over the bridge.
  *  3. A status card until either arrives.
  */
-function LocalNativeBroadcastTile({
+export function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
   previewTrack,
@@ -134,11 +135,37 @@ function LocalNativeBroadcastTile({
   const hasPreview = Boolean(previewTrack || previewUrl);
   const systemAudioLabel = systemAudio ? 'Audio del sistema' : 'Sin audio del sistema';
 
+  const liveBadge = (
+    <span className="local-broadcast-live">
+      <span className="live-dot" aria-hidden="true" />
+      En directo
+    </span>
+  );
+
   return (
-    <div
+    <StreamFrame
       className={`video-tile video-tile-screen local-broadcast-tile${hasPreview ? ' has-preview' : ''}`}
       role="status"
-      aria-label="Tu transmisión de pantalla está activa"
+      ariaLabel="Tu transmisión de pantalla está activa"
+      topLeft={liveBadge}
+      alwaysVisible={!hasPreview}
+      bar={
+        hasPreview ? (
+          <div className="stream-bar-content">
+            <span className="stream-bar-title">Tu transmisión · Pantalla (Motor nativo)</span>
+            <div className="stream-bar-actions">
+              <span className="pill-quality">{qualityLabel}</span>
+              <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
+                {systemAudioLabel}
+              </span>
+              <button type="button" className="btn-danger btn-sm" onClick={onStop}>
+                <MonitorOff size={14} aria-hidden="true" />
+                Dejar de compartir
+              </button>
+            </div>
+          </div>
+        ) : undefined
+      }
     >
       {previewTrack ? (
         <video
@@ -151,23 +178,6 @@ function LocalNativeBroadcastTile({
         />
       ) : previewUrl ? (
         <img className="local-broadcast-preview" src={previewUrl} alt="Vista previa de tu transmisión" />
-      ) : null}
-      <span className="local-broadcast-live">
-        <span className="live-dot" aria-hidden="true" />
-        En directo
-      </span>
-      {hasPreview ? (
-        <div className="local-broadcast-overlay">
-          <span className="local-broadcast-label">Tu transmisión · Pantalla (Motor nativo)</span>
-          <div className="local-broadcast-actions">
-            <span className="pill-quality">{qualityLabel}</span>
-            <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>{systemAudioLabel}</span>
-            <button type="button" className="btn-danger btn-sm" onClick={onStop}>
-              <MonitorOff size={14} aria-hidden="true" />
-              Dejar de compartir
-            </button>
-          </div>
-        </div>
       ) : (
         <div className="local-broadcast-body">
           <MonitorUp size={34} className="local-broadcast-icon" aria-hidden="true" />
@@ -189,7 +199,7 @@ function LocalNativeBroadcastTile({
           </button>
         </div>
       )}
-    </div>
+    </StreamFrame>
   );
 }
 
@@ -202,7 +212,7 @@ interface RemoteStreamMeta {
   pub: RemoteTrackPublication;
 }
 
-function TrackVideoTile({
+export function TrackVideoTile({
   entry,
   isSpeaking,
   isPinned,
@@ -248,11 +258,83 @@ function TrackVideoTile({
   };
 
   return (
-    <div
+    <StreamFrame
       ref={tileRef}
       className={`video-tile ${isScreen ? 'video-tile-screen' : ''} ${
         isSpeaking ? 'speaking' : ''
       } ${isPinned ? 'is-pinned' : ''}`}
+      bar={
+        <div className="stream-bar-content tile-label">
+          <span className="stream-bar-title">
+            {entry.participantName}
+            {entry.isLocal ? ' (Tú)' : ''}
+            {isScreen ? ' · Pantalla' : ''}
+          </span>
+          <div className="tile-controls">
+            {!entry.isLocal && (
+              <>
+                <button
+                  type="button"
+                  className={`icon-btn-sm ${isMuted ? 'is-off' : ''}`}
+                  onClick={onToggleMute}
+                  title={
+                    isScreen
+                      ? isMuted
+                        ? 'Activar audio de la transmisión'
+                        : 'Silenciar transmisión'
+                      : isMuted
+                        ? 'Activar audio de este usuario'
+                        : 'Silenciar a este usuario'
+                  }
+                >
+                  {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  className="tile-volume-slider"
+                  aria-label={
+                    isScreen
+                      ? `Volumen de la transmisión de ${entry.participantName}`
+                      : `Volumen de ${entry.participantName}`
+                  }
+                  title={`Volumen: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
+                />
+              </>
+            )}
+            <button
+              type="button"
+              className={`icon-btn-sm ${isPinned ? 'active' : ''}`}
+              onClick={onTogglePin}
+              title={isPinned ? 'Desfijar transmisión' : 'Fijar transmisión en grande'}
+            >
+              {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              onClick={handleFullscreen}
+              title="Pantalla completa"
+            >
+              <Maximize2 size={14} />
+            </button>
+            {!entry.isLocal && (
+              <button
+                type="button"
+                className="icon-btn-sm"
+                onClick={onHide}
+                title="Ocultar transmisión"
+              >
+                <EyeOff size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      }
     >
       <video
         ref={videoRef}
@@ -261,77 +343,7 @@ function TrackVideoTile({
         muted={entry.isLocal}
         className="tile-video"
       />
-      <div className="tile-label">
-        <span>
-          {entry.participantName}
-          {entry.isLocal ? ' (Tú)' : ''}
-          {isScreen ? ' · Pantalla' : ''}
-        </span>
-        <div className="tile-controls">
-          {!entry.isLocal && (
-            <>
-              <button
-                type="button"
-                className={`icon-btn-sm ${isMuted ? 'is-off' : ''}`}
-                onClick={onToggleMute}
-                title={
-                  isScreen
-                    ? isMuted
-                      ? 'Activar audio de la transmisión'
-                      : 'Silenciar transmisión'
-                    : isMuted
-                      ? 'Activar audio de este usuario'
-                      : 'Silenciar a este usuario'
-                }
-              >
-                {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                className="tile-volume-slider"
-                aria-label={
-                  isScreen
-                    ? `Volumen de la transmisión de ${entry.participantName}`
-                    : `Volumen de ${entry.participantName}`
-                }
-                title={`Volumen: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
-              />
-            </>
-          )}
-          <button
-            type="button"
-            className={`icon-btn-sm ${isPinned ? 'active' : ''}`}
-            onClick={onTogglePin}
-            title={isPinned ? 'Desfijar transmisión' : 'Fijar transmisión en grande'}
-          >
-            {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
-          </button>
-          <button
-            type="button"
-            className="icon-btn-sm"
-            onClick={handleFullscreen}
-            title="Pantalla completa"
-          >
-            <Maximize2 size={14} />
-          </button>
-          {!entry.isLocal && (
-            <button
-              type="button"
-              className="icon-btn-sm"
-              onClick={onHide}
-              title="Ocultar transmisión"
-            >
-              <EyeOff size={14} />
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+    </StreamFrame>
   );
 }
 
