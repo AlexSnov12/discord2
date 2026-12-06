@@ -37,6 +37,12 @@ import {
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { StickerPicker } from './StickerPicker.js';
+import {
+  ScreenShareMenu,
+  loadScreenShareSettings,
+  saveScreenShareSettings,
+  type ScreenShareSettings,
+} from './ScreenShareMenu.js';
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
@@ -403,9 +409,12 @@ export function VoiceStage({
   const [deafened, setDeafened] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
-  const [shareSystemAudio, setShareSystemAudio] = useState(true);
-  const [screenQuality, setScreenQuality] = useState<ScreenShareQuality>('720p30');
-  const [gameMode, setGameMode] = useState(false);
+  const [shareSettings, setShareSettings] = useState<ScreenShareSettings>(loadScreenShareSettings);
+  const { quality: screenQuality, gameMode, systemAudio: shareSystemAudio } = shareSettings;
+  const updateShareSettings = (next: ScreenShareSettings) => {
+    setShareSettings(next);
+    saveScreenShareSettings(next);
+  };
 
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [videoTracks, setVideoTracks] = useState<TrackEntry[]>([]);
@@ -1144,40 +1153,6 @@ export function VoiceStage({
                   {ringSent ? 'Llamando a todos...' : 'Llamar a todos'}
                 </button>
               )}
-              <select
-                value={screenQuality}
-                onChange={(e) => setScreenQuality(e.target.value as ScreenShareQuality)}
-                aria-label="Calidad de transmisión de pantalla"
-                title="Calidad al compartir pantalla"
-                disabled={screenSharing}
-                className="screen-quality-select"
-              >
-                <option value="720p30">720p 30fps (2.5 Mbps)</option>
-                <option value="720p60">720p 60fps (4.5 Mbps) · juegos</option>
-                <option value="1080p30">1080p 30fps (4 Mbps)</option>
-                <option value="1080p60">1080p 60fps (6 Mbps)</option>
-                <option value="1080p60hq">1080p 60fps alta (10 Mbps) · 1 espectador</option>
-              </select>
-              <label
-                className="checkbox-inline"
-                title="Prioriza la fluidez (juegos, vídeo) sobre la nitidez del texto"
-              >
-                <input
-                  type="checkbox"
-                  checked={gameMode}
-                  onChange={(e) => setGameMode(e.target.checked)}
-                  disabled={screenSharing}
-                />
-                Modo juego
-              </label>
-              <label className="checkbox-inline" title="Capturar audio del sistema/pestaña al compartir">
-                <input
-                  type="checkbox"
-                  checked={shareSystemAudio}
-                  onChange={(e) => setShareSystemAudio(e.target.checked)}
-                />
-                Audio sistema
-              </label>
             </div>
           </header>
 
@@ -1383,14 +1358,13 @@ export function VoiceStage({
               <span>{cameraEnabled ? 'Apagar cámara' : 'Cámara'}</span>
             </button>
 
-            <button
-              type="button"
-              className={`control-btn ${screenSharing ? 'active' : ''}`}
-              onClick={() => void toggleScreenShare()}
-            >
-              {screenSharing ? <MonitorOff size={18} /> : <MonitorUp size={18} />}
-              <span>{screenSharing ? 'Dejar de compartir' : 'Compartir pantalla'}</span>
-            </button>
+            <ScreenShareMenu
+              sharing={screenSharing}
+              settings={shareSettings}
+              onChange={updateShareSettings}
+              onStart={() => void toggleScreenShare()}
+              onStop={() => void toggleScreenShare()}
+            />
 
             {stickers && (
               <div className="sticker-react-anchor">
