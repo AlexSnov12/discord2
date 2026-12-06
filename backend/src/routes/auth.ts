@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
+import { decodeAvatar } from '../avatar.js';
 import {
   type AuthUser,
   type Role,
@@ -136,6 +137,23 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     clearSessionCookie(reply, config);
     return reply.send({ ok: true });
   });
+
+  const avatarOf = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
+  app.get<{ Params: { id: string } }>(
+    '/api/users/:id/avatar',
+    { preHandler: requireAuth(db, config) },
+    async (request, reply) => {
+      const id = Number(request.params.id);
+      const row = Number.isInteger(id) ? (avatarOf.get(id) as { avatarUrl: string | null } | undefined) : undefined;
+      const avatar = decodeAvatar(row?.avatarUrl);
+      if (!avatar) return reply.code(404).send({ error: 'Avatar not found' });
+      return reply
+        .header('Content-Type', avatar.mime)
+        .header('Cache-Control', 'private, max-age=31536000, immutable')
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(avatar.data);
+    },
+  );
 
   app.get('/api/auth/me', { preHandler: requireAuth(db, config) }, async (request) => {
     const { id, username, displayName = null, avatarUrl = null, role } = request.user!;
