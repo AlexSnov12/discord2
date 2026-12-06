@@ -29,7 +29,7 @@ export const VIDEO_MIME_BY_EXT: Record<string, string> = {
   '.ogv': 'video/ogg',
 };
 
-class FileHttpError extends Error {
+export class FileHttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -99,7 +99,7 @@ export function sanitizeDiskName(original: string): string {
   return safe || 'archivo';
 }
 
-function isInside(root: string, target: string): boolean {
+export function isInside(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
@@ -107,7 +107,7 @@ function isInside(root: string, target: string): boolean {
  * Creates the folder one level at a time, refusing symlinks, so nothing is ever created
  * outside the files root. Returns the real path of the final directory.
  */
-function ensureFolder(root: string, segments: string[]): string {
+export function ensureFolder(root: string, segments: string[]): string {
   let current = root;
   for (const segment of segments) {
     const next = join(current, segment);

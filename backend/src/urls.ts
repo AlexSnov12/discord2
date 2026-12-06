@@ -72,3 +72,50 @@ export function isPublicFetchUrl(url: URL): boolean {
   }
   return host.includes('.');
 }
+
+const TIKTOK_HOSTS = ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'];
+
+/** True for tiktok.com and its subdomains (www, m, vm, vt…), the only hosts the video relay may fetch. */
+export function isTikTokUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  return TIKTOK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+]);
+const PLAYLIST_ID_PATTERN = /^[A-Za-z0-9_-]{10,64}$/;
+
+/**
+ * Returns the `list=` id of a YouTube playlist link, or null. Auto-generated
+ * mixes (`RD…`, infinite) and private lists (`WL`, `LL`) cannot be imported.
+ */
+export function extractYouTubePlaylistId(url: URL): string | null {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (!YOUTUBE_HOSTS.has(url.hostname.toLowerCase())) return null;
+  const id = url.searchParams.get('list');
+  if (!id || !PLAYLIST_ID_PATTERN.test(id)) return null;
+  if (id.startsWith('RD')) return null;
+  return id;
+}
+
+/** Canonical 11-char id of a single YouTube video link (watch, youtu.be, shorts, embed), or null. */
+export function youTubeVideoId(raw: unknown): string | null {
+  const url = validateMediaUrl(raw);
+  if (!url) return null;
+  const host = url.hostname.toLowerCase();
+  const ok = /^[A-Za-z0-9_-]{11}$/;
+  if (host === 'youtu.be') {
+    const id = url.pathname.split('/').filter(Boolean)[0] ?? '';
+    return ok.test(id) ? id : null;
+  }
+  if (!YOUTUBE_HOSTS.has(host)) return null;
+  const v = url.searchParams.get('v');
+  if (v && ok.test(v)) return v;
+  const [kind, id] = url.pathname.split('/').filter(Boolean);
+  return (kind === 'shorts' || kind === 'embed' || kind === 'live') && id && ok.test(id) ? id : null;
+}

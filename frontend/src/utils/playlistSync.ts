@@ -1,4 +1,4 @@
-export type MediaKind = 'youtube' | 'audio' | 'video' | 'unsupported';
+export type MediaKind = 'youtube' | 'tiktok' | 'audio' | 'video' | 'unsupported';
 
 export interface MediaClassification {
   kind: MediaKind;
@@ -49,6 +49,38 @@ export function extractYouTubeId(rawUrl: string): string | null {
   return null;
 }
 
+const TIKTOK_HOSTS = ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'];
+
+/** TikTok has no reliable embeddable player: the backend resolves it with yt-dlp and relays the file. */
+export function isTikTokUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  return TIKTOK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+const YOUTUBE_PLAYLIST_HOSTS = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'];
+
+/** `list=` id of a YouTube playlist link (auto mixes `RD…` and private `WL`/`LL` lists excluded). */
+export function extractYouTubePlaylistId(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!YOUTUBE_PLAYLIST_HOSTS.includes(parsed.hostname.toLowerCase())) return null;
+  const id = parsed.searchParams.get('list');
+  if (!id || !/^[A-Za-z0-9_-]{10,64}$/.test(id) || id.startsWith('RD')) return null;
+  return id;
+}
+
 export function computeExpectedPosition(
   positionSec: number,
   isPlaying: boolean,
@@ -88,6 +120,10 @@ export function classifyMediaUrl(rawUrl: string): MediaClassification {
     return { kind: 'youtube', youtubeId };
   }
 
+  if (isTikTokUrl(rawUrl)) {
+    return { kind: 'tiktok', youtubeId: null };
+  }
+
   if (AUDIO_EXTENSIONS.test(parsed.pathname)) {
     return { kind: 'audio', youtubeId: null };
   }
@@ -104,4 +140,15 @@ export function formatTimeSec(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+/** Enlace a una lista o álbum de Spotify (solo open.spotify.com). */
+export function isSpotifyListUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.hostname.toLowerCase() !== 'open.spotify.com') return false;
+    return /\/(playlist|album)\/[A-Za-z0-9]{22}/.test(u.pathname);
+  } catch {
+    return false;
+  }
 }

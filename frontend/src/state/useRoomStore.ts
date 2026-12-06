@@ -15,6 +15,7 @@ import type {
   PlaylistState,
   PresenceUser,
   User,
+  StickerReaction,
 } from '../types/discord.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko';
@@ -102,6 +103,24 @@ function normalizePlaylistState(raw: Record<string, unknown>): PlaylistState {
   };
 }
 
+/** Default cooldown assumed locally after reacting; the server's COOLDOWN error corrects it. */
+export const STICKER_COOLDOWN_MS = 10_000;
+
+export function normalizeStickerReaction(raw: Record<string, unknown>): StickerReaction | null {
+  if (typeof raw.stickerId !== 'string' || typeof raw.reactionId !== 'string') return null;
+  return {
+    reactionId: raw.reactionId,
+    voiceChannelId: Number(raw.voiceChannelId ?? 0),
+    userId: Number(raw.userId ?? 0),
+    username: String(raw.username ?? ''),
+    stickerId: raw.stickerId,
+    animated: raw.animated === true,
+    hasSound: raw.hasSound === true,
+    soundMs: typeof raw.soundMs === 'number' ? raw.soundMs : null,
+    sentAtMs: Number(raw.sentAtMs ?? Date.now()),
+  };
+}
+
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -123,6 +142,9 @@ export function useRoomStore() {
   const [incomingRing, setIncomingRing] = useState<IncomingRing | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
+
+  const [stickerCooldownUntil, setStickerCooldownUntil] = useState(0);
+  const stickerListenersRef = useRef<Set<(reaction: StickerReaction) => void>>(new Set());
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadedChannelsRef = useRef<Set<number>>(new Set());
@@ -274,6 +296,9 @@ export function useRoomStore() {
           } else if (type === 'playlist:state') {
             setPlaylist(normalizePlaylistState(data));
             setPlaylistError(null);
+          } else if (type === 'sticker:reaction') {
+            const reaction = normalizeStickerReaction(data);
+            if (reaction) for (const listener of stickerListenersRef.current) listener(reaction);
           } else if (type === 'voice:ring') {
             setIncomingRing({
               ringId: Number(data.ringId ?? Date.now()),
@@ -323,7 +348,11 @@ export function useRoomStore() {
                 : code === 'INVALID_URL'
                   ? 'URL inválida: solo se permiten enlaces http:// o https://'
                   : 'Error en tiempo real';
-            if (
+            if (requestType === 'sticker:react' && code !== 'COOLDOWN') setStickerCooldownUntil(0);
+            if (code === 'COOLDOWN' && requestType === 'sticker:react') {
+              const wait = typeof data.retryAfterMs === 'number' ? data.retryAfterMs : STICKER_COOLDOWN_MS;
+              setStickerCooldownUntil(Date.now() + Math.max(0, wait));
+            } else if (
               code === 'INVALID_URL' ||
               code === 'QUEUE_FULL' ||
               requestType.startsWith('playlist:')
@@ -520,6 +549,15 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  const addPlaylistItems = useCallback(
+    (items: Array<{ url: string; title?: string }>, play = false) => {
+      if (items.length === 0) return;
+      setPlaylistError(null);
+      sendWs({ type: 'playlist:addMany', items: items.map((i) => ({ url: i.url, title: i.title })), play });
+    },
+    [sendWs],
+  );
+
   const controlPlaylist = useCallback(
     (
       action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
@@ -547,6 +585,22 @@ export function useRoomStore() {
   const clearPlaylist = useCallback(() => {
     sendWs({ type: 'playlist:clear' });
   }, [sendWs]);
+
+  const subscribeStickerReactions = useCallback((listener: (reaction: StickerReaction) => void) => {
+    stickerListenersRef.current.add(listener);
+    return () => {
+      stickerListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const sendStickerReaction = useCallback(
+    (stickerId: string) => {
+      if (sendWs({ type: 'sticker:react', stickerId })) {
+        setStickerCooldownUntil(Date.now() + STICKER_COOLDOWN_MS);
+      }
+    },
+    [sendWs],
+  );
 
   const joinPlaylist = useCallback(() => {
     setPlaylistJoined(true);
@@ -608,10 +662,14 @@ export function useRoomStore() {
     sendChatMessage,
     deleteChatMessage,
     addPlaylistItem,
+    addPlaylistItems,
     controlPlaylist,
     removePlaylistItem,
     movePlaylistItem,
     clearPlaylist,
     notifyTrackEnded,
+    stickerCooldownUntil,
+    subscribeStickerReactions,
+    sendStickerReaction,
   };
 }

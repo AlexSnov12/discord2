@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
-import { Hash, Minus, Paperclip, Plus, Send, Trash2, Upload, Users, X } from 'lucide-react';
-import { api } from '../api/client.js';
+import { Hash, Minus, Paperclip, Plus, Send, Smile, Trash2, Upload, Users, X } from 'lucide-react';
+import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
+import { StickerPicker } from './StickerPicker.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
-import type { Channel, ChatMessage, PresenceUser } from '../types/discord.js';
+import type { Channel, ChatMessage, PresenceUser, User } from '../types/discord.js';
 
 interface TextChatProps {
   channel: Channel | null;
   messages: ChatMessage[];
   onlineUsers: PresenceUser[];
   wsConnected: boolean;
+  currentUser?: User | null;
   onSendMessage: (channelId: number, content: string, attachmentUrl?: string) => void;
   /** Id of the signed-in user: enables deleting their own messages. */
   currentUserId?: number;
@@ -78,6 +80,12 @@ async function prepareChatImage(file: File): Promise<string> {
   return canvas.toDataURL('image/webp', 0.85);
 }
 
+function ChatSticker({ url }: { url: string }) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return <div className="chat-image-expired">Sticker no disponible</div>;
+  return <img src={url} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />;
+}
+
 function ChatImageAttachment({ url }: { url: string }) {
   const [expired, setExpired] = useState(false);
   const [open, setOpen] = useState(false);
@@ -112,11 +120,13 @@ export function TextChat({
   messages,
   onlineUsers,
   wsConnected,
+  currentUser = null,
   onSendMessage,
   currentUserId,
   isAdmin = false,
   onDeleteMessage,
 }: TextChatProps) {
+  const [showStickers, setShowStickers] = useState(false);
   const [draft, setDraft] = useState('');
   const [staged, setStaged] = useState<StagedItem[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -336,7 +346,9 @@ export function TextChat({
                   </div>
                   {msg.content && <div className="message-content">{msg.content}</div>}
                   {msg.attachmentUrl &&
-                    (msg.attachmentUrl.startsWith('/api/files/') ? (
+                    (msg.attachmentUrl.startsWith('/api/stickers/') ? (
+                      <ChatSticker url={msg.attachmentUrl} />
+                    ) : msg.attachmentUrl.startsWith('/api/files/') ? (
                       <ChatFileCard url={msg.attachmentUrl} />
                     ) : (
                       <ChatImageAttachment url={msg.attachmentUrl} />
@@ -387,6 +399,26 @@ export function TextChat({
             multiple
             hidden
           />
+          <button
+            type="button"
+            className={`icon-btn ${showStickers ? 'active' : ''}`}
+            aria-label="Stickers"
+            title="Stickers"
+            disabled={!wsConnected || uploading}
+            onClick={() => setShowStickers((v) => !v)}
+          >
+            <Smile size={18} />
+          </button>
+          {showStickers && (
+            <StickerPicker
+              user={currentUser}
+              onClose={() => setShowStickers(false)}
+              onPick={(sticker) => {
+                onSendMessage(channel.id, '', stickerImageUrl(sticker.id));
+                setShowStickers(false);
+              }}
+            />
+          )}
           <button
             type="button"
             className="icon-btn"

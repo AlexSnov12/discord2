@@ -107,6 +107,7 @@ export function App() {
               messages={activeMessages}
               onlineUsers={store.onlineUsers}
               wsConnected={store.wsStatus === 'connected'}
+              currentUser={store.user}
               onSendMessage={store.sendChatMessage}
               currentUserId={store.user.id}
               isAdmin={store.user.role === 'admin'}
@@ -123,6 +124,7 @@ export function App() {
               clockOffsetMs={store.serverClockOffsetMs}
               isAdmin={store.user.role === 'admin'}
               onAdd={store.addPlaylistItem}
+              onAddMany={store.addPlaylistItems}
               onControl={store.controlPlaylist}
               onRemove={store.removePlaylistItem}
               onMove={store.movePlaylistItem}
@@ -153,6 +155,12 @@ export function App() {
               onLeave={store.leaveVoiceChannel}
               onRingAll={() => store.ringAllInVoice(activeVoiceChannel.id)}
               onlineUsers={store.onlineUsers}
+              stickers={{
+                user: store.user,
+                subscribe: store.subscribeStickerReactions,
+                onReact: store.sendStickerReaction,
+                cooldownUntil: store.stickerCooldownUntil,
+              }}
             />
           )}
         </div>

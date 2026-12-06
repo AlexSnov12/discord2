@@ -1,0 +1,276 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Trash2, Upload, Volume2 } from 'lucide-react';
+import { api, stickerImageUrl } from '../api/client.js';
+import type { StickerInfo, StickerPack, User } from '../types/discord.js';
+
+interface StickerPickerProps {
+  user: User | null;
+  onPick: (sticker: StickerInfo) => void;
+  onClose: () => void;
+  disabled?: boolean;
+  /** Notice shown above the grid (e.g. an active reaction cooldown). */
+  notice?: string | null;
+}
+
+/**
+ * Animated stickers show a single still frame (drawn once on a canvas) so a grid of dozens
+ * of animations does not burn CPU; the real animation plays only while hovered/focused.
+ */
+export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
+  const [live, setLive] = useState(false);
+  const [stillFailed, setStillFailed] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animated = sticker.animated;
+
+  useEffect(() => {
+    if (!animated || live || stillFailed) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext?.('2d') ?? null;
+    if (!canvas || !ctx) {
+      setStillFailed(true);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      canvas.width = 72;
+      canvas.height = 72;
+      const scale = Math.min(72 / (img.naturalWidth || 72), 72 / (img.naturalHeight || 72));
+      const w = (img.naturalWidth || 72) * scale;
+      const h = (img.naturalHeight || 72) * scale;
+      ctx.drawImage(img, (72 - w) / 2, (72 - h) / 2, w, h);
+    };
+    img.onerror = () => !cancelled && setStillFailed(true);
+    img.src = stickerImageUrl(sticker.id);
+    return () => {
+      cancelled = true;
+    };
+  }, [animated, live, stillFailed, sticker.id]);
+
+  if (!animated || live || stillFailed) {
+    return <img src={stickerImageUrl(sticker.id)} alt="" loading="lazy" draggable={false} />;
+  }
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      onMouseEnter={() => setLive(true)}
+    />
+  );
+}
+
+export function StickerPicker({ user, onPick, onClose, disabled, notice }: StickerPickerProps) {
+  const [packs, setPacks] = useState<StickerPack[] | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const soundFileRef = useRef<HTMLInputElement | null>(null);
+  const [editSounds, setEditSounds] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const list = await api.listStickers();
+      setPacks(list);
+      setActiveId((current) => (current && list.some((p) => p.id === current) ? current : (list[0]?.id ?? null)));
+    } catch (err) {
+      setPacks([]);
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar los stickers');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [onClose]);
+
+  const handleImport = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const pack = await api.importStickerPack(file);
+      setPacks((prev) => [...(prev ?? []), pack]);
+      setActiveId(pack.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo importar el paquete');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (pack: StickerPack) => {
+    if (!window.confirm(`¿Borrar el paquete "${pack.name}" para todos?`)) return;
+    try {
+      await api.deleteStickerPack(pack.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo borrar el paquete');
+    }
+  };
+
+  const handleSoundFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.putStickerSound(selectedId, file);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo asignar el sonido');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveSound = async () => {
+    if (!selectedId) return;
+    try {
+      await api.deleteStickerSound(selectedId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo quitar el sonido');
+    }
+  };
+
+  const active = packs?.find((p) => p.id === activeId) ?? null;
+  const canDelete = (p: StickerPack) => !!user && (user.role === 'admin' || p.userId === user.id);
+
+  return (
+    <div className="sticker-picker" ref={rootRef} role="dialog" aria-label="Stickers">
+      <div className="sticker-tabs" role="tablist">
+        {(packs ?? []).map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            role="tab"
+            aria-selected={p.id === activeId}
+            aria-label={p.name}
+            title={p.name}
+            className={`sticker-tab ${p.id === activeId ? 'active' : ''}`}
+            onClick={() => setActiveId(p.id)}
+          >
+            {p.stickers[0] ? <img src={stickerImageUrl(p.stickers[0].id)} alt="" loading="lazy" /> : p.name.slice(0, 2)}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="sticker-tab sticker-import"
+          title="Importar paquete .wastickers o .zip"
+          aria-label="Importar paquete"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+        >
+          <Upload size={16} />
+        </button>
+        <input ref={fileRef} type="file" accept=".wastickers,.zip" hidden onChange={(e) => void handleImport(e)} />
+      </div>
+
+      {notice && (
+        <div className="sticker-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="alert-banner" role="alert">
+          {error} <button type="button" className="btn-ghost btn-sm" onClick={() => void load()}>Reintentar</button>
+        </div>
+      )}
+      {busy && <div className="sticker-notice" role="status">Importando…</div>}
+
+      {packs === null ? (
+        <p className="sticker-empty">Cargando…</p>
+      ) : !active ? (
+        <p className="sticker-empty">Aún no hay stickers. Importa un paquete .wastickers</p>
+      ) : (
+        <>
+          <div className="sticker-pack-header">
+            <span className="sticker-pack-name">{active.name}</span>
+            {active.author && <small>{active.author}</small>}
+            {canDelete(active) && (
+              <button
+                type="button"
+                className={`icon-btn-sm ${editSounds ? 'active' : ''}`}
+                aria-label="Editar sonidos"
+                aria-pressed={editSounds}
+                title="Asignar sonidos a los stickers"
+                onClick={() => {
+                  setEditSounds((v) => !v);
+                  setSelectedId(null);
+                }}
+              >
+                <Volume2 size={14} />
+              </button>
+            )}
+            {canDelete(active) && (
+              <button
+                type="button"
+                className="icon-btn-sm"
+                aria-label="Borrar paquete"
+                title="Borrar paquete"
+                onClick={() => void handleDelete(active)}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
+          <div className="sticker-grid">
+            {active.stickers.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className="sticker-cell"
+                aria-label="Sticker"
+                aria-pressed={editSounds ? selectedId === s.id : undefined}
+                disabled={disabled && !editSounds}
+                onClick={() => (editSounds ? setSelectedId(s.id) : onPick(s))}
+              >
+                <StickerThumb sticker={s} />
+                {s.hasSound && <Volume2 size={12} className="sticker-sound-badge" aria-label="Con sonido" />}
+              </button>
+            ))}
+          </div>
+          {editSounds && canDelete(active) && (
+            <div className="sticker-sound-editor">
+              {selectedId ? (
+                <>
+                  <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={() => soundFileRef.current?.click()}>
+                    Subir sonido (mp3, ogg, opus, m4a · máx. 10 s)
+                  </button>
+                  {active.stickers.find((s) => s.id === selectedId)?.hasSound && (
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => void handleRemoveSound()}>
+                      Quitar sonido
+                    </button>
+                  )}
+                </>
+              ) : (
+                <small>Elige un sticker para cambiar su sonido</small>
+              )}
+              <input ref={soundFileRef} type="file" accept=".mp3,.ogg,.opus,.m4a,audio/*" hidden onChange={(e) => void handleSoundFile(e)} />
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

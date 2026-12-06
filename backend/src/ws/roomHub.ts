@@ -9,6 +9,7 @@ import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
 import { listChannels, type ChatMessage } from '../routes/channels.js';
 import { deleteAttachmentFile } from '../routes/files.js';
 import { validateMediaUrl } from '../urls.js';
+import { stickerExists } from '../routes/stickers.js';
 
 export { validateMediaUrl };
 
@@ -70,14 +71,16 @@ type ErrorCode =
   | 'NOT_FOUND'
   | 'FORBIDDEN'
   | 'QUEUE_FULL'
-  | 'RATE_LIMITED';
+  | 'RATE_LIMITED'
+  | 'COOLDOWN';
 
-const ERROR_STATUS: Partial<Record<ErrorCode, number>> = { FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429 };
+const ERROR_STATUS: Partial<Record<ErrorCode, number>> = { FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, COOLDOWN: 429 };
 
 class HubError extends Error {
   constructor(
     readonly code: ErrorCode,
     message: string,
+    readonly extra: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -106,6 +109,11 @@ function parseCookies(header: string | undefined): Record<string, string> {
     }
   }
   return out;
+}
+
+/** Extracts the id from "/api/stickers/<id>/image", or null. */
+function stickerImageId(url: string): string | null {
+  return /^\/api\/stickers\/([a-f0-9-]{8,64})\/image$/i.exec(url)?.[1] ?? null;
 }
 
 function isFiniteNonNegative(v: unknown): v is number {
@@ -146,6 +154,13 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   const persistOrder = db.transaction((ids: number[]) => {
     ids.forEach((id, position) => setItemPosition.run(position, id));
   });
+
+  const getStickerForReaction = db.prepare(
+    'SELECT id, animated, sound_file IS NOT NULL AS hasSound, sound_ms AS soundMs FROM stickers WHERE id = ?',
+  );
+  /** Last sticker reaction per user id: the cooldown is per person, not per connection. */
+  const lastReactionAt = new Map<number, number>();
+  let reactionSeq = 0;
 
   // ---- playlist state ------------------------------------------------------
   const initialQueue = loadQueue.all() as PlaylistItem[];
@@ -215,8 +230,21 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   };
   const broadcastPresence = () => broadcast({ type: 'presence:state', users: getPresence() });
 
-  const sendError = (client: Client, code: ErrorCode, message: string, requestType?: string) => {
-    send(client, { type: 'error', code, status: ERROR_STATUS[code] ?? 400, message, ...(requestType ? { requestType } : {}) });
+  const sendError = (
+    client: Client,
+    code: ErrorCode,
+    message: string,
+    requestType?: string,
+    extra: Record<string, unknown> = {},
+  ) => {
+    send(client, {
+      type: 'error',
+      code,
+      status: ERROR_STATUS[code] ?? 400,
+      message,
+      ...(requestType ? { requestType } : {}),
+      ...extra,
+    });
   };
 
   // ---- message handlers ----------------------------------------------------
@@ -234,7 +262,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       const attachmentUrl = rawAttachment
         ? /^\/api\/(?:uploads|files)\/[a-f0-9-]{8,64}$/i.test(rawAttachment)
           ? rawAttachment
-          : null
+          : stickerImageId(rawAttachment) && stickerExists(db, stickerImageId(rawAttachment)!)
+            ? rawAttachment
+            : null
         : null;
       if (rawAttachment && !attachmentUrl) {
         throw new HubError('INVALID_MESSAGE', 'Invalid attachment URL');
@@ -290,6 +320,48 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       broadcastPresence();
     },
 
+    /**
+     * Sticker reaction shown over the stream / voice room of everybody in the sender's voice
+     * channel. Validated here: the sticker must exist, the sender must be in a voice channel
+     * and the per-user cooldown is enforced by the server clock.
+     */
+    'sticker:react': (client, msg) => {
+      if (client.voiceChannelId === null) {
+        throw new HubError('INVALID_ACTION', 'Join a voice channel to react with stickers');
+      }
+      const stickerId = typeof msg.stickerId === 'string' && /^[a-f0-9-]{8,64}$/i.test(msg.stickerId) ? msg.stickerId : null;
+      const sticker = stickerId
+        ? (getStickerForReaction.get(stickerId) as { id: string; animated: number; hasSound: number; soundMs: number | null } | undefined)
+        : undefined;
+      if (!sticker) throw new HubError('NOT_FOUND', 'Sticker not found');
+
+      const now = Date.now();
+      const last = lastReactionAt.get(client.user.id);
+      const cooldown = config.stickerReactionCooldownMs;
+      if (last !== undefined && now - last < cooldown) {
+        const retryAfterMs = cooldown - (now - last);
+        throw new HubError('COOLDOWN', `Wait ${Math.ceil(retryAfterMs / 1000)} s before reacting again`, { retryAfterMs });
+      }
+      lastReactionAt.set(client.user.id, now);
+      if (lastReactionAt.size > 500) {
+        for (const [uid, at] of lastReactionAt) if (now - at >= cooldown) lastReactionAt.delete(uid);
+      }
+
+      const payload = {
+        type: 'sticker:reaction',
+        reactionId: `${now}-${++reactionSeq}`,
+        voiceChannelId: client.voiceChannelId,
+        userId: client.user.id,
+        username: client.user.displayName || client.user.username,
+        stickerId: sticker.id,
+        animated: sticker.animated === 1,
+        hasSound: sticker.hasSound === 1,
+        soundMs: sticker.soundMs,
+        sentAtMs: now,
+      };
+      for (const peer of clients) if (peer.voiceChannelId === client.voiceChannelId) send(peer, payload);
+    },
+
     'voice:ring-all': (client, msg) => {
       const channelId = msg.channelId;
       const channel = Number.isInteger(channelId)
@@ -323,6 +395,37 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       const id = Number(insertItem.run(url.href, title, client.user.id, p, addedAt).lastInsertRowid);
       playlist.queue.push({ id, url: url.href, title, addedBy: client.user.username, addedAt });
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
+      broadcastPlaylist();
+    },
+
+    /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */
+    'playlist:addMany': (client, msg) => {
+      if (!Array.isArray(msg.items) || msg.items.length === 0 || msg.items.length > MAX_QUEUE_LENGTH) {
+        throw new HubError('INVALID_ACTION', 'items must be a non-empty list');
+      }
+      const room = MAX_QUEUE_LENGTH - playlist.queue.length;
+      if (room <= 0) throw new HubError('QUEUE_FULL', 'Playlist is full');
+      const valid: Array<{ url: string; title: string }> = [];
+      for (const raw of msg.items as Array<{ url?: unknown; title?: unknown }>) {
+        const url = validateMediaUrl(raw?.url);
+        if (!url) continue;
+        const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
+        valid.push({ url: url.href, title: (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH) });
+        if (valid.length >= room) break;
+      }
+      if (valid.length === 0) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
+      const firstIndex = playlist.queue.length;
+      const addedAt = Date.now();
+      const insertAll = db.transaction(() => {
+        let { p } = nextQueuePosition.get() as { p: number };
+        for (const item of valid) {
+          const id = Number(insertItem.run(item.url, item.title, client.user.id, p++, addedAt).lastInsertRowid);
+          playlist.queue.push({ id, url: item.url, title: item.title, addedBy: client.user.username, addedAt });
+        }
+      });
+      insertAll();
+      if (msg.play === true) setPlayback({ currentIndex: firstIndex, isPlaying: true, positionSec: 0 });
+      else if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
     },
 
@@ -458,7 +561,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       handler(client, msg as Record<string, unknown>);
     } catch (err) {
       if (err instanceof HubError) {
-        sendError(client, err.code, err.message, type);
+        sendError(client, err.code, err.message, type, err.extra);
       } else {
         server.log.error({ err, type }, 'ws handler failed');
         sendError(client, 'BAD_REQUEST', 'Internal error', type);
