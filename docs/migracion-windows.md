@@ -119,3 +119,119 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
   manual `.github/workflows/build-native-client.yml` en GitHub Actions; no hace falta compilarlo aquí.
 - Cuando todo funcione, dime qué ajustes hicieron falta para dejarlos commiteados en la rama
   `feat/windows-migration`. No hagas push sin preguntarme.
+
+## Actualizaciones automáticas (Linux compila, Windows descarga)
+
+### Esquema
+
+Las imágenes propias (`caddy`, `backend` y `frontend`) se compilan en **Linux** y se suben a
+GitHub Container Registry (`ghcr.io/alexsnov12/discord2-<servicio>`) con los tags `:latest` y
+`:<sha-12>`. El servidor en **Windows (WSL2)** nunca compila: periódicamente hace `git pull --ff-only`
+y `docker compose pull`, y recrea solo los contenedores que cambiaron de imagen o de configuración
+montada (`infra/*`).
+
+### 1. En Linux (compilar y publicar)
+
+1. Inicia sesión en GHCR con un **PAT classic** que tenga el permiso `write:packages` (créalo en
+   GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)). Pégalo cuando
+   `docker login` pida la contraseña; **nunca** lo guardes en el repositorio ni en `.env`:
+   ```bash
+   docker login ghcr.io -u AlexSnov12
+   ```
+2. Haz commit y `git push` de tus cambios. Luego compila y sube las imágenes a GHCR:
+   - Solo Docker: `./rearmar.sh --push` (admite `--skip-tests`).
+   - Docker + AppImage Linux: `./publicar.sh --push` (admite `--skip-tests` y `--force-appimage`).
+   - Con `--push` **no se levanta el stack local** para no chocar con el servidor de Windows por la
+     clave WireGuard y DuckDNS. Si quieres levantarlo también en Linux, añade `--up`.
+3. **Comprobar visibilidad privada:** al primer push los paquetes de GHCR se crean privados por
+   defecto; confírmalo en **GitHub → tu perfil → Packages** para los tres paquetes
+   (`discord2-caddy`, `discord2-backend`, `discord2-frontend`).
+
+### 2. En Windows / WSL2 (descargar y programar)
+
+1. **Login en GHCR (solo lectura):** crea en GitHub un **PAT classic** únicamente con
+   `read:packages` y ejecútalo en la terminal de Ubuntu (WSL):
+   ```bash
+   docker login ghcr.io -u AlexSnov12   # pega el PAT cuando pida la contraseña
+   ```
+2. **Acceso git con deploy key de solo lectura:**
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/discord2_deploy -N ""
+   cat ~/.ssh/discord2_deploy.pub
+   ```
+   Copia la clave pública en **GitHub → repositorio → Settings → Deploy keys → Add deploy key**
+   (**sin** marcar *Allow write access*). Después añade en `~/.ssh/config`:
+   ```sshconfig
+   Host github.com
+     IdentityFile ~/.ssh/discord2_deploy
+     IdentitiesOnly yes
+   ```
+   Y enlaza el remoto y la rama en `~/discord2`:
+   ```bash
+   cd ~/discord2
+   git remote add origin git@github.com:AlexSnov12/discord2.git
+   git fetch origin
+   git branch -u origin/<rama>   # hoy feat/windows-migration; main cuando se fusione
+   ```
+3. **Probar el actualizador manualmente:**
+   ```bash
+   ~/discord2/scripts/actualizar.sh --dry-run
+   ~/discord2/scripts/actualizar.sh
+   ```
+4. **Programar la ejecución periódica (recomendado: Programador de tareas de Windows):**
+   Desde PowerShell en Windows (cambia `<usuario>` por tu usuario de Linux en WSL; puedes también
+   copiar el `.ps1` a una carpeta de Windows si prefieres):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<usuario>\discord2\scripts\windows\programar-actualizacion.ps1 -Usuario <usuario>
+   ```
+   La tarea `Discord2-Actualizar` corre oculta al iniciar sesión y cada 15 minutos (`-IntervaloMinutos`
+   configurable). Para quitarla, añade `-Quitar`.
+5. **Alternativa con systemd dentro de WSL** (requiere `systemd=true` en `/etc/wsl.conf` y que la
+   distro permanezca viva; por eso se recomienda el Programador de tareas):
+   ```bash
+   mkdir -p ~/.config/systemd/user && cp infra/systemd/discord2-actualizar.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now discord2-actualizar.timer
+   loginctl enable-linger "$USER"
+   ```
+
+### Operación diaria, logs y rollback
+
+- **Log:** `~/discord2/logs/actualizar.log` (rota automáticamente a `actualizar.log.1` al superar 1 MB).
+- **No edites archivos versionados en Windows:** `actualizar.sh` usa `git pull --ff-only` y, si
+  detecta cambios locales o ramas divergentes, aborta sin tocar el stack. Los ajustes propios del PC
+  van solo en `.env` (ignorado por git).
+- **Rollback a una versión anterior:** fija el commit (12 caracteres) en `~/discord2/.env` y
+  recrea los contenedores sin compilar:
+  ```bash
+  # En ~/discord2/.env:
+  DISCORD2_TAG=<sha>
+  ```
+  ```bash
+  docker compose up -d --no-build
+  ```
+  Para volver al canal normal, quita `DISCORD2_TAG` de `.env` (o pon `latest`).
+
+### Prompt para el Claude del PC Windows
+
+```text
+Hola Claude. Discord 2 ya corre en este PC Windows (WSL2 Ubuntu, repo en ~/discord2).
+Quiero configurar las actualizaciones automáticas descritas al final de docs/migracion-windows.md
+(sección "Actualizaciones automáticas"): Linux compila y sube las imágenes a GHCR; este PC solo
+descarga por git y Docker pull.
+
+Ayúdame paso a paso a:
+1. Configurar la deploy key SSH de solo lectura (~/.ssh/discord2_deploy + ~/.ssh/config),
+   añadir el remoto origin git@github.com:AlexSnov12/discord2.git, hacer git fetch y fijar
+   el upstream de la rama actual.
+2. Preparar el comando `docker login ghcr.io -u AlexSnov12` para que yo
+   mismo introduzca mi PAT classic de solo lectura (`read:packages`) en la terminal.
+3. Probar `~/discord2/scripts/actualizar.sh --dry-run` y después una ejecución real,
+   revisando `~/discord2/logs/actualizar.log` y `./estado.sh`.
+4. Registrar la tarea programada en Windows con `scripts/windows/programar-actualizacion.ps1`
+   y probarla con `Start-ScheduledTask`.
+
+Reglas importantes:
+- Confírmame antes de instalar nada o cambiar cualquier configuración de Windows.
+- Nunca me pidas ni muestres tokens, contraseñas ni claves privadas en el chat: yo los escribiré
+  directamente en la terminal.
+- No edites archivos versionados del repositorio en este PC (rompería `git pull --ff-only`).
+```

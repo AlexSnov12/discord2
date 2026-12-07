@@ -1,0 +1,12 @@
+# Unidad de servicio systemd de usuario (systemctl --user) para actualizar Discord 2.
+# En WSL2 requiere systemd=true en /etc/wsl.conf y que la distro permanezca activa;
+# por eso el método recomendado en Windows es el Programador de tareas
+# (scripts/windows/programar-actualizacion.ps1).
+
+[Unit]
+Description=Actualizar Discord 2 (git pull e imágenes de GHCR)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/discord2/scripts/actualizar.sh
