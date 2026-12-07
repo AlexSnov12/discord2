@@ -44,7 +44,10 @@ services:
       timeout: 5s
       retries: 5
 
+  # Imágenes propias (caddy, backend, frontend): se compilan en Linux y se suben a GHCR;
+  # el servidor de Windows solo hace pull. DISCORD2_TAG permite fijar un commit (rollback).
   caddy:
+    image: ghcr.io/alexsnov12/discord2-caddy:${DISCORD2_TAG:-latest}
     build:
       context: ./infra/caddy
       dockerfile: Dockerfile
@@ -114,6 +117,7 @@ services:
       - LIBVA_DRIVER_NAME=radeonsi
 
   backend:
+    image: ghcr.io/alexsnov12/discord2-backend:${DISCORD2_TAG:-latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -158,6 +162,7 @@ services:
       - ${FILES_HOST_DIR:-/mnt/media/Discord2}:/media/Discord2:z
 
   frontend:
+    image: ghcr.io/alexsnov12/discord2-frontend:${DISCORD2_TAG:-latest}
     build:
       context: ./frontend
       dockerfile: Dockerfile
