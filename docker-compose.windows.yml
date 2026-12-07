@@ -1,0 +1,10 @@
+# Ajustes para correr el stack en Windows (Docker Desktop + WSL2). Se suma a docker-compose.yml:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.windows.yml   (en .env, desde la terminal de WSL)
+# Así iniciar.sh, rearmar.sh, apagar.sh y estado.sh funcionan sin cambios.
+# Ver docs/migracion-windows.md.
+services:
+  neko:
+    # Docker Desktop no expone /dev/dri (VA-API): Neko codifica por CPU.
+    devices: !reset []
+    environment:
+      - LIBVA_DRIVER_NAME=
