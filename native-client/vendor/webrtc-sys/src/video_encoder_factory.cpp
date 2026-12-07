@@ -27,6 +27,7 @@
 #include "api/video_codecs/sdp_video_format.h"
 #include "api/video_codecs/video_encoder.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
+#include "api/video_codecs/video_encoder_software_fallback_wrapper.h"
 #include "livekit/objc_video_factory.h"
 #include "livekit/passthrough_video_encoder.h"
 #include "livekit/webrtc.h"
@@ -295,6 +296,32 @@ using Factory = webrtc::VideoEncoderFactoryTemplate<
 #endif
     webrtc::LibvpxVp9EncoderTemplateAdapter>;
 
+// Discord 2: if a VAAPI encoder fails InitEncode (driver quirk, unsupported resolution)
+// or later asks for WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE, switch that stream to the
+// built-in software encoder of the same codec instead of leaving the track without video.
+// Matters most on Windows, where VAAPI runs on the D3D12 translation driver (vaon12).
+static std::unique_ptr<webrtc::VideoEncoder> WithSoftwareFallback(
+    const webrtc::Environment& env,
+    VideoEncoderBackend backend,
+    const webrtc::SdpVideoFormat& format,
+    std::unique_ptr<webrtc::VideoEncoder> hw_encoder) {
+  if (!hw_encoder || backend != VideoEncoderBackend::Vaapi) {
+    return hw_encoder;
+  }
+  auto sw_format =
+      webrtc::FuzzyMatchSdpVideoFormat(Factory().GetSupportedFormats(), format);
+  if (!sw_format) {
+    return hw_encoder;
+  }
+  auto sw_encoder = Factory().Create(env, *sw_format);
+  if (!sw_encoder) {
+    return hw_encoder;
+  }
+  return webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
+      env, std::move(sw_encoder), std::move(hw_encoder),
+      /*prefer_temporal_support=*/false);
+}
+
 rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   rust::Vec<VideoEncoderBackend> backends;
   backends.push_back(VideoEncoderBackend::Auto);
@@ -533,7 +560,9 @@ VideoEncoderFactory::InternalFactory::Create(
         if (FormatSupportedByBackendFactory(backend_factory.backend,
                                             supported_format,
                                             stripped_format)) {
-          auto encoder = backend_factory.factory->Create(env, stripped_format);
+          auto encoder = WithSoftwareFallback(
+              env, backend_factory.backend, stripped_format,
+              backend_factory.factory->Create(env, stripped_format));
           if (encoder) {
             return encoder;
           }
@@ -569,7 +598,9 @@ VideoEncoderFactory::InternalFactory::Create(
     for (const auto& supported_format :
          backend_factory.factory->GetSupportedFormats()) {
       if (supported_format.IsSameCodec(stripped_format))
-        return backend_factory.factory->Create(env, stripped_format);
+        return WithSoftwareFallback(
+            env, backend_factory.backend, stripped_format,
+            backend_factory.factory->Create(env, stripped_format));
     }
   }
 

@@ -1,6 +1,10 @@
 #ifndef VAAPI_DISPLAY_WIN32_H_
 #define VAAPI_DISPLAY_WIN32_H_
 
+// va_win32.h pulls in <windows.h>; keep its min/max macros out of WebRTC headers.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <va/va.h>
 #include <va/va_win32.h>
 
@@ -10,9 +14,10 @@ namespace livekit_ffi {
 class VaapiDisplayWin32 {
  public:
   VaapiDisplayWin32();
-  ~VaapiDisplayWin32() {}
+  VaapiDisplayWin32(const VaapiDisplayWin32&) = delete;
+  ~VaapiDisplayWin32() = default;
 
-  // Initialize the VAAPI display
+  // Opens the default adapter and checks that it can encode H.264.
   bool Open();
 
   // Check if the VAAPI display is open

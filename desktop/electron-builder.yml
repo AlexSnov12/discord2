@@ -21,6 +21,9 @@ extraResources:
     to: bin/
     filter:
       - "discord2-native-client*"
+      # Windows: libva + D3D12 driver (vaon12) for GPU H.264 screen share; staged by CI.
+      - "*.dll"
+      - "VideoAccelerationCompatibilityPack-*.txt"
 asar: true
 electronLanguages:
   - es

@@ -1034,7 +1034,10 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
 ///
 /// Software VP8 at 1080p (plus the low layer) costs 1.5-2.5 CPU cores and could not hold
 /// 30 fps while a game was running, so prefer a GPU H.264 encoder (VAAPI on AMD/Intel,
-/// NVENC on NVIDIA) when the runtime reports one. Machines without one keep software VP8,
+/// NVENC on NVIDIA) when the runtime reports one. On Windows VAAPI runs on Microsoft's
+/// D3D12 driver (vaon12, any GPU with D3D12 video encode); webrtc-sys only lists `Vaapi`
+/// when the DLLs load and the GPU exposes an H.264 encode entrypoint, and wraps the encoder
+/// in a software fallback if it fails later. Machines without one keep software VP8,
 /// capped by default to 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS`
 /// or `off`/`none`). `DISCORD2_VIDEO_ENCODER=software` forces the software path
 /// (troubleshooting).
@@ -1610,6 +1613,22 @@ mod tests {
         ));
         assert!(matches!(
             choose_screen_share_encoder(&[Auto, Software, Vaapi], true),
+            (VideoCodec::VP8, Auto)
+        ));
+        // Windows: list_available() as reported with the vaon12 DLLs and a D3D12 encoder.
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, PreEncoded, Vaapi, Hardware], false),
+            (VideoCodec::H264, Vaapi)
+        ));
+        // vaon12 missing or without H.264 encode: no specific backend is listed, and the
+        // generic `Hardware` entry alone must not select H.264 (it has no encoder behind it
+        // on desktop), so the share stays on software VP8.
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, PreEncoded], false),
+            (VideoCodec::VP8, Auto)
+        ));
+        assert!(matches!(
+            choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], false),
             (VideoCodec::VP8, Auto)
         ));
         let opts = screen_share_publish_options(4_000_000, 30, true, (VideoCodec::H264, Vaapi));
