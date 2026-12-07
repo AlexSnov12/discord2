@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-#if defined(WIN32)
+#if defined(_WIN32)
 #include "vaapi_display_win32.h"
 using VaapiDisplay = livekit_ffi::VaapiDisplayWin32;
 #elif defined(__linux__)

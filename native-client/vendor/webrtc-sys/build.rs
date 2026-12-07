@@ -152,23 +152,36 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
 
-            //let path = env::current_dir().unwrap();
-            //println!("cargo:rustc-link-search=native={}/vaapi-windows/x64/lib", path.display());
-            //println!("cargo:rustc-link-lib=dylib=va");
-            //println!("cargo:rustc-link-lib=dylib=va_win32");
+            builder.flag("/std:c++20").flag("/EHsc");
 
-            builder
-                //.include("./vaapi-windows/DirectX-Headers-1.0/include")
-                //.include(path::PathBuf::from("./vaapi-windows/x64/include"))
-                //.file("vaapi-windows/DirectX-Headers-1.0/src/dxguids.cpp")
-                //.file("src/vaapi/vaapi_display_win32.cpp")
-                //.file("src/vaapi/vaapi_h264_encoder_wrapper.cpp")
-                //.file("src/vaapi/vaapi_encoder_factory.cpp")
-                //.file("src/vaapi/h264_encoder_impl.cpp")
-                .flag("/std:c++20")
-                //.flag("/wd4819")
-                //.flag("/wd4068")
-                .flag("/EHsc");
+            // Discord 2: VAAPI H.264 on Windows through Microsoft's D3D12 libva driver
+            // (vaon12). DISCORD2_LIBVA_WIN32_DIR points at the `build/native/x64` folder of
+            // the NuGet package Microsoft.Direct3D.VideoAccelerationCompatibilityPack
+            // (include/, lib/, bin/). va.dll / va_win32.dll are delay-loaded by the
+            // executable (native-client/build.rs) and checked with LoadLibrary first, so a
+            // missing DLL disables the encoder instead of aborting the process.
+            println!("cargo:rerun-if-env-changed=DISCORD2_LIBVA_WIN32_DIR");
+            match env::var("DISCORD2_LIBVA_WIN32_DIR").map(PathBuf::from) {
+                Ok(libva) if libva.join("include/va/va_win32.h").exists() => {
+                    println!("cargo:rustc-link-search=native={}", libva.join("lib").display());
+                    println!("cargo:rustc-link-lib=dylib=va");
+                    println!("cargo:rustc-link-lib=dylib=va_win32");
+                    builder
+                        .include(libva.join("include"))
+                        .file("src/vaapi/vaapi_display_win32.cpp")
+                        .file("src/vaapi/vaapi_h264_encoder_wrapper.cpp")
+                        .file("src/vaapi/vaapi_encoder_factory.cpp")
+                        .file("src/vaapi/h264_encoder_impl.cpp")
+                        .define("USE_VAAPI_VIDEO_CODEC", "1");
+                }
+                Ok(libva) => println!(
+                    "cargo:warning=DISCORD2_LIBVA_WIN32_DIR={} has no include/va/va_win32.h; building without VAAPI",
+                    libva.display()
+                ),
+                Err(_) => println!(
+                    "cargo:warning=DISCORD2_LIBVA_WIN32_DIR not set; building without hardware H.264 (VAAPI/vaon12)"
+                ),
+            }
         }
         "linux" => {
             println!("cargo:rustc-link-lib=dylib=rt");

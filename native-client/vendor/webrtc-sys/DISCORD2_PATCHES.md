@@ -2,7 +2,8 @@
 
 Vendored from crates.io (`webrtc-sys 0.3.39`, pristine copy in the commit that added
 this directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
-Only the Linux VAAPI H.264 encoder (`src/vaapi/`) is changed.
+Changes: the VAAPI H.264 encoder (`src/vaapi/`), its Windows build (`build.rs`) and the
+software fallback around it (`src/video_encoder_factory.cpp`).
 
 1. **Frame rate signalled correctly** (`vaapi_h264_encoder_wrapper.cpp`,
    `render_sequence`). Upstream hard-coded `time_scale = 900`,
@@ -31,5 +32,22 @@ Only the Linux VAAPI H.264 encoder (`src/vaapi/`) is changed.
    `MaxFrameNum`/`MaxPicOrderCntLsb` were twice the range the SPS declares, and
    `frame_num` wrapped with `>` instead of `>=`.
 
+6. **VAAPI on Windows through D3D12 (vaon12).** Upstream left this path commented out.
+   `build.rs` compiles `src/vaapi/` on Windows when `DISCORD2_LIBVA_WIN32_DIR` points at
+   `build/native/x64` of the NuGet package `Microsoft.Direct3D.VideoAccelerationCompatibilityPack`
+   (fetched and SHA-pinned by `.github/workflows/build-native-client.yml`, which also ships
+   `va.dll`, `va_win32.dll`, `vaon12_drv_video.dll` and `dxil.dll` next to the executable).
+   `vaapi_display_win32.cpp` was rewritten: no DXCore adapter selection or `exit()`, it sets
+   `LIBVA_DRIVER_NAME=vaon12` / `LIBVA_DRIVERS_PATH=<exe dir>` unless already set, and
+   `Open()` only succeeds when the GPU exposes an H.264 encode entrypoint.
+   `IsSupported()` checks the DLLs with `LoadLibraryEx` first; `native-client/build.rs`
+   delay-loads `va.dll`/`va_win32.dll`, so a missing DLL means software VP8, not a crash.
+   `WIN32` guards became `_WIN32` (MSVC only predefines the latter).
+7. **Software fallback for VAAPI encoders** (`video_encoder_factory.cpp`,
+   `WithSoftwareFallback`). VAAPI encoders are wrapped in WebRTC's
+   `VideoEncoderSoftwareFallbackWrapper` with the built-in software encoder of the same
+   codec (OpenH264), so an `InitEncode` failure or `FALLBACK_SOFTWARE` keeps the stream alive.
+
 When upgrading `livekit`/`webrtc-sys`, check whether upstream fixed these, re-vendor,
-and re-apply the diff of `src/vaapi/` from git history.
+and re-apply the diff of `src/vaapi/`, `build.rs` and `src/video_encoder_factory.cpp`
+from git history.

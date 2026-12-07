@@ -8,6 +8,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   SIDECAR_NAME: discord2-native-client
+  # libva + vaon12 (VAAPI over D3D12) for GPU H.264 screen share on AMD/Intel/NVIDIA.
+  LIBVA_NUGET_VERSION: 1.0.2
+  LIBVA_NUGET_SHA256: f20bc4112538faa8013fbeee9b952f1cd004fe0638ce8a50a77740276aea2133
 
 jobs:
   build-windows:
@@ -29,6 +32,19 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
+      - name: Fetch libva-win32 + vaon12 (NuGet)
+        shell: pwsh
+        run: |
+          $id = "microsoft.direct3d.videoaccelerationcompatibilitypack"
+          $nupkg = Join-Path $env:RUNNER_TEMP "libva.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$id/$env:LIBVA_NUGET_VERSION/$id.$env:LIBVA_NUGET_VERSION.nupkg" -OutFile $nupkg
+          $hash = (Get-FileHash $nupkg -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:LIBVA_NUGET_SHA256) { throw "libva NuGet SHA256 mismatch: $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "libva"
+          Expand-Archive $nupkg -DestinationPath $dir -Force
+          "DISCORD2_LIBVA_WIN32_DIR=$dir\build\native\x64" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIBVA_PKG_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -47,6 +63,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path desktop/binaries | Out-Null
           Copy-Item "native-client/target/release/$env:SIDECAR_NAME.exe" "desktop/binaries/"
+          # Redistributable per the package license: va.dll, va_win32.dll,
+          # vaon12_drv_video.dll and dxil.dll (classic desktop apps).
+          foreach ($dll in "va.dll", "va_win32.dll", "vaon12_drv_video.dll", "dxil.dll") {
+            Copy-Item "$env:DISCORD2_LIBVA_WIN32_DIR/bin/$dll" "desktop/binaries/"
+          }
+          Copy-Item "$env:LIBVA_PKG_DIR/License.txt" "desktop/binaries/VideoAccelerationCompatibilityPack-License.txt"
+          Copy-Item "$env:LIBVA_PKG_DIR/NOTICE.txt" "desktop/binaries/VideoAccelerationCompatibilityPack-NOTICE.txt"
 
       - name: Install desktop dependencies
         working-directory: desktop

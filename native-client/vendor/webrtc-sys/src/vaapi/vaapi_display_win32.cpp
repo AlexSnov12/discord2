@@ -1,178 +1,113 @@
-/*
- * Copyright © Microsoft Corporation
- *
- * Permission is hereby granted, free of charge, to any person obtaining a
- * copy of this software and associated documentation files (the "Software"),
- * to deal in the Software without restriction, including without limitation
- * the rights to use, copy, modify, merge, publish, distribute, sublicense,
- * and/or sell copies of the Software, and to permit persons to whom the
- * Software is furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice (including the next
- * paragraph) shall be included in all copies or substantial portions of the
- * Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
- * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
- * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
- * IN THE SOFTWARE.
- */
+// Discord 2: VAAPI display on Windows through Microsoft's D3D12-based libva driver
+// (vaon12, NuGet "Microsoft.Direct3D.VideoAccelerationCompatibilityPack"). va.dll,
+// va_win32.dll and vaon12_drv_video.dll are shipped next to the executable.
+//
+// Upstream's version selected adapters through DXCore and exited the process on errors;
+// this one lets vaon12 pick the default adapter and only reports success when the
+// driver exposes an H.264 encode entrypoint, so callers can fall back to software.
 
- #include "vaapi_display_win32.h"
+#include "vaapi_display_win32.h"
 
-#include <directx/dxcore_interface.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
-static const char* g_device_name;
+#include <string>
+#include <vector>
 
-void dxcore_resolve_adapter(const char* adapter_string,
-                            /*out*/ bool* ptr_device_found,
-                            /*out*/ LUID* ptr_adapter_luid) {
-  int selected_adapter_index = -1;
-  IDXCoreAdapterFactory* factory = nullptr;
-  IDXCoreAdapterList* adapter_list = nullptr;
-  IDXCoreAdapter* adapter = nullptr;
-  typedef HRESULT(WINAPI * PFN_CREATE_DXCORE_ADAPTER_FACTORY)(REFIID riid,
-                                                              void** ppFactory);
-  PFN_CREATE_DXCORE_ADAPTER_FACTORY DXCoreCreateAdapterFactory;
-  HRESULT hr = S_OK;
+#include "rtc_base/logging.h"
 
-  memset(ptr_adapter_luid, 0, sizeof(LUID));
-  *ptr_device_found = false;
+namespace {
 
-  HMODULE dxcore_mod = LoadLibraryA("DXCore.DLL");
-  if (!dxcore_mod) {
-    fprintf(stderr, "Failed to load DXCore.DLL to enumerate adapters.\n");
-    goto fail;
-  }
-
-  DXCoreCreateAdapterFactory =
-      (PFN_CREATE_DXCORE_ADAPTER_FACTORY)GetProcAddress(
-          dxcore_mod, "DXCoreCreateAdapterFactory");
-  if (!DXCoreCreateAdapterFactory) {
-    fprintf(stderr,
-            "Failed to load DXCoreCreateAdapterFactory from DXCore.DLL.\n");
-    goto fail;
-  }
-
-  hr = DXCoreCreateAdapterFactory(IID_IDXCoreAdapterFactory, (void**)&factory);
-  if (FAILED(hr)) {
-    fprintf(stderr, "DXCoreCreateAdapterFactory failed: %lx\n", hr);
-    goto fail;
-  }
-
-  hr =
-      factory->CreateAdapterList(1, &DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS,
-                                 IID_IDXCoreAdapterList, (void**)&adapter_list);
-  if (FAILED(hr)) {
-    fprintf(stderr, "CreateAdapterList failed: %lx\n", hr);
-    goto fail;
-  }
-
-  if (adapter_string &&
-      (sscanf_s(adapter_string, "%d", &selected_adapter_index) != 1)) {
-    fprintf(stderr, "Invalid device index received for -hwaccel_device %s\n",
-            adapter_string ? adapter_string : "");
-  }
-
-  if (!adapter_string)
-    fprintf(stdout, "Available devices for --display win32:\n");
-  for (int i = 0; i < adapter_list->GetAdapterCount(); i++) {
-    if (SUCCEEDED(adapter_list->GetAdapter(i, IID_IDXCoreAdapter,
-                                           (void**)&adapter))) {
-      size_t desc_size = 0;
-      if (FAILED(adapter->GetPropertySize(
-              DXCoreAdapterProperty::DriverDescription, &desc_size))) {
-        adapter->Release();
-        continue;
-      }
-
-      char* adapter_name = (char*)malloc(desc_size);
-      if (!adapter_name) {
-        adapter->Release();
-        continue;
-      }
-
-      if (FAILED(adapter->GetProperty(DXCoreAdapterProperty::DriverDescription,
-                                      desc_size, adapter_name))) {
-        free(adapter_name);
-        adapter->Release();
-        continue;
-      }
-
-      LUID cur_adapter_luid = {0, 0};
-      if (FAILED(adapter->GetProperty(DXCoreAdapterProperty::InstanceLuid,
-                                      &cur_adapter_luid))) {
-        free(adapter_name);
-        adapter->Release();
-        continue;
-      }
-
-      if (selected_adapter_index == i) {
-        *ptr_adapter_luid = cur_adapter_luid;
-        *ptr_device_found = true;
-      }
-
-      if (!adapter_string)
-        fprintf(stdout,
-                "\tDevice Index: %d Device LUID: %lu %ld - Device Name: %s\n",
-                i, cur_adapter_luid.LowPart, cur_adapter_luid.HighPart,
-                adapter_name);
-      free(adapter_name);
-      adapter->Release();
+// Directory of the running executable, without a trailing separator.
+std::string ExecutableDir() {
+  std::vector<char> path(MAX_PATH);
+  for (;;) {
+    DWORD len = GetModuleFileNameA(nullptr, path.data(),
+                                   static_cast<DWORD>(path.size()));
+    if (len == 0) {
+      return ".";
     }
+    if (len < path.size()) {
+      std::string full(path.data(), len);
+      size_t sep = full.find_last_of("\\/");
+      return sep == std::string::npos ? "." : full.substr(0, sep);
+    }
+    path.resize(path.size() * 2);
   }
-
-fail:
-  if (adapter_list)
-    adapter_list->Release();
-  if (factory)
-    factory->Release();
-  if (dxcore_mod)
-    FreeLibrary(dxcore_mod);
 }
 
-static VADisplay va_open_display_win32(void) {
-  LUID adapter_luid = {0, 0};
-  bool device_found = false;
-  if (g_device_name) {
-    bool print_devices = (0 == strcmp(g_device_name, "help"));
-    dxcore_resolve_adapter(print_devices ? NULL : g_device_name, &device_found,
-                           &adapter_luid);
-    if (print_devices) {
-      exit(0);
-    } else if (g_device_name && !device_found) {
-      fprintf(stderr,
-              "Could not find device %s for --display win32. Please try "
-              "--device help for a list of available devices.\n",
-              g_device_name);
-      exit(0);
-    }
+// libva reads its configuration with GetEnvironmentVariableA, so setting the process
+// environment here is enough. Values the user already set are kept (troubleshooting).
+void SetDefaultEnv(const char* name, const std::string& value) {
+  if (GetEnvironmentVariableA(name, nullptr, 0) == 0) {
+    SetEnvironmentVariableA(name, value.c_str());
   }
-
-  // Adapter automatic selection supported by sending NULL adapter to
-  // vaGetDisplayWin32
-  return vaGetDisplayWin32(device_found ? &adapter_luid : NULL);
 }
 
-static void va_close_display_win32(VADisplay va_dpy) {}
+bool SupportsH264Encode(VADisplay display) {
+  int major = 0;
+  int minor = 0;
+  if (vaInitialize(display, &major, &minor) != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_WARNING) << "vaInitialize failed (vaon12); is the D3D12 video "
+                           "driver available?";
+    return false;
+  }
+  RTC_LOG(LS_INFO) << "libva " << major << "." << minor << " ("
+                   << (vaQueryVendorString(display)
+                           ? vaQueryVendorString(display)
+                           : "unknown vendor")
+                   << ")";
+
+  const VAProfile profiles[] = {VAProfileH264High, VAProfileH264Main,
+                                VAProfileH264ConstrainedBaseline};
+  int max_entrypoints = vaMaxNumEntrypoints(display);
+  if (max_entrypoints <= 0) {
+    return false;
+  }
+  std::vector<VAEntrypoint> entrypoints(static_cast<size_t>(max_entrypoints));
+  for (VAProfile profile : profiles) {
+    int count = 0;
+    if (vaQueryConfigEntrypoints(display, profile, entrypoints.data(),
+                                 &count) != VA_STATUS_SUCCESS) {
+      continue;
+    }
+    for (int i = 0; i < count; ++i) {
+      if (entrypoints[i] == VAEntrypointEncSlice ||
+          entrypoints[i] == VAEntrypointEncSliceLP) {
+        RTC_LOG(LS_INFO) << "vaon12 supports H.264 encode (profile " << static_cast<int>(profile)
+                         << ", entrypoint " << static_cast<int>(entrypoints[i])
+                         << ")";
+        return true;
+      }
+    }
+  }
+  RTC_LOG(LS_WARNING) << "vaon12 exposes no H.264 encode entrypoint on this GPU";
+  return false;
+}
+
+}  // namespace
 
 namespace livekit_ffi {
 
 VaapiDisplayWin32::VaapiDisplayWin32() : va_display_(nullptr) {
-  putenv("LIBVA_DRIVER_NAME=vaon12");
-  putenv("LIBVA_DRIVERS_PATH=.");
+  SetDefaultEnv("LIBVA_DRIVER_NAME", "vaon12");
+  SetDefaultEnv("LIBVA_DRIVERS_PATH", ExecutableDir());
 }
 
 bool VaapiDisplayWin32::Open() {
-  va_display_ = va_open_display_win32();
+  // nullptr = let the driver pick the default adapter.
+  va_display_ = vaGetDisplayWin32(nullptr);
   if (!va_display_) {
-    fprintf(stderr, "Failed to open VA display\n");
+    RTC_LOG(LS_WARNING) << "vaGetDisplayWin32 failed";
+    return false;
+  }
+  vaSetErrorCallback(va_display_, nullptr, nullptr);
+  vaSetInfoCallback(va_display_, nullptr, nullptr);
+  if (!SupportsH264Encode(va_display_)) {
+    vaTerminate(va_display_);
+    va_display_ = nullptr;
     return false;
   }
   return true;
@@ -183,10 +118,8 @@ bool VaapiDisplayWin32::isOpen() const {
 }
 
 void VaapiDisplayWin32::Close() {
-  if (va_display_) {
-    va_close_display_win32(va_display_);
-    va_display_ = nullptr;
-  }
+  // vaTerminate() is called by the owner (the encoder wrapper, or IsSupported()).
+  va_display_ = nullptr;
 }
 
 }  // namespace livekit_ffi
