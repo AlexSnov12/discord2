@@ -35,10 +35,12 @@ jobs:
           workspaces: native-client -> target
 
       - name: Test native client
-        run: cargo test --locked --manifest-path native-client/Cargo.toml
+        working-directory: native-client
+        run: cargo test --locked
 
       - name: Build native client (release)
-        run: cargo build --release --locked --manifest-path native-client/Cargo.toml
+        working-directory: native-client
+        run: cargo build --release --locked
 
       - name: Stage native engine for electron-builder
         shell: pwsh
@@ -104,10 +106,12 @@ jobs:
           workspaces: native-client -> target
 
       - name: Test native client
-        run: cargo test --locked --manifest-path native-client/Cargo.toml
+        working-directory: native-client
+        run: cargo test --locked
 
       - name: Build native client (release)
-        run: cargo build --release --locked --manifest-path native-client/Cargo.toml
+        working-directory: native-client
+        run: cargo build --release --locked
 
       - name: Stage native engine for electron-builder
         run: |

@@ -1,0 +1,6 @@
+# The prebuilt libwebrtc that webrtc-sys links is built against the static MSVC
+# runtime (/MT). Rust defaults to the dynamic one (/MD), which fails at link time
+# with LNK2038 RuntimeLibrary mismatches. Cargo only reads this file when it runs
+# from native-client/ (CI sets working-directory accordingly).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

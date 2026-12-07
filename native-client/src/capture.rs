@@ -270,8 +270,10 @@ impl ScreenCaptureSession {
             bail!("Screen capture permission was denied by the OS or user");
         }
 
-        // Resolve before spawning so an invalid source fails fast to the caller.
-        let target = resolve_target(config.source_id.as_deref())?;
+        // Validate before spawning so an invalid source fails fast to the caller.
+        // The target itself is resolved again on the capture thread: on Windows it
+        // holds raw OS handles, which are not `Send`.
+        resolve_target(config.source_id.as_deref())?;
 
         let running = Arc::new(AtomicBool::new(true));
         let running_clone = Arc::clone(&running);
@@ -285,11 +287,11 @@ impl ScreenCaptureSession {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(target_os = "linux")]
                     {
-                        let _ = target;
                         linux::run_capture_thread(config, frame_tx, running_clone, &ready_tx)
                     }
                     #[cfg(not(target_os = "linux"))]
                     {
+                        let target = resolve_target(config.source_id.as_deref())?;
                         run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
                     }
                 }))
