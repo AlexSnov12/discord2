@@ -594,6 +594,42 @@ impl LiveKitClient {
         config: CaptureConfig,
         include_system_audio: bool,
     ) -> Result<()> {
+        let encoder = screen_share_encoder();
+        let config = if matches!(encoder.0, VideoCodec::VP8) {
+            let env_spec = std::env::var("DISCORD2_SOFTWARE_SHARE_MAX").ok();
+            if let Some(raw) = env_spec.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !raw.eq_ignore_ascii_case("off")
+                    && !raw.eq_ignore_ascii_case("none")
+                    && parse_software_share_spec(raw).is_none()
+                {
+                    warn!(
+                        value = raw,
+                        default = ?SOFTWARE_SHARE_DEFAULT_LIMIT,
+                        "Invalid DISCORD2_SOFTWARE_SHARE_MAX; using default limit"
+                    );
+                }
+            }
+            if let Some(limit) = software_share_limit(env_spec.as_deref()) {
+                let clamped = clamp_config_for_software(&config, limit);
+                info!(
+                    old_width = config.width,
+                    old_height = config.height,
+                    old_fps = config.fps,
+                    old_bitrate_bps = config.bitrate_bps,
+                    width = clamped.width,
+                    height = clamped.height,
+                    fps = clamped.fps,
+                    bitrate_bps = clamped.bitrate_bps,
+                    "Software VP8 screen share: limiting resolution/fps for CPU"
+                );
+                clamped
+            } else {
+                config
+            }
+        } else {
+            config
+        };
+
         // Capture start can block (OS permission prompt / portal picker), so it
         // runs off the async workers and without holding the state lock.
         let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
@@ -667,7 +703,7 @@ impl LiveKitClient {
             config.bitrate_bps,
             config.fps,
             config.motion,
-            screen_share_encoder(),
+            encoder,
         );
 
         let publication = match active
@@ -939,12 +975,69 @@ async fn run_pcm_pump(
 /// bitrate back through the VPN; remote viewers get the full layer as before.
 const SCREEN_SHARE_LOW_LAYER: VideoPreset = VideoPreset::new(640, 360, 500_000, 30.0);
 
+/// Default `(width, height, fps)` cap applied when screen share falls back to software VP8.
+const SOFTWARE_SHARE_DEFAULT_LIMIT: (u32, u32, u32) = (1920, 1080, 30);
+/// Floor for software-VP8 bitrate clamping (unless the requested bitrate is already lower).
+const SOFTWARE_SHARE_MIN_BITRATE_BPS: u64 = 1_500_000;
+
+fn parse_software_share_spec(trimmed: &str) -> Option<(u32, u32, u32)> {
+    let (res, fps_str) = trimmed.split_once('@')?;
+    let (w_str, h_str) = res.split_once(['x', 'X'])?;
+    let w: u32 = w_str.trim().parse().ok()?;
+    let h: u32 = h_str.trim().parse().ok()?;
+    let fps: u32 = fps_str.trim().parse().ok()?;
+    (w > 0 && h > 0 && fps > 0).then_some((w, h, fps))
+}
+
+/// Parses `DISCORD2_SOFTWARE_SHARE_MAX` into an optional `(width, height, fps)` cap:
+/// `None`/empty -> [`SOFTWARE_SHARE_DEFAULT_LIMIT`], `"off"`/`"none"` -> `None`,
+/// `"WxH@FPS"` -> `Some((w, h, fps))`, invalid/zero -> [`SOFTWARE_SHARE_DEFAULT_LIMIT`].
+fn software_share_limit(spec: Option<&str>) -> Option<(u32, u32, u32)> {
+    let raw = spec.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return Some(SOFTWARE_SHARE_DEFAULT_LIMIT);
+    }
+    if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    Some(parse_software_share_spec(raw).unwrap_or(SOFTWARE_SHARE_DEFAULT_LIMIT))
+}
+
+/// Clamps capture resolution, framerate and bitrate to keep software VP8 within CPU budget.
+fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> CaptureConfig {
+    let (lw, lh, lfps) = limit;
+    let width = if config.width == 0 {
+        lw
+    } else {
+        config.width.min(lw)
+    };
+    let height = if config.height == 0 {
+        lh
+    } else {
+        config.height.min(lh)
+    };
+    let fps = config.fps.min(lfps);
+    let pixels_per_sec = (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(fps as u64);
+    let bitrate_cap = (pixels_per_sec / 10).max(SOFTWARE_SHARE_MIN_BITRATE_BPS);
+    let bitrate_bps = config.bitrate_bps.min(bitrate_cap);
+    let mut clamped = config.clone();
+    clamped.width = width;
+    clamped.height = height;
+    clamped.fps = fps;
+    clamped.bitrate_bps = bitrate_bps;
+    clamped
+}
+
 /// Codec + encoder backend for screen shares.
 ///
 /// Software VP8 at 1080p (plus the low layer) costs 1.5-2.5 CPU cores and could not hold
 /// 30 fps while a game was running, so prefer a GPU H.264 encoder (VAAPI on AMD/Intel,
-/// NVENC on NVIDIA) when the runtime reports one. Machines without one keep software VP8.
-/// `DISCORD2_VIDEO_ENCODER=software` forces the software path (troubleshooting).
+/// NVENC on NVIDIA) when the runtime reports one. Machines without one keep software VP8,
+/// capped by default to 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS`
+/// or `off`/`none`). `DISCORD2_VIDEO_ENCODER=software` forces the software path
+/// (troubleshooting).
 fn choose_screen_share_encoder(
     available: &[VideoEncoderBackend],
     force_software: bool,
@@ -1522,6 +1615,109 @@ mod tests {
         let opts = screen_share_publish_options(4_000_000, 30, true, (VideoCodec::H264, Vaapi));
         assert!(matches!(opts.video_codec, VideoCodec::H264));
         assert_eq!(opts.video_encoder, Vaapi);
+    }
+
+    #[test]
+    fn software_share_limit_parses_env_spec() {
+        assert_eq!(software_share_limit(None), Some((1920, 1080, 30)));
+        assert_eq!(software_share_limit(Some("")), Some((1920, 1080, 30)));
+        assert_eq!(software_share_limit(Some("off")), None);
+        assert_eq!(software_share_limit(Some("OFF")), None);
+        assert_eq!(software_share_limit(Some("none")), None);
+        assert_eq!(
+            software_share_limit(Some("1280x720@60")),
+            Some((1280, 720, 60))
+        );
+        assert_eq!(
+            software_share_limit(Some(" 1600X900@45 ")),
+            Some((1600, 900, 45))
+        );
+        assert_eq!(
+            software_share_limit(Some("basura")),
+            Some((1920, 1080, 30))
+        );
+        assert_eq!(
+            software_share_limit(Some("0x720@30")),
+            Some((1920, 1080, 30))
+        );
+    }
+
+    #[test]
+    fn software_share_clamps_resolution_fps_and_bitrate() {
+        let high = CaptureConfig {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_bps: 8_000_000,
+            source_id: Some("display:1".into()),
+            motion: true,
+            ..CaptureConfig::default()
+        };
+
+        let at_30 = clamp_config_for_software(&high, (1920, 1080, 30));
+        assert_eq!((at_30.width, at_30.height, at_30.fps), (1920, 1080, 30));
+        assert_eq!(at_30.bitrate_bps, 6_220_800);
+        assert_eq!(at_30.source_id, high.source_id);
+        assert_eq!(at_30.motion, high.motion);
+        assert_eq!(at_30.show_cursor, high.show_cursor);
+        assert_eq!(at_30.preview_frames, high.preview_frames);
+
+        let at_720p60 = clamp_config_for_software(&high, (1280, 720, 60));
+        assert_eq!(
+            (at_720p60.width, at_720p60.height, at_720p60.fps),
+            (1280, 720, 60)
+        );
+        assert_eq!(at_720p60.bitrate_bps, 5_529_600);
+
+        let within_limit = CaptureConfig {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_bps: 2_000_000,
+            ..CaptureConfig::default()
+        };
+        assert_eq!(
+            clamp_config_for_software(&within_limit, SOFTWARE_SHARE_DEFAULT_LIMIT),
+            within_limit
+        );
+
+        let zero_dims = CaptureConfig {
+            width: 0,
+            height: 0,
+            fps: 60,
+            bitrate_bps: 8_000_000,
+            ..CaptureConfig::default()
+        };
+        let clamped_zero = clamp_config_for_software(&zero_dims, SOFTWARE_SHARE_DEFAULT_LIMIT);
+        assert_eq!(
+            (clamped_zero.width, clamped_zero.height, clamped_zero.fps),
+            (1920, 1080, 30)
+        );
+        assert_eq!(clamped_zero.bitrate_bps, 6_220_800);
+
+        let small_high_br = CaptureConfig {
+            width: 640,
+            height: 360,
+            fps: 30,
+            bitrate_bps: 3_000_000,
+            ..CaptureConfig::default()
+        };
+        assert_eq!(
+            clamp_config_for_software(&small_high_br, SOFTWARE_SHARE_DEFAULT_LIMIT).bitrate_bps,
+            1_500_000
+        );
+
+        let small_low_br = CaptureConfig {
+            width: 640,
+            height: 360,
+            fps: 30,
+            bitrate_bps: 1_000_000,
+            ..CaptureConfig::default()
+        };
+        assert_eq!(
+            clamp_config_for_software(&small_low_br, SOFTWARE_SHARE_DEFAULT_LIMIT).bitrate_bps,
+            1_000_000
+        );
     }
 
     #[test]
