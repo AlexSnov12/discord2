@@ -1,0 +1,8 @@
+# Los scripts se ejecutan dentro de contenedores Linux o en WSL: siempre LF, aunque se clone en Windows.
+*.sh text eol=lf
+infra/** text=auto eol=lf
+desktop/linux/AppRun text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Caddyfile text eol=lf
+Dockerfile text eol=lf
