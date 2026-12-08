@@ -7,6 +7,8 @@
  * and asks the user whether to restart immediately or install on quit (`autoInstallOnAppQuit`).
  */
 
+const { FALLBACK_APP_NAME } = require('./brand');
+
 const CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 
 function createUpdater({
@@ -14,6 +16,7 @@ function createUpdater({
   dialog,
   getMainWindow,
   autoUpdater,
+  getAppName = () => FALLBACK_APP_NAME,
   cooldownMs = CHECK_COOLDOWN_MS,
   now = () => Date.now(),
 }) {
@@ -38,7 +41,7 @@ function createUpdater({
       checking = false;
       if (interactiveCheck) {
         interactiveCheck = false;
-        void showInfo('Sin actualizaciones', 'Ya tienes la última versión de Discord 2.');
+        void showInfo('Sin actualizaciones', `Ya tienes la última versión de ${getAppName()}.`);
       }
     });
 
@@ -66,7 +69,7 @@ function createUpdater({
         defaultId: 0,
         cancelId: 1,
         title: 'Actualización lista',
-        message: `Se descargó Discord 2 v${version}.`,
+        message: `Se descargó ${getAppName()} v${version}.`,
         detail: '¿Quieres reiniciar ahora para instalar la actualización? Si eliges Más tarde, se instalará al cerrar la app.',
       };
       const promise = win && !win.isDestroyed()

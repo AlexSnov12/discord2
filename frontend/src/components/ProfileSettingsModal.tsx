@@ -1,6 +1,6 @@
 import { Avatar } from './Avatar.js';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Copy, Link2, Mic, Trash2, User as UserIcon, Volume2, X } from 'lucide-react';
+import { Camera, Check, Copy, Link2, Mic, Radio, Trash2, User as UserIcon, Volume2, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
@@ -8,6 +8,7 @@ import { nativeBridge, type NativeAudioDevice } from '../utils/nativeBridge.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
+import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 
 interface DeviceOption {
   id: string;
@@ -51,7 +52,7 @@ export function ProfileSettingsModal({
   onSave,
   onClose,
 }: ProfileSettingsModalProps) {
-  const [tab, setTab] = useState<'profile' | 'audio' | 'sounds'>('profile');
+  const [tab, setTab] = useState<'profile' | 'audio' | 'sounds' | 'server'>('profile');
   const { dialogRef, initialFocusRef } = useModalDialog(true, onClose);
 
   const [displayName, setDisplayName] = useState(user.displayName ?? '');
@@ -241,6 +242,18 @@ export function ProfileSettingsModal({
             <Volume2 size={14} />
             Sonidos
           </button>
+          {user.role === 'admin' && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'server'}
+              className={`settings-tab ${tab === 'server' ? 'active' : ''}`}
+              onClick={() => setTab('server')}
+            >
+              <Radio size={14} />
+              Servidor
+            </button>
+          )}
         </div>
 
         {tab === 'profile' ? (
@@ -343,6 +356,8 @@ export function ProfileSettingsModal({
           </form>
         ) : tab === 'sounds' ? (
           <SoundSettingsPanel />
+        ) : tab === 'server' && user.role === 'admin' ? (
+          <BrandSettingsPanel />
         ) : (
           <form className="modal-form" onSubmit={handleSaveAudio}>
             {nativeAudio && (

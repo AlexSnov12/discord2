@@ -21,6 +21,7 @@ import { deleteAttachmentFile } from '../routes/files.js';
 import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
+import { getBrand } from '../brand.js';
 
 export { validateMediaUrl };
 
@@ -892,7 +893,7 @@ export function attachWebSocketHub(
       }
     });
 
-    send(client, { type: 'hello', user, serverNowMs: Date.now() });
+    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db) });
     send(client, playlistMessage());
     broadcastPresence();
   };

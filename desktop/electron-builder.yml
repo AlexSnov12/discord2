@@ -39,6 +39,10 @@ win:
 nsis:
   oneClick: true
   perMachine: false
+  # Visible name of the Start menu / desktop shortcut and of «Apps instaladas». Internally the
+  # app stays «Discord2» (productName, exe, appId, userData) so existing installs keep working.
+  shortcutName: "Yo y los…"
+  uninstallDisplayName: "Yo y los…"
 publish:
   provider: generic
   url: https://disc2.duckdns.org:18178/download

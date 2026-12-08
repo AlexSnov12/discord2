@@ -134,6 +134,11 @@ CREATE TABLE IF NOT EXISTS saved_playlist_items (
   source_duration_sec INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_saved_items_playlist ON saved_playlist_items(playlist_id, position);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT    PRIMARY KEY,
+  value      TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 /**

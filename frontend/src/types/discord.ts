@@ -176,11 +176,12 @@ export type ClientWsMessage =
     };
 
 export type ServerWsMessage =
-  | { type: 'hello'; user: User; serverNowMs?: number }
+  | { type: 'hello'; user: User; serverNowMs?: number; brand?: unknown }
   | { type: 'chat:message'; message?: Record<string, unknown>; [key: string]: unknown }
   | { type: 'chat:deleted'; channelId: number; messageId: number }
   | { type: 'presence:state'; users?: unknown[]; onlineUsers?: unknown[] }
   | { type: 'channels:updated'; channels?: unknown[] }
+  | { type: 'brand:updated'; brand?: unknown }
   | { type: 'playlist:state'; state?: Partial<PlaylistState>; serverNowMs?: number; [key: string]: unknown }
   | { type: 'error'; code?: string; message?: string };
 

@@ -1,0 +1,12 @@
+<!-- Icono maestro «casete» (Mixtape). Regenera todos los formatos con scripts/generar-iconos.sh -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <path d="M0 0H460L512 52V512H0Z" fill="#0e0e10"/>
+  <rect x="58" y="136" width="400" height="260" rx="22" fill="#f2558f"/>
+  <rect x="40" y="118" width="400" height="260" rx="22" fill="#d4e25a" stroke="#050506" stroke-width="14"/>
+  <rect x="96" y="168" width="288" height="108" rx="54" fill="#050506"/>
+  <circle cx="156" cy="222" r="38" fill="#f2f1ea"/>
+  <circle cx="324" cy="222" r="38" fill="#f2f1ea"/>
+  <circle cx="156" cy="222" r="15" fill="#050506"/>
+  <circle cx="324" cy="222" r="15" fill="#050506"/>
+  <path d="M132 378L160 316H320L348 378Z" fill="#050506"/>
+</svg>
