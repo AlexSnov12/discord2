@@ -1325,11 +1325,13 @@ export function VoiceStage({
       className={compact ? 'voice-dock' : 'voice-stage'}
       aria-label={`Sala de voz ${channel.name}`}
     >
-      {stickers && (
+      {/* Call reactions belong to the voice tab: the compact bar shown over other tabs
+          (playlist, Neko, chat) does not draw them. */}
+      {stickers && !compact && (
         <StickerReactionLayer
           subscribe={stickers.subscribe}
           soundsEnabled={!deafened}
-          scatter={!compact}
+          scatter
           accept={(r) =>
             !r.streamId ||
             (!visibleStreamIdsRef.current.has(r.streamId) && !shownElsewhereRef.current.includes(r.streamId))
