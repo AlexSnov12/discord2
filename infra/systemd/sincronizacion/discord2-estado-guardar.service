@@ -11,5 +11,5 @@ RequiresMountsFor=@MONTAJE@
 Type=oneshot
 User=@USUARIO@
 WorkingDirectory=@RAIZ@
-ExecStart="@RAIZ@/scripts/sincronizar-estado.sh" guardar --si-corre
+ExecStart=/usr/bin/bash "@RAIZ@/scripts/sincronizar-estado.sh" guardar --si-corre
 TimeoutStartSec=10min

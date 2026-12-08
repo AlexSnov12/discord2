@@ -9,10 +9,13 @@ Wants=network-online.target
 RequiresMountsFor=@MONTAJE@
 
 [Service]
+# Los scripts se lanzan con /usr/bin/bash: en Fedora (SELinux enforcing) el repo puede quedar
+# etiquetado container_file_t por los bind mounts ':z', y systemd (init_t) no puede ejecutarlo
+# directamente (status=203/EXEC, Permission denied). bash (bin_t) sí puede leerlo.
 Type=oneshot
 User=@USUARIO@
 WorkingDirectory=@RAIZ@
-ExecStart="@RAIZ@/iniciar.sh"
+ExecStart=/usr/bin/bash "@RAIZ@/iniciar.sh"
 TimeoutStartSec=15min
 
 [Install]
