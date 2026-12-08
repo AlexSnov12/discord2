@@ -718,6 +718,7 @@ export function PlaylistPanel({
         <PlaylistImportCard
           preview={preview}
           onAddAll={() => addPreview(false)}
+          onAddTrack={(t) => onAdd(t.url, t.title)}
           onPlayAll={() => addPreview(true)}
           onCancel={closePreview}
           onSave={() => void savePreview()}

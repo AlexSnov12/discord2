@@ -1,10 +1,13 @@
-import { Bookmark, ListPlus, Play, X } from 'lucide-react';
+import { useState } from 'react';
+import { Bookmark, Check, ListPlus, Play, Plus, X } from 'lucide-react';
 import type { PlaylistPreview } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
 
 interface PlaylistImportCardProps {
   preview: PlaylistPreview;
   onAddAll: () => void;
+  /** Adds one track of the preview to the queue; the card stays open so more can be picked. */
+  onAddTrack?: (track: PlaylistPreview['tracks'][number]) => void;
   onPlayAll: () => void;
   onCancel: () => void;
   onSave?: () => void;
@@ -16,6 +19,7 @@ interface PlaylistImportCardProps {
 export function PlaylistImportCard({
   preview,
   onAddAll,
+  onAddTrack,
   onPlayAll,
   onCancel,
   onSave,
@@ -55,12 +59,20 @@ export function PlaylistImportCard({
           </button>
         )}
       </div>
-      <TrackList tracks={preview.tracks} />
+      <TrackList tracks={preview.tracks} onAddTrack={onAddTrack} />
     </div>
   );
 }
 
-export function TrackList({ tracks }: { tracks: PlaylistPreview['tracks'] }) {
+export function TrackList({
+  tracks,
+  onAddTrack,
+}: {
+  tracks: PlaylistPreview['tracks'];
+  onAddTrack?: (track: PlaylistPreview['tracks'][number]) => void;
+}) {
+  // Row indexes already sent to the queue in this preview (visual feedback only; adding again is allowed).
+  const [added, setAdded] = useState<ReadonlySet<number>>(() => new Set());
   return (
     <div className="search-results-list">
       {tracks.map((t, i) => (
@@ -74,6 +86,21 @@ export function TrackList({ tracks }: { tracks: PlaylistPreview['tracks'] }) {
               {t.durationSec !== null ? formatTimeSec(t.durationSec) : ''}
             </div>
           </div>
+          {onAddTrack && (
+            <button
+              type="button"
+              className={added.has(i) ? 'btn-ghost btn-sm' : 'btn-primary btn-sm'}
+              aria-label={`Añadir «${t.title}» a la cola`}
+              title="Añadir a la cola"
+              onClick={() => {
+                onAddTrack(t);
+                setAdded((prev) => new Set(prev).add(i));
+              }}
+            >
+              {added.has(i) ? <Check size={14} /> : <Plus size={14} />}
+              {added.has(i) ? 'Añadida' : 'Añadir'}
+            </button>
+          )}
         </div>
       ))}
     </div>

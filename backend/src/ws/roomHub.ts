@@ -26,7 +26,12 @@ export const WS_PATH = '/ws';
 export const CLOSE_UNAUTHORIZED = 4001;
 export const CLOSE_FORBIDDEN_ORIGIN = 4003;
 
-const MAX_PAYLOAD_BYTES = 16 * 1024;
+/**
+ * Largest client frame accepted. `ws` closes the socket (code 1009) on anything bigger, which the
+ * client sees as a disconnect — a 200-track `playlist:addMany` with long UTF-8 titles is ~30-170 KB,
+ * so 16 KB used to drop the connection on imports. Keep in sync with WS_MAX_FRAME_BYTES in the frontend.
+ */
+export const MAX_PAYLOAD_BYTES = 256 * 1024;
 const MAX_CHAT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 200;
 const MAX_QUEUE_LENGTH = 200;

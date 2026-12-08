@@ -17,6 +17,7 @@ import type {
   User,
   StickerReaction,
 } from '../types/discord.js';
+import { chunkPlaylistItems } from '../utils/playlistBatch.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko';
 export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'unauthorized';
@@ -632,7 +633,11 @@ export function useRoomStore() {
     (items: Array<{ url: string; title?: string }>, play = false) => {
       if (items.length === 0) return;
       setPlaylistError(null);
-      sendWs({ type: 'playlist:addMany', items: items.map((i) => ({ url: i.url, title: i.title })), play });
+      // One message (one server transaction + one broadcast) unless it would exceed the WS frame limit.
+      const chunks = chunkPlaylistItems(items.map((i) => ({ url: i.url, title: i.title })));
+      chunks.forEach((chunk, i) => {
+        sendWs({ type: 'playlist:addMany', items: chunk, play: play && i === 0 });
+      });
     },
     [sendWs],
   );

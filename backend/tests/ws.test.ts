@@ -214,6 +214,28 @@ describe('WebSocket hub', () => {
     expect(queueRows()).toBe(3);
   });
 
+  it('playlist:addMany accepts a full 200-track import (> 16 KB frame) without dropping the connection', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    // Realistic YouTube import: long, non-ASCII titles push one frame well past the old 16 KB limit.
+    const items = Array.from({ length: 200 }, (_, i) => ({
+      url: `https://www.youtube.com/watch?v=${String(i).padStart(11, 'x')}`,
+      title: `${i} · ${'Canción larguísima con acentos ñ — 日本語のタイトル '.repeat(4)}`.slice(0, 200),
+    }));
+    const payload = JSON.stringify({ type: 'playlist:addMany', items });
+    expect(Buffer.byteLength(payload)).toBeGreaterThan(16 * 1024);
+    const t0 = Date.now();
+    const res = await ana.request({ type: 'playlist:addMany', items }, (m) => m.type === 'playlist:state' || m.type === 'error');
+    expect(res.type).toBe('playlist:state');
+    expect((res.state as { queue: unknown[] }).queue).toHaveLength(200);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(queueRows()).toBe(200);
+    expect(ana.ws.readyState).toBe(WebSocket.OPEN);
+    await beto.next((m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 200);
+    // Exactly one broadcast for the whole batch.
+    expect(beto.messages.filter((m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length > 0)).toHaveLength(1);
+  });
+
   it('adds to the playlist and applies play control with authoritative server state', async () => {
     const ana = await connectReady(anaCookie);
     const beto = await connectReady(betoCookie);
