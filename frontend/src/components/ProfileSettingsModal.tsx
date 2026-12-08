@@ -5,6 +5,7 @@ import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
 import { nativeBridge, type NativeAudioDevice } from '../utils/nativeBridge.js';
+import { useModalDialog } from '../utils/useModalDialog.js';
 
 interface DeviceOption {
   id: string;
@@ -49,6 +50,7 @@ export function ProfileSettingsModal({
   onClose,
 }: ProfileSettingsModalProps) {
   const [tab, setTab] = useState<'profile' | 'audio'>('profile');
+  const { dialogRef, initialFocusRef } = useModalDialog(true, onClose);
 
   const [displayName, setDisplayName] = useState(user.displayName ?? '');
   const [username, setUsername] = useState(user.username);
@@ -187,10 +189,16 @@ export function ProfileSettingsModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Configuración">
-      <div className="modal-card">
+      <div className="modal-card" ref={dialogRef}>
         <header className="modal-header">
           <h3>Configuración</h3>
-          <button type="button" className="icon-btn-sm" onClick={onClose} aria-label="Cerrar">
+          <button
+            ref={initialFocusRef}
+            type="button"
+            className="icon-btn-sm"
+            onClick={onClose}
+            aria-label="Cerrar"
+          >
             <X size={16} />
           </button>
         </header>

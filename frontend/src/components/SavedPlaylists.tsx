@@ -5,6 +5,7 @@ import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistTrack, SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
 import { getFullscreenElement } from '../utils/fullscreenStage.js';
+import { useModalDialog } from '../utils/useModalDialog.js';
 import { CassetteArt } from './ui/CassetteArt.js';
 import { EmptyState } from './ui/EmptyState.js';
 
@@ -33,8 +34,6 @@ const SOURCE_CAPTION: Record<SavedPlaylistSummary['source'], string> = {
   paste: 'PEGADA',
 };
 
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href]';
-
 interface SavedPlaylistsProps {
   onAddMany: (items: Array<{ url: string; title?: string }>, play?: boolean) => void;
   /** Cambia cuando se guarda una lista nueva desde otro sitio, para recargar. */
@@ -57,8 +56,6 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
   const [changingId, setChangingId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
   const expandedRef = useRef<number | null>(null);
   expandedRef.current = expandedId;
 
@@ -104,33 +101,7 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     setChangingId(null);
   }, []);
 
-  // Ventana modal: foco dentro mientras está abierta, Esc la cierra y el foco vuelve al botón.
-  useEffect(() => {
-    if (!open) return;
-    const trigger = triggerRef.current;
-    closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const items = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
-      if (items.length === 0) return;
-      const index = items.indexOf(document.activeElement as HTMLElement);
-      const edge = e.shiftKey ? index <= 0 : index === -1 || index === items.length - 1;
-      if (edge) {
-        e.preventDefault();
-        items[e.shiftKey ? items.length - 1 : 0]!.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      trigger?.focus();
-    };
-  }, [open, close]);
+  const { dialogRef, initialFocusRef: closeRef } = useModalDialog(open, close, triggerRef);
 
   const upsert = (detail: SavedPlaylistDetail) => {
     setDetails((prev) => ({ ...prev, [detail.id]: detail }));
