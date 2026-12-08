@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Bookmark, Check, ListPlus } from 'lucide-react';
 import { api } from '../api/client.js';
+import { feedback } from '../utils/feedback.js';
 import type { PlaylistItem, SavedPlaylistSummary } from '../types/discord.js';
 
 /** Posición fija junto a un ancla (la cola tiene scroll y recortaría un menú absoluto). */
@@ -69,10 +70,12 @@ export function SaveQueueButton({ queue, onSaved }: { queue: PlaylistItem[]; onS
       );
       setOpen(false);
       setDone(true);
+      feedback('playlistSave');
       window.setTimeout(() => setDone(false), 2000);
       onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la cola');
+      feedback('error');
     } finally {
       setBusy(false);
     }

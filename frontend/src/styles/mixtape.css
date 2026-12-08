@@ -902,3 +902,62 @@ input[type='checkbox']:not(.ui-switch) {
     display: none;
   }
 }
+
+/* --- Ajustes › Sonidos (utils/feedback.ts) --- */
+.sound-settings-intro {
+  margin: 0;
+  font-size: var(--mx-text-sm);
+  color: var(--mx-cartel);
+}
+.sound-volume > span {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+}
+.sound-volume-value {
+  font-family: var(--mx-font-mono);
+  color: var(--mx-tiza);
+}
+.sound-categories {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+}
+.sound-category-row .sound-category-label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-space-3);
+  min-width: 0;
+  cursor: pointer;
+}
+.sound-category-label > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.sound-settings-note {
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+
+/* --- Micro-animaciones que acompañan a los sonidos (utils/feedback.ts) ---
+   Cortas (--mx-base) y sin bucle; tokens.css las anula con prefers-reduced-motion.
+   El estado siempre se lee también por texto o icono: el movimiento solo lo subraya. */
+@keyframes mx-shake {
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+@keyframes mx-pop {
+  0% { transform: scale(0.6); }
+  60% { transform: scale(1.15); }
+  100% { transform: scale(1); }
+}
+.toast-error {
+  animation: mx-shake var(--mx-base) var(--mx-ease) 2;
+}
+.badge-unread {
+  animation: mx-pop var(--mx-base) var(--mx-ease);
+}

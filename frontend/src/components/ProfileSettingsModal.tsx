@@ -1,11 +1,13 @@
 import { Avatar } from './Avatar.js';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Copy, Link2, Mic, Trash2, User as UserIcon, X } from 'lucide-react';
+import { Camera, Check, Copy, Link2, Mic, Trash2, User as UserIcon, Volume2, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
 import { nativeBridge, type NativeAudioDevice } from '../utils/nativeBridge.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
+import { feedback } from '../utils/feedback.js';
+import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 
 interface DeviceOption {
   id: string;
@@ -49,7 +51,7 @@ export function ProfileSettingsModal({
   onSave,
   onClose,
 }: ProfileSettingsModalProps) {
-  const [tab, setTab] = useState<'profile' | 'audio'>('profile');
+  const [tab, setTab] = useState<'profile' | 'audio' | 'sounds'>('profile');
   const { dialogRef, initialFocusRef } = useModalDialog(true, onClose);
 
   const [displayName, setDisplayName] = useState(user.displayName ?? '');
@@ -176,7 +178,12 @@ export function ProfileSettingsModal({
 
   const copyText = async (text: string, which: 'link' | 'code') => {
     if (!text || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(text).catch(() => undefined);
+    const ok = await navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    );
+    feedback(ok ? 'copy' : 'error');
+    if (!ok) return;
     if (which === 'link') {
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2000);
@@ -223,6 +230,16 @@ export function ProfileSettingsModal({
           >
             <Mic size={14} />
             Audio y Voz
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'sounds'}
+            className={`settings-tab ${tab === 'sounds' ? 'active' : ''}`}
+            onClick={() => setTab('sounds')}
+          >
+            <Volume2 size={14} />
+            Sonidos
           </button>
         </div>
 
@@ -324,6 +341,8 @@ export function ProfileSettingsModal({
               </button>
             </div>
           </form>
+        ) : tab === 'sounds' ? (
+          <SoundSettingsPanel />
         ) : (
           <form className="modal-form" onSubmit={handleSaveAudio}>
             {nativeAudio && (

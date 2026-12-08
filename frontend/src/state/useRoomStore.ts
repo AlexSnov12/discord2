@@ -18,6 +18,7 @@ import type {
   StickerReaction,
 } from '../types/discord.js';
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
+import { feedback } from '../utils/feedback.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard';
 
@@ -152,6 +153,13 @@ export function useRoomStore() {
   const [incomingRing, setIncomingRing] = useState<IncomingRing | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
+  // Errors are shown as text (toast / banner); the sound only accompanies them.
+  useEffect(() => {
+    if (appError) feedback('error');
+  }, [appError]);
+  useEffect(() => {
+    if (playlistError) feedback('error');
+  }, [playlistError]);
 
   const [stickerCooldownUntil, setStickerCooldownUntil] = useState(0);
   const stickerListenersRef = useRef<Set<(reaction: StickerReaction) => void>>(new Set());
@@ -261,11 +269,14 @@ export function useRoomStore() {
     let disposed = false;
     let attempt = 0;
     let reconnectTimer: number | undefined;
+    // Set when an open connection drops, so the next successful open plays "señal recuperada".
+    let dropped = false;
 
     const connect = () => {
       if (disposed) return;
       setWsStatus('connecting');
       const socket = new WebSocket(buildWebSocketUrl());
+      let opened = false;
       wsRef.current = socket;
 
       socket.onopen = () => {
@@ -274,7 +285,12 @@ export function useRoomStore() {
           return;
         }
         attempt = 0;
+        opened = true;
         setWsStatus('connected');
+        if (dropped) {
+          dropped = false;
+          feedback('reconnect');
+        }
         if (activeVoiceRef.current !== null) {
           socket.send(JSON.stringify({ type: 'voice:join', channelId: activeVoiceRef.current }));
         }
@@ -309,6 +325,7 @@ export function useRoomStore() {
                 countedUnreadRef.current = new Set([...countedUnreadRef.current].slice(-200));
               }
               setUnreadByChannel((prev) => ({ ...prev, [msg.channelId]: (prev[msg.channelId] ?? 0) + 1 }));
+              feedback('message');
             }
             setMessagesByChannel((prev) => {
               const existing = prev[msg.channelId] ?? [];
@@ -470,6 +487,10 @@ export function useRoomStore() {
         }
 
         setWsStatus('disconnected');
+        if (opened && !dropped) {
+          dropped = true;
+          feedback('disconnect');
+        }
         const delayMs = Math.min(10000, 1000 * 2 ** attempt);
         attempt += 1;
         reconnectTimer = window.setTimeout(connect, delayMs);
@@ -689,7 +710,7 @@ export function useRoomStore() {
   const addPlaylistItem = useCallback(
     (url: string, title?: string) => {
       setPlaylistError(null);
-      sendWs({ type: 'playlist:add', url: url.trim(), title: title?.trim() || undefined });
+      if (sendWs({ type: 'playlist:add', url: url.trim(), title: title?.trim() || undefined })) feedback('queueAdd');
     },
     [sendWs],
   );
@@ -700,6 +721,7 @@ export function useRoomStore() {
       setPlaylistError(null);
       // One message (one server transaction + one broadcast) unless it would exceed the WS frame limit.
       const chunks = chunkPlaylistItems(items.map((i) => ({ url: i.url, title: i.title })));
+      feedback('queueAdd');
       chunks.forEach((chunk, i) => {
         sendWs({ type: 'playlist:addMany', items: chunk, play: play && i === 0 });
       });
@@ -712,14 +734,16 @@ export function useRoomStore() {
       action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'select',
       opts?: { positionSec?: number; index?: number },
     ) => {
-      sendWs({ type: 'playlist:control', action, ...opts });
+      if (sendWs({ type: 'playlist:control', action, ...opts }) && (action === 'next' || action === 'prev')) {
+        feedback(action);
+      }
     },
     [sendWs],
   );
 
   const removePlaylistItem = useCallback(
     (itemId: string | number) => {
-      sendWs({ type: 'playlist:remove', itemId });
+      if (sendWs({ type: 'playlist:remove', itemId })) feedback('queueRemove');
     },
     [sendWs],
   );
@@ -732,7 +756,7 @@ export function useRoomStore() {
   );
 
   const clearPlaylist = useCallback(() => {
-    sendWs({ type: 'playlist:clear' });
+    if (sendWs({ type: 'playlist:clear' })) feedback('queueRemove');
   }, [sendWs]);
 
   const subscribeStickerReactions = useCallback((listener: (reaction: StickerReaction) => void) => {
@@ -748,6 +772,7 @@ export function useRoomStore() {
         ? { type: 'sticker:react', stickerId, streamId }
         : { type: 'sticker:react', stickerId };
       if (sendWs(payload)) {
+        feedback('react');
         setStickerCooldownUntil(Date.now() + STICKER_COOLDOWN_MS);
       }
     },
