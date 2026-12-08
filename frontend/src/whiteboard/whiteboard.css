@@ -1,49 +1,248 @@
-/* Pizarrón: estilos mínimos y aislados (la identidad visual se ajustará tras el rediseño). */
-.whiteboard-panel {
+/* =====================================================================
+   Pizarrón — Excalidraw vestido con el sistema Mixtape (docs/DISENO.md).
+   Solo tokens --mx-*: los valores de Excalidraw se redirigen a ellos.
+   ===================================================================== */
+
+.whiteboard-stage {
+  container: whiteboard / inline-size;
+}
+
+/* Lienzo y su marco: una sola pieza bajo la cabecera, como el visor de Neko. */
+.whiteboard-frame {
   position: relative;
   flex: 1;
   min-height: 0;
-  height: 100%;
-  width: 100%;
+  margin: var(--mx-space-3);
+  background: var(--mx-hormigon);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
   overflow: hidden;
 }
 
-.whiteboard-panel .excalidraw {
-  --color-primary: #7c8cff;
+.whiteboard-frame:fullscreen {
+  margin: 0;
+  border: 0;
+  box-shadow: none;
 }
 
-.whiteboard-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
+.whiteboard-offline {
+  margin: var(--mx-space-3) var(--mx-space-3) 0;
 }
 
-.whiteboard-peers {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--island-bg-color, rgba(0, 0, 0, 0.3));
-  color: var(--text-primary-color, #ddd);
-  white-space: nowrap;
-}
-
-.whiteboard-clear {
-  padding: 4px 10px;
-  border: 1px solid #a33;
-  border-radius: 6px;
-  background: transparent;
-  color: #f77;
-  cursor: pointer;
-  font: inherit;
-}
-
-.whiteboard-clear:hover {
-  background: rgba(255, 80, 80, 0.12);
-}
-
-.whiteboard-loading {
+/* Conectando / sin señal: cubre el lienzo hasta tener la escena del servidor. */
+.whiteboard-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
   display: grid;
   place-items: center;
-  flex: 1;
-  color: #aaa;
+  padding: var(--mx-space-4);
+  background: color-mix(in srgb, var(--mx-hormigon) 92%, transparent);
+}
+
+/* ---------- Quién está y quién dibuja ---------- */
+.whiteboard-people {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mx-space-2);
+  min-width: 0;
+}
+
+.whiteboard-avatars {
+  display: inline-flex;
+  align-items: center;
+}
+
+.whiteboard-avatars > span + span {
+  margin-left: -4px;
+}
+
+/* Quien dibuja: barra ácida bajo su avatar (forma + color, no solo color). */
+.whiteboard-avatars > .is-drawing {
+  position: relative;
+  z-index: 1;
+}
+
+.whiteboard-avatars > .is-drawing::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: -5px;
+  height: 3px;
+  background: var(--mx-acido);
+}
+
+.whiteboard-more {
+  margin-left: var(--mx-space-1);
+  font: var(--mx-text-xs) / 1 var(--mx-font-mono);
+  color: var(--mx-cartel);
+}
+
+.whiteboard-status {
+  font-size: var(--mx-text-xs);
+}
+
+/* ---------- Excalidraw con los tokens de Mixtape ---------- */
+.whiteboard-frame .excalidraw,
+.whiteboard-frame .excalidraw.theme--dark {
+  --ui-font: var(--mx-font-ui);
+  --border-radius-md: var(--mx-radius);
+  --border-radius-lg: var(--mx-radius);
+  --shadow-island: var(--mx-shadow-sm);
+  --modal-shadow: var(--mx-shadow-lg);
+  --sidebar-shadow: var(--mx-shadow);
+  --library-dropdown-shadow: var(--mx-shadow-sm);
+
+  /* Superficies */
+  --default-bg-color: var(--mx-hormigon);
+  --island-bg-color: var(--mx-cinta);
+  --popup-bg-color: var(--mx-cinta);
+  --popup-secondary-bg-color: var(--mx-persiana);
+  --sidebar-bg-color: var(--mx-persiana);
+  --input-bg-color: var(--mx-asfalto);
+  --input-hover-bg-color: var(--mx-cinta-alta);
+  --input-border-color: var(--mx-linea-fuerte);
+  --color-surface-lowest: var(--mx-asfalto);
+  --color-surface-low: var(--mx-cinta);
+  --color-surface-mid: var(--mx-persiana);
+  --color-surface-high: var(--mx-cinta-alta);
+  --button-gray-1: var(--mx-cinta-alta);
+  --button-gray-2: var(--mx-cinta);
+  --button-gray-3: var(--mx-persiana);
+  --button-hover-bg: var(--mx-cinta-alta);
+  --button-active-bg: var(--mx-cinta-alta);
+  --default-border-color: var(--mx-linea-fuerte);
+  --dialog-border-color: var(--mx-linea-fuerte);
+  --sidebar-border-color: var(--mx-linea-fuerte);
+  --list-border-color: var(--mx-linea-fuerte);
+  --avatar-border-color: var(--mx-tinta);
+  --overlay-bg-color: color-mix(in srgb, var(--mx-tinta) 60%, transparent);
+  --scrollbar-thumb: var(--mx-cinta-alta);
+  --scrollbar-thumb-hover: var(--mx-polvo);
+  --color-slider-track: var(--mx-cinta-alta);
+
+  /* Texto */
+  --text-primary-color: var(--mx-tiza);
+  --color-on-surface: var(--mx-tiza);
+  --icon-fill-color: var(--mx-tiza);
+  --popup-text-color: var(--mx-cartel);
+  --input-label-color: var(--mx-cartel);
+  --keybinding-color: var(--mx-polvo);
+  --color-muted: var(--mx-polvo);
+  --color-border-outline: var(--mx-polvo);
+  --color-border-outline-variant: var(--mx-linea-fuerte);
+
+  /* Acento: ácido en áreas pequeñas (herramienta activa, conmutadores) */
+  --color-primary: var(--mx-acido);
+  --color-primary-darker: var(--mx-acido-hover);
+  --color-primary-darkest: var(--mx-acido-hover);
+  --color-primary-hover: var(--mx-acido-hover);
+  --color-primary-light: color-mix(in srgb, var(--mx-acido) 22%, var(--mx-cinta));
+  --color-primary-light-darker: color-mix(in srgb, var(--mx-acido) 30%, var(--mx-cinta));
+  --color-surface-primary-container: color-mix(in srgb, var(--mx-acido) 22%, var(--mx-cinta));
+  --color-on-primary-container: var(--mx-tiza);
+  --color-brand-hover: var(--mx-acido-hover);
+  --color-brand-active: var(--mx-acido);
+  --color-promo: var(--mx-acido);
+  --color-logo-icon: var(--mx-acido);
+  --RadioGroup-choice-color-on: var(--mx-sobre-acido);
+  --RadioGroup-choice-color-off: var(--mx-acido);
+
+  /* Foco, enlaces e información: neón */
+  --focus-highlight-color: var(--mx-neon);
+  --link-color: var(--mx-neon);
+  --select-highlight-color: var(--mx-neon);
+
+  /* Destructivas y errores: alarma */
+  --color-danger: var(--mx-alarma-texto);
+  --color-danger-text: var(--mx-alarma-texto);
+  --button-destructive-bg-color: color-mix(in srgb, var(--mx-alarma) 25%, var(--mx-cinta));
+  --button-destructive-color: var(--mx-alarma-texto);
+
+  font-family: var(--mx-font-ui);
+}
+
+/* Islas (barra de herramientas, propiedades, zoom, menús): borde duro de cinta. */
+.whiteboard-frame .excalidraw .Island,
+.whiteboard-frame .excalidraw .dropdown-menu-container,
+.whiteboard-frame .excalidraw .Modal__content {
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+}
+
+/* Los títulos de los diálogos en Anton, como las cabeceras de la app. */
+.whiteboard-frame .excalidraw .Dialog__title,
+.whiteboard-frame .excalidraw .ImageExportModal h3 {
+  font-family: var(--mx-font-display);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+/* Datos (zoom, atajos) en mono. */
+.whiteboard-frame .excalidraw .zoom-actions .reset-zoom-button,
+.whiteboard-frame .excalidraw kbd,
+.whiteboard-frame .excalidraw .ToolIcon__keybinding {
+  font-family: var(--mx-font-mono);
+}
+
+/* La herramienta activa lleva además una barra ácida (no depende solo del tono). */
+.whiteboard-frame .excalidraw .ToolIcon__icon,
+.whiteboard-frame .excalidraw .ToolIcon_type_radio + .ToolIcon__icon {
+  border-radius: var(--mx-radius);
+}
+
+.whiteboard-frame .excalidraw .ToolIcon_type_radio:checked + .ToolIcon__icon {
+  box-shadow: inset 0 -3px 0 var(--mx-acido);
+}
+
+/* Foco visible del sistema (Excalidraw lo quita en algunos botones). */
+.whiteboard-frame .excalidraw button:focus-visible,
+.whiteboard-frame .excalidraw .ToolIcon input:focus-visible + .ToolIcon__icon,
+.whiteboard-frame .excalidraw [role='menuitem']:focus-visible {
+  outline: 2px solid var(--mx-neon);
+  outline-offset: 2px;
+}
+
+/* Quién está ya se ve en la cabecera: oculta la lista duplicada de Excalidraw. */
+.whiteboard-frame .excalidraw .UserList,
+.whiteboard-frame .excalidraw .UserList_mobile {
+  display: none;
+}
+
+/* Toast con el estilo de los avisos de la app. */
+.whiteboard-frame .excalidraw .Toast {
+  background: var(--mx-cinta);
+  color: var(--mx-tiza);
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+  box-shadow: var(--mx-shadow-sm);
+}
+
+/* ---------- Anchos estrechos (según el ancho del panel, no de la ventana) ---------- */
+@container whiteboard (max-width: 760px) {
+  .whiteboard-stage .stage-actions .btn-ghost span,
+  .whiteboard-stage .stage-actions .btn-danger span {
+    display: none;
+  }
+
+  .whiteboard-frame {
+    margin: var(--mx-space-2);
+  }
+}
+
+@container whiteboard (max-width: 560px) {
+  .whiteboard-stage .stage-title .ws-pill,
+  .whiteboard-stage .whiteboard-status,
+  .whiteboard-stage .toolbar-sep {
+    display: none;
+  }
+
+  .whiteboard-frame {
+    margin: 0;
+    border-left: 0;
+    border-right: 0;
+    box-shadow: none;
+  }
 }

@@ -2,7 +2,8 @@ import './excalidrawAssets.js';
 import '@excalidraw/excalidraw/index.css';
 import './whiteboard.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CaptureUpdateAction, Excalidraw } from '@excalidraw/excalidraw';
+import { CaptureUpdateAction, Excalidraw, MainMenu, exportToBlob } from '@excalidraw/excalidraw';
+import { Download, Maximize2, PenTool, Trash2 } from 'lucide-react';
 import type {
   AppState,
   BinaryFileData,
@@ -12,6 +13,8 @@ import type {
   SocketId,
 } from '@excalidraw/excalidraw/types';
 import type { User } from '../types/discord.js';
+import { Avatar } from '../components/Avatar.js';
+import { EmptyState } from '../components/ui/EmptyState.js';
 import type { WhiteboardWsMessage } from '../state/useRoomStore.js';
 import {
   VersionTracker,
@@ -31,6 +34,16 @@ const MAX_BATCH_COUNT = 400;
 const SEND_EVERY_MS = 80;
 const CURSOR_EVERY_MS = 60;
 const CURSOR_IDLE_MS = 10_000;
+/** Someone counts as "drawing" for this long after their last change or pressed pointer. */
+const DRAWING_MS = 1500;
+/** Most avatars shown in the header before "+N". */
+const MAX_AVATARS = 4;
+/**
+ * Canvas background. Excalidraw's dark theme inverts the canvas (invert 93% + hue-rotate),
+ * so this light value is what renders as Mixtape's --mx-hormigon (#19191c). The tint is
+ * on purpose: invert + hue-rotate(180deg) keeps the hue, so a bluish grey stays bluish.
+ */
+const VIEW_BACKGROUND = '#f3f3f7';
 /** Element types the server refuses (embeds load arbitrary sites): never sent. */
 const LOCAL_ONLY_TYPES = new Set(['embeddable', 'iframe']);
 
@@ -41,7 +54,7 @@ export interface WhiteboardPanelProps {
   send: (msg: WhiteboardWsMessage) => boolean;
 }
 
-type Peer = { id: number; username: string };
+type Peer = { id: number; username: string; avatarUrl?: string | null };
 type SceneElement = SyncElement & Record<string, unknown>;
 
 export function fileUrl(id: string): string {
@@ -67,6 +80,28 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const lastSeen = useRef(new Map<string, number>());
   const isAdmin = user?.role === 'admin';
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const lastDrawAt = useRef(new Map<number, number>());
+  const [drawingIds, setDrawingIds] = useState<number[]>([]);
+  const [exporting, setExporting] = useState(false);
+
+  /** Recomputes who is drawing right now (only re-renders when the list changes). */
+  const refreshDrawing = useCallback(() => {
+    const now = Date.now();
+    const ids = [...lastDrawAt.current]
+      .filter(([, at]) => now - at < DRAWING_MS)
+      .map(([id]) => id)
+      .sort((a, b) => a - b);
+    setDrawingIds((prev) => (prev.length === ids.length && prev.every((v, i) => v === ids[i]) ? prev : ids));
+  }, []);
+  const markDrawing = useCallback(
+    (userId: unknown) => {
+      if (typeof userId !== 'number' || userId === user?.id) return;
+      lastDrawAt.current.set(userId, Date.now());
+      refreshDrawing();
+    },
+    [refreshDrawing, user?.id],
+  );
 
   const toast = useCallback(
     (message: string) => api?.setToast({ message, duration: 4000, closable: true }),
@@ -217,6 +252,7 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
         case 'whiteboard:update': {
           const elements = (msg.elements as SceneElement[]) ?? [];
           applyRemote(elements, false);
+          markDrawing(msg.userId);
           if (msg.cleared === true) toast('Un administrador vació el pizarrón');
           break;
         }
@@ -224,6 +260,7 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
           const key = String(msg.userId) as SocketId;
           if (typeof msg.x !== 'number' || typeof msg.y !== 'number') break;
           lastSeen.current.set(key, Date.now());
+          if (msg.button === 'down') markDrawing(msg.userId);
           collaborators.current.set(key, {
             id: key,
             socketId: key,
@@ -255,7 +292,7 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
         }
       }
     });
-  }, [api, subscribe, applyRemote, refreshCollaborators, sendChanges, toast]);
+  }, [api, subscribe, applyRemote, refreshCollaborators, sendChanges, toast, markDrawing]);
 
   // Load the default hand-drawn font up front: text typed before it arrives would be
   // measured with a fallback font and stay clipped (for everyone) once Excalifont loads.
@@ -266,6 +303,7 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
 
   // Join when the canvas is ready and after every reconnection; leave on unmount.
   useEffect(() => {
+    if (wsStatus !== 'connected') setPeers([]); // the list comes back with the rejoin
     if (!api || wsStatus !== 'connected') return;
     readyRef.current = false;
     setReady(false);
@@ -290,6 +328,13 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
     return () => clearInterval(timer);
   }, [refreshCollaborators]);
 
+  // Let the "drawing" badge expire.
+  useEffect(() => {
+    if (drawingIds.length === 0) return;
+    const timer = setInterval(refreshDrawing, 500);
+    return () => clearInterval(timer);
+  }, [drawingIds.length, refreshDrawing]);
+
   const onChange = useCallback(
     (elements: readonly unknown[], _appState: AppState, files: BinaryFiles) => {
       if (!readyRef.current) return;
@@ -305,42 +350,186 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
     }
   };
 
+  const exportPng = async () => {
+    if (!api || exporting) return;
+    const elements = api.getSceneElements();
+    if (elements.length === 0) {
+      toast('El pizarrón está vacío: no hay nada que exportar');
+      return;
+    }
+    setExporting(true);
+    try {
+      const blob = await exportToBlob({
+        elements,
+        files: api.getFiles(),
+        mimeType: 'image/png',
+        appState: { ...api.getAppState(), exportBackground: true, exportWithDarkMode: true },
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `pizarron-${new Date().toISOString().slice(0, 10)}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      toast('No se pudo exportar la imagen');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void frameRef.current?.requestFullscreen?.().catch(() => undefined);
+  };
+
+  const others = peers.filter((p) => p.id !== user?.id);
+  const drawingNames = drawingIds
+    .map((id) => peers.find((p) => p.id === id)?.username)
+    .filter((name): name is string => Boolean(name));
+  const online = wsStatus === 'connected';
+  const connection = !online ? 'Sin conexión' : ready ? 'En directo' : 'Conectando';
+
   return (
-    <section className="whiteboard-panel" aria-label="Pizarrón">
-      <Excalidraw
-        excalidrawAPI={setApi}
-        onChange={onChange}
-        onPointerUpdate={({ pointer, button }) => {
-          if (readyRef.current) sendCursor(pointer.x, pointer.y, button, pointer.tool);
-        }}
-        isCollaborating
-        theme="dark"
-        langCode="es-ES"
-        name="Pizarrón"
-        validateEmbeddable={() => false}
-        UIOptions={{
-          canvasActions: {
-            loadScene: false,
-            saveToActiveFile: false,
-            clearCanvas: false,
-            export: false,
-            saveAsImage: true,
-            toggleTheme: null,
-          },
-        }}
-        renderTopRightUI={() => (
-          <div className="whiteboard-toolbar">
-            <span className="whiteboard-peers" title={peers.map((p) => p.username).join(', ')}>
-              {ready ? `${peers.length} en el pizarrón` : 'Conectando…'}
+    <section className="panel-stage whiteboard-stage" aria-label="Pizarrón compartido">
+      <header className="stage-header">
+        <div className="stage-title">
+          <PenTool size={20} className="accent-icon" aria-hidden="true" />
+          <h2>Pizarrón compartido</h2>
+          <span
+            className={`ws-pill ws-${online && ready ? 'connected' : 'connecting'}`}
+            role="status"
+            aria-label={`Estado del pizarrón: ${connection}`}
+          >
+            {connection}
+          </span>
+        </div>
+
+        <div className="stage-actions">
+          <div className="whiteboard-people" aria-label="Personas en el pizarrón">
+            <span className="whiteboard-avatars" aria-hidden="true">
+              {peers.slice(0, MAX_AVATARS).map((p) => (
+                <span key={p.id} className={drawingIds.includes(p.id) ? 'is-drawing' : undefined}>
+                  <Avatar src={p.avatarUrl ?? null} name={p.username} className="xs" />
+                </span>
+              ))}
+              {peers.length > MAX_AVATARS && <span className="whiteboard-more">+{peers.length - MAX_AVATARS}</span>}
             </span>
-            {isAdmin && (
-              <button type="button" className="whiteboard-clear" onClick={clearBoard}>
-                Vaciar
-              </button>
+            <span className="pill-quality whiteboard-status" role="status" aria-live="polite">
+              {drawingNames.length > 0 ? (
+                <>
+                  <PenTool size={12} aria-hidden="true" />
+                  {drawingNames.length === 1 ? `${drawingNames[0]} dibuja` : `${drawingNames.length} dibujan`}
+                </>
+              ) : others.length > 0 ? (
+                `${peers.length} aquí`
+              ) : (
+                'Solo tú'
+              )}
+            </span>
+          </div>
+
+          <span className="toolbar-sep" aria-hidden="true" />
+
+          <div className="btn-group" role="group" aria-label="Acciones del pizarrón">
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              aria-label="Exportar como PNG"
+              title="Exportar el pizarrón como imagen PNG"
+              disabled={!ready || exporting}
+              onClick={() => void exportPng()}
+            >
+              <Download size={14} aria-hidden="true" />
+              <span>Exportar PNG</span>
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              aria-label="Pantalla completa"
+              title="Pantalla completa"
+              onClick={toggleFullscreen}
+            >
+              <Maximize2 size={14} aria-hidden="true" />
+              <span>Pantalla completa</span>
+            </button>
+          </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              aria-label="Vaciar el pizarrón"
+              title="Borrar todo el pizarrón para todos"
+              disabled={!ready}
+              onClick={clearBoard}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Vaciar</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {!online && ready && (
+        <div className="alert-banner whiteboard-offline" role="status">
+          Sin conexión: puedes seguir dibujando y los cambios se enviarán al reconectar.
+        </div>
+      )}
+
+      <div ref={frameRef} className="whiteboard-frame">
+        <Excalidraw
+          excalidrawAPI={setApi}
+          initialData={{ appState: { viewBackgroundColor: VIEW_BACKGROUND } }}
+          onChange={onChange}
+          onPointerUpdate={({ pointer, button }) => {
+            if (readyRef.current) sendCursor(pointer.x, pointer.y, button, pointer.tool);
+          }}
+          isCollaborating
+          theme="dark"
+          langCode="es-ES"
+          name="Pizarrón"
+          validateEmbeddable={() => false}
+          UIOptions={{
+            canvasActions: {
+              loadScene: false,
+              saveToActiveFile: false,
+              clearCanvas: false,
+              export: false,
+              saveAsImage: true,
+              toggleTheme: null,
+              changeViewBackgroundColor: false,
+            },
+          }}
+        >
+          {/* Own menu: Excalidraw's default one links to its GitHub, X and Discord. */}
+          <MainMenu>
+            <MainMenu.DefaultItems.SaveAsImage />
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.Help />
+          </MainMenu>
+        </Excalidraw>
+        {!ready && (
+          <div className="whiteboard-overlay">
+            {online ? (
+              <EmptyState
+                art="tape"
+                busy
+                compact
+                title="Conectando"
+                description="Trayendo lo que ya hay dibujado…"
+              />
+            ) : (
+              <EmptyState
+                art="signal"
+                compact
+                title="Sin señal"
+                description="Esperando a que vuelva la conexión con el servidor."
+              />
             )}
           </div>
         )}
-      />
+      </div>
     </section>
   );
 }
