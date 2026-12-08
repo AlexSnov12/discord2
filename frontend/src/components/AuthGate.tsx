@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Radio, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import { Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import { brandName, useBrand } from '../utils/brand.js';
+import { BrandMark } from './ui/BrandMark.js';
 
 interface AuthGateProps {
   onLogin: (username: string, password: string) => Promise<void>;
@@ -55,18 +57,17 @@ export function AuthGate({ onLogin, onRegister, error, loading }: AuthGateProps)
     }
   };
 
+  const brand = useBrand();
   const displayedError = localError ?? error;
 
   return (
     <div className="auth-backdrop">
       <div className="auth-card">
         <div className="auth-brand">
-          <div className="auth-logo">
-            <Radio size={26} />
-          </div>
-          <div>
-            <h1>Discord 2</h1>
-            <p>Esta vez es personal</p>
+          <BrandMark size={56} className="auth-logo" />
+          <div className="auth-brand-text">
+            <h1>{brandName(brand)}</h1>
+            {brand.tagline && <p>{brand.tagline}</p>}
           </div>
         </div>
 

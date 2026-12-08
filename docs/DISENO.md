@@ -180,6 +180,12 @@ import { EmptyState } from './ui/EmptyState';
 - Los títulos son cortos y con humor de cinta («Cinta en blanco», «Sin señal»). La descripción dice qué hacer a continuación.
 - Si necesitas otra ilustración, añádela a `ART` en `EmptyState.tsx`. Debe ser SVG plano dibujado con tokens, nunca un PNG.
 
+### Marca: logotipo casete y nombre visible
+
+- El logotipo es `<BrandMark size={…} />` (`components/ui/BrandMark.tsx`), la misma pieza que el icono de la app (`desktop/icons/icon.svg`). No uses otro icono como logo ni lo redibujes a mano.
+- El nombre visible es «Yo y los X» y lo elige el admin: léelo siempre con `useBrand()` y `brandName(brand)` de `utils/brand.ts`. **Nunca** escribas «Discord 2» en un texto visible; es solo el nombre interno.
+- El nombre puede ser largo (hasta 24 caracteres tras «Yo y los»): deja que ocupe dos líneas o recórtalo con elipsis, con `title` con el nombre completo.
+
 ### Avatar disquete
 
 Usa siempre `<Avatar src name className="…" />`, nunca un `<img>` suelto. El cuerpo del disquete toma el color de identidad de la persona, y la foto (o la inicial) va dentro del marco interior `.avatar-frame`.

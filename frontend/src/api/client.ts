@@ -357,6 +357,18 @@ export const api = {
     return normalizeUser(data);
   },
 
+  async getBrand(): Promise<{ word: string; tagline: string }> {
+    return requestJson<{ word: string; tagline: string }>('/api/brand');
+  },
+
+  /** Admin only. The server validates, stores and broadcasts `brand:updated`. */
+  async updateBrand(input: { word?: string; tagline?: string }): Promise<{ word: string; tagline: string }> {
+    return requestJson<{ word: string; tagline: string }>('/api/brand', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
   async getInviteInfo(): Promise<{ inviteCode: string }> {
     return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
   },

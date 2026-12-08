@@ -97,14 +97,17 @@ h4 {
 }
 
 .auth-logo {
-  width: 52px;
-  height: 52px;
-  background: var(--mx-acido);
-  display: grid;
-  place-items: center;
-  color: var(--mx-sobre-acido);
+  width: 56px;
+  height: 56px;
   flex-shrink: 0;
-  clip-path: polygon(0 0, 100% 0, 100% 72%, 72% 100%, 0 100%);
+}
+
+.auth-brand-text {
+  min-width: 0;
+}
+
+.auth-brand h1 {
+  overflow-wrap: anywhere;
 }
 
 .auth-tabs {
@@ -432,14 +435,8 @@ h4 {
   min-width: 0;
 }
 
-.server-title .accent-icon {
-  width: 34px;
-  height: 34px;
-  padding: 7px;
+.server-title .brand-mark {
   flex-shrink: 0;
-  background: var(--mx-acido);
-  color: var(--mx-sobre-acido);
-  clip-path: polygon(0 0, 100% 0, 100% 72%, 72% 100%, 0 100%);
 }
 
 .server-title-text strong,
@@ -447,6 +444,13 @@ h4 {
   font: 400 1.15rem/1 var(--mx-font-display);
   text-transform: uppercase;
   letter-spacing: 0.02em;
+  /* «Yo y los X» puede ser largo: hasta dos líneas y luego elipsis. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .accent-icon {
@@ -2371,6 +2375,8 @@ h4 {
   color: var(--text-muted);
   font-style: normal;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tile-label {

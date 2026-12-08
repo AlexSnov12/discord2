@@ -961,3 +961,56 @@ input[type='checkbox']:not(.ui-switch) {
 .badge-unread {
   animation: mx-pop var(--mx-base) var(--mx-ease);
 }
+
+/* --- Marca «Yo y los X» (pestaña Servidor de Configuración) --- */
+.brand-word-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.brand-word-row input {
+  flex: 1;
+  min-width: 0;
+}
+.brand-word-prefix {
+  font: 400 var(--mx-text-md) / 1 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--mx-tiza);
+  white-space: nowrap;
+}
+.brand-hint {
+  font-size: var(--mx-text-xs);
+  font-weight: 400;
+  color: var(--mx-polvo);
+}
+.brand-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow-sm);
+  min-width: 0;
+}
+.brand-preview-label {
+  font: 400 var(--mx-text-xs) / 1 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mx-polvo);
+}
+.brand-preview-window {
+  font: 400 var(--mx-text-xs) / 1.3 var(--mx-font-mono);
+  color: var(--mx-cartel);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand-saved {
+  font-size: var(--mx-text-sm);
+  color: var(--mx-en-linea);
+}
+.settings-tabs {
+  flex-wrap: wrap;
+}

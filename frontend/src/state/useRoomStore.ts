@@ -19,6 +19,7 @@ import type {
 } from '../types/discord.js';
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
 import { feedback } from '../utils/feedback.js';
+import { setBrand } from '../utils/brand.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard';
 
@@ -413,6 +414,9 @@ export function useRoomStore() {
               fromUsername: String(data.fromUsername ?? 'Alguien'),
               audioUrl: String(data.audioUrl ?? ''),
             });
+          } else if (type === 'brand:updated' || (type === 'hello' && data.brand)) {
+            // hello carries the brand too, so a client that was offline catches up on reconnect.
+            setBrand(data.brand);
           } else if (type === 'channels:updated' && Array.isArray(data.channels)) {
             const nextList = data.channels.map(normalizeChannel);
             setChannels(nextList);

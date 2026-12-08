@@ -9,7 +9,6 @@ import {
   Globe,
   LogOut,
   PhoneOff,
-  Radio,
   PenTool,
   RefreshCw,
   Settings,
@@ -17,6 +16,8 @@ import {
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
 import { nativeBridge } from '../utils/nativeBridge.js';
+import { brandName, useBrand } from '../utils/brand.js';
+import { BrandMark } from './ui/BrandMark.js';
 
 interface ChannelSidebarProps {
   user: User;
@@ -65,6 +66,7 @@ export function ChannelSidebar({
   const [creatingError, setCreatingError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const brand = useBrand();
   const isAdmin = user.role === 'admin';
   const textChannels = channels.filter((c) => c.type === 'text');
   const voiceChannels = channels.filter((c) => c.type === 'voice');
@@ -92,10 +94,14 @@ export function ChannelSidebar({
     <aside className="sidebar" aria-label="Navegación del servidor">
       <div className="sidebar-header">
         <div className="server-title">
-          <Radio size={18} className="accent-icon" />
+          <BrandMark size={34} />
           <div className="server-title-text">
-            <span>Discord 2</span>
-            <small className="server-subtitle">Esta vez es personal</small>
+            <span title={brandName(brand)}>{brandName(brand)}</span>
+            {brand.tagline && (
+              <small className="server-subtitle" title={brand.tagline}>
+                {brand.tagline}
+              </small>
+            )}
           </div>
         </div>
         <span className={`ws-pill ws-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
