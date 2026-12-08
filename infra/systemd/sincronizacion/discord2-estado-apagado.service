@@ -14,7 +14,7 @@ RemainAfterExit=yes
 User=@USUARIO@
 WorkingDirectory=@RAIZ@
 ExecStart=/bin/true
-ExecStop="@RAIZ@/scripts/sincronizar-estado.sh" guardar
+ExecStop=/usr/bin/bash "@RAIZ@/scripts/sincronizar-estado.sh" guardar
 TimeoutStopSec=3min
 
 [Install]
