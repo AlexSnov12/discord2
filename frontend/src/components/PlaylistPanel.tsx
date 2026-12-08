@@ -35,6 +35,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
+import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -106,6 +107,7 @@ declare global {
             onReady?: () => void;
             onStateChange?: (e: { data: number }) => void;
             onAutoplayBlocked?: () => void;
+            onError?: (e: { data: number }) => void;
           };
         },
       ) => YTPlayerInstance;
@@ -156,7 +158,6 @@ export function PlaylistPanel({
   reactionLayer,
 }: PlaylistPanelProps) {
   const [urlInput, setUrlInput] = useState('');
-  const [titleInput, setTitleInput] = useState('');
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
   const [preview, setPreview] = useState<PlaylistPreview | null>(null);
   const [savedReloadKey, setSavedReloadKey] = useState(0);
@@ -170,6 +171,8 @@ export function PlaylistPanel({
   const [muted, setMuted] = useState(false);
   const [relayError, setRelayError] = useState<string | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [skipNotice, setSkipNotice] = useState<string | null>(null);
+  const currentTitleRef = useRef<string | null>(null);
   const [displayPosSec, setDisplayPosSec] = useState(() =>
     computeExpectedPosition(
       playlist.positionSec,
@@ -194,6 +197,12 @@ export function PlaylistPanel({
   const [dropSlot, setDropSlot] = useState<number | null>(null);
   const currentItemIdRef = useRef<string | number | null>(null);
   currentItemIdRef.current = currentItem ? currentItem.id : null;
+  currentTitleRef.current = currentItem?.title ?? null;
+  useEffect(() => {
+    if (!skipNotice) return;
+    const t = window.setTimeout(() => setSkipNotice(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [skipNotice]);
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
   // Depende solo de la URL: reordenar la cola (objeto nuevo, misma pista) no recalcula nada.
@@ -321,6 +330,8 @@ export function PlaylistPanel({
     if (isFullscreen) exitDocumentFullscreen();
     else requestElementFullscreen(sectionRef.current).promise?.catch(() => undefined);
   };
+  // Like YouTube's own controls: the toolbar hides after a while without moving the mouse.
+  const fsAutoHide = useAutoHideControls({ disabled: !isFullscreen, initialMs: 3000, idleMs: 2500 });
   const toggleFsPart = (part: keyof typeof fsShow) => setFsShow((prev) => ({ ...prev, [part]: !prev[part] }));
   const fsClasses = isFullscreen
     ? ` is-fullscreen${fsShow.queue ? '' : ' fs-hide-queue'}${fsShow.search ? '' : ' fs-hide-search'}${fsShow.controls ? '' : ' fs-hide-controls'}`
@@ -402,6 +413,15 @@ export function PlaylistPanel({
             if (ev.data === 0 && currentItemIdRef.current !== null) {
               onEndedRef.current?.(currentItemIdRef.current);
             }
+          },
+          onError: (ev) => {
+            if (generation !== ytGenerationRef.current) return;
+            // 100: removed/private; 101/150: the owner blocks embedding (copyright, region);
+            // 2: bad id. None can be played here, so skip it like a finished track (the server
+            // ignores duplicate reports from other listeners for the same item).
+            if (![2, 100, 101, 150].includes(ev.data) || currentItemIdRef.current === null) return;
+            setSkipNotice(`«${currentTitleRef.current ?? 'Video'}» está bloqueado o no se puede insertar; se salta.`);
+            onEndedRef.current?.(currentItemIdRef.current);
           },
         },
       });
@@ -517,9 +537,8 @@ export function PlaylistPanel({
     }
 
     if (isDirectUrl(trimmed)) {
-      onAdd(trimmed, titleInput.trim() || undefined);
+      onAdd(trimmed);
       setUrlInput('');
-      setTitleInput('');
       setSearchResults([]);
       setSearchError(null);
       return;
@@ -544,7 +563,6 @@ export function PlaylistPanel({
     setPreview(null);
     setPendingVideoUrl(null);
     setUrlInput('');
-    setTitleInput('');
   };
 
   const addPreview = (play: boolean) => {
@@ -676,38 +694,8 @@ export function PlaylistPanel({
       className={`panel-stage${background ? ' is-background' : ''}${fsClasses}`}
       aria-label="Playlist sincronizada"
       aria-hidden={background ? true : undefined}
+      {...(isFullscreen ? fsAutoHide.handlers : {})}
     >
-      {isFullscreen && (
-        <div className="playlist-fs-toolbar" role="toolbar" aria-label="Opciones de pantalla completa">
-          <button
-            type="button"
-            className={`btn-ghost btn-xs${fsShow.queue ? ' active' : ''}`}
-            aria-pressed={fsShow.queue}
-            onClick={() => toggleFsPart('queue')}
-          >
-            <ListOrdered size={14} /> Cola
-          </button>
-          <button
-            type="button"
-            className={`btn-ghost btn-xs${fsShow.search ? ' active' : ''}`}
-            aria-pressed={fsShow.search}
-            onClick={() => toggleFsPart('search')}
-          >
-            <Search size={14} /> Búsqueda
-          </button>
-          <button
-            type="button"
-            className={`btn-ghost btn-xs${fsShow.controls ? ' active' : ''}`}
-            aria-pressed={fsShow.controls}
-            onClick={() => toggleFsPart('controls')}
-          >
-            <SlidersHorizontal size={14} /> Controles
-          </button>
-          <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
-            <Minimize2 size={14} />
-          </button>
-        </div>
-      )}
       <header className="stage-header">
         <div className="stage-title">
           <ListMusic size={20} className="accent-icon" />
@@ -751,6 +739,15 @@ export function PlaylistPanel({
         </div>
       )}
 
+      {joined && skipNotice && (
+        <div className="warn-banner" role="status">
+          {skipNotice}
+          <button type="button" className="btn-ghost btn-xs" onClick={() => setSkipNotice(null)}>
+            Cerrar
+          </button>
+        </div>
+      )}
+
       {joined && autoplayBlocked && (
         <div className="warn-banner" role="status">
           El navegador bloqueó la reproducción automática.
@@ -766,13 +763,6 @@ export function PlaylistPanel({
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           placeholder="Busca una canción/video en YouTube o pega una URL..."
-        />
-        <input
-          type="text"
-          value={titleInput}
-          onChange={(e) => setTitleInput(e.target.value)}
-          placeholder="Título opcional"
-          className="title-input"
         />
         <button type="submit" className="btn-primary" disabled={searching}>
           {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
@@ -804,7 +794,7 @@ export function PlaylistPanel({
           onOnlyVideo={
             pendingVideoUrl
               ? () => {
-                  onAdd(pendingVideoUrl, titleInput.trim() || undefined);
+                  onAdd(pendingVideoUrl);
                   closePreview();
                 }
               : undefined
@@ -942,6 +932,48 @@ export function PlaylistPanel({
               />
             )}
             {reactionLayer}
+            {isFullscreen && (
+              // The YouTube iframe swallows mouse moves; this strip over the top of the video
+              // still notices them so the toolbar can reappear.
+              <div className="playlist-fs-hotzone" aria-hidden="true" onPointerMove={fsAutoHide.handlers.onPointerMove} />
+            )}
+            {isFullscreen && (
+              <div
+                className={`playlist-fs-toolbar${fsAutoHide.visible ? '' : ' is-hidden'}`}
+                role="toolbar"
+                aria-label="Opciones de pantalla completa"
+                onPointerEnter={() => fsAutoHide.hold(true)}
+                onPointerLeave={() => fsAutoHide.hold(false)}
+              >
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.queue ? ' active' : ''}`}
+                  aria-pressed={fsShow.queue}
+                  onClick={() => toggleFsPart('queue')}
+                >
+                  <ListOrdered size={14} /> Cola
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.search ? ' active' : ''}`}
+                  aria-pressed={fsShow.search}
+                  onClick={() => toggleFsPart('search')}
+                >
+                  <Search size={14} /> Búsqueda
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.controls ? ' active' : ''}`}
+                  aria-pressed={fsShow.controls}
+                  onClick={() => toggleFsPart('controls')}
+                >
+                  <SlidersHorizontal size={14} /> Controles
+                </button>
+                <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
+                  <Minimize2 size={14} />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="transport-bar">

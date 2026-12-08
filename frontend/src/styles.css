@@ -1646,22 +1646,33 @@ input {
 }
 
 .playlist-fs-toolbar {
+  /* Centred at the top, away from YouTube's own buttons in the top-right corner. */
   position: absolute;
   top: 0.75rem;
-  right: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 50;
   display: flex;
   gap: 0.3rem;
   padding: 0.25rem;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.6);
-  opacity: 0.35;
-  transition: opacity 0.2s ease;
+  background: rgba(0, 0, 0, 0.7);
+  opacity: 1;
+  transition: opacity 0.25s ease;
 }
 
-.playlist-fs-toolbar:hover,
-.playlist-fs-toolbar:focus-within {
-  opacity: 1;
+.playlist-fs-toolbar.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.playlist-fs-hotzone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18%;
+  z-index: 15;
 }
 
 .playlist-fs-toolbar .active {
@@ -1772,11 +1783,6 @@ input {
 .playlist-add-form input:first-child {
   flex: 2;
   min-width: 220px;
-}
-
-.playlist-add-form .title-input {
-  flex: 1;
-  min-width: 140px;
 }
 
 .playlist-body {
@@ -2941,8 +2947,8 @@ button.chat-image-wrap {
 }
 
 .sticker-reaction img {
-  width: 72px;
-  height: 72px;
+  width: 108px;
+  height: 108px;
   object-fit: contain;
   filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
 }

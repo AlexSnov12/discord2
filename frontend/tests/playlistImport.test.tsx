@@ -89,14 +89,14 @@ describe('YouTube playlist import in the panel', () => {
     paste(link);
     await screen.findByText('Mi lista');
     fireEvent.click(screen.getByRole('button', { name: /Solo este vídeo/ }));
-    expect(onAdd).toHaveBeenCalledWith(link, undefined);
+    expect(onAdd).toHaveBeenCalledWith(link);
   });
 
   it('adds plain links and Shorts directly without importing', async () => {
     const spy = vi.spyOn(api, 'getPlaylistPreview');
     const { onAdd } = setup();
     paste('https://www.youtube.com/shorts/dQw4w9WgXcQ');
-    await waitFor(() => expect(onAdd).toHaveBeenCalledWith('https://www.youtube.com/shorts/dQw4w9WgXcQ', undefined));
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith('https://www.youtube.com/shorts/dQw4w9WgXcQ'));
     expect(spy).not.toHaveBeenCalled();
   });
 

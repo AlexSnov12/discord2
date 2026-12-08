@@ -25,7 +25,7 @@ interface Shown extends StickerReaction {
  * and its name never get clipped, and stays above the bottom controls.
  */
 export function randomReactionSpot(random: () => number = Math.random): { x: number; y: number } {
-  return { x: 10 + random() * 80, y: 12 + random() * 62 };
+  return { x: 12 + random() * 76, y: 15 + random() * 58 };
 }
 
 /** Whole seconds left until `until` (epoch ms), re-rendering while a cooldown is active. */
@@ -124,7 +124,6 @@ export function StickerReactionLayer({
   const figure = (r: Shown) => (
     <figure key={r.reactionId} className={`sticker-reaction${r.leaving ? ' leaving' : ''}`}>
       <img src={stickerImageUrl(r.stickerId)} alt={`Sticker de ${r.username}`} draggable={false} />
-      <figcaption>{r.username}</figcaption>
     </figure>
   );
   if (scatter) {

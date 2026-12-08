@@ -165,7 +165,7 @@ describe('Frontend UI components', () => {
       target: { value: 'https://youtu.be/dQw4w9WgXcQ' },
     });
     fireEvent.click(screen.getByRole('button', { name: /añadir/i }));
-    expect(onAdd).toHaveBeenCalledWith('https://youtu.be/dQw4w9WgXcQ', undefined);
+    expect(onAdd).toHaveBeenCalledWith('https://youtu.be/dQw4w9WgXcQ');
 
     fireEvent.click(screen.getByRole('button', { name: /reproducir/i }));
     expect(onControl).toHaveBeenCalledWith('play', { positionSec: 12 });

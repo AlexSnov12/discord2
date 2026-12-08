@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { fetchMediaTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
@@ -196,6 +197,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   `);
   const nextQueuePosition = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM playlist_items');
   const insertItem = db.prepare('INSERT INTO playlist_items (url, title, added_by, position, created_at) VALUES (?, ?, ?, ?, ?)');
+  const updateItemTitle = db.prepare('UPDATE playlist_items SET title = ? WHERE id = ?');
   const getItemOwner = db.prepare('SELECT added_by AS addedBy FROM playlist_items WHERE id = ?');
   const deleteItem = db.prepare('DELETE FROM playlist_items WHERE id = ?');
   const clearItems = db.prepare('DELETE FROM playlist_items');
@@ -544,6 +546,21 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       playlist.queue.push({ id, url: url.href, title, addedBy: client.user.username, addedAt });
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
+      // Pasted link without a title: look it up in the background and rename the item.
+      if (!rawTitle) {
+        void fetchMediaTitle(config, url).then((found) => {
+          if (!found) return;
+          const item = playlist.queue.find((q) => q.id === id);
+          if (!item || item.title !== title) return; // removed or already renamed
+          item.title = found.slice(0, MAX_TITLE_LENGTH);
+          try {
+            updateItemTitle.run(item.title, id);
+          } catch {
+            return; // database closed (shutting down)
+          }
+          broadcastPlaylist();
+        }).catch(() => undefined);
+      }
     },
 
     /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */

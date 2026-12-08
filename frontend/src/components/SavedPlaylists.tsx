@@ -323,6 +323,7 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
                       changingId={changingId}
                       onChange={(id) => setChangingId((cur) => (cur === id ? null : id))}
                       onPick={(track, pick) => void changeTrack(list.id, track, pick)}
+                      onAdd={(track) => onAddMany([{ url: track.url, title: trackLabel(track) }], false)}
                     />
                   ) : (
                     <p className="empty-state">Cargando…</p>
@@ -343,11 +344,14 @@ function SavedTrackList({
   changingId,
   onChange,
   onPick,
+  onAdd,
 }: {
   list: SavedPlaylistSummary;
   tracks: PlaylistTrack[];
   changingId: number | null;
   onChange: (trackId: number) => void;
+  /** Añade solo esta canción a la cola. */
+  onAdd: (track: PlaylistTrack) => void;
   onPick: (track: PlaylistTrack, pick: MediaSearchResult) => void;
 }) {
   return (
@@ -378,6 +382,18 @@ function SavedTrackList({
                 >
                   <Pencil size={12} />
                   Cambiar
+                </button>
+              )}
+              {resolved && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  aria-label={`Añadir ${trackLabel(t)} a la cola`}
+                  title="Añadir solo esta canción a la cola"
+                  onClick={() => onAdd(t)}
+                >
+                  <ListPlus size={12} />
+                  Añadir
                 </button>
               )}
             </div>
