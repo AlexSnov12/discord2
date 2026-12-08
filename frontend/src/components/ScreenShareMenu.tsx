@@ -130,6 +130,8 @@ export function ScreenShareMenu({
         className={`control-btn ${sharing ? 'active' : ''}`}
         aria-haspopup={sharing ? undefined : 'dialog'}
         aria-expanded={sharing ? undefined : open}
+        aria-label={sharing ? 'Dejar de compartir' : `Compartir pantalla ${summary}`}
+        title={sharing ? 'Dejar de compartir' : `Compartir pantalla (${summary})`}
         onClick={() => (sharing ? onStop() : setOpen((v) => !v))}
       >
         {sharing ? <MonitorOff size={18} /> : <MonitorUp size={18} />}

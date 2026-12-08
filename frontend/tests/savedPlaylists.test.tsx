@@ -30,7 +30,7 @@ const detail = (over: Partial<SavedPlaylistDetail> = {}): SavedPlaylistDetail =>
 
 afterEach(() => vi.restoreAllMocks());
 
-async function openSection(onAddMany = vi.fn()) {
+async function openWindow(onAddMany = vi.fn()) {
   render(<SavedPlaylists onAddMany={onAddMany} />);
   fireEvent.click(screen.getByRole('button', { name: /Playlists guardadas/ }));
   await screen.findByText('Mi lista');
@@ -38,7 +38,7 @@ async function openSection(onAddMany = vi.fn()) {
 }
 
 describe('SavedPlaylists', () => {
-  it('does not query the server until the section is opened', () => {
+  it('does not query the server until the window is opened', () => {
     const list = vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([]);
     render(<SavedPlaylists onAddMany={vi.fn()} />);
     expect(list).not.toHaveBeenCalled();
@@ -47,7 +47,7 @@ describe('SavedPlaylists', () => {
   it('lists saved playlists and expands one to show title, channel, duration and thumbnail', async () => {
     vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
     const get = vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());
-    await openSection();
+    await openWindow();
     fireEvent.click(screen.getByRole('button', { name: /Mi lista/, expanded: false }));
     await screen.findByText('Uno');
     expect(get).toHaveBeenCalledWith(1);
@@ -58,7 +58,7 @@ describe('SavedPlaylists', () => {
   it('adds the whole list to the queue, or plays it, in a single call', async () => {
     vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
     vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());
-    const onAddMany = await openSection();
+    const onAddMany = await openWindow();
     fireEvent.click(screen.getByRole('button', { name: 'Añadir Mi lista a la cola' }));
     await waitFor(() => expect(onAddMany).toHaveBeenCalledTimes(1));
     expect(onAddMany.mock.calls[0]).toEqual([
@@ -78,7 +78,7 @@ describe('SavedPlaylists', () => {
     const refresh = vi.spyOn(api, 'refreshSavedPlaylist').mockResolvedValue(
       detail({ trackCount: 1, tracks: [{ url: 'https://www.youtube.com/watch?v=ccccccccccc', title: 'Nueva', channel: null, durationSec: null, thumbnail: null }] }),
     );
-    await openSection();
+    await openWindow();
     fireEvent.click(screen.getByRole('button', { name: 'Actualizar Mi lista' }));
     await waitFor(() => expect(refresh).toHaveBeenCalledWith(1));
     await screen.findByText(/1 pistas/);
@@ -99,6 +99,67 @@ describe('SavedPlaylists', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Borrar Mía' }));
     await waitFor(() => expect(del).toHaveBeenCalledWith(2));
     await waitFor(() => expect(screen.queryByText('Mía')).toBeNull());
+  });
+});
+
+describe('Ventana de playlists guardadas', () => {
+  const trigger = () => screen.getByRole('button', { name: 'Playlists guardadas' });
+
+  it('opens as a modal dialog, closes with Escape and returns focus to its button', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    await openWindow();
+    expect(screen.getByRole('dialog', { name: 'Playlists guardadas' }).getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cerrar' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('reopens with every card closed, so no card is left without its songs', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());
+    await openWindow();
+    fireEvent.click(screen.getByRole('button', { name: /Mi lista/, expanded: false }));
+    await screen.findByText('Uno');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
+    fireEvent.click(trigger());
+    await screen.findByRole('button', { name: /Mi lista/, expanded: false });
+    expect(screen.queryByText('Cargando…')).toBeNull();
+  });
+
+  it('keeps Tab inside the dialog', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    await openWindow();
+    const first = screen.getByRole('button', { name: 'Pegar lista' });
+    const last = screen.getByRole('button', { name: 'Borrar Mi lista' });
+    last.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('shows the blank tape empty state, with the paste form one click away', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([]);
+    render(<SavedPlaylists onAddMany={vi.fn()} />);
+    fireEvent.click(trigger());
+    await screen.findByText('Cinta en blanco');
+    fireEvent.click(screen.getByRole('button', { name: 'Pegar una lista' }));
+    expect(screen.getByLabelText('Canciones, una por línea')).toBeTruthy();
+  });
+
+  it('offers a retry when the lists cannot be loaded', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockRejectedValueOnce(new Error('caído')).mockResolvedValue([summary()]);
+    render(<SavedPlaylists onAddMany={vi.fn()} />);
+    fireEvent.click(trigger());
+    fireEvent.click(await screen.findByRole('button', { name: 'Reintentar' }));
+    await screen.findByText('Mi lista');
+  });
+
+  it('draws a cassette per list with its initials', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
+    await openWindow();
+    expect(document.querySelector('.saved-card .cassette-art text')?.textContent).toBe('ML');
   });
 });
 
