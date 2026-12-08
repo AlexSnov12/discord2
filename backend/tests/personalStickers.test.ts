@@ -168,11 +168,11 @@ describe('Personal stickers', () => {
     expect(readdirSync(join(filesDir, 'stickers', 'personales'))).toHaveLength(1);
   });
 
-  it('revalidates images (ETag/304) so a deleted sticker never lingers in the browser cache', async () => {
+  it('caches images for an hour, then revalidates (ETag/304) so a deleted sticker stops showing', async () => {
     const { bea, cai, create, call, app } = await setup();
     const { sticker } = (await create(bea)).json();
     const first = await call('GET', `/api/stickers/${sticker.id}/image`, cai);
-    expect(first.headers['cache-control']).toBe('private, no-cache');
+    expect(first.headers['cache-control']).toBe('private, max-age=3600, stale-while-revalidate=86400');
     const etag = first.headers.etag as string;
     expect(etag).toBeTruthy();
     const cond = () =>

@@ -8,6 +8,7 @@ import { NekoPanel } from './components/NekoPanel.js';
 import { PlaylistPanel } from './components/PlaylistPanel.js';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
+import { preloadStickers, resetStickerPacksCache } from './components/StickerPicker.js';
 import { StickerReactionLayer } from './components/StickerReactionLayer.js';
 import { NEKO_STREAM_ID, PLAYLIST_STREAM_ID, SHARED_REACTION_SPACES } from './utils/streamId.js';
 import { useRoomStore } from './state/useRoomStore.js';
@@ -53,6 +54,14 @@ export function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, []);
+
+  // Warm the sticker picker once per signed-in user so it opens instantly.
+  const signedInUserId = store.user?.id ?? null;
+  useEffect(() => {
+    if (signedInUserId === null) return;
+    resetStickerPacksCache();
+    preloadStickers();
+  }, [signedInUserId]);
 
   // Text channel on screen (same fallback as activeTextChannel below), for unread counts.
   const shownTextChannelId =
