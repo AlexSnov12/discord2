@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PhoneCall, PhoneOff, Volume2 } from 'lucide-react';
 import type { IncomingRing } from '../state/useRoomStore.js';
+import { feedback } from '../utils/feedback.js';
 
 interface IncomingCallBannerProps {
   ring: IncomingRing;
@@ -15,6 +16,11 @@ export function IncomingCallBanner({ ring, onAccept, onDismiss }: IncomingCallBa
   useEffect(() => {
     setAutoplayBlocked(false);
     const el = audioRef.current;
+    // Without a custom ring sound the deck's own bell (B4) plays once; the banner stays visible.
+    if (!ring.audioUrl) {
+      feedback('ring');
+      return;
+    }
     if (!el) return;
     el.volume = 0.85;
     void el.play().catch(() => {

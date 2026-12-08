@@ -68,6 +68,7 @@ import {
   type ScreenShareQuality,
 } from '../utils/voiceConfig.js';
 import { playVoiceCue } from '../utils/soundEffects.js';
+import { feedback } from '../utils/feedback.js';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../utils/audioSettings.js';
 import { createRnnoiseTrackProcessor } from '../utils/rnnoiseProcessor.js';
 import {
@@ -561,6 +562,23 @@ export function VoiceStage({
   const [deafened, setDeafened] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
+  // Sound cues that follow visible state: sharing (A9/A10), call reconnection (E4/E5), errors (E3).
+  const prevSharingRef = useRef(false);
+  useEffect(() => {
+    if (prevSharingRef.current === screenSharing) return;
+    prevSharingRef.current = screenSharing;
+    feedback(screenSharing ? 'shareStart' : 'shareStop');
+  }, [screenSharing]);
+  const prevConnRef = useRef(connState);
+  useEffect(() => {
+    const prev = prevConnRef.current;
+    prevConnRef.current = connState;
+    if (connState === ConnectionState.Reconnecting && prev === ConnectionState.Connected) feedback('disconnect');
+    else if (connState === ConnectionState.Connected && prev === ConnectionState.Reconnecting) feedback('reconnect');
+  }, [connState]);
+  useEffect(() => {
+    if (errorMsg) feedback('error');
+  }, [errorMsg]);
   const [shareSettings, setShareSettings] = useState<ScreenShareSettings>(loadScreenShareSettings);
   const { quality: screenQuality, gameMode, systemAudio: shareSystemAudio } = shareSettings;
   const updateShareSettings = (next: ScreenShareSettings) => {
@@ -796,7 +814,10 @@ export function VoiceStage({
         handleRefresh();
       })
       .on(RoomEvent.TrackUnsubscribed, handleRefresh)
-      .on(RoomEvent.TrackPublished, handleRefresh)
+      .on(RoomEvent.TrackPublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+        if (!cancelled && pub.source === Track.Source.ScreenShare && !shouldIgnorePeer(p)) feedback('peerShare');
+        handleRefresh();
+      })
       .on(RoomEvent.TrackUnpublished, handleRefresh)
       .on(RoomEvent.TrackMuted, handleRefresh)
       .on(RoomEvent.TrackUnmuted, handleRefresh)

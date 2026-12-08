@@ -16,6 +16,7 @@ import type { User } from '../types/discord.js';
 import { Avatar } from '../components/Avatar.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
 import type { WhiteboardWsMessage } from '../state/useRoomStore.js';
+import { feedback } from '../utils/feedback.js';
 import {
   VersionTracker,
   batchBySize,
@@ -69,6 +70,7 @@ export function fileUrl(id: string): string {
 export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: WhiteboardPanelProps) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [peers, setPeers] = useState<Peer[]>([]);
+  const peerIdsRef = useRef<Set<Peer['id']> | null>(null);
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
   const tracker = useRef(new VersionTracker());
@@ -253,7 +255,10 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
           const elements = (msg.elements as SceneElement[]) ?? [];
           applyRemote(elements, false);
           markDrawing(msg.userId);
-          if (msg.cleared === true) toast('Un administrador vació el pizarrón');
+          if (msg.cleared === true) {
+            toast('Un administrador vació el pizarrón');
+            feedback('boardCleared');
+          }
           break;
         }
         case 'whiteboard:cursor': {
@@ -274,6 +279,11 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
         }
         case 'whiteboard:peers': {
           const list = Array.isArray(msg.users) ? (msg.users as Peer[]) : [];
+          // Someone else opened the board (not the first list after joining).
+          if (peerIdsRef.current && list.some((p) => p.id !== user?.id && !peerIdsRef.current!.has(p.id))) {
+            feedback('boardPeer');
+          }
+          peerIdsRef.current = new Set(list.map((p) => p.id));
           setPeers(list);
           const present = new Set(list.map((p) => String(p.id)));
           let changed = false;
@@ -303,7 +313,10 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
 
   // Join when the canvas is ready and after every reconnection; leave on unmount.
   useEffect(() => {
-    if (wsStatus !== 'connected') setPeers([]); // the list comes back with the rejoin
+    if (wsStatus !== 'connected') {
+      setPeers([]); // the list comes back with the rejoin
+      peerIdsRef.current = null; // ...and is not announced as new arrivals
+    }
     if (!api || wsStatus !== 'connected') return;
     readyRef.current = false;
     setReady(false);
@@ -371,8 +384,10 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
       link.download = `pizarron-${new Date().toISOString().slice(0, 10)}.png`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      feedback('boardExport');
     } catch {
       toast('No se pudo exportar la imagen');
+      feedback('error');
     } finally {
       setExporting(false);
     }

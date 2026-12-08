@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, typ
 import { Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
+import { feedback } from '../utils/feedback.js';
 import { refreshStickerFavorites, setStickerFavorite, useStickerFavorites } from '../utils/stickerFavorites.js';
 import { StickerPicker } from './StickerPicker.js';
 import { MENU_ICONS, MessageMenu, type MenuAction } from './MessageMenu.js';
@@ -239,6 +240,7 @@ export function TextChat({
       setStaged((prev) => [...prev, { key, file, preview }]);
     } catch {
       setUploadError('No se pudo leer esa imagen.');
+      feedback('error');
     }
   };
 
@@ -331,8 +333,10 @@ export function TextChat({
         setStaged((prev) => prev.filter((p) => p.key !== item.key));
       }
       setDraft('');
+      feedback('uploadDone');
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Error al subir el archivo');
+      feedback('error');
     } finally {
       setUploading(false);
     }
@@ -380,7 +384,13 @@ export function TextChat({
         label: 'Copiar texto',
         icon: MENU_ICONS.copy,
         onSelect: run(() => {
-          navigator.clipboard.writeText(msg.content).catch(() => setUploadError('No se pudo copiar el texto.'));
+          navigator.clipboard.writeText(msg.content).then(
+            () => feedback('copy'),
+            () => {
+              setUploadError('No se pudo copiar el texto.');
+              feedback('error');
+            },
+          );
         }),
       });
     }
