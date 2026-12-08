@@ -13,6 +13,7 @@ import { registerUploadRoutes } from './routes/uploads.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerStickerRoutes } from './routes/stickers.js';
 import { registerWhiteboardRoutes } from './routes/whiteboard.js';
+import { registerBrandRoutes } from './routes/brand.js';
 import { Whiteboard } from './whiteboard.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 
@@ -49,6 +50,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerFileRoutes(app, db, config);
   registerStickerRoutes(app, db, config);
   registerDiagnosticsRoutes(app, db, config);
+  registerBrandRoutes(app, db, config, {
+    onBrandChanged: (brand) => hub?.broadcast({ type: 'brand:updated', brand }),
+  });
   const whiteboard = new Whiteboard(db, config);
   registerWhiteboardRoutes(app, db, config, whiteboard);
 
