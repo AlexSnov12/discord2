@@ -242,13 +242,13 @@ export function ChannelSidebar({
                     {voicePeers.length > 0 ? (
                       voicePeers.map((peer) => (
                         <div key={`${ch.id}-${peer.username}`} className="voice-peer-chip">
-                          <span className="dot-online" />
+                          <Avatar src={peer.avatarUrl} name={peer.username} className="xs" />
                           <span>{peer.username}</span>
                         </div>
                       ))
                     ) : (
                       <div className="voice-peer-chip">
-                        <span className="dot-online" />
+                        <Avatar src={user.avatarUrl} name={user.displayName || user.username} className="xs" />
                         <span>{user.username}</span>
                       </div>
                     )}

@@ -1,0 +1,155 @@
+/* =====================================================================
+   Mixtape — tokens del sistema de diseño de Discord 2.
+   Única fuente de verdad para color, tipografía, forma, sombra y movimiento.
+   Reglas completas en docs/DISENO.md. No uses colores sueltos en los componentes:
+   si falta un valor, añádelo aquí con nombre semántico.
+   ===================================================================== */
+:root {
+  color-scheme: dark;
+
+  /* --- Superficies (de más profunda a más elevada) --- */
+  --mx-asfalto: #0e0e10; /* fondo de la app */
+  --mx-persiana: #151517; /* barra lateral, cabeceras, barras de control */
+  --mx-hormigon: #19191c; /* contenido principal de cada vista */
+  --mx-cinta: #222226; /* tarjetas, controles en reposo */
+  --mx-cinta-alta: #2c2c31; /* hover, pistas de sliders */
+  --mx-tinta: #050506; /* líneas duras y sombras desplazadas */
+  --mx-linea: rgba(255, 255, 255, 0.09); /* separadores suaves */
+  --mx-linea-fuerte: rgba(255, 255, 255, 0.16);
+
+  /* --- Texto --- */
+  --mx-tiza: #f2f1ea; /* texto principal (17:1 sobre asfalto) */
+  --mx-cartel: #c4c3b8; /* texto secundario (≥10:1) */
+  --mx-polvo: #9e9d93; /* texto atenuado (≥5:1 sobre cinta-alta) */
+
+  /* --- Acentos ---
+     El amarillo es "ácido suave": menos saturado que un neón para no cansar la vista.
+     Úsalo en áreas pequeñas (acciones principales, estado activo), nunca como fondo de un panel. */
+  --mx-acido: #d4e25a;
+  --mx-acido-hover: #dfeb72;
+  --mx-acido-suave: rgba(212, 226, 90, 0.14);
+  --mx-sobre-acido: #121208;
+  --mx-directo: #f2558f; /* en directo, transmitiendo, menciones */
+  --mx-sobre-directo: #1a0510;
+  --mx-neon: #5cd0ec; /* información, enlaces, foco secundario */
+  --mx-en-linea: #6fd39a; /* conectado, en línea */
+  --mx-aviso: #f0b45a;
+  --mx-alarma: #ef5a43; /* colgar, borrar, errores */
+  --mx-alarma-texto: #ff8f7a; /* texto de error sobre fondos tintados */
+  --mx-sobre-alarma: #170402;
+
+  /* Colores para avatares e identidad de usuario (asignados por hash del nombre). */
+  --mx-id-1: #d4e25a;
+  --mx-id-2: #5cd0ec;
+  --mx-id-3: #f2558f;
+  --mx-id-4: #f0a35a;
+  --mx-id-5: #a99bf0;
+  --mx-id-6: #6fd39a;
+
+  /* --- Tipografía --- */
+  --mx-font-ui: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mx-font-display: 'Anton', Impact, 'Arial Narrow', sans-serif;
+  --mx-font-mono: 'DM Mono', ui-monospace, 'SFMono-Regular', monospace;
+  --mx-text-xs: 0.75rem; /* 12px: metadatos */
+  --mx-text-sm: 0.8125rem; /* 13px: etiquetas y botones compactos */
+  --mx-text-md: 0.9375rem; /* 15px: cuerpo */
+  --mx-text-lg: 1.25rem; /* 20px: títulos de vista (Anton) */
+  --mx-text-xl: 2rem; /* 32px: títulos de estados vacíos (Anton) */
+
+  /* --- Forma --- */
+  --mx-radius: 2px; /* casi recto: la identidad la dan los cortes, no los redondeos */
+  --mx-radius-pill: 999px; /* solo para contadores e indicadores diminutos */
+  --mx-cut: 12px; /* esquina cortada de tarjetas y paneles */
+  --mx-cut-sm: 7px;
+  --mx-skew: -8deg; /* inclinación de botones de acción tipo cartel */
+  --mx-border: 2px solid var(--mx-tinta);
+
+  /* --- Sombras duras (sin desenfoque) --- */
+  --mx-shadow-sm: 3px 3px 0 var(--mx-tinta);
+  --mx-shadow: 5px 5px 0 var(--mx-tinta);
+  --mx-shadow-lg: 8px 8px 0 var(--mx-tinta);
+  --mx-shadow-accent: 4px 4px 0 var(--mx-directo);
+
+  /* --- Espaciado (múltiplos de 4) --- */
+  --mx-space-1: 0.25rem;
+  --mx-space-2: 0.5rem;
+  --mx-space-3: 0.75rem;
+  --mx-space-4: 1rem;
+  --mx-space-5: 1.5rem;
+  --mx-space-6: 2rem;
+
+  /* --- Movimiento --- */
+  --mx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mx-fast: 90ms;
+  --mx-base: 160ms;
+
+  /* --- Alturas estándar --- */
+  --mx-header-h: 56px;
+  --mx-control-h: 40px;
+  --mx-control-h-sm: 32px;
+
+  /* --- Alias heredados (no usar en código nuevo; se mantienen para el CSS existente) --- */
+  --bg-deep: var(--mx-asfalto);
+  --bg-sidebar: var(--mx-persiana);
+  --bg-surface: var(--mx-hormigon);
+  --bg-elevated: var(--mx-cinta);
+  --bg-hover: var(--mx-cinta-alta);
+  --border-subtle: var(--mx-linea);
+  --text-primary: var(--mx-tiza);
+  --text-secondary: var(--mx-cartel);
+  --text-muted: var(--mx-polvo);
+  --accent: var(--mx-acido);
+  --accent-hover: var(--mx-acido-hover);
+  --green: var(--mx-en-linea);
+  --amber: var(--mx-aviso);
+  --danger: var(--mx-alarma);
+
+  font-family: var(--mx-font-ui);
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--mx-acido);
+}
+
+::selection {
+  background: var(--mx-acido);
+  color: var(--mx-sobre-acido);
+}
+
+/* Foco visible y coherente en toda la app. */
+:focus-visible {
+  outline: 2px solid var(--mx-neon);
+  outline-offset: 2px;
+}
+
+/* Barras de desplazamiento finas y rectas. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mx-cinta-alta) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--mx-cinta-alta);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

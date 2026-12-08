@@ -1,4 +1,5 @@
 import { Avatar } from './Avatar.js';
+import { EmptyState } from './ui/EmptyState.js';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Globe, Maximize2, RefreshCw, ExternalLink } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -103,40 +104,52 @@ export function NekoPanel({
       <header className="stage-header">
         <div className="stage-title">
           <Globe size={20} className="accent-icon" />
-          <h2>Navegador Compartido (Neko)</h2>
+          <h2>Navegador compartido</h2>
           {config?.displayName && (
             <span className="pill-quality">
-              <Avatar src={config.avatarUrl} name={config.displayName} className="small" /> Usuario: {config.displayName}
+              <Avatar src={config.avatarUrl} name={config.displayName} className="small" /> {config.displayName}
             </span>
           )}
         </div>
 
         <div className="stage-actions">
-          <button
-            type="button"
-            className="btn-ghost btn-sm"
-            onClick={() => {
-              setReloadTick((t) => t + 1);
-              void loadConfig();
-            }}
-          >
-            <RefreshCw size={14} />
-            Recargar
-          </button>
-          <button type="button" className="btn-ghost btn-sm" onClick={handleFullscreen}>
-            <Maximize2 size={14} />
-            Pantalla completa
-          </button>
           {reactions && <PanelReactButton reactions={reactions} opens="down" />}
-          <a
-            href={targetUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-ghost btn-sm"
-          >
-            <ExternalLink size={14} />
-            Nueva pestaña
-          </a>
+          <div className="btn-group" role="group" aria-label="Opciones del navegador">
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              aria-label="Recargar"
+              title="Recargar el navegador compartido"
+              onClick={() => {
+                setReloadTick((t) => t + 1);
+                void loadConfig();
+              }}
+            >
+              <RefreshCw size={14} />
+              <span>Recargar</span>
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              aria-label="Pantalla completa"
+              title="Pantalla completa"
+              onClick={handleFullscreen}
+            >
+              <Maximize2 size={14} />
+              <span>Pantalla completa</span>
+            </button>
+            <a
+              href={targetUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-ghost btn-sm"
+              aria-label="Abrir en una pestaña nueva"
+              title="Abrir en una pestaña nueva"
+            >
+              <ExternalLink size={14} />
+              <span>Nueva pestaña</span>
+            </a>
+          </div>
         </div>
       </header>
 
@@ -153,7 +166,14 @@ export function NekoPanel({
 
       <div ref={frameWrapRef} className="neko-frame-wrap">
         {loading && !config ? (
-          <div className="stage-empty">Cargando navegador compartido...</div>
+          <div className="stage-empty">
+            <EmptyState
+              art="browser"
+              busy
+              title="Abriendo el navegador"
+              description="Cargando el navegador compartido…"
+            />
+          </div>
         ) : (
           <iframe
             key={reloadTick}

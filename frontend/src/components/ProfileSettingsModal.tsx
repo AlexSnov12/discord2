@@ -369,6 +369,8 @@ export function ProfileSettingsModal({
               </div>
               <input
                 type="checkbox"
+                role="switch"
+                className="ui-switch"
                 checked={draftAudio.rnnoiseEnabled}
                 onChange={(e) =>
                   setDraftAudio((prev) => ({ ...prev, rnnoiseEnabled: e.target.checked }))
@@ -385,6 +387,8 @@ export function ProfileSettingsModal({
                   </div>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="ui-switch"
                     checked={draftAudio.noiseSuppression}
                     onChange={(e) =>
                       setDraftAudio((prev) => ({ ...prev, noiseSuppression: e.target.checked }))
@@ -399,6 +403,8 @@ export function ProfileSettingsModal({
                   </div>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="ui-switch"
                     checked={draftAudio.echoCancellation}
                     onChange={(e) =>
                       setDraftAudio((prev) => ({ ...prev, echoCancellation: e.target.checked }))
@@ -413,6 +419,8 @@ export function ProfileSettingsModal({
                   </div>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="ui-switch"
                     checked={draftAudio.autoGainControl}
                     onChange={(e) =>
                       setDraftAudio((prev) => ({ ...prev, autoGainControl: e.target.checked }))
@@ -429,6 +437,8 @@ export function ProfileSettingsModal({
               </div>
               <input
                 type="checkbox"
+                role="switch"
+                className="ui-switch"
                 checked={draftAudio.stereoMusicMode}
                 onChange={(e) =>
                   setDraftAudio((prev) => ({ ...prev, stereoMusicMode: e.target.checked }))

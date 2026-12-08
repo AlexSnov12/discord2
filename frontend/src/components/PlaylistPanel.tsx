@@ -39,6 +39,7 @@ import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
+import { EmptyState } from './ui/EmptyState.js';
 import { AddToSavedButton, SaveQueueButton } from './QueueSaveControls.js';
 import { StickerPicker } from './StickerPicker.js';
 import { StreamReactionButton } from './StreamReactions.js';
@@ -737,38 +738,56 @@ export function PlaylistPanel({
       <header className="stage-header">
         <div className="stage-title">
           <ListMusic size={20} className="accent-icon" />
-          <h2>Playlist Sincronizada</h2>
+          <h2>Playlist sincronizada</h2>
           <span className="pill-quality">
-            {useDirectRelay ? 'Relay Solo Audio (~160 kbps)' : 'Sync Cliente (0 Mbps subida)'}
+            {useDirectRelay ? 'Relay solo audio · ~160 kbps' : 'Sync cliente · 0 Mbps subida'}
           </span>
         </div>
 
-        <label className="checkbox-inline">
-          <input
-            type="checkbox"
-            checked={audioOnlyRelay}
-            onChange={(e) => setAudioOnlyRelay(e.target.checked)}
-          />
-          <Headphones size={15} />
-          Modo solo audio (servidor, sin anuncios)
-        </label>
+        <div className="stage-actions">
+          <label className="switch-field" title="El servidor reproduce solo el audio, sin anuncios">
+            <input
+              type="checkbox"
+              role="switch"
+              className="ui-switch"
+              aria-label="Modo solo audio (servidor, sin anuncios)"
+              checked={audioOnlyRelay}
+              onChange={(e) => setAudioOnlyRelay(e.target.checked)}
+            />
+            <Headphones size={15} aria-hidden="true" />
+            <span>
+              Solo audio<span className="switch-text-long"> (sin anuncios)</span>
+            </span>
+          </label>
 
-        <button
-          type="button"
-          className="btn-ghost btn-sm"
-          title="Ver el reproductor en pantalla completa"
-          onClick={toggleFullscreen}
-        >
-          <Maximize2 size={14} />
-          Pantalla completa
-        </button>
+          <span className="toolbar-sep" aria-hidden="true" />
 
-        {joined && (
-          <button type="button" className="btn-ghost btn-sm" onClick={onLeave}>
-            <LogOut size={14} />
-            Desconectar de la playlist
-          </button>
-        )}
+          <div className="btn-group" role="group" aria-label="Opciones de la playlist">
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              title="Ver el reproductor en pantalla completa"
+              aria-label="Pantalla completa"
+              onClick={toggleFullscreen}
+            >
+              <Maximize2 size={14} />
+              <span>Pantalla completa</span>
+            </button>
+
+            {joined && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                title="Desconectar de la playlist"
+                aria-label="Desconectar de la playlist"
+                onClick={onLeave}
+              >
+                <LogOut size={14} />
+                <span>Salir</span>
+              </button>
+            )}
+          </div>
+        </div>
       </header>
 
       {(error || (joined && relayError) || searchError) && (
@@ -795,116 +814,122 @@ export function PlaylistPanel({
         </div>
       )}
 
-      <form className="playlist-add-form" onSubmit={(e) => void handleAdd(e)}>
-        <input
-          type="text"
-          value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="Busca una canción/video en YouTube o pega una URL..."
-        />
-        <button type="submit" className="btn-primary" disabled={searching}>
-          {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
-          {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
-        </button>
-      </form>
+      <div className="playlist-toolbar">
+        <form className="playlist-add-form" onSubmit={(e) => void handleAdd(e)}>
+          <input
+            type="text"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="Busca una canción/video en YouTube o pega una URL..."
+          />
+          <button type="submit" className="btn-primary" disabled={searching}>
+            {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
+            {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
+          </button>
+        </form>
 
-      {spotifyPreview && (
-        <SpotifyImportCard
-          preview={spotifyPreview}
-          saving={savingPreview}
-          onSave={() => void saveSpotify()}
-          onCancel={() => {
-            setSpotifyPreview(null);
-            setUrlInput('');
-          }}
-        />
-      )}
+        {spotifyPreview && (
+          <SpotifyImportCard
+            preview={spotifyPreview}
+            saving={savingPreview}
+            onSave={() => void saveSpotify()}
+            onCancel={() => {
+              setSpotifyPreview(null);
+              setUrlInput('');
+            }}
+          />
+        )}
 
-      {preview && (
-        <PlaylistImportCard
-          preview={preview}
-          onAddAll={() => addPreview(false)}
-          onAddTrack={(t) => onAdd(t.url, t.title)}
-          onPlayAll={() => addPreview(true)}
-          onCancel={closePreview}
-          onSave={() => void savePreview()}
-          saving={savingPreview}
-          onOnlyVideo={
-            pendingVideoUrl
-              ? () => {
-                  onAdd(pendingVideoUrl);
-                  closePreview();
-                }
-              : undefined
-          }
-        />
-      )}
+        {preview && (
+          <PlaylistImportCard
+            preview={preview}
+            onAddAll={() => addPreview(false)}
+            onAddTrack={(t) => onAdd(t.url, t.title)}
+            onPlayAll={() => addPreview(true)}
+            onCancel={closePreview}
+            onSave={() => void savePreview()}
+            saving={savingPreview}
+            onOnlyVideo={
+              pendingVideoUrl
+                ? () => {
+                    onAdd(pendingVideoUrl);
+                    closePreview();
+                  }
+                : undefined
+            }
+          />
+        )}
 
-      {searchResults.length > 0 && (
-        <div className="search-results-panel">
-          <div className="search-results-header">
-            <span>Resultados de YouTube ({searchResults.length})</span>
-            <button
-              type="button"
-              className="icon-btn-sm"
-              onClick={() => setSearchResults([])}
-              title="Cerrar resultados"
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <div className="search-results-list">
-            {searchResults.map((item) => (
-              <div key={item.id} className="search-result-row">
-                {item.thumbnail && (
-                  <img src={item.thumbnail} alt="" className="search-thumb" loading="lazy" />
-                )}
-                <div className="search-meta">
-                  <div className="search-title">{item.title}</div>
-                  <div className="search-sub">
-                    {item.channel}
-                    {item.durationSec !== null ? ` · ${formatTimeSec(item.durationSec)}` : ''}
+        {searchResults.length > 0 && (
+          <div className="search-results-panel">
+            <div className="search-results-header">
+              <span>Resultados de YouTube ({searchResults.length})</span>
+              <button
+                type="button"
+                className="icon-btn-sm"
+                onClick={() => setSearchResults([])}
+                title="Cerrar resultados"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="search-results-list">
+              {searchResults.map((item) => (
+                <div key={item.id} className="search-result-row">
+                  {item.thumbnail && (
+                    <img src={item.thumbnail} alt="" className="search-thumb" loading="lazy" />
+                  )}
+                  <div className="search-meta">
+                    <div className="search-title">{item.title}</div>
+                    <div className="search-sub">
+                      {item.channel}
+                      {item.durationSec !== null ? ` · ${formatTimeSec(item.durationSec)}` : ''}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm"
+                    onClick={() => {
+                      onAdd(item.url, item.title);
+                      setSearchResults([]);
+                      setUrlInput('');
+                    }}
+                  >
+                    <Plus size={14} />
+                    Añadir
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn-primary btn-sm"
-                  onClick={() => {
-                    onAdd(item.url, item.title);
-                    setSearchResults([]);
-                    setUrlInput('');
-                  }}
-                >
-                  <Plus size={14} />
-                  Añadir
-                </button>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {onAddMany && <SavedPlaylists onAddMany={onAddMany} reloadKey={savedReloadKey} />}
+        {onAddMany && <SavedPlaylists onAddMany={onAddMany} reloadKey={savedReloadKey} />}
+      </div>
 
       <div className="playlist-body">
         <div className="player-column">
           <div className="player-frame">
             {!joined ? (
               <div key="join" className="player-join">
-                <Headphones size={36} className="accent-icon" />
-                <p>
-                  Únete para escuchar la playlist en sincronía con el resto. Mientras no te unas, no
-                  se reproduce nada en este dispositivo.
-                </p>
-                <button type="button" className="btn-primary" onClick={onJoin}>
-                  <LogIn size={16} />
-                  Unirse a la reproducción
-                </button>
+                <EmptyState
+                  art="vinyl"
+                  title="Súbete a la pista"
+                  description="Únete para escuchar la playlist en sincronía con el resto. Mientras no te unas, no se reproduce nada en este dispositivo."
+                  actions={
+                    <button type="button" className="btn-primary" onClick={onJoin}>
+                      <LogIn size={16} />
+                      Unirse a la reproducción
+                    </button>
+                  }
+                />
               </div>
             ) : !currentItem ? (
-              <div className="stage-empty">
-                Añade un enlace de YouTube o audio directo para reproducir en sincronía con todos.
-              </div>
+              <EmptyState
+                art="blank-tape"
+                title="Cinta en blanco"
+                description="Busca una canción o pega un enlace de YouTube, Spotify o audio directo para que suene para todos a la vez."
+              />
             ) : useDirectRelay ? (
               <div
                 className={`audio-relay-card ${extractYouTubeId(currentItem.url) ? 'has-cover' : ''}`}
@@ -1146,7 +1171,12 @@ export function PlaylistPanel({
             </span>
           </div>
           {playlist.queue.length === 0 ? (
-            <p className="muted-text">La cola está vacía.</p>
+            <EmptyState
+              art="blank-tape"
+              compact
+              title="Cola vacía"
+              description="La cola está vacía. Graba la primera canción desde la barra de búsqueda."
+            />
           ) : (
             <ul
               className="queue-list"
