@@ -20,6 +20,7 @@ import {
 import { deleteAttachmentFile } from '../routes/files.js';
 import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
+import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 
 export { validateMediaUrl };
 
@@ -39,6 +40,8 @@ const MAX_QUEUE_LENGTH = 1000;
 const HEARTBEAT_MS = 30_000;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX_MESSAGES = 40;
+/** Whiteboard traffic (strokes + cursors) has its own, larger budget per connection. */
+const WHITEBOARD_RATE_MAX_MESSAGES = 400;
 
 export interface PlaylistItem {
   id: number;
@@ -74,6 +77,10 @@ interface Client {
   alive: boolean;
   rateWindowStart: number;
   rateCount: number;
+  /** True while the whiteboard panel is open: only these clients receive its traffic. */
+  whiteboard: boolean;
+  wbRateWindowStart: number;
+  wbRateCount: number;
 }
 
 type ErrorCode =
@@ -139,7 +146,12 @@ function isFiniteNonNegative(v: unknown): v is number {
  * Real-time hub on `/ws`: presence, text chat broadcast and an authoritative,
  * latency-compensated playlist state machine shared by every client.
  */
-export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppConfig): RoomHub {
+export function attachWebSocketHub(
+  server: FastifyInstance,
+  db: DB,
+  config: AppConfig,
+  board: Whiteboard = new Whiteboard(db, config),
+): RoomHub {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   const clients = new Set<Client>();
 
@@ -284,6 +296,20 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
     return [...byUser.values()].sort((a, b) => a.username.localeCompare(b.username));
   };
   const broadcastPresence = () => broadcast({ type: 'presence:state', users: getPresence() });
+
+  /** Sends to every client with the whiteboard open, except `exclude`. */
+  const sendToWhiteboard = (message: unknown, exclude?: Client) => {
+    const data = JSON.stringify(message);
+    for (const c of clients) {
+      if (c.whiteboard && c !== exclude && c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
+    }
+  };
+  /** Who has the board open (deduplicated by user), so viewers can drop stale cursors. */
+  const broadcastWhiteboardPeers = () => {
+    const users = new Map<number, { id: number; username: string }>();
+    for (const c of clients) if (c.whiteboard) users.set(c.user.id, { id: c.user.id, username: c.user.username });
+    sendToWhiteboard({ type: 'whiteboard:peers', users: [...users.values()] });
+  };
 
   const sendError = (
     client: Client,
@@ -691,6 +717,56 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       broadcastPlaylist();
     },
 
+    // ---- whiteboard ("Pizarrón") -------------------------------------------
+    /** Opens the board: the client gets the full scene and starts receiving live updates. */
+    'whiteboard:join': (client) => {
+      client.whiteboard = true;
+      send(client, { type: 'whiteboard:snapshot', elements: board.snapshot(), maxElements: board.options.maxElements });
+      broadcastWhiteboardPeers();
+    },
+
+    'whiteboard:leave': (client) => {
+      if (!client.whiteboard) return;
+      client.whiteboard = false;
+      broadcastWhiteboardPeers();
+    },
+
+    /** Changed elements (new, edited or deleted). Anyone may edit; the server merges by version. */
+    'whiteboard:update': (client, msg) => {
+      if (!client.whiteboard) throw new HubError('INVALID_ACTION', 'Open the whiteboard first');
+      if (!Array.isArray(msg.elements) || msg.elements.length === 0 || msg.elements.length > MAX_ELEMENTS_PER_UPDATE) {
+        throw new HubError('INVALID_ACTION', `elements must be a list of 1-${MAX_ELEMENTS_PER_UPDATE} items`);
+      }
+      const result = board.apply(msg.elements, client.user.id);
+      if (result.accepted.length > 0) {
+        sendToWhiteboard({ type: 'whiteboard:update', elements: result.accepted, userId: client.user.id }, client);
+      }
+      if (result.stale.length > 0) send(client, { type: 'whiteboard:update', elements: result.stale, userId: null });
+      if (result.rejected.length > 0) {
+        throw new HubError('INVALID_ACTION', board.size >= board.options.maxElements
+          ? `The whiteboard is full (${board.options.maxElements} elements)`
+          : 'Some whiteboard elements were refused', { rejected: result.rejected });
+      }
+    },
+
+    /** Pointer position for live cursors: relayed, never stored. */
+    'whiteboard:cursor': (client, msg) => {
+      if (!client.whiteboard) return;
+      const { x, y } = msg;
+      if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const button = msg.button === 'down' ? 'down' : 'up';
+      sendToWhiteboard(
+        { type: 'whiteboard:cursor', userId: client.user.id, username: client.user.username, x, y, button },
+        client,
+      );
+    },
+
+    'whiteboard:clear': (client) => {
+      if (client.user.role !== 'admin') throw new HubError('FORBIDDEN', 'Admin only');
+      const tombstones = board.clear(client.user.id);
+      sendToWhiteboard({ type: 'whiteboard:update', elements: tombstones, userId: client.user.id, cleared: true });
+    },
+
     /** Sent by clients when the current track finishes; deduplicated by itemId. */
     'playlist:ended': (_client, msg) => {
       const current = playlist.queue[playlist.currentIndex];
@@ -702,13 +778,29 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
 
   const handleMessage = (client: Client, raw: RawData) => {
     const now = Date.now();
-    if (now - client.rateWindowStart > RATE_WINDOW_MS) {
-      client.rateWindowStart = now;
-      client.rateCount = 0;
-    }
-    if (++client.rateCount > RATE_MAX_MESSAGES) {
-      sendError(client, 'RATE_LIMITED', 'Too many messages, slow down');
-      return;
+    // Whiteboard frames (`{"type":"whiteboard:...`) use their own budget so drawing never
+    // starves chat/playlist messages and vice versa.
+    const isWhiteboard = raw.toString('latin1', 0, 30).includes('"whiteboard:');
+    if (isWhiteboard) {
+      if (now - client.wbRateWindowStart > RATE_WINDOW_MS) {
+        client.wbRateWindowStart = now;
+        client.wbRateCount = 0;
+      }
+      if (++client.wbRateCount > WHITEBOARD_RATE_MAX_MESSAGES) {
+        if (client.wbRateCount === WHITEBOARD_RATE_MAX_MESSAGES + 1) {
+          sendError(client, 'RATE_LIMITED', 'Too many whiteboard messages, slow down', 'whiteboard:update');
+        }
+        return;
+      }
+    } else {
+      if (now - client.rateWindowStart > RATE_WINDOW_MS) {
+        client.rateWindowStart = now;
+        client.rateCount = 0;
+      }
+      if (++client.rateCount > RATE_MAX_MESSAGES) {
+        sendError(client, 'RATE_LIMITED', 'Too many messages, slow down');
+        return;
+      }
     }
 
     let msg: unknown;
@@ -723,6 +815,10 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       return;
     }
     const type = (msg as { type: string }).type;
+    if (isWhiteboard !== type.startsWith('whiteboard:')) {
+      sendError(client, 'BAD_REQUEST', 'Put "type" first in whiteboard messages', type);
+      return;
+    }
     const handler = Object.hasOwn(handlers, type) ? handlers[type] : undefined;
     if (!handler) {
       sendError(client, 'UNKNOWN_TYPE', `Unknown message type "${type}"`, type);
@@ -760,7 +856,17 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       return;
     }
 
-    const client: Client = { ws, user, voiceChannelId: null, alive: true, rateWindowStart: Date.now(), rateCount: 0 };
+    const client: Client = {
+      ws,
+      user,
+      voiceChannelId: null,
+      alive: true,
+      rateWindowStart: Date.now(),
+      rateCount: 0,
+      whiteboard: false,
+      wbRateWindowStart: Date.now(),
+      wbRateCount: 0,
+    };
     clients.add(client);
 
     ws.on('pong', () => {
@@ -772,6 +878,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       if (!clients.delete(client)) return;
       try {
         broadcastPresence();
+        if (client.whiteboard) broadcastWhiteboardPeers();
       } catch (err) {
         server.log.error({ err }, 'failed to broadcast presence after disconnect');
       }
