@@ -139,6 +139,32 @@ const themes = [
     avatars: ['#2d55f0', '#e8743b', '#1f9d6a', '#b04fc4'],
     sw: [['bg', 'Papel'], ['side', 'Lino'], ['surf', 'Blanco'], ['ink', 'Grafito'], ['ink2', 'Pizarra'], ['ink3', 'Lápiz'], ['acc', 'Cobalto'], ['ok', 'Hoja'], ['live', 'Teja'], ['danger', 'Rojo']],
   },
+  {
+    id: 'mixtape',
+    name: 'Mixtape',
+    one: 'La calle, el vinilo y la cinta: aquí manda la música',
+    concept:
+      'Urbana, descarada y con ritmo, inspirada en la estética callejera de los 90 que reinterpretan juegos como Zenless Zone Zero: futurismo de casete, vinilos, carteles pegados y rotulación gruesa. Negro asfalto, amarillo ácido de cinta de obra y magenta para lo que está en directo. Las esquinas van cortadas, las sombras son duras y desplazadas y las etiquetas parecen pegatinas. La música es la protagonista: lo que suena está siempre arriba, en una pletina, y los estados vacíos son un tocadiscos o una cinta rebobinando.',
+    fonts: 'family=Anton&family=Archivo:wght@400;500;600;700&family=DM+Mono:wght@400;500',
+    font: "'Archivo', system-ui, sans-serif",
+    fontH: "'Anton', Impact, 'Arial Narrow', sans-serif",
+    fontNum: "'DM Mono', ui-monospace, monospace",
+    typeNote: 'Anton (condensada, en mayúsculas) para títulos, etiquetas de pegatina y botones de la llamada; Archivo para leer y DM Mono para tiempos y cifras (@fontsource/anton, @fontsource/archivo, @fontsource/dm-mono).',
+    radii: ['0px', '2px', '4px', '0px'],
+    radiiNote: 'Sin redondeos: la forma la dan las esquinas cortadas (clip-path) y los botones inclinados como carteles.',
+    shadowNote: 'Sombras duras sin desenfoque, desplazadas 4–10 px en negro, y en magenta bajo el botón principal. Al pulsar, el botón “se hunde” sobre su sombra.',
+    iconNote: 'Lucide con trazo grueso de 2,5 px y extremos rectos, más pictogramas propios de música (casete, vinilo, ecualizador) en SVG plano.',
+    stroke: 2.5,
+    cap: 'square',
+    v: {
+      bg: '#0c0c0e', side: '#151517', surf: '#1c1c20', raise: '#27272c', hover: '#323238',
+      ink: '#f4f4ee', ink2: '#c9c9bf', ink3: '#a2a298', acc: '#e4ff1a', accSoft: 'rgba(228,255,26,.14)',
+      onAcc: '#0c0c0e', ok: '#3fd8ff', live: '#ff3d8b', danger: '#ff5136', onDanger: '#140300',
+      line: 'rgba(255,255,255,.10)',
+    },
+    avatars: ['#e4ff1a', '#3fd8ff', '#ff3d8b', '#ff9f1c'],
+    sw: [['bg', 'Asfalto'], ['side', 'Persiana'], ['surf', 'Hormigón'], ['raise', 'Cinta'], ['ink', 'Tiza'], ['ink2', 'Cartel'], ['ink3', 'Polvo'], ['acc', 'Ácido'], ['ok', 'Neón'], ['live', 'Directo'], ['danger', 'Alarma']],
+  },
 ];
 
 /* pares de contraste a verificar (texto/fondo) */
@@ -187,6 +213,8 @@ function sidebar(t) {
 function logo(id) {
   if (id === 'fogata')
     return '<svg viewBox="0 0 32 32" width="22" height="22"><path d="M16 4c1 5 7 7 7 14a7 7 0 0 1-14 0c0-4 2-6 3-8 1 3 3 3 3 3s-2-5 1-9z" fill="currentColor"/></svg>';
+  if (id === 'mixtape')
+    return '<svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="3" y="7" width="26" height="18" rx="1"/><circle cx="11" cy="15" r="2.6"/><circle cx="21" cy="15" r="2.6"/><path d="M8 25l2.5-4h11l2.5 4"/></svg>';
   if (id === 'frecuencia')
     return '<svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="16" cy="16" r="2.5" fill="currentColor"/><path d="M10.5 10.5a8 8 0 0 0 0 11M21.5 10.5a8 8 0 0 1 0 11M6.5 6.5a13.5 13.5 0 0 0 0 19M25.5 6.5a13.5 13.5 0 0 1 0 19"/></svg>';
   return '<svg viewBox="0 0 32 32" width="22" height="22"><circle cx="12.5" cy="16" r="7.5" fill="currentColor" opacity=".55"/><circle cx="19.5" cy="16" r="7.5" fill="currentColor"/></svg>';
@@ -224,8 +252,8 @@ function topbar(t, state) {
 function stage(t, state) {
   if (state === 'participants')
     return `<div class="stage live-stage"><div class="grid">${people.map((p, k) => tile(t, p, k)).join('')}</div></div>`;
-  if (state === 'connecting') return `<div class="stage empty">${t.id === 'fogata' ? fireConnecting() : t.id === 'frecuencia' ? waveConnecting() : rippleConnecting(t)}</div>`;
-  return `<div class="stage empty">${t.id === 'fogata' ? fireEmpty() : t.id === 'frecuencia' ? waveEmpty() : lumenEmpty(t)}</div>`;
+  if (state === 'connecting') return `<div class="stage empty">${t.id === 'fogata' ? fireConnecting() : t.id === 'frecuencia' ? waveConnecting() : t.id === 'mixtape' ? tapeConnecting() : rippleConnecting(t)}</div>`;
+  return `<div class="stage empty">${t.id === 'fogata' ? fireEmpty() : t.id === 'frecuencia' ? waveEmpty() : t.id === 'mixtape' ? vinylEmpty() : lumenEmpty(t)}</div>`;
 }
 
 /* --- estados con identidad --- */
@@ -261,6 +289,29 @@ function lumenEmpty(t) {
   return `<div class="ill lempty"><div class="seats">${av(t, people[0], 0, 'lg')}<span class="seat">${ico('plus', 22)}</span><span class="seat">${ico('plus', 22)}</span></div><h4>La sala está lista</h4><p>Hay sitio para todos. Invita a alguien y empezad a hablar.</p><button class="btn pri">${ico('call', 16)}Llamar a todos</button></div>`;
 }
 
+function tapeConnecting() {
+  const reel = (cx) => `<g class="reel" style="transform-origin:${cx}px 62px"><circle cx="${cx}" cy="62" r="17" fill="var(--bg)" stroke="var(--ink)" stroke-width="3"/><path d="M${cx} 47v30M${cx - 15} 62h30M${cx - 10.6} 51.4l21.2 21.2M${cx + 10.6} 51.4l-21.2 21.2" stroke="var(--ink)" stroke-width="3"/><circle cx="${cx}" cy="62" r="5" fill="var(--acc)"/></g>`;
+  return `<div class="ill tape"><svg viewBox="0 0 200 130" width="220" height="143" aria-hidden="true">
+  <rect x="10" y="12" width="180" height="108" fill="var(--raise)" stroke="#000" stroke-width="4"/><rect x="6" y="8" width="180" height="108" fill="var(--surf)" stroke="var(--ink)" stroke-width="3"/>
+  <rect x="18" y="18" width="156" height="22" fill="var(--acc)"/><text x="26" y="34" font-family="Anton,Impact,sans-serif" font-size="14" fill="#0c0c0e">MIX · SALA PRINCIPAL · LADO A</text>
+  <rect x="40" y="46" width="112" height="34" fill="#000"/><path d="M62 62h68" stroke="#4a3a2a" stroke-width="10"/>${reel(62)}${reel(130)}
+  <path d="M46 116l10-18h80l10 18" fill="var(--raise)" stroke="var(--ink)" stroke-width="3"/>
+</svg><h4>Rebobinando…</h4><p>Conectando con la sala. La música no se corta mientras tanto.</p><span class="prog"><i></i></span></div>`;
+}
+function vinylEmpty() {
+  return `<div class="ill vinyl"><svg viewBox="0 0 200 130" width="220" height="143" aria-hidden="true">
+  <rect x="14" y="14" width="176" height="110" fill="#000"/><rect x="8" y="8" width="176" height="110" fill="var(--surf)" stroke="var(--ink)" stroke-width="3"/>
+  <circle cx="82" cy="63" r="46" fill="#050505"/><circle cx="82" cy="63" r="38" fill="none" stroke="#222" stroke-width="2"/><circle cx="82" cy="63" r="30" fill="none" stroke="#222" stroke-width="2"/><circle cx="82" cy="63" r="22" fill="none" stroke="#222" stroke-width="2"/>
+  <circle cx="82" cy="63" r="13" fill="var(--live)"/><circle cx="82" cy="63" r="2.5" fill="#000"/>
+  <circle cx="158" cy="28" r="8" fill="var(--raise)" stroke="var(--ink)" stroke-width="3"/><path d="M158 28 L162 92 L150 102" fill="none" stroke="var(--ink)" stroke-width="4" stroke-linecap="square"/>
+  <rect x="144" y="100" width="12" height="8" fill="var(--acc)" transform="rotate(30 150 104)"/>
+  <rect x="140" y="104" width="34" height="6" fill="var(--raise)"/>
+</svg><h4>Pista vacía</h4><p>Aún no ha llegado nadie. Pon algo de música o avisa al resto.</p><span class="acts"><button class="btn pri">${ico('call', 16)}Llamar a todos</button><button class="btn">${ico('music', 16)}Poner música</button></span></div>`;
+}
+function deck(t) {
+  return `<div class="deck"><span class="cass"><i></i><i></i></span><div class="dk-t"><small>Sonando en la playlist</small><b>A donde van</b><span>Silvana Estrada · puesta por Lucía</span></div><span class="eq" aria-hidden="true">${Array.from({ length: 36 }, (_, j) => `<i style="--h:${20 + ((j * 37) % 70)}%;--d:${(j % 6) * 0.09}s"></i>`).join('')}</span><span class="num dk-time">1:24 / 3:41</span><span class="dk-b"><button class="ib">${ico('pause', 18)}</button><button class="ib">${ico('next', 18)}</button><button class="ib">${ico('smile', 18)}</button></span></div>`;
+}
+
 function playlist(t) {
   return `<div class="pl">
   <div class="pl-head"><span class="tt">${ico('music', 18)}<b>Playlist sincronizada</b><em class="st okb">Sincronizada · 0 Mbps</em></span>
@@ -276,7 +327,7 @@ function playlist(t) {
   ]
     .map(([a, b, c, d], k) => `<li><span class="num qn">${k + 2}</span><div><b>${a}</b><small>${b} · ${d}</small></div><span class="num">${c}</span></li>`)
     .join('')}</ol>
-  <div class="pl-empty">${t.id === 'fogata' ? 'La cola está vacía: pon la primera canción de la noche.' : t.id === 'frecuencia' ? 'Cola vacía: no hay nada en el aire. Busca o pega una URL.' : 'Todavía no hay canciones. Busca algo o importa una playlist de Spotify.'}</div>
+  <div class="pl-empty">${t.id === 'fogata' ? 'La cola está vacía: pon la primera canción de la noche.' : t.id === 'frecuencia' ? 'Cola vacía: no hay nada en el aire. Busca o pega una URL.' : t.id === 'mixtape' ? 'La cinta está en blanco. Graba la primera: busca, pega una URL o importa de Spotify.' : 'Todavía no hay canciones. Busca algo o importa una playlist de Spotify.'}</div>
 </div>`;
 }
 
@@ -569,6 +620,86 @@ body{background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gr
 .night{margin-top:24px}
 .night .app{height:420px}
 `,
+  mixtape: `
+body{background:radial-gradient(circle,rgba(255,255,255,.045) 1px,transparent 1.3px) 0 0/10px 10px,var(--bg)}
+h1,h2,.ill h4,.spec .big,.tt b{font-family:var(--font-h);text-transform:uppercase;font-weight:400;letter-spacing:.01em}
+h1{font-size:clamp(52px,8vw,96px);line-height:.92}
+.one{display:inline-block;background:var(--acc);color:var(--on-acc);padding:3px 12px;transform:rotate(-1.5deg);box-shadow:4px 4px 0 var(--live)}
+.nav a[aria-current]{border-radius:0;clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);padding-inline:18px}
+.frame{border-radius:0;border:2px solid #000;box-shadow:10px 10px 0 var(--acc)}
+.side{border-inline-end:2px solid #000}
+.logo{border-radius:0;clip-path:polygon(0 0,100% 0,100% 72%,72% 100%,0 100%)}
+.sec{font-family:var(--font-h);text-transform:uppercase;font-weight:400;font-size:14px;letter-spacing:.04em;color:var(--ink2)}
+.row{border-radius:0}
+.row.on{background:var(--acc);color:var(--on-acc);clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%)}
+.row.on .i{color:var(--on-acc)}.row.on .tag.live{background:var(--on-acc);color:var(--acc)}
+.cnt,.tag,.st{border-radius:0;font-family:var(--font-num);font-weight:500}
+.cnt.hot{background:var(--live);color:#140208}
+.mini-live{border-radius:0;background:var(--live);color:#140208}
+.av{border-radius:0;border:0;background:var(--c);color:#0c0c0e;clip-path:polygon(0 0,100% 0,100% 74%,74% 100%,0 100%)}
+.speaking .av.xs,.speaking-soft .av.xs{box-shadow:none}
+.top{border-bottom:2px solid #000;background:var(--side)}
+.np{display:none}
+.tt .i{color:var(--acc)}.tt b{font-size:22px}
+.deck{display:flex;align-items:center;gap:16px;padding:10px 18px;background:var(--acc);color:var(--on-acc);border-bottom:2px solid #000}
+.cass{width:58px;height:38px;border:3px solid #0c0c0e;display:flex;gap:10px;align-items:center;justify-content:center;flex:none}
+.cass i{width:14px;height:14px;border-radius:50%;border:3px dashed #0c0c0e;animation:spin 2.2s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.dk-t{display:flex;flex-direction:column;line-height:1.15;flex:none}
+.dk-t small{font-size:11px;font-weight:700}
+.dk-t b{font-family:var(--font-h);font-weight:400;font-size:22px;text-transform:uppercase;letter-spacing:.02em}
+.dk-t span{font-size:12px;font-weight:600}
+.eq{flex:1;display:flex;align-items:center;gap:3px;height:34px}
+.eq i{flex:1;height:var(--h);background:#0c0c0e;transform-origin:center;animation:eq .7s ease-in-out var(--d) infinite alternate}
+.eq i:nth-child(-n+13){opacity:1}.eq i:nth-child(n+14){opacity:.35}
+@keyframes eq{to{transform:scaleY(.4)}}
+.dk-time{font-size:13px;font-weight:500}
+.deck .ib{color:#0c0c0e}.deck .ib:hover{background:rgba(0,0,0,.12);color:#000}
+.tile{border-radius:0;border:2px solid #000;background:radial-gradient(circle,rgba(255,255,255,.07) 1.2px,transparent 1.5px) 0 0/8px 8px,var(--surf);clip-path:polygon(0 0,100% 0,100% calc(100% - 20px),calc(100% - 20px) 100%,0 100%)}
+.tile.speaking{outline:0;box-shadow:inset 0 0 0 4px var(--acc)}
+.nm{background:var(--ink);color:var(--bg);border-radius:0;transform:skewX(-10deg);font-family:var(--font-h);text-transform:uppercase;font-weight:400;letter-spacing:.04em;font-size:14px;backdrop-filter:none}
+.speaking .nm{background:var(--acc);color:var(--on-acc)}
+.nm .i{color:#b3200f}
+.onair{border-radius:0;background:var(--live);color:#140208;transform:rotate(-4deg);font-family:var(--font-h);font-weight:400;letter-spacing:.06em;font-size:14px;box-shadow:3px 3px 0 #000;top:14px;left:14px}
+.share{background:repeating-linear-gradient(-45deg,rgba(228,255,26,.06) 0 14px,transparent 14px 28px),var(--raise)}
+.q{font-family:var(--font-num)}
+.ctrl{background:var(--side);border-top:2px solid #000;width:auto;max-width:none;padding:12px 16px;gap:14px}
+.cg{border-radius:0;border:2px solid #000;background:var(--bg);transform:skewX(-10deg);box-shadow:3px 3px 0 #000}
+.cg>*{transform:skewX(10deg)}
+.cb{border-radius:0;font-family:var(--font-h);text-transform:uppercase;font-weight:400;letter-spacing:.04em;font-size:15px;color:var(--ink2);padding:0 10px}
+.cb .hint{display:none}
+.cb.act{background:var(--acc);color:var(--on-acc)}
+.cb.hang{border-radius:0;transform:skewX(-10deg);box-shadow:4px 4px 0 #000;border:2px solid #000}
+.cb.hang>*{transform:skewX(10deg)}
+.rng{border-radius:0;height:6px}.rng i::after{border-radius:0;width:8px;height:18px;top:-6px;right:-4px;background:var(--acc);outline:2px solid #000}
+.btn{border-radius:0;border:2px solid #000;font-family:var(--font-h);text-transform:uppercase;font-weight:400;letter-spacing:.04em;font-size:15px;box-shadow:3px 3px 0 #000;transition:transform .08s,box-shadow .08s}
+.btn.pri{box-shadow:4px 4px 0 var(--live)}
+.btn:active{transform:translate(3px,3px);box-shadow:0 0 0 #000}
+.btn.focus,.btn:focus-visible{outline:3px solid var(--ok);outline-offset:4px}
+.track{border-radius:0;border:2px solid #000;width:44px;height:24px}.knob{border-radius:0}
+.sw input:checked+.track{background:var(--acc)}
+.seg,.inp{border-radius:0;border:2px solid #000}.seg button{border-radius:0;font-family:var(--font-h);text-transform:uppercase;font-weight:400;letter-spacing:.04em;font-size:14px}
+.inp kbd{border-radius:0;background:var(--acc);color:var(--on-acc);border:0}
+.pl,.mini,.card{border-radius:0;border:2px solid #000;box-shadow:8px 8px 0 #000}
+.pl-head{background:var(--side);border-bottom:2px solid #000}
+.pl-now{border-radius:0;border:2px solid #000;background:var(--surf)}
+.cover{width:72px;height:72px;border-radius:50%;background:radial-gradient(circle,#0c0c0e 0 6%,var(--live) 7% 26%,#000 27% 30%,transparent 31%),repeating-radial-gradient(circle,#111 0 2px,#1d1d1d 2px 4px);animation:spin 5s linear infinite}
+.bar{border-radius:0;height:16px;background:repeating-linear-gradient(90deg,var(--raise) 0 3px,transparent 3px 5px)}
+.bar i{border-radius:0;background:repeating-linear-gradient(90deg,var(--acc) 0 3px,transparent 3px 5px)}
+.q li .qn{font-family:var(--font-h);font-size:20px;color:var(--acc);width:24px}
+.pl-empty{border:2px dashed var(--acc);border-radius:0;color:var(--ink2)}
+.swc,.icons span,.shadows div{border-radius:0}
+.radii div{border-radius:0!important;clip-path:polygon(0 0,100% 0,100% 72%,80% 100%,0 100%)}
+.shadows div{border:2px solid #000}
+.icons span.on{background:var(--acc)}
+.pick{border-radius:0;border:2px solid #000;transform:rotate(-.6deg);box-shadow:6px 6px 0 #000}
+.reel{animation:spin 1.6s linear infinite}
+.acts{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.mini .deck{display:none}.mini .ctrl{display:none}
+.mini .tile{clip-path:polygon(0 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%)}
+.mini .acts .btn{font-size:13px;padding:0 10px}
+.mini .ill>svg{width:170px}
+`,
 };
 
 /* ---------- página por tema ---------- */
@@ -579,10 +710,12 @@ function page(t, idx) {
       ? '--shadow:0 10px 30px rgba(10,5,0,.45);--shadow-lg:0 24px 60px rgba(10,5,0,.6)'
       : t.id === 'frecuencia'
         ? '--shadow:none;--shadow-lg:none'
-        : '--shadow:0 1px 2px rgba(20,22,30,.06),0 6px 20px rgba(20,22,30,.07);--shadow-lg:0 2px 4px rgba(20,22,30,.06),0 18px 44px rgba(20,22,30,.12)';
+        : t.id === 'mixtape'
+          ? '--shadow:5px 5px 0 #000;--shadow-lg:10px 10px 0 #000'
+          : '--shadow:0 1px 2px rgba(20,22,30,.06),0 6px 20px rgba(20,22,30,.07);--shadow-lg:0 2px 4px rgba(20,22,30,.06),0 18px 44px rgba(20,22,30,.12)';
   const [rs, rm, rl] = t.radii;
   const nav = `<nav class="nav" aria-label="Propuestas"><span>Rediseño · Discord 2</span><a href="index.html">Comparar</a>${themes.map((x) => `<a href="${x.id}.html"${x.id === t.id ? ' aria-current="page"' : ''}>${idx + 1 === themes.indexOf(x) + 1 ? '' : ''}${x.name}</a>`).join('')}</nav>`;
-  const app = (state) => `<div class="app">${sidebar(t)}<div class="main">${topbar(t, state)}${stage(t, state)}${controls(t)}</div></div>`;
+  const app = (state) => `<div class="app">${sidebar(t)}<div class="main">${topbar(t, state)}${t.id === 'mixtape' ? deck(t) : ''}${stage(t, state)}${controls(t)}</div></div>`;
   const nightBlock = t.night
     ? `<div class="night" style="${varsCss(t.night)};--shadow:0 0 0 1px rgba(255,255,255,.07);--shadow-lg:0 0 0 1px rgba(255,255,255,.08),0 20px 50px rgba(0,0,0,.5)"><h3>Lumen de noche</h3><p class="note">La misma lógica con fondos grafito y un cobalto más claro. Se elige en Ajustes o sigue al sistema (<code>prefers-color-scheme</code>).</p><div class="frame">${app('participants')}</div><table>${contrastTable(t.night)}</table></div>`
     : '';
@@ -603,7 +736,7 @@ ${baseCss}
 ${themeCss[t.id]}
 </style></head><body>
 ${nav}
-<header class="band"><p class="one">Propuesta ${idx + 1} de 3 · ${t.one}</p><h1>${t.name}</h1><p class="lead">${t.concept}</p></header>
+<header class="band"><p class="one">Propuesta ${idx + 1} de ${themes.length} · ${t.one}</p><h1>${t.name}</h1><p class="lead">${t.concept}</p></header>
 <section class="band" style="padding-top:0"><div class="frame">${app('participants')}</div><p class="cap">En llamada: cuatro personas, una comparte pantalla y dos hablan (anillo de “hablando”). La barra lateral mantiene la estructura de servidor, canales y salas.</p>${nightBlock}</section>
 <section class="band"><h2>El escenario de voz en sus tres estados</h2><p class="note">Se acabaron las pantallas grises: cada estado tiene ilustración, texto que explica qué pasa y una acción clara. Las animaciones se paran con <code>prefers-reduced-motion</code>.</p>
 <div class="states">${['empty', 'connecting', 'participants']
@@ -636,8 +769,8 @@ function index() {
   return `<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rediseño Discord 2</title>
-<meta name="claude:search" content="Comparativa de tres direcciones visuales para el rediseño de una app de voz, playlist y navegador compartido estilo servidores: Fogata (cálida), Frecuencia (técnica, de estudio de radio) y Lumen (clara, con modo noche). Cada tarjeta enlaza a su maqueta completa.">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700&family=Space+Grotesk:wght@500;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<meta name="claude:search" content="Comparativa de cuatro direcciones visuales para el rediseño de una app de voz, playlist y navegador compartido estilo servidores: Fogata (cálida), Frecuencia (técnica, de estudio de radio) Lumen (clara, con modo noche) y Mixtape (urbana y centrada en la música). Cada tarjeta enlaza a su maqueta completa.">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700&family=Space+Grotesk:wght@500;700&family=Plus+Jakarta+Sans:wght@500;700;800&family=Anton&family=Archivo:wght@500;700&display=swap" rel="stylesheet">
 <style>
 /* VOICE: elección entre tres caminos, clara y directa
    IDEA: tres muestras de material puestas una junto a otra
@@ -651,7 +784,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Plus Jakarta
 .band{padding:clamp(28px,4vw,64px) max(5vw,16px);max-width:1320px;margin:0 auto}
 h1{font:800 clamp(34px,5vw,52px)/1.05 'Plus Jakarta Sans',sans-serif;margin:0 0 10px;text-wrap:balance}
 .lead{color:var(--ink2);max-width:68ch;margin:0;font-size:17px}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:28px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin-top:28px}
+@media(max-width:1180px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .pc{display:flex;flex-direction:column;text-decoration:none;color:var(--i);background:var(--b);border-radius:var(--r);overflow:hidden;border:1px solid var(--line);font-family:var(--f);transition:transform .2s}
 .pc:hover{transform:translateY(-3px)}.pc:focus-visible{outline:3px solid var(--a);outline-offset:3px}
 .mock{display:grid;grid-template-columns:30% 1fr;height:220px;margin:14px 14px 0;border-radius:calc(var(--r) * .6);overflow:hidden;border:1px solid rgba(127,127,127,.18)}
@@ -671,7 +805,7 @@ ul{color:var(--ink2);max-width:72ch;padding-inline-start:1.2em}
 @media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.pc{transition:none}}
 </style></head><body>
-<header class="band"><h1>Tres caminos para la nueva cara de Discord 2</h1><p class="lead">Las tres mantienen la estructura de servidor, canales de texto y salas de voz. Cambia la personalidad: el color, la forma, la tipografía y cómo se sienten los estados vacíos y de carga. Abre cada una para ver la maqueta completa, los estados del escenario, la playlist y su sistema de diseño con el contraste verificado.</p>
+<header class="band"><h1>Cuatro caminos para la nueva cara de Discord 2</h1><p class="lead">Las cuatro mantienen la estructura de servidor, canales de texto y salas de voz. Cambia la personalidad: el color, la forma, la tipografía y cómo se sienten los estados vacíos y de carga. Abre cada una para ver la maqueta completa, los estados del escenario, la playlist y su sistema de diseño con el contraste verificado.</p>
 <div class="grid">${cards}</div></header>
 <section class="band" style="padding-top:0"><h2>Qué se hará igual elijas la que elijas</h2><ul>
 <li>Tokens CSS (variables) para color, tipografía, radios, sombras y movimiento, y componentes base: botón, interruptor, input, badge, tarjeta y modal.</li>
