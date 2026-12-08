@@ -6,7 +6,11 @@ import { BrandSettingsPanel } from '../src/components/BrandSettingsPanel.js';
 import { ProfileSettingsModal } from '../src/components/ProfileSettingsModal.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
 import { DEFAULT_AUDIO_SETTINGS } from '../src/utils/audioSettings.js';
+import { BrandTitle } from '../src/components/ui/BrandTitle.js';
 import {
+  BRAND_TAGLINE_MAX,
+  BRAND_WORD_MAX,
+  brandNameSize,
   brandDocumentTitle,
   brandName,
   getBrand,
@@ -138,7 +142,7 @@ describe('marca visible «Yo y los X»', () => {
 
     fireEvent.change(screen.getByLabelText('Palabra que sigue a «Yo y los»'), { target: { value: 'Vagos' } });
     fireEvent.change(screen.getByLabelText(/Subtítulo/), { target: { value: 'Cara B' } });
-    expect(screen.getByTestId('brand-preview-name')).toHaveTextContent('Yo y los Vagos');
+    expect(screen.getByTestId('brand-preview')).toHaveTextContent('Yo y los Vagos');
     expect(screen.getByText('Yo y los Vagos — Voz, streaming y co-watching')).toBeInTheDocument();
     // The live brand only changes after saving.
     expect(screen.getByTestId('brand-name')).toHaveTextContent('Yo y los Panas');
@@ -167,5 +171,53 @@ describe('marca visible «Yo y los X»', () => {
     render(<ProfileSettingsModal user={{ id: 1, username: 'ana', role: 'admin' }} {...props} />);
     fireEvent.click(screen.getByRole('tab', { name: /servidor/i }));
     expect(screen.getByLabelText('Palabra que sigue a «Yo y los»')).toHaveValue('Panas');
+  });
+
+  describe('textos largos', () => {
+    const maxWord = 'W'.repeat(BRAND_WORD_MAX);
+    const maxTagline = 't'.repeat(BRAND_TAGLINE_MAX);
+
+    it('shrinks the name progressively by length', () => {
+      expect(brandNameSize({ word: 'Panas', tagline: '' })).toBe('s'); // «Yo y los Panas», 14
+      expect(brandNameSize({ word: 'Compas del', tagline: '' })).toBe('m'); // 19
+      expect(brandNameSize({ word: 'Compas del Barrio', tagline: '' })).toBe('l'); // 26
+      expect(brandNameSize({ word: maxWord, tagline: '' })).toBe('l');
+      // Counts characters, not UTF-16 units.
+      expect(brandNameSize({ word: 'Ñ'.repeat(7), tagline: '' })).toBe('s');
+    });
+
+    it('the header keeps the full text in title, with size and long-tagline classes', () => {
+      render(<BrandTitle brand={{ word: maxWord, tagline: maxTagline }} />);
+      const name = screen.getByTitle(`Yo y los ${maxWord}`);
+      expect(name).toHaveClass('server-name', 'brand-size-l');
+      expect(screen.getByTitle(maxTagline)).toHaveClass('server-subtitle', 'brand-tagline-long');
+    });
+
+    it('short brands keep the normal size and no tagline element when empty', () => {
+      const { container } = render(<BrandTitle brand={{ word: 'Panas', tagline: '' }} />);
+      expect(screen.getByTitle('Yo y los Panas')).toHaveClass('brand-size-s');
+      expect(container.querySelector('.server-subtitle')).toBeNull();
+    });
+
+    it('the login title shrinks and exposes the full name', () => {
+      act(() => setBrand({ word: maxWord, tagline: maxTagline }));
+      render(<AuthGate onLogin={vi.fn()} onRegister={vi.fn()} error={null} loading={false} />);
+      const h1 = screen.getByRole('heading', { level: 1 });
+      expect(h1).toHaveClass('brand-size-l');
+      expect(h1).toHaveAttribute('title', `Yo y los ${maxWord}`);
+      expect(screen.getByTitle(maxTagline)).toBeInTheDocument();
+    });
+
+    it('the admin fields show a character counter and cap the length', () => {
+      render(<BrandSettingsPanel />);
+      const wordInput = screen.getByLabelText('Palabra que sigue a «Yo y los»');
+      expect(wordInput).toHaveAttribute('maxLength', String(BRAND_WORD_MAX));
+      expect(screen.getByLabelText(`5 de ${BRAND_WORD_MAX} caracteres`)).toHaveTextContent(`5/${BRAND_WORD_MAX}`);
+      fireEvent.change(wordInput, { target: { value: maxWord } });
+      const counter = screen.getByLabelText(`${BRAND_WORD_MAX} de ${BRAND_WORD_MAX} caracteres`);
+      expect(counter).toHaveClass('is-near');
+      expect(screen.getByLabelText(/Subtítulo/)).toHaveAttribute('maxLength', String(BRAND_TAGLINE_MAX));
+      expect(screen.getByLabelText(`20 de ${BRAND_TAGLINE_MAX} caracteres`)).toBeInTheDocument();
+    });
   });
 });

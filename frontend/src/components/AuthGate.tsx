@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
-import { brandName, useBrand } from '../utils/brand.js';
+import { brandName, brandNameSize, useBrand } from '../utils/brand.js';
 import { BrandMark } from './ui/BrandMark.js';
 
 interface AuthGateProps {
@@ -66,8 +66,10 @@ export function AuthGate({ onLogin, onRegister, error, loading }: AuthGateProps)
         <div className="auth-brand">
           <BrandMark size={56} className="auth-logo" />
           <div className="auth-brand-text">
-            <h1>{brandName(brand)}</h1>
-            {brand.tagline && <p>{brand.tagline}</p>}
+            <h1 className={`brand-size-${brandNameSize(brand)}`} title={brandName(brand)}>
+              {brandName(brand)}
+            </h1>
+            {brand.tagline && <p title={brand.tagline}>{brand.tagline}</p>}
           </div>
         </div>
 

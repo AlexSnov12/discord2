@@ -20,7 +20,7 @@ import {
 import { nativeBridge } from './utils/nativeBridge.js';
 import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { EmptyState } from './components/ui/EmptyState.js';
-import { brandName, useBrand } from './utils/brand.js';
+import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 
 export function App() {
   const store = useRoomStore();
@@ -163,7 +163,9 @@ export function App() {
           >
             <Menu size={18} />
           </button>
-          <span className="mobile-topbar-title">{brandName(brand)}</span>
+          <span className={`mobile-topbar-title brand-size-${brandNameSize(brand)}`} title={brandName(brand)}>
+            {brandName(brand)}
+          </span>
           {totalUnread > 0 && (
             <span className="badge badge-unread" aria-label={`${totalUnread} mensajes sin leer`}>
               {totalUnread > 99 ? '99+' : totalUnread}

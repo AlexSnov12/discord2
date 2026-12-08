@@ -16,8 +16,8 @@ import {
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
 import { nativeBridge } from '../utils/nativeBridge.js';
-import { brandName, useBrand } from '../utils/brand.js';
-import { BrandMark } from './ui/BrandMark.js';
+import { brandNameSize, useBrand } from '../utils/brand.js';
+import { BrandTitle } from './ui/BrandTitle.js';
 
 interface ChannelSidebarProps {
   user: User;
@@ -67,6 +67,7 @@ export function ChannelSidebar({
   const [busy, setBusy] = useState(false);
 
   const brand = useBrand();
+  const compactPill = wsStatus === 'connected' && brandNameSize(brand) !== 's';
   const isAdmin = user.role === 'admin';
   const textChannels = channels.filter((c) => c.type === 'text');
   const voiceChannels = channels.filter((c) => c.type === 'voice');
@@ -93,19 +94,14 @@ export function ChannelSidebar({
   return (
     <aside className="sidebar" aria-label="Navegación del servidor">
       <div className="sidebar-header">
-        <div className="server-title">
-          <BrandMark size={34} />
-          <div className="server-title-text">
-            <span title={brandName(brand)}>{brandName(brand)}</span>
-            {brand.tagline && (
-              <small className="server-subtitle" title={brand.tagline}>
-                {brand.tagline}
-              </small>
-            )}
-          </div>
-        </div>
-        <span className={`ws-pill ws-${wsStatus}`} title={`WebSocket: ${wsStatus}`}>
-          {wsStatus === 'connected' ? 'En línea' : 'Reconectando'}
+        <BrandTitle brand={brand} />
+        <span
+          className={`ws-pill ws-${wsStatus}${compactPill ? ' ws-pill-compact' : ''}`}
+          title={wsStatus === 'connected' ? 'En línea' : `WebSocket: ${wsStatus}`}
+        >
+          {/* With a long name the «En línea» text is kept for screen readers only (a problem state
+              always stays visible). */}
+          <span className="ws-pill-text">{wsStatus === 'connected' ? 'En línea' : 'Reconectando'}</span>
         </span>
       </div>
 

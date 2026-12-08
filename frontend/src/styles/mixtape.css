@@ -1014,3 +1014,128 @@ input[type='checkbox']:not(.ui-switch) {
 .settings-tabs {
   flex-wrap: wrap;
 }
+
+/* --- Marca: el nombre «Yo y los X» baja de tamaño si es largo (brandNameSize), ocupa como
+   mucho dos líneas y luego se recorta con elipsis (el texto entero va en title). --- */
+.server-title-text .server-name.brand-size-m {
+  font-size: 1rem;
+}
+.server-title-text .server-name.brand-size-l {
+  font-size: 0.875rem;
+  letter-spacing: 0.01em;
+}
+.server-subtitle.brand-tagline-long {
+  font-size: var(--mx-text-xs);
+  letter-spacing: -0.01em;
+}
+.auth-brand h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.auth-brand h1.brand-size-m {
+  font-size: 1.7rem;
+}
+.auth-brand h1.brand-size-l {
+  font-size: 1.35rem;
+  line-height: 1.05;
+}
+.auth-brand p {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand-hint-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.brand-count {
+  flex-shrink: 0;
+  font: 400 var(--mx-text-xs) / 1 var(--mx-font-mono);
+  color: var(--mx-polvo);
+}
+.brand-count.is-near {
+  color: var(--mx-aviso);
+}
+/* La vista previa reproduce la cabecera de la barra lateral con su ancho real. */
+.brand-preview-sidebar {
+  width: min(100%, 236px);
+  height: var(--mx-header-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.6rem;
+  background: var(--mx-asfalto);
+  border-bottom: 1px solid var(--mx-linea);
+}
+/* Con un nombre mediano o largo, «En línea» queda solo como punto (texto para lectores de
+   pantalla y en title) para dejar sitio al nombre. Los estados de problema no se compactan. */
+.ws-pill.ws-pill-compact {
+  padding: 0.35rem;
+}
+@media (max-width: 900px) {
+  /* Barra lateral estrecha (236px): conectado se ve siempre como punto. */
+  .sidebar-header .ws-pill.ws-connected {
+    padding: 0.35rem;
+  }
+  .sidebar-header .ws-pill.ws-connected .ws-pill-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+.ws-pill.ws-pill-compact .ws-pill-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .server-title-text .server-name.brand-size-m {
+    font-size: 0.9375rem;
+  }
+  .server-title-text .server-name.brand-size-l {
+    font-size: var(--mx-text-sm);
+    letter-spacing: 0;
+  }
+}
+@media (max-width: 720px) {
+  .mobile-topbar-title {
+    min-width: 0;
+  }
+  .mobile-topbar-title.brand-size-m {
+    font-size: 0.9375rem;
+  }
+  .mobile-topbar-title.brand-size-l {
+    font-size: var(--mx-text-sm);
+  }
+}
+/* La rejilla del login no debe crecer con el subtítulo largo (que se recorta con elipsis). */
+.auth-backdrop {
+  grid-template-columns: minmax(0, 1fr);
+}
+.auth-brand {
+  min-width: 0;
+}
+@media (max-width: 480px) {
+  .auth-brand h1 {
+    font-size: 1.75rem;
+  }
+  .auth-brand h1.brand-size-m {
+    font-size: 1.45rem;
+  }
+  .auth-brand h1.brand-size-l {
+    font-size: 1.15rem;
+  }
+}

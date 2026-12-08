@@ -4,12 +4,23 @@ import {
   BRAND_TAGLINE_MAX,
   BRAND_WORD_MAX,
   brandDocumentTitle,
-  brandName,
+  brandNameSize,
   setBrand,
   useBrand,
 } from '../utils/brand.js';
 import { feedback } from '../utils/feedback.js';
-import { BrandMark } from './ui/BrandMark.js';
+import { BrandTitle } from './ui/BrandTitle.js';
+
+/** «12/24» counter; turns to the warning colour near the limit. */
+function CharCount({ value, max, id }: { value: string; max: number; id: string }) {
+  const used = [...value.trim().replace(/\s+/g, ' ')].length;
+  const near = used >= max - 3;
+  return (
+    <small id={id} className={`brand-count${near ? ' is-near' : ''}`} aria-label={`${used} de ${max} caracteres`}>
+      {used}/{max}
+    </small>
+  );
+}
 
 /**
  * «Servidor» tab of the settings (admin only): the visible name «Yo y los X» and the tagline.
@@ -75,13 +86,16 @@ export function BrandSettingsPanel() {
             maxLength={BRAND_WORD_MAX}
             placeholder="Panas"
             aria-label="Palabra que sigue a «Yo y los»"
-            aria-describedby="brand-word-hint"
+            aria-describedby="brand-word-hint brand-word-count"
             disabled={saving}
           />
         </span>
-        <small id="brand-word-hint" className="brand-hint">
-          Hasta {BRAND_WORD_MAX} caracteres: letras, números, espacios y . - ' &amp;
-        </small>
+        <span className="brand-hint-row">
+          <small id="brand-word-hint" className="brand-hint">
+            Letras, números, espacios y . - ' &amp;
+          </small>
+          <CharCount value={word} max={BRAND_WORD_MAX} id="brand-word-count" />
+        </span>
       </label>
 
       <label className="field-label">
@@ -96,22 +110,25 @@ export function BrandSettingsPanel() {
           }}
           maxLength={BRAND_TAGLINE_MAX}
           placeholder="Esta vez es personal"
-          aria-describedby="brand-tagline-hint"
+          aria-describedby="brand-tagline-hint brand-tagline-count"
           disabled={saving}
         />
-        <small id="brand-tagline-hint" className="brand-hint">
-          Opcional, hasta {BRAND_TAGLINE_MAX} caracteres.
-        </small>
+        <span className="brand-hint-row">
+          <small id="brand-tagline-hint" className="brand-hint">
+            Opcional.
+          </small>
+          <CharCount value={tagline} max={BRAND_TAGLINE_MAX} id="brand-tagline-count" />
+        </span>
       </label>
 
       <div className="brand-preview" aria-label="Vista previa">
         <span className="brand-preview-label">Vista previa</span>
-        <div className="server-title">
-          <BrandMark size={34} />
-          <div className="server-title-text">
-            <span data-testid="brand-preview-name">{brandName(preview)}</span>
-            {preview.tagline && <small className="server-subtitle">{preview.tagline}</small>}
-          </div>
+        {/* Mismo ancho que la barra lateral, para ver si el nombre cabe. */}
+        <div className="brand-preview-sidebar" data-testid="brand-preview">
+          <BrandTitle brand={preview} />
+          <span className={`ws-pill ws-connected${brandNameSize(preview) !== 's' ? ' ws-pill-compact' : ''}`}>
+            <span className="ws-pill-text">En línea</span>
+          </span>
         </div>
         <span className="brand-preview-window">{brandDocumentTitle(preview)}</span>
       </div>

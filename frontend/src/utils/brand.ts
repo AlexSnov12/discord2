@@ -22,6 +22,24 @@ const TITLE_SUFFIX = 'Voz, streaming y co-watching';
 const CACHE_KEY = 'discord2.brand';
 
 export const brandName = (brand: Brand): string => `Yo y los ${brand.word}`;
+export type BrandSize = 's' | 'm' | 'l';
+
+/**
+ * Size step for the visible name, so long names shrink progressively before wrapping:
+ * up to 16 characters («Yo y los Panas») normal, up to 24 a bit smaller, longer ones smallest.
+ * The CSS classes are `brand-size-s|m|l` (styles.css).
+ */
+export function brandNameSize(brand: Brand): BrandSize {
+  const length = [...brandName(brand)].length;
+  if (length <= 16) return 's';
+  if (length <= 24) return 'm';
+  return 'l';
+}
+
+/** Taglines longer than this get the smaller type step (`brand-tagline-long`). */
+export const BRAND_TAGLINE_LONG = 32;
+export const isLongTagline = (brand: Brand): boolean => [...brand.tagline].length > BRAND_TAGLINE_LONG;
+
 export const brandDocumentTitle = (brand: Brand): string => `${brandName(brand)} — ${TITLE_SUFFIX}`;
 
 function readCache(): Brand {
