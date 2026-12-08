@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
 import { TextChat } from './components/TextChat.js';
@@ -18,6 +18,7 @@ import {
   type AudioSettings,
 } from './utils/audioSettings.js';
 import { nativeBridge } from './utils/nativeBridge.js';
+import { EmptyState } from './components/ui/EmptyState.js';
 
 export function App() {
   const store = useRoomStore();
@@ -27,6 +28,11 @@ export function App() {
   activeVoiceChannelIdRef.current = store.activeVoiceChannelId;
   const [voiceDeafened, setVoiceDeafened] = useState(false);
   const playlistShown = store.activeView === 'playlist';
+  // Narrow windows: the sidebar becomes a drawer. Close it whenever the user navigates.
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => {
+    setNavOpen(false);
+  }, [store.activeView, store.activeChannelId, store.activeVoiceChannelId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,7 +120,14 @@ export function App() {
     : [];
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${navOpen ? ' nav-open' : ''}`}>
+      <button
+        type="button"
+        className="sidebar-backdrop"
+        aria-label="Cerrar menú"
+        tabIndex={-1}
+        onClick={() => setNavOpen(false)}
+      />
       <ChannelSidebar
         user={store.user}
         channels={store.channels}
@@ -137,6 +150,23 @@ export function App() {
       />
 
       <main className="main-stage">
+        <div className="mobile-topbar">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Abrir menú de canales"
+            aria-expanded={navOpen}
+            onClick={() => setNavOpen(true)}
+          >
+            <Menu size={18} />
+          </button>
+          <span className="mobile-topbar-title">Discord 2</span>
+          {totalUnread > 0 && (
+            <span className="badge badge-unread" aria-label={`${totalUnread} mensajes sin leer`}>
+              {totalUnread > 99 ? '99+' : totalUnread}
+            </span>
+          )}
+        </div>
         {store.incomingRing && (
           <IncomingCallBanner
             ring={store.incomingRing}
@@ -238,7 +268,17 @@ export function App() {
 
           {store.activeView === 'voice' && !activeVoiceChannel && (
             <div className="stage-empty">
-              Selecciona una sala de voz en la barra lateral para conectarte.
+              <EmptyState
+                art="vinyl"
+                title="Elige una sala"
+                description="Entra en una sala de voz desde la barra lateral para hablar, compartir pantalla y reaccionar."
+                actions={
+                  <button type="button" className="btn-primary mobile-only" onClick={() => setNavOpen(true)}>
+                    <PhoneCall size={15} />
+                    Ver salas de voz
+                  </button>
+                }
+              />
             </div>
           )}
 

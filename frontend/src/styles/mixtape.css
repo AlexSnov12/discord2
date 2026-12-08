@@ -1,0 +1,651 @@
+/* =====================================================================
+   Mixtape — piezas de identidad y componentes base nuevos.
+   Se carga después de styles.css. Pautas de uso: docs/DISENO.md
+   ===================================================================== */
+
+/* ---------- Avatar "disquete" ----------
+   Cuerpo del color de identidad con esquina cortada y obturador; la foto o la inicial
+   van en un marco interior. El tamaño lo da la clase de tamaño (xs, small, lg…). */
+.avatar-floppy {
+  --av-c: var(--mx-id-1);
+  --av-size: 34px;
+  --av-pad: calc(var(--av-size) * 0.1);
+  position: relative;
+  width: var(--av-size);
+  height: var(--av-size);
+  flex-shrink: 0;
+  display: grid;
+  padding: var(--av-pad);
+  padding-top: calc(var(--av-pad) * 1.7);
+  background: var(--av-c);
+  clip-path: polygon(0 0, 100% 0, 100% 76%, 76% 100%, 0 100%);
+  font-size: calc(var(--av-size) * 0.42);
+}
+
+/* Obturador metálico del disquete. */
+.avatar-floppy::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 28%;
+  width: 44%;
+  height: calc(var(--av-pad) * 1.2);
+  background: rgba(5, 5, 6, 0.45);
+}
+
+.avatar-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--mx-asfalto);
+  border: max(1px, calc(var(--av-size) * 0.045)) solid var(--mx-tinta);
+}
+
+.avatar-floppy .avatar-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-initial {
+  font-family: var(--mx-font-display);
+  font-weight: 400;
+  line-height: 1;
+  color: var(--av-c);
+  text-transform: uppercase;
+}
+
+.avatar-floppy.xs {
+  --av-size: 20px;
+  padding: 2px;
+}
+
+.avatar-floppy.xs::before,
+.pill-quality .avatar-floppy::before {
+  display: none;
+}
+
+.avatar-floppy.small {
+  --av-size: 32px;
+}
+
+.avatar-floppy.avatar-lg {
+  --av-size: 76px;
+}
+
+.participant-tile .avatar-floppy.participant-tile-avatar {
+  --av-size: clamp(44px, calc(var(--tile-h, 140px) * 0.48), 132px);
+  filter: drop-shadow(4px 4px 0 var(--mx-tinta));
+}
+
+.pill-quality .avatar-floppy.small {
+  --av-size: 18px;
+  padding: 2px;
+  margin-right: 0.15rem;
+}
+
+.chat-layout .avatar-floppy.small {
+  --av-size: calc(36px * var(--chat-scale));
+  width: var(--av-size);
+  height: var(--av-size);
+  font-size: calc(var(--av-size) * 0.42);
+}
+
+.avatar-button {
+  border-radius: 0;
+}
+
+/* ---------- Interruptor (sustituye al checkbox nativo) ----------
+   Uso: <input type="checkbox" role="switch" className="ui-switch" /> dentro de un <label>. */
+.ui-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  border: 2px solid var(--mx-tinta);
+  background: var(--mx-cinta-alta);
+  cursor: pointer;
+  transition: background var(--mx-base) var(--mx-ease);
+}
+
+.ui-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: var(--mx-cartel);
+  transition: transform var(--mx-base) var(--mx-ease), background var(--mx-base) var(--mx-ease);
+}
+
+.ui-switch:checked {
+  background: var(--mx-acido);
+}
+
+.ui-switch:checked::after {
+  transform: translateX(20px);
+  background: var(--mx-sobre-acido);
+}
+
+.ui-switch:focus-visible {
+  outline: 2px solid var(--mx-neon);
+  outline-offset: 2px;
+}
+
+.ui-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Fila etiqueta + interruptor para cabeceras y barras. */
+.switch-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: var(--mx-control-h-sm);
+  font-size: var(--mx-text-sm);
+  font-weight: 600;
+  color: var(--mx-cartel);
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch-field:has(.ui-switch:checked) {
+  color: var(--mx-tiza);
+}
+
+/* ---------- Grupo de botones (control segmentado) ---------- */
+.btn-group {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  gap: 2px;
+  background: var(--mx-asfalto);
+  border: 1px solid var(--mx-linea-fuerte);
+}
+
+.btn-group > .btn-ghost {
+  border: 0;
+  background: transparent;
+  min-height: 30px;
+}
+
+.btn-group > .btn-ghost:hover:not(:disabled) {
+  background: var(--mx-cinta-alta);
+}
+
+/* Separador vertical entre grupos de una cabecera. */
+.toolbar-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 0.25rem 0;
+  background: var(--mx-linea-fuerte);
+}
+
+/* ---------- Sliders (input range) ---------- */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+  --range-fill: var(--mx-acido);
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+  background: var(--mx-cinta-alta);
+  border: 1px solid var(--mx-tinta);
+}
+
+input[type='range']::-moz-range-track {
+  height: 6px;
+  background: var(--mx-cinta-alta);
+  border: 1px solid var(--mx-tinta);
+}
+
+input[type='range']::-moz-range-progress {
+  height: 6px;
+  background: var(--range-fill);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 18px;
+  margin-top: -7px;
+  background: var(--mx-acido);
+  border: 2px solid var(--mx-tinta);
+  border-radius: 0;
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 8px;
+  height: 16px;
+  background: var(--mx-acido);
+  border: 2px solid var(--mx-tinta);
+  border-radius: 0;
+}
+
+input[type='range']:focus-visible {
+  outline: 2px solid var(--mx-neon);
+  outline-offset: 2px;
+}
+
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Casillas que siguen siendo casillas (listas de opciones): mismo lenguaje. */
+input[type='checkbox']:not(.ui-switch) {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--mx-acido);
+}
+
+/* ---------- Estados vacíos y de carga con ilustración ---------- */
+.empty-state-mx {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  max-width: 420px;
+  margin: auto;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.empty-state-art svg {
+  width: 210px;
+  height: auto;
+  display: block;
+}
+
+.empty-state-title {
+  margin: 0.6rem 0 0;
+  font: 400 var(--mx-text-xl) / 1.05 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  color: var(--mx-tiza);
+}
+
+.empty-state-text {
+  margin: 0;
+  max-width: 36ch;
+  font-size: var(--mx-text-md);
+  color: var(--mx-cartel);
+}
+
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.empty-state-progress {
+  width: 170px;
+  height: 6px;
+  margin-top: 0.5rem;
+  background: var(--mx-cinta-alta);
+  border: 1px solid var(--mx-tinta);
+  overflow: hidden;
+}
+
+.empty-state-progress i {
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--mx-acido);
+  animation: mx-slide 1.4s ease-in-out infinite;
+}
+
+.empty-state-mx.is-compact {
+  padding: 0.75rem;
+  gap: 0.25rem;
+}
+
+.empty-state-mx.is-compact .empty-state-art svg {
+  width: 130px;
+}
+
+.empty-state-mx.is-compact .empty-state-title {
+  font-size: var(--mx-text-lg);
+}
+
+.empty-state-mx.is-compact .empty-state-text {
+  font-size: var(--mx-text-sm);
+}
+
+.mx-reel,
+.mx-vinyl {
+  transform-box: view-box;
+}
+
+.is-spinning .mx-reel {
+  animation: mx-spin 1.6s linear infinite;
+}
+
+.empty-state-mx .mx-vinyl {
+  animation: mx-spin 6s linear infinite;
+}
+
+.mx-skeleton {
+  animation: mx-blink 1.6s ease-in-out infinite;
+}
+
+.mx-signal {
+  stroke-dasharray: 260;
+  animation: mx-trace 2.2s linear infinite;
+}
+
+@keyframes mx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mx-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes mx-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes mx-trace {
+  from {
+    stroke-dashoffset: 260;
+  }
+  to {
+    stroke-dashoffset: -260;
+  }
+}
+
+/* La sala sola: estado vacío arriba y tu propia ficha en la tira inferior. */
+.stage-solo {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+}
+
+/* ---------- Playlist: barra de búsqueda integrada y playlists guardadas ---------- */
+.playlist-toolbar {
+  background: var(--mx-persiana);
+  border-bottom: var(--mx-border);
+}
+
+.playlist-toolbar .playlist-add-form {
+  border-bottom: 0;
+}
+
+.playlist-toolbar .saved-playlists {
+  margin: 0;
+  padding: 0 1rem 0.55rem;
+}
+
+.saved-playlists-toggle {
+  min-height: 28px;
+  font: 400 0.8125rem/1.2 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--mx-cartel);
+}
+
+.saved-playlists-toggle:hover {
+  color: var(--mx-tiza);
+}
+
+.queue-column .section-header {
+  margin-bottom: 0.25rem;
+}
+
+.queue-column .empty-state-mx {
+  margin: 1rem auto;
+}
+
+/* Barra de reproducción en segundo plano: una pletina con la cinta girando. */
+.playlist-mini-bar .accent-icon {
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  background: var(--mx-acido);
+  color: var(--mx-sobre-acido);
+}
+
+/* La barra de controles de la llamada se compacta según el ancho de la propia vista,
+   no de la ventana: así cabe en una sola línea también con la lista de miembros abierta. */
+.voice-stage {
+  container-type: inline-size;
+  container-name: voice;
+}
+
+@container voice (max-width: 980px) {
+  .control-btn > span:not(.screen-share-summary) {
+    display: none;
+  }
+
+  .control-btn {
+    padding: 0 0.8rem;
+  }
+}
+
+@container voice (max-width: 760px) {
+  .control-btn > .screen-share-summary {
+    display: none;
+  }
+}
+
+@container voice (max-width: 520px) {
+  .voice-controls .sticker-sound-control input[type='range'] {
+    width: 3.5rem;
+  }
+}
+
+.chat-composer input {
+  min-width: 0;
+}
+
+/* ---------- Navegación en ventanas estrechas ---------- */
+.mobile-topbar,
+.mobile-only {
+  display: none !important;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 1180px) {
+  .stage-actions .btn-group .btn-ghost span,
+  .stage-actions .switch-text-long {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .playlist-body {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+
+  .members-drawer {
+    width: 200px;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+
+  .members-drawer {
+    display: none;
+  }
+
+  .playlist-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .queue-column {
+    border-left: none;
+    border-top: var(--mx-border);
+    max-height: 240px;
+  }
+
+}
+
+@media (max-width: 720px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 900;
+    width: min(300px, 86vw);
+    transform: translateX(-105%);
+    transition: transform var(--mx-base) var(--mx-ease);
+    box-shadow: var(--mx-shadow-lg);
+  }
+
+  .app-shell.nav-open .sidebar {
+    transform: none;
+  }
+
+  .app-shell.nav-open .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 890;
+    background: rgba(5, 5, 6, 0.7);
+    border: 0;
+    padding: 0;
+  }
+
+  .mobile-only {
+    display: inline-flex !important;
+  }
+
+  .mobile-topbar {
+    display: flex !important;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 48px;
+    padding: 0 0.6rem;
+    background: var(--mx-asfalto);
+    border-bottom: 1px solid var(--mx-linea);
+    flex-shrink: 0;
+  }
+
+  .mobile-topbar-title {
+    font: 400 1.05rem/1 var(--mx-font-display);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-header {
+    flex-wrap: wrap;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .stage-actions {
+    flex-shrink: 1;
+  }
+
+  .stage-title h2 {
+    font-size: 1.1rem;
+  }
+
+  .voice-content,
+  .player-column {
+    padding: 0.6rem;
+  }
+
+  .neko-frame-wrap {
+    margin: 0.5rem;
+  }
+
+  .message-feed {
+    padding: 0.75rem;
+  }
+
+  .voice-controls {
+    gap: 0.4rem;
+    padding: 0.55rem;
+  }
+
+  .transport-seek {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  /* La playlist pasa a una sola columna desplazable: reproductor, controles y cola. */
+  .panel-stage:not(.is-fullscreen) .playlist-body {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .panel-stage:not(.is-fullscreen) .player-frame {
+    flex: none;
+    aspect-ratio: 16 / 9;
+    min-height: 300px;
+  }
+
+  .panel-stage:not(.is-fullscreen) .queue-column {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .stage-title .pill-quality {
+    display: none;
+  }
+
+  .empty-state-art svg {
+    width: 160px;
+  }
+
+  .empty-state-title {
+    font-size: 1.5rem;
+  }
+
+  .stage-participants.is-strip {
+    height: clamp(96px, 20vh, 160px);
+  }
+}
+
+@media (max-width: 480px) {
+  .stage-actions .btn-ghost span,
+  .switch-field .switch-text-long {
+    display: none;
+  }
+
+  .chat-size-control {
+    display: none;
+  }
+}

@@ -17,7 +17,8 @@ describe('Avatar', () => {
   it('falls back to the initial when the image fails to load, and retries on a new src', () => {
     const { rerender } = render(<Avatar src="/broken.png" name="Beto" />);
     fireEvent.error(screen.getByRole('img', { name: 'Beto' }));
-    expect(screen.queryByRole('img')).toBeNull();
+    // The fallback is still an accessible image (the floppy disk with the initial), without src.
+    expect(screen.getByRole('img', { name: 'Beto' })).not.toHaveAttribute('src');
     expect(screen.getByLabelText('Beto')).toHaveTextContent('B');
 
     rerender(<Avatar src="/ok.png" name="Beto" />);

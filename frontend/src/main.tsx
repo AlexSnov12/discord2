@@ -3,7 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { installLocalRtcShortcutFromDesktop } from './utils/localRtcShortcut.js';
 import { primeVoiceCues } from './utils/soundEffects.js';
+// Mixtape: fuentes empaquetadas (funciona sin conexión en la app de escritorio) y estilos.
+import '@fontsource/anton/400.css';
+import '@fontsource-variable/archivo/index.css';
+import '@fontsource/dm-mono/400.css';
+import '@fontsource/dm-mono/500.css';
+import './styles/tokens.css';
 import './styles.css';
+import './styles/mixtape.css';
 
 // Desktop app on the server's own PC: reach LiveKit over loopback instead of the VPN.
 installLocalRtcShortcutFromDesktop();

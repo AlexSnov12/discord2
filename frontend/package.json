@@ -10,6 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource/anton": "^5.3.1",
+    "@fontsource/dm-mono": "^5.3.1",
     "@livekit/components-react": "^2.9.0",
     "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "livekit-client": "^2.11.0",

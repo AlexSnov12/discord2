@@ -49,6 +49,7 @@ import { streamIdFor, stripViewerSuffix } from '../utils/streamId.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
+import { EmptyState } from './ui/EmptyState.js';
 import { StickerPicker } from './StickerPicker.js';
 import {
   ScreenShareMenu,
@@ -1320,6 +1321,21 @@ export function VoiceStage({
     }
   }, [connState, nativeMode]);
 
+  const isLinking =
+    connState === ConnectionState.Connecting || connState === ConnectionState.Reconnecting;
+  const aloneInRoom =
+    connState === ConnectionState.Connected &&
+    participantCards.length === 1 &&
+    participantCards[0]!.isLocal;
+  const showStageState = !hasStreams && (participantCards.length === 0 || aloneInRoom);
+
+  const ringAll = () => {
+    if (!onRingAll) return;
+    onRingAll();
+    setRingSent(true);
+    window.setTimeout(() => setRingSent(false), 3000);
+  };
+
   return (
     <section
       className={compact ? 'voice-dock' : 'voice-stage'}
@@ -1463,11 +1479,7 @@ export function VoiceStage({
                 <button
                   type="button"
                   className="btn-primary btn-sm"
-                  onClick={() => {
-                    onRingAll();
-                    setRingSent(true);
-                    window.setTimeout(() => setRingSent(false), 3000);
-                  }}
+                  onClick={ringAll}
                   title="Hacer sonar el timbre a todos los conectados que no están en esta sala"
                 >
                   <PhoneCall size={14} />
@@ -1637,21 +1649,60 @@ export function VoiceStage({
                 </div>
               )}
 
-              {(!isFullscreen || participantsPanelOpen) && (
+              {showStageState && (
+                <div className="stage-solo">
+                  {participantCards.length === 0 && isLinking ? (
+                    <EmptyState
+                      art="tape"
+                      busy
+                      title={connState === ConnectionState.Reconnecting ? 'Reconectando…' : 'Rebobinando…'}
+                      description={`Conectando con ${channel.name}. Tu micro estará listo en un momento.`}
+                    />
+                  ) : participantCards.length === 0 ? (
+                    <EmptyState
+                      art="signal"
+                      title="Sin señal"
+                      description="Se perdió la conexión con la sala de voz. Sal y vuelve a entrar para reconectar."
+                      actions={
+                        <button type="button" className="btn-danger" onClick={onLeave}>
+                          <PhoneOff size={15} />
+                          Salir de la sala
+                        </button>
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      art="vinyl"
+                      title="Pista vacía"
+                      description="Aún no ha llegado nadie. Avisa al resto o pon algo de música mientras tanto."
+                      actions={
+                        onRingAll ? (
+                          <button type="button" className="btn-primary" onClick={ringAll}>
+                            <PhoneCall size={15} />
+                            {ringSent ? 'Llamando a todos...' : 'Llamar a todos'}
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  )}
+                </div>
+              )}
+
+              {(!isFullscreen || participantsPanelOpen) && participantCards.length > 0 && (
                 <div
                   className={`stage-participants ${
                     isFullscreen
                       ? isFullscreenSide
                         ? 'is-side'
                         : 'is-bottom'
-                      : hasStreams
+                      : hasStreams || aloneInRoom
                         ? 'is-strip'
                         : 'is-full'
                   }`}
                 >
                   <AdaptiveGrid
                     gap={isFullscreen || hasStreams ? 8 : 12}
-                    maxTileWidth={isFullscreen ? 200 : hasStreams ? 280 : 480}
+                    maxTileWidth={isFullscreen ? 200 : hasStreams || aloneInRoom ? 280 : 480}
                     ariaLabel="Participantes en la sala de voz"
                   >
                     {participantCards.map((p) => {

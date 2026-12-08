@@ -25,6 +25,7 @@ Este repositorio contiene **Discord 2**, una aplicación de voz, video y navegad
 - `frontend/` — UI en React + Vite + TypeScript (`livekit-client`, `useRoomStore`, `VoiceStage.tsx`, `NekoPanel.tsx`, `utils/nativeBridge.ts`).
   - Tests: `npm --prefix frontend test -- --run`
   - Build / Typecheck: `npm --prefix frontend run build`
+  - **Diseño visual «Mixtape»:** toda pantalla o componente nuevo sigue `docs/DISENO.md` (tokens `--mx-*` en `frontend/src/styles/tokens.css`, `mixtape.css`, `components/ui/EmptyState.tsx`, avatar disquete en `Avatar.tsx`, lista de comprobación al final).
 - `backend/` — Servidor Node.js / TypeScript (auth, salas, tokens LiveKit con soporte `viewerToken`, configuración Neko).
   - Stickers: `backend/src/routes/stickers.ts` (importa `.wastickers`/zip con el lector `zip.ts`, valida imagen/sonido por bytes en `stickerMedia.ts`, guarda en `FILES_DIR/stickers/<paquete>/`), mensaje WS `sticker:react` en `ws/roomHub.ts` (cooldown por usuario en servidor, difusión solo al canal de voz) y, en el frontend, `StickerPicker.tsx`, `StickerReactionLayer.tsx` y `utils/stickerSound.ts` (Web Audio, ganancia fija 0.35 × volumen del usuario). Límites con `STICKER_*` (ver `.env.example`).
 - `native-client/` — Motor multimedia nativo en Rust (`discord2-native-client`): audio (`cpal`, `nnnoiseless`), captura de pantalla y audio del sistema (`xdg-desktop-portal` + PipeWire en Linux, `scap` en Windows/macOS), y cliente LiveKit SFU. Expone puente JSON-RPC 2.0 en `ws://127.0.0.1:47821`.

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frecuencia · Rediseño Discord 2</title>
+<meta name="claude:search" content="Maqueta de la propuesta visual “Frecuencia” para el rediseño de una app de voz y playlist compartida estilo servidores. Muestra la paleta con contraste verificado, la tipografía, los componentes, la barra lateral, el escenario de voz en sus estados vacío, conectando y con participantes, la playlist y la barra de controles.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: propuesta de diseño, concreta y comparable
+   IDEA: Un estudio de radio entre amigos
+   PICTURE: la propia app maquetada a tamaño real
+   COLOUR and TYPE: paleta propia de la dirección, contraste AA verificado
+   LAYOUT: maqueta grande, estados, playlist y sistema de diseño */
+:root{color-scheme:dark;--bg:#0a0e0f;--side:#0f1517;--surf:#141c1f;--raise:#1b2629;--hover:#233236;--ink:#e6f2ef;--ink2:#a9bdb8;--ink3:#85998f;--acc:#43e8c3;--acc-soft:rgba(67,232,195,.12);--on-acc:#032019;--ok:#43e8c3;--live:#ff5468;--danger:#ff5468;--on-danger:#1d0004;--line:rgba(180,255,235,.11);--font:'Space Grotesk', system-ui, sans-serif;--font-h:'Space Grotesk', system-ui, sans-serif;--font-num:'JetBrains Mono', ui-monospace, monospace;--r-sm:2px;--r-md:4px;--r-lg:8px;--stroke:2;--cap:square;--shadow:none;--shadow-lg:none}
+
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font);overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.i{fill:none;stroke:currentColor;stroke-width:var(--stroke);stroke-linecap:var(--cap);stroke-linejoin:round;flex:none}
+.num{font-family:var(--font-num);font-variant-numeric:tabular-nums}
+.nav{position:sticky;top:0;z-index:5;display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px max(4vw,16px);background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.nav a{padding:8px 14px;border-radius:var(--r-md);text-decoration:none;font-weight:600;font-size:14px;color:var(--ink2)}
+.nav a[aria-current]{background:var(--acc);color:var(--on-acc)}
+.nav span{margin-inline-end:auto;font-weight:700}
+.band{padding:clamp(28px,4vw,56px) max(4vw,16px);max-width:1320px;margin:0 auto}
+h1{font:700 clamp(36px,5vw,52px)/1.05 var(--font-h);margin:0 0 8px;text-wrap:balance}
+h2{font:700 26px/1.15 var(--font-h);margin:0 0 6px}
+h3{font:600 17px/1.3 var(--font-h);margin:0 0 10px}
+.lead{font-size:17px;max-width:68ch;color:var(--ink2);margin:0}
+.one{color:var(--acc);font-weight:600;margin:0 0 10px;font-size:17px}
+.note{color:var(--ink3);font-size:14px;margin:4px 0 18px;max-width:70ch}
+.frame{overflow-x:auto;overflow-y:hidden;border-radius:var(--r-lg);border:1px solid var(--line);box-shadow:var(--shadow-lg)}
+.app{display:grid;grid-template-columns:248px minmax(0,1fr);min-width:980px;height:640px;background:var(--bg);color:var(--ink)}
+.side{background:var(--side);display:flex;flex-direction:column;gap:2px;padding:12px 10px;border-inline-end:1px solid var(--line);font-size:14px}
+.srv{display:flex;align-items:center;gap:10px;padding:6px 6px 14px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.srv b{display:block;font-size:15px}.srv small{display:block;color:var(--ink3);font-size:12px}
+.logo{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--r-md);background:var(--acc);color:var(--on-acc);flex:none}
+.dot-on{width:9px;height:9px;border-radius:50%;background:var(--ok);margin-inline-start:auto;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+.sec{display:flex;justify-content:space-between;align-items:center;color:var(--ink3);font-size:12px;font-weight:600;padding:12px 8px 4px}
+.row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:var(--r-sm);color:var(--ink2);text-decoration:none;cursor:pointer}
+.row:hover{background:var(--hover);color:var(--ink)}
+.row span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.unread{color:var(--ink);font-weight:600}
+.row.on{background:var(--acc-soft);color:var(--ink);font-weight:600}
+.row.on .i{color:var(--acc)}
+.cnt,.tag{font-style:normal;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--raise);color:var(--ink2)}
+.cnt.hot{background:var(--acc);color:var(--on-acc)}
+.tag.live{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.peers{display:flex;flex-direction:column;gap:2px;padding:2px 0 6px 30px}
+.peer{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ink2);padding:3px 4px}
+.peer .i{color:var(--danger)}
+.mini-live{font-style:normal;font-size:10px;font-weight:700;color:var(--on-danger);background:var(--danger);padding:0 6px;border-radius:999px}
+.av{--c:#888;display:grid;place-items:center;border-radius:50%;background:color-mix(in srgb,var(--c) 26%,var(--surf));color:var(--ink);font-weight:700;font-size:12px;width:32px;height:32px;flex:none;border:2px solid color-mix(in srgb,var(--c) 70%,transparent)}
+.av.xs{width:20px;height:20px;font-size:8px;border-width:1.5px}.av.sm{width:34px;height:34px}.av.lg{width:88px;height:88px;font-size:24px;border-width:3px}
+.speaking .av.xs,.speaking-soft .av.xs{box-shadow:0 0 0 2px var(--ok)}
+.me{margin-top:auto;display:flex;align-items:center;gap:9px;padding:10px 6px 2px;border-top:1px solid var(--line)}
+.me b{display:block;font-size:14px}.me small{display:block;font-size:12px;color:var(--ok)}
+.me-act{margin-inline-start:auto;display:flex;gap:2px}
+.me-act button,.ib{border:0;background:transparent;color:var(--ink2);width:32px;height:32px;display:grid;place-items:center;border-radius:var(--r-sm);cursor:pointer}
+.me-act button:hover,.ib:hover{background:var(--hover);color:var(--ink)}
+.main{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.top{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px}
+.tt{display:flex;align-items:center;gap:9px;white-space:nowrap}.tt .i{color:var(--acc)}.tt b{font-size:16px}
+.np{display:flex;align-items:center;gap:7px;color:var(--ink2);margin-inline-start:auto;font-size:13px;padding:5px 11px;border-radius:999px;background:var(--surf);border:1px solid var(--line)}
+.st{font-style:normal;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--raise);color:var(--ink2);white-space:nowrap}
+.st.okb{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.st.wait{background:color-mix(in srgb,var(--live) 16%,transparent);color:var(--live)}
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--raise);color:var(--ink);font:600 14px/1 var(--font);padding:0 16px;min-height:40px;border-radius:var(--r-md);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.pri{background:var(--acc);color:var(--on-acc);border-color:transparent}
+.btn.pri:hover{filter:brightness(1.07)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--ink2)}
+.btn.dang{background:var(--danger);color:var(--on-danger);border-color:transparent}
+.btn.sm{min-height:32px;padding:0 12px;font-size:13px}
+.btn.focus,.btn:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.stage{flex:1;min-height:0;display:grid;place-items:center;padding:18px;position:relative;overflow:hidden}
+.live-stage{place-items:stretch}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:12px;width:100%;height:100%}
+.tile{position:relative;display:grid;place-items:center;background:var(--surf);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;min-height:150px}
+.tile.speaking{outline:2px solid var(--ok);outline-offset:-2px}
+.tl{position:absolute;inset:auto 10px 10px 10px;display:flex;align-items:center;gap:8px}
+.nm{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--bg) 78%,transparent);backdrop-filter:blur(6px)}
+.nm .i{color:var(--danger)}
+.q{font-size:11px;font-family:var(--font-num);color:var(--ink2);margin-inline-start:auto}
+.share{position:absolute;inset:0;background:linear-gradient(160deg,color-mix(in srgb,var(--acc) 22%,var(--raise)),var(--surf));display:grid;place-items:center}
+.share-ui{width:62%;aspect-ratio:16/9;border-radius:var(--r-sm);background:var(--bg);display:grid;grid-template-columns:1fr 3fr;grid-template-rows:auto 1fr;gap:6px;padding:8px;opacity:.85}
+.share-ui span{background:var(--raise);border-radius:3px}.share-ui span:first-child{grid-column:1/-1;height:10px}
+.onair{position:absolute;top:10px;left:10px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--danger);color:var(--on-danger)}
+.ctrl{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 16px 16px;flex-wrap:nowrap;width:max-content;max-width:100%}
+.cg{display:flex;gap:4px;padding:4px;border-radius:var(--r-md);background:var(--surf);border:1px solid var(--line)}
+.cb{display:inline-flex;align-items:center;gap:7px;border:0;background:transparent;color:var(--ink2);font:600 13px/1 var(--font);min-height:40px;padding:0 12px;border-radius:var(--r-sm);cursor:pointer}
+.cb:hover{background:var(--hover);color:var(--ink)}
+.cb.act{color:var(--ink)}
+.cb .hint{font-style:normal;font-size:10px;color:var(--ink3);font-family:var(--font-num)}
+.cb.hang{background:var(--danger);color:var(--on-danger);padding:0 16px;border-radius:var(--r-md)}
+.volg{align-items:center;padding:4px 12px;gap:10px;color:var(--ink2)}
+.rng{width:90px;height:6px;border-radius:999px;background:var(--raise);position:relative}
+.rng i{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:var(--acc)}
+.rng i::after{content:"";position:absolute;right:-7px;top:-4px;width:14px;height:14px;border-radius:50%;background:var(--ink)}
+.ill{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;max-width:380px}
+.ill h4{margin:6px 0 0;font:700 19px/1.2 var(--font-h)}
+.ill p{margin:0 0 8px;color:var(--ink2);font-size:14px}
+.prog{width:160px;height:4px;border-radius:999px;background:var(--raise);overflow:hidden}
+.prog i{display:block;width:40%;height:100%;background:var(--acc);border-radius:inherit;animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+.states{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.mini{border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;background:var(--bg);display:flex;flex-direction:column;height:380px;box-shadow:var(--shadow)}
+.mini .top{padding:8px 12px}.mini .np,.mini .top .btn{display:none}.mini .tt b{font-size:14px}
+.mini .stage{padding:12px}.mini .tile{min-height:0}.mini .av.lg{width:56px;height:56px;font-size:17px}
+.mini .ill>svg{width:150px;height:auto}.mini .ill h4{font-size:16px}.mini .ill p{font-size:13px}
+.cap{font-size:13px;color:var(--ink3);margin:8px 2px 0}
+.pl{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--shadow)}
+.pl-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
+.pl-head .seg{margin-inline-start:auto}
+.seg{display:inline-flex;padding:3px;gap:3px;border-radius:var(--r-md);background:var(--surf);border:1px solid var(--line)}
+.seg button{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--ink2);font:600 13px/1 var(--font);min-height:32px;padding:0 11px;border-radius:var(--r-sm);cursor:pointer}
+.seg button:hover{background:var(--hover);color:var(--ink)}
+.sw{display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:500;cursor:pointer;position:relative;color:var(--ink2)}
+.sw input{position:absolute;opacity:0;width:1px;height:1px}
+.track{width:40px;height:22px;border-radius:999px;background:var(--hover);position:relative;transition:background .2s;flex:none}
+.knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--ink);transition:transform .2s}
+.sw input:checked+.track{background:var(--acc)}
+.sw input:checked+.track .knob{transform:translateX(18px);background:var(--on-acc)}
+.sw input:checked~span:last-child{color:var(--ink)}
+.sw input:focus-visible+.track{outline:2px solid var(--acc);outline-offset:3px}
+.pl-search{display:flex;gap:10px;padding:14px 16px}
+.inp{flex:1;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;border-radius:var(--r-md);background:var(--surf);border:1px solid var(--line);color:var(--ink3)}
+.inp .ph{flex:1;font-size:15px}
+.inp kbd{font:600 11px/1 var(--font-num);padding:3px 6px;border-radius:4px;border:1px solid var(--line);color:var(--ink3)}
+.inp.small{flex:0 1 220px;min-height:40px}
+.pl-now{display:flex;align-items:center;gap:14px;margin:0 16px;padding:12px;border-radius:var(--r-lg);background:var(--surf);border:1px solid var(--line)}
+.cover{width:64px;height:64px;border-radius:var(--r-md);background:linear-gradient(135deg,var(--acc),color-mix(in srgb,var(--acc) 30%,var(--live)));flex:none}
+.meta{flex:1;display:flex;flex-direction:column;gap:2px}
+.meta small{color:var(--ink3);font-size:13px}
+.bar{height:5px;border-radius:999px;background:var(--raise);margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:inherit}
+.times{display:flex;justify-content:space-between;font-size:11px;color:var(--ink3)}
+.tr{display:flex;gap:2px}
+.q{list-style:none;margin:10px 0 0;padding:0 16px 8px}
+.q li{display:flex;align-items:center;gap:14px;padding:9px 6px;border-bottom:1px solid var(--line);font-size:14px}
+.q li div{flex:1}.q li small{display:block;color:var(--ink3);font-size:12px}.q li>.num{color:var(--ink3);font-size:13px}
+.qn{width:18px;text-align:right}
+.pl-empty{margin:6px 16px 16px;padding:14px;border:1.5px dashed var(--line);border-radius:var(--r-md);color:var(--ink3);font-size:14px;text-align:center}
+.sys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:var(--r-lg);padding:20px;box-shadow:var(--shadow)}
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:10px}
+.swc{border-radius:var(--r-md);overflow:hidden;border:1px solid var(--line);font-size:12px}
+.swc i{display:block;height:46px}.swc span{display:block;padding:6px 8px 7px;color:var(--ink2)}.swc b{display:block;color:var(--ink);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:14px}
+td{padding:6px 6px;border-bottom:1px solid var(--line)}
+td.num{text-align:right;white-space:nowrap}
+.pair{display:inline-grid;place-items:center;width:34px;height:24px;border-radius:5px;font-weight:700;border:1px solid var(--line)}
+.pass{color:var(--ok);font-weight:700;white-space:nowrap}.fail{color:var(--danger);font-weight:700}
+.spec .big{font:700 40px/1.05 var(--font-h);margin:0}
+.spec .md{font:600 20px/1.3 var(--font-h);margin:6px 0}
+.spec p{margin:4px 0;color:var(--ink2)}
+.radii{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.radii div{width:72px;height:56px;background:var(--raise);border:1px solid var(--line);display:grid;place-items:center;font-size:11px;color:var(--ink2);font-family:var(--font-num)}
+.shadows{display:flex;gap:18px;margin-top:16px}
+.shadows div{flex:1;height:64px;border-radius:var(--r-md);background:var(--surf);display:grid;place-items:center;font-size:12px;color:var(--ink2)}
+.icons{display:flex;flex-wrap:wrap;gap:10px}
+.icons span{width:44px;height:44px;display:grid;place-items:center;border-radius:var(--r-md);background:var(--raise);color:var(--ink)}
+.icons span.on{background:var(--acc);color:var(--on-acc)}
+.comp{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.pick{margin-top:28px;padding:18px 20px;border-radius:var(--r-lg);background:var(--acc-soft);border:1px solid color-mix(in srgb,var(--acc) 40%,transparent);color:var(--ink)}
+@media(max-width:900px){.states,.sys{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.pl-head .seg{margin:0}.pl-search{flex-direction:column}.shadows{flex-direction:column}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+
+body{background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:48px 48px;background-attachment:fixed}
+.app{background:var(--bg)}
+.sec{font-family:var(--font-num);font-weight:500;font-size:11px;color:var(--ink3)}
+.cnt,.tag,.st{font-family:var(--font-num);border-radius:3px;font-weight:500}
+.logo{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.row.on{background:transparent;box-shadow:inset 2px 0 0 var(--acc);border-radius:0 4px 4px 0}
+.av{border-radius:4px}
+.tile{border-radius:var(--r-lg);background:linear-gradient(var(--surf),var(--surf)) padding-box}
+.tile.speaking{outline:1px solid var(--acc);box-shadow:inset 0 0 40px rgba(67,232,195,.08)}
+.tl{inset:auto 0 0 0;padding:8px 10px;background:var(--side);border-top:1px solid var(--line);border-radius:0}
+.nm{background:transparent;padding:0;backdrop-filter:none}
+.vu{display:flex;gap:2px;align-items:flex-end;height:14px;margin-inline-start:auto}
+.vu i{width:4px;height:var(--h);background:var(--acc);opacity:.9}
+.vu i:nth-child(n+11){background:var(--live)}
+.speaking .vu i{animation:vu .5s ease-in-out infinite alternate}
+.vu i:nth-child(odd){animation-delay:.15s}
+@keyframes vu{to{transform:scaleY(.55)}}
+.vu i{transform-origin:bottom}
+.onair{border-radius:3px;font-family:var(--font-num);letter-spacing:.06em;box-shadow:0 0 14px rgba(255,84,104,.6)}
+.ctrl{width:auto;max-width:none;justify-content:space-between;border-top:1px solid var(--line);background:var(--side);padding:10px 14px;gap:8px}
+.cg{border-radius:4px;padding:3px;gap:2px;background:var(--bg)}
+.cb{border-radius:3px;font-family:var(--font-num);font-weight:500;font-size:12px}
+.cb.act{background:var(--acc-soft);color:var(--acc);box-shadow:inset 0 -2px 0 var(--acc)}
+.cb.hang{border-radius:4px}
+.btn{border-radius:4px}
+.btn.pri{box-shadow:0 0 18px rgba(67,232,195,.25)}
+.rng{border-radius:0;height:4px}.rng i::after{border-radius:2px;width:8px;height:16px;top:-6px;right:-4px}
+.np{border-radius:4px;font-family:var(--font-num);font-size:12px}
+.scope{position:relative;width:320px;height:90px;border:1px solid var(--line);background:repeating-linear-gradient(90deg,transparent 0 31px,var(--line) 31px 32px),repeating-linear-gradient(0deg,transparent 0 29px,var(--line) 29px 30px),var(--side);overflow:hidden;border-radius:4px}
+.scope svg{position:absolute;inset:0;width:100%;height:100%}
+.sine{stroke-dasharray:400;animation:trace 1.8s linear infinite;filter:drop-shadow(0 0 4px var(--acc))}
+@keyframes trace{from{stroke-dashoffset:400}to{stroke-dashoffset:-400}}
+.scan{position:absolute;top:0;bottom:0;width:2px;background:var(--acc);opacity:.5;animation:scan 1.8s linear infinite}
+@keyframes scan{from{left:0}to{left:100%}}
+.dial{display:flex;gap:12px;align-items:baseline;margin-top:12px;font-weight:600}
+.dial b{font-size:12px;color:var(--acc);font-weight:500}
+.track{border-radius:3px}.knob{border-radius:2px}
+.seg,.inp{border-radius:4px}.seg button{border-radius:3px}
+.cover{border-radius:4px;background:repeating-linear-gradient(90deg,var(--acc) 0 3px,transparent 3px 6px),var(--raise)}
+.bar{border-radius:0;height:3px}
+.pl-empty{border-style:solid;border-radius:4px;font-family:var(--font-num);font-size:13px}
+.mini .ctrl{display:none}.mini .scope{width:240px}
+
+</style></head><body>
+<nav class="nav" aria-label="Propuestas"><span>Rediseño · Discord 2</span><a href="index.html">Comparar</a><a href="fogata.html">Fogata</a><a href="frecuencia.html" aria-current="page">Frecuencia</a><a href="lumen.html">Lumen</a><a href="mixtape.html">Mixtape</a></nav>
+<header class="band"><p class="one">Propuesta 2 de 4 · Un estudio de radio entre amigos</p><h1>Frecuencia</h1><p class="lead">Precisa y técnica, con alma de mesa de mezclas: líneas finas, retícula visible, medidores de nivel reales y una luz roja de “en antena” cuando alguien comparte. El acento verde señal marca lo activo y las cifras van en monoespaciada. Ideal si os gusta ver qué pasa por dentro (bitrate, resolución, latencia).</p></header>
+<section class="band" style="padding-top:0"><div class="frame"><div class="app"><aside class="side">
+  <div class="srv"><span class="logo"><svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="16" cy="16" r="2.5" fill="currentColor"/><path d="M10.5 10.5a8 8 0 0 0 0 11M21.5 10.5a8 8 0 0 1 0 11M6.5 6.5a13.5 13.5 0 0 0 0 19M25.5 6.5a13.5 13.5 0 0 1 0 19"/></svg></span><div><b>Discord 2</b><small>Esta vez es personal</small></div><span class="dot-on" title="En línea"></span></div>
+  <div class="sec">Actividades</div>
+  <a class="row"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><span>Playlist</span><em class="cnt">230</em></a>
+  <a class="row"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></svg><span>Navegador</span><em class="tag">Neko</em></a>
+  <div class="sec">Canales de texto <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+  <a class="row"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg><span>general</span></a>
+  <a class="row unread"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg><span>mejoras</span><em class="cnt hot">3</em></a>
+  <a class="row"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg><span>memes</span></a>
+  <div class="sec">Salas de voz <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+  <a class="row on"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><span>Sala principal</span><em class="tag live">4</em></a>
+  <div class="peers"><span class="peer speaking"><span class="av xs" style="--c:#43e8c3">AD</span>admin</span><span class="peer speaking-soft"><span class="av xs" style="--c:#f2d45c">LU</span>Lucía</span><span class="peer muted"><span class="av xs" style="--c:#8fb8ff">MA</span>Marco<svg class="i" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 2l20 20M15 9.3V5a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 10v1a7 7 0 0 1-1.3 4M5 10v1a7 7 0 0 0 11.3 5.5M12 18v4"/></svg></span><span class="peer screen"><span class="av xs" style="--c:#ff8fa3">SO</span>Sofía<em class="mini-live">en directo</em></span></div>
+  <a class="row"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><span>Sala de juegos</span></a>
+  <div class="me"><span class="av sm" style="--c:#43e8c3">AD</span><div><b>admin</b><small>Sala principal</small></div><span class="me-act"><button><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4"/></svg></button><button><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg></button><button><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button></span></div>
+</aside><div class="main"><div class="top"><span class="tt"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><b>Sala principal</b><em class="st okb">4 en la sala · 32 ms</em></span><span class="np"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><span>Sonando: <b>A donde van</b></span></span><button class="btn pri sm"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Llamar a todos</button></div><div class="stage live-stage"><div class="grid"><div class="tile speaking"><span class="av lg" style="--c:#43e8c3">AD</span><div class="tl"><span class="nm">admin</span><span class="vu"><i style="--h:15%"></i><i style="--h:30%"></i><i style="--h:47%"></i><i style="--h:46%"></i><i style="--h:63%"></i><i style="--h:80%"></i><i style="--h:79%"></i><i style="--h:96%"></i><i style="--h:91%"></i><i style="--h:68%"></i><i style="--h:63%"></i><i style="--h:58%"></i><i style="--h:35%"></i><i style="--h:30%"></i></span></div></div><div class="tile speaking-soft"><span class="av lg" style="--c:#f2d45c">LU</span><div class="tl"><span class="nm">Lucía</span><span class="vu"><i style="--h:15%"></i><i style="--h:30%"></i><i style="--h:47%"></i><i style="--h:46%"></i><i style="--h:63%"></i><i style="--h:80%"></i><i style="--h:79%"></i><i style="--h:96%"></i><i style="--h:91%"></i><i style="--h:68%"></i><i style="--h:63%"></i><i style="--h:58%"></i><i style="--h:35%"></i><i style="--h:30%"></i></span></div></div><div class="tile muted"><span class="av lg" style="--c:#8fb8ff">MA</span><div class="tl"><span class="nm"><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 2l20 20M15 9.3V5a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 10v1a7 7 0 0 1-1.3 4M5 10v1a7 7 0 0 0 11.3 5.5M12 18v4"/></svg>Marco</span><span class="vu"><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i></span></div></div><div class="tile screen"><div class="share"><div class="share-ui"><span></span><span></span><span></span></div><span class="onair">EN ANTENA</span></div><div class="tl"><span class="nm">Sofía</span><span class="vu"><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i></span><span class="q">1080p · 60</span></div></div></div></div><div class="ctrl">
+  <div class="cg"><button class="cb act"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4"/></svg><span>Micro</span></button><button class="cb "><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg><span>Audio</span></button></div>
+  <div class="cg"><button class="cb "><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m4 0h4a2 2 0 0 1 2 2v3.3l1 1L22 8v8M2 2l20 20"/></svg><span>Cámara</span></button><button class="cb "><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M9 10l3-3 3 3M12 7v6"/></svg><span>Pantalla</span><em class="hint">1080p60</em></button><button class="cb "><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg><span>Reaccionar</span></button></div>
+  <div class="cg volg"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg><span class="rng"><i style="width:72%"></i></span></div>
+  <button class="cb hang"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6A2 2 0 0 1 22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1M5.2 13.3A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8M22 2 2 22"/></svg><span>Colgar</span></button>
+</div></div></div></div><p class="cap">En llamada: cuatro personas, una comparte pantalla y dos hablan (anillo de “hablando”). La barra lateral mantiene la estructura de servidor, canales y salas.</p></section>
+<section class="band"><h2>El escenario de voz en sus tres estados</h2><p class="note">Se acabaron las pantallas grises: cada estado tiene ilustración, texto que explica qué pasa y una acción clara. Las animaciones se paran con <code>prefers-reduced-motion</code>.</p>
+<div class="states"><div><div class="mini"><div class="top"><span class="tt"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><b>Sala principal</b><em class="st">Solo tú</em></span><span class="np"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><span>Sonando: <b>A donde van</b></span></span><button class="btn pri sm"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Llamar a todos</button></div><div class="stage empty"><div class="ill wave"><div class="scope"><svg viewBox="0 0 320 90" preserveAspectRatio="none" aria-hidden="true"><path d="M0 45 H140 L148 30 L156 60 L164 45 H320" fill="none" stroke="var(--ink3)" stroke-width="2"/></svg></div>
+<div class="dial"><span>Sin señal en la sala</span><b class="num">0 oyentes</b></div><p>Estás en antena tú solo. Llama al resto o espera a que entren.</p><button class="btn pri"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Llamar a todos</button></div></div></div><p class="cap">Sala vacía</p></div><div><div class="mini"><div class="top"><span class="tt"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><b>Sala principal</b><em class="st wait">Conectando…</em></span><span class="np"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><span>Sonando: <b>A donde van</b></span></span><button class="btn pri sm"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Llamar a todos</button></div><div class="stage empty"><div class="ill wave"><div class="scope"><svg viewBox="0 0 320 90" preserveAspectRatio="none" aria-hidden="true"><path class="sine" d="M0 45 Q20 5 40 45 T80 45 T120 45 T160 45 T200 45 T240 45 T280 45 T320 45" fill="none" stroke="var(--acc)" stroke-width="2"/></svg><span class="scan"></span></div>
+<div class="dial"><span>Sintonizando LiveKit</span><b class="num">ICE · DTLS · 2/3</b></div><p>Negociando la conexión segura con el servidor de medios.</p></div></div></div><p class="cap">Conectando a LiveKit</p></div><div><div class="mini"><div class="top"><span class="tt"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg><b>Sala principal</b><em class="st okb">4 en la sala · 32 ms</em></span><span class="np"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><span>Sonando: <b>A donde van</b></span></span><button class="btn pri sm"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Llamar a todos</button></div><div class="stage live-stage"><div class="grid"><div class="tile speaking"><span class="av lg" style="--c:#43e8c3">AD</span><div class="tl"><span class="nm">admin</span><span class="vu"><i style="--h:15%"></i><i style="--h:30%"></i><i style="--h:47%"></i><i style="--h:46%"></i><i style="--h:63%"></i><i style="--h:80%"></i><i style="--h:79%"></i><i style="--h:96%"></i><i style="--h:91%"></i><i style="--h:68%"></i><i style="--h:63%"></i><i style="--h:58%"></i><i style="--h:35%"></i><i style="--h:30%"></i></span></div></div><div class="tile speaking-soft"><span class="av lg" style="--c:#f2d45c">LU</span><div class="tl"><span class="nm">Lucía</span><span class="vu"><i style="--h:15%"></i><i style="--h:30%"></i><i style="--h:47%"></i><i style="--h:46%"></i><i style="--h:63%"></i><i style="--h:80%"></i><i style="--h:79%"></i><i style="--h:96%"></i><i style="--h:91%"></i><i style="--h:68%"></i><i style="--h:63%"></i><i style="--h:58%"></i><i style="--h:35%"></i><i style="--h:30%"></i></span></div></div><div class="tile muted"><span class="av lg" style="--c:#8fb8ff">MA</span><div class="tl"><span class="nm"><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 2l20 20M15 9.3V5a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 10v1a7 7 0 0 1-1.3 4M5 10v1a7 7 0 0 0 11.3 5.5M12 18v4"/></svg>Marco</span><span class="vu"><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i></span></div></div><div class="tile screen"><div class="share"><div class="share-ui"><span></span><span></span><span></span></div><span class="onair">EN ANTENA</span></div><div class="tl"><span class="nm">Sofía</span><span class="vu"><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i><i style="--h:6%"></i></span><span class="q">1080p · 60</span></div></div></div></div></div><p class="cap">Con participantes</p></div></div></section>
+<section class="band"><h2>Playlist: cabecera, búsqueda y cola</h2><p class="note">El checkbox nativo de “Modo solo audio” pasa a ser un interruptor, y los botones sueltos de la cabecera se agrupan en un control segmentado. La búsqueda tiene atajo de teclado (<kbd>/</kbd>) y la cola vacía da una pista de qué hacer.</p><div class="pl">
+  <div class="pl-head"><span class="tt"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg><b>Playlist sincronizada</b><em class="st okb">Sincronizada · 0 Mbps</em></span>
+    <label class="sw"><input type="checkbox" checked><span class="track"><span class="knob"></span></span><span>Solo audio</span></label>
+    <span class="seg"><button><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>Pantalla completa</button><button><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Salir</button></span></div>
+  <div class="pl-search"><span class="inp"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span class="ph">Busca en YouTube o pega una URL…</span><kbd>/</kbd></span><button class="btn pri">Añadir</button></div>
+  <div class="pl-now"><span class="cover"></span><div class="meta"><b>A donde van</b><small>Silvana Estrada · añadida por Lucía</small><span class="bar"><i style="width:38%"></i></span><span class="times num"><span>1:24</span><span>3:41</span></span></div>
+    <span class="tr"><button class="ib"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M17 4v16"/></svg></button><button class="ib"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4l10 8-10 8zM19 5v14"/></svg></button><button class="ib"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg></button></span></div>
+  <ol class="q"><li><span class="num qn">2</span><div><b>Te guardo</b><small>Natalia Lafourcade · Marco</small></div><span class="num">4:02</span></li><li><span class="num qn">3</span><div><b>Lo que construimos</b><small>Bomba Estéreo · admin</small></div><span class="num">3:18</span></li><li><span class="num qn">4</span><div><b>Nunca es suficiente</b><small>Los Ángeles Azules · Sofía</small></div><span class="num">4:45</span></li></ol>
+  <div class="pl-empty">Cola vacía: no hay nada en el aire. Busca o pega una URL.</div>
+</div></section>
+<section class="band"><h2>Sistema de diseño</h2>
+<div class="sys">
+<div class="card"><h3>Paleta y contraste</h3><div class="swatches"><div class="swc"><i style="background:#0a0e0f"></i><span><b>Fondo</b>#0a0e0f</span></div><div class="swc"><i style="background:#0f1517"></i><span><b>Chasis</b>#0f1517</span></div><div class="swc"><i style="background:#141c1f"></i><span><b>Panel</b>#141c1f</span></div><div class="swc"><i style="background:#1b2629"></i><span><b>Módulo</b>#1b2629</span></div><div class="swc"><i style="background:#e6f2ef"></i><span><b>Texto</b>#e6f2ef</span></div><div class="swc"><i style="background:#a9bdb8"></i><span><b>Etiqueta</b>#a9bdb8</span></div><div class="swc"><i style="background:#85998f"></i><span><b>Escala</b>#85998f</span></div><div class="swc"><i style="background:#43e8c3"></i><span><b>Señal</b>#43e8c3</span></div><div class="swc"><i style="background:#ff5468"></i><span><b>En antena</b>#ff5468</span></div><div class="swc"><i style="background:#ff5468"></i><span><b>Cortar</b>#ff5468</span></div></div><table><tr><td><span class="pair" style="background:#0a0e0f;color:#e6f2ef">Aa</span></td><td>Texto principal / fondo</td><td class="num">16.91:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#0f1517;color:#a9bdb8">Aa</span></td><td>Texto secundario / sidebar</td><td class="num">9.35:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#0f1517;color:#85998f">Aa</span></td><td>Texto atenuado / sidebar</td><td class="num">6.10:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#141c1f;color:#85998f">Aa</span></td><td>Texto atenuado / tarjeta</td><td class="num">5.72:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#0a0e0f;color:#43e8c3">Aa</span></td><td>Acento como texto / fondo</td><td class="num">12.53:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#43e8c3;color:#032019">Aa</span></td><td>Texto sobre botón primario</td><td class="num">11.08:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#0f1517;color:#43e8c3">Aa</span></td><td>Estado “en línea” / sidebar</td><td class="num">11.90:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#ff5468;color:#1d0004">Aa</span></td><td>Texto sobre “Colgar”</td><td class="num">6.38:1</td><td class="pass">AA ✓</td></tr><tr><td><span class="pair" style="background:#141c1f;color:#ff5468">Aa</span></td><td>Aviso / tarjeta</td><td class="num">5.53:1</td><td class="pass">AA ✓</td></tr></table></div>
+<div class="card spec"><h3>Tipografía</h3><p class="big">Sala principal</p><p class="md">Playlist sincronizada · 230 canciones</p><p>Texto de cuerpo a 15–16 px para el chat y las descripciones. Las etiquetas van en minúscula normal, sin mayúsculas espaciadas.</p><p class="num" style="color:var(--ink)">1080p · 60 fps · 32 ms · 3:41</p><p class="note">Space Grotesk para la interfaz y JetBrains Mono solo para cifras, contadores y estados técnicos (@fontsource/space-grotesk y @fontsource/jetbrains-mono).</p></div>
+<div class="card"><h3>Radios y sombras</h3><div class="radii"><div style="border-radius:2px">2px</div><div style="border-radius:4px">4px</div><div style="border-radius:8px">8px</div><div style="border-radius:6px;width:110px">6px</div></div><div class="shadows"><div style="box-shadow:var(--shadow)">reposo</div><div style="box-shadow:var(--shadow-lg)">elevada</div></div><p class="note">Casi recto: 4 px en controles y 8 px en paneles. La forma la dan los bordes de 1 px, no el radio. Sin sombras. La profundidad sale de bordes de 1 px y del brillo del acento en los elementos activos.</p></div>
+<div class="card"><h3>Iconos</h3><div class="icons"><span class="on"><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 16v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m4 0h4a2 2 0 0 1 2 2v3.3l1 1L22 8v8M2 2l20 20"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M9 10l3-3 3 3M12 7v6"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 12H3M16 6H3M12 18H3"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span><span class=""><svg class="i" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span></div><p class="note">Lucide con trazo de 2 px y extremos rectos, más un juego propio de medidores (VU, onda) dibujado en SVG.</p></div>
+<div class="card" style="grid-column:1/-1"><h3>Componentes base</h3><div class="comp">
+  <button class="btn pri"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>Primario</button><button class="btn">Secundario</button><button class="btn ghost">Fantasma</button><button class="btn dang"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6A2 2 0 0 1 22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1M5.2 13.3A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8M22 2 2 22"/></svg>Colgar</button>
+  <button class="btn focus">Foco visible</button>
+  <label class="sw"><input type="checkbox" checked><span class="track"><span class="knob"></span></span><span>Activado</span></label>
+  <label class="sw"><input type="checkbox"><span class="track"><span class="knob"></span></span><span>Desactivado</span></label>
+  <span class="inp small"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span class="ph">Campo de texto</span></span>
+  <em class="st okb">En línea</em><em class="st wait">Conectando</em><em class="cnt hot">3</em><em class="tag live">en directo</em>
+</div></div>
+</div>
+<div class="pick"><b>¿Te quedas con Frecuencia?</b> Dímelo en el chat, o pide una mezcla (por ejemplo: “la paleta de Frecuencia con el dock de Lumen”).</div>
+</section>
+</body></html>
