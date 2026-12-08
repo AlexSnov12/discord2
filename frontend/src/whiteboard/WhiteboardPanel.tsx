@@ -257,6 +257,13 @@ export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: Whi
     });
   }, [api, subscribe, applyRemote, refreshCollaborators, sendChanges, toast]);
 
+  // Load the default hand-drawn font up front: text typed before it arrives would be
+  // measured with a fallback font and stay clipped (for everyone) once Excalifont loads.
+  useEffect(() => {
+    if (!api || typeof document === 'undefined' || !document.fonts?.load) return;
+    void document.fonts.load('20px Excalifont').catch(() => undefined);
+  }, [api]);
+
   // Join when the canvas is ready and after every reconnection; leave on unmount.
   useEffect(() => {
     if (!api || wsStatus !== 'connected') return;
