@@ -235,3 +235,118 @@ Reglas importantes:
   directamente en la terminal.
 - No edites archivos versionados del repositorio en este PC (rompería `git pull --ff-only`).
 ```
+
+## Sincronización del estado entre Fedora y Windows (dual boot)
+
+### Qué resuelve
+
+El servidor corre en el mismo PC arranque Fedora o Windows, pero cada sistema tiene sus propios
+volúmenes Docker. Sin sincronizar, al cambiar de sistema se verían mensajes, usuarios y
+certificados distintos. `scripts/sincronizar-estado.sh` mantiene una **copia común** en el disco
+NTFS compartido ("Almacenamiento"), en `Discord2/.estado/` (la carpeta de `FILES_HOST_DIR`):
+
+- Linux: `/mnt/media/Discord2/.estado/`
+- Windows/WSL: `/mnt/<letra>/Discord2/.estado/` (misma ruta que `FILES_HOST_DIR` en `.env`)
+
+```text
+.estado/
+  actual/          copia vigente
+    discord2.db      copia consistente de la base (API de backup de SQLite, sin -wal/-shm)
+    uploads.tar      carpeta uploads/ del volumen discord2_backend_data
+    caddy_data.tar   volumen discord2_caddy_data (certificados)
+    caddy_config.tar volumen discord2_caddy_config
+    meta.txt         fecha UTC, host y sistema que la escribió, hashes de contenido y "firma"
+  anteriores/      las 12 copias previas (rotan)
+  conflictos/      versiones guardadas cuando hubo conflicto (con un LEEME.txt)
+```
+
+Los archivos del chat y los stickers ya viven en `FILES_HOST_DIR` y no pasan por aquí. En cada
+sistema, `.sincro/sincronizado.txt` (en el repo, ignorado por git) recuerda qué copia se
+sincronizó por última vez; `logs/sincronizar.log` registra todo.
+
+### Cómo funciona
+
+- **Arrancar** (`./iniciar.sh` → `sincronizar-estado.sh levantar`): si la copia del disco no es la
+  última que este sistema sincronizó (la escribió el otro), para el backend y Caddy si corrían
+  (Docker los arranca solo al encender), guarda el estado local en `.sincro/previas/`, vuelca la
+  copia en los volúmenes, comprueba el hash y levanta el stack.
+- **Conflicto:** si la base local también cambió desde la última sincronización, **no se
+  sobrescribe nada**: las dos versiones van a `.estado/conflictos/<fecha>-<host>/`, se avisa en el
+  log y el servidor sigue con los datos locales. La copia periódica queda en pausa hasta resolverlo:
+  - quedarse con el disco: `scripts/sincronizar-estado.sh restaurar --detener --forzar`
+  - quedarse con lo local: `scripts/sincronizar-estado.sh guardar --forzar`
+- **Cada 5 minutos** (`guardar --si-corre`): copia en caliente con la API de backup de SQLite
+  dentro del contenedor del backend (`docker exec`), nunca copiando los archivos en crudo. Se
+  escribe en `.estado/.nueva-*` y se renombra al final, así un corte no deja una copia a medias.
+  Si nada cambió (hash del contenido) no escribe. Tampoco escribe si la copia del disco la cambió
+  el otro sistema y aquí no se restauró: eso es un conflicto.
+- **Apagar:** `./apagar.sh` guarda tras `docker compose down`. En Fedora una unidad systemd guarda
+  al apagar el PC. En Windows no hay un gancho de apagado fiable para WSL: se pierden como mucho
+  los últimos 5 minutos en la copia común.
+- `scripts/actualizar.sh` pasa todos sus `docker compose up` por `sincronizar-estado.sh levantar`:
+  respeta el cerrojo (nunca levanta el backend a mitad de una restauración) y restaura antes si toca.
+- Ver el estado en cualquier momento: `scripts/sincronizar-estado.sh estado`.
+
+### Activarlo en Fedora (systemd)
+
+Desde el checkout principal (no desde un worktree):
+
+```bash
+sudo infra/systemd/sincronizacion/instalar.sh
+```
+
+Instala y activa `discord2-estado-arranque.service` (restaurar y levantar al arrancar),
+`discord2-estado-apagado.service` (guardar al apagar) y `discord2-estado-guardar.timer` (cada
+5 min). Comprobar con `systemctl list-timers discord2-estado-guardar.timer` y
+`tail logs/sincronizar.log`. Para quitarlas: `sudo infra/systemd/sincronizacion/instalar.sh --quitar`.
+
+### Activarlo en Windows (Programador de tareas)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<usuario>\discord2\scripts\windows\programar-sincronizacion.ps1 -Usuario <usuario>
+```
+
+Registra `Discord2-Iniciar` (al iniciar sesión: espera a Docker Desktop y ejecuta `iniciar.sh`) y
+`Discord2-GuardarEstado` (cada 5 minutos). Hace falta "Start Docker Desktop when you sign in" e
+iniciar sesión automáticamente o a mano: las tareas corren en la sesión del usuario.
+
+**La primera vez en Windows** sus volúmenes tienen datos antiguos y no hay sincronización previa,
+así que `iniciar.sh` lo marcará como conflicto (no pisa nada). Para adoptar la copia de Fedora:
+
+```bash
+cd ~/discord2 && scripts/sincronizar-estado.sh restaurar --detener --forzar
+```
+
+### Desactivar el Inicio rápido de Windows (importante)
+
+Con el *Inicio rápido* (Fast Startup) activado, "apagar" Windows en realidad hiberna el kernel y deja
+el disco NTFS marcado como en uso. Fedora puede negarse a montarlo, montarlo solo lectura o, peor,
+escribir en él y que Windows, al despertar, restaure su caché antigua y corrompa los archivos
+(incluida `.estado/`). Desactívalo: Panel de control → Opciones de energía → "Elegir el
+comportamiento de los botones de inicio/apagado" → "Cambiar la configuración actualmente no
+disponible" → desmarcar "Activar inicio rápido". O, en PowerShell como administrador:
+
+```powershell
+powercfg /h off
+```
+
+(Eso apaga también la hibernación. Tampoco hibernes Windows con el disco compartido en uso.)
+
+### Prompt para el Claude del PC Windows (sincronización)
+
+```text
+Hola Claude. Discord 2 corre en este PC (WSL2 Ubuntu, repo en ~/discord2), que tiene dual boot con
+Fedora. Quiero activar la sincronización de estado descrita en docs/migracion-windows.md, sección
+"Sincronización del estado entre Fedora y Windows". Ayúdame paso a paso a:
+1. Actualizar el repo (git pull --ff-only o scripts/actualizar.sh) y comprobar que FILES_HOST_DIR en
+   ~/discord2/.env apunta a la carpeta Discord2 del disco NTFS compartido, y que existe
+   <FILES_HOST_DIR>/.estado/actual/meta.txt (la copia que dejó Fedora).
+2. Revisar `scripts/sincronizar-estado.sh estado`. Si avisa de conflicto o nunca se sincronizó,
+   enseñarme las dos fechas y, si confirmo, adoptar la copia de Fedora con
+   `scripts/sincronizar-estado.sh restaurar --detener --forzar`.
+3. Registrar las tareas con scripts/windows/programar-sincronizacion.ps1 -Usuario <usuario> y
+   probarlas (Start-ScheduledTask Discord2-GuardarEstado; revisar ~/discord2/logs/sincronizar.log).
+4. Comprobar que Docker Desktop arranca al iniciar sesión y ayudarme a desactivar el Inicio rápido
+   de Windows (powercfg /h off, como administrador).
+Reglas: confírmame antes de cambiar configuración de Windows o de restaurar con --forzar; no edites
+archivos versionados del repo en este PC; no hagas push.

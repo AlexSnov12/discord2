@@ -1,0 +1,92 @@
+// Ayudante de scripts/sincronizar-estado.sh. Se ejecuta DENTRO de un contenedor con la imagen del
+// backend (que trae better-sqlite3), leyendo este archivo por stdin:
+//   docker exec -i -w /app discord2-backend node - backup /data/discord2.db /tmp/copia.db < sincro-sqlite.js
+//
+// Órdenes:
+//   backup <origen> <destino>  Copia consistente en caliente con la API de backup de SQLite (válida
+//                              aunque el backend esté escribiendo, con WAL). Comprueba la integridad
+//                              de la copia y la deja en modo DELETE (un solo archivo, sin -wal/-shm).
+//   hash <db>                  Hash del CONTENIDO (esquema + filas), no de los bytes del archivo: dos
+//                              copias con los mismos datos dan el mismo hash aunque cambie su
+//                              distribución de páginas. Si la base no existe imprime hash=ninguna.
+// Salida: líneas clave=valor por stdout.
+'use strict';
+const fs = require('fs');
+const crypto = require('crypto');
+const Database = require('better-sqlite3');
+
+function contentHash(db) {
+  const h = crypto.createHash('sha256');
+  const objects = db
+    .prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_autoindex%' ORDER BY type, name")
+    .all();
+  for (const o of objects) h.update(`${o.type}\0${o.name}\0${o.sql || ''}\n`);
+  const replacer = (_k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v);
+  for (const o of objects) {
+    if (o.type !== 'table') continue;
+    const q = `"${o.name.replace(/"/g, '""')}"`;
+    let stmt;
+    try {
+      stmt = db.prepare(`SELECT * FROM ${q} ORDER BY rowid`);
+    } catch {
+      // Tablas WITHOUT ROWID: ordenar por todas las columnas.
+      const n = db.prepare(`SELECT * FROM ${q} LIMIT 0`).columns().length;
+      stmt = db.prepare(`SELECT * FROM ${q} ORDER BY ${Array.from({ length: n }, (_, i) => i + 1).join(',')}`);
+    }
+    h.update(`T\0${o.name}\n`);
+    for (const row of stmt.raw().iterate()) {
+      const norm = row.map((v) => (Buffer.isBuffer(v) ? { b: v.toString('hex') } : v));
+      h.update(JSON.stringify(norm, replacer));
+      h.update('\n');
+    }
+  }
+  return h.digest('hex');
+}
+
+async function main() {
+  const [cmd, a, b] = process.argv.slice(2);
+  if (cmd === 'hash') {
+    if (!a || !fs.existsSync(a)) {
+      console.log('hash=ninguna');
+      return;
+    }
+    const db = new Database(a, { fileMustExist: true });
+    try {
+      console.log(`hash=${contentHash(db)}`);
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (cmd === 'backup') {
+    if (!a || !b) throw new Error('uso: backup <origen> <destino>');
+    if (!fs.existsSync(a)) {
+      console.log('hash=ninguna');
+      return;
+    }
+    fs.rmSync(b, { force: true });
+    const src = new Database(a, { fileMustExist: true });
+    try {
+      await src.backup(b);
+    } finally {
+      src.close();
+    }
+    const dst = new Database(b, { fileMustExist: true });
+    try {
+      dst.pragma('journal_mode = DELETE');
+      const integrity = dst.pragma('integrity_check', { simple: true });
+      if (integrity !== 'ok') throw new Error(`integrity_check de la copia: ${integrity}`);
+      console.log(`hash=${contentHash(dst)}`);
+      console.log('integridad=ok');
+    } finally {
+      dst.close();
+    }
+    return;
+  }
+  throw new Error(`orden desconocida: ${cmd}`);
+}
+
+main().catch((err) => {
+  console.error(`sincro-sqlite: ${err && err.message ? err.message : err}`);
+  process.exit(1);
+});

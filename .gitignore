@@ -29,3 +29,6 @@ releases/*
 
 # Cookies (never commit)
 cookies/
+
+# Estado local de la sincronización entre sistemas (scripts/sincronizar-estado.sh)
+.sincro/

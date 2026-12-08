@@ -1,0 +1,21 @@
+# Al apagar Fedora: guarda el estado de Discord 2 en el disco compartido (en caliente, con el
+# backend aún corriendo). After=docker.service hace que, al apagar, esto corra ANTES de que se pare
+# Docker; RequiresMountsFor, antes de desmontar el disco NTFS.
+# Plantilla: la instala infra/systemd/sincronizacion/instalar.sh (sustituye @RAIZ@, @USUARIO@, @MONTAJE@).
+[Unit]
+Description=Discord 2: guardar estado en el disco compartido al apagar
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=@MONTAJE@
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@USUARIO@
+WorkingDirectory=@RAIZ@
+ExecStart=/bin/true
+ExecStop="@RAIZ@/scripts/sincronizar-estado.sh" guardar
+TimeoutStopSec=3min
+
+[Install]
+WantedBy=multi-user.target

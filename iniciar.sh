@@ -3,7 +3,9 @@ set -e
 cd "$(dirname "$0")"
 
 echo "Iniciando Discord 2..."
-docker compose up -d
+# Antes de levantar, trae el estado del disco compartido si el otro sistema (Fedora/Windows) lo
+# dejó más nuevo (scripts/sincronizar-estado.sh). Si falla, levanta igual con los datos locales.
+./scripts/sincronizar-estado.sh levantar
 echo ""
 docker compose ps
 echo ""

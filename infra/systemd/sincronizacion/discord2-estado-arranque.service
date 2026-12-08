@@ -1,0 +1,19 @@
+# Al arrancar Fedora: restaura el estado de Discord 2 desde el disco compartido si Windows lo dejó
+# más nuevo y levanta el stack (iniciar.sh -> scripts/sincronizar-estado.sh levantar).
+# Plantilla: la instala infra/systemd/sincronizacion/instalar.sh (sustituye @RAIZ@, @USUARIO@, @MONTAJE@).
+[Unit]
+Description=Discord 2: restaurar estado del disco compartido y levantar el stack
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=@MONTAJE@
+
+[Service]
+Type=oneshot
+User=@USUARIO@
+WorkingDirectory=@RAIZ@
+ExecStart="@RAIZ@/iniciar.sh"
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

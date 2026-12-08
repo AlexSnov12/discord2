@@ -1,0 +1,15 @@
+# Copia periódica (en caliente) del estado de Discord 2 al disco compartido. La dispara
+# discord2-estado-guardar.timer cada 5 minutos; no hace nada si el backend no corre ni si nada cambió.
+# Plantilla: la instala infra/systemd/sincronizacion/instalar.sh (sustituye @RAIZ@, @USUARIO@, @MONTAJE@).
+[Unit]
+Description=Discord 2: copia periódica del estado al disco compartido
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=@MONTAJE@
+
+[Service]
+Type=oneshot
+User=@USUARIO@
+WorkingDirectory=@RAIZ@
+ExecStart="@RAIZ@/scripts/sincronizar-estado.sh" guardar --si-corre
+TimeoutStartSec=10min

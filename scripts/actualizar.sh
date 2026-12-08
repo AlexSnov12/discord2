@@ -91,6 +91,11 @@ detect_force_recreate_services() {
   fi
 }
 
+# Todo 'docker compose up' pasa por sincronizar-estado.sh levantar: toma el cerrojo de la
+# sincronización (nunca levanta el backend a mitad de una restauración) y antes restaura el estado
+# del disco compartido si el otro sistema del dual boot lo dejó más nuevo.
+SINCRO="${ROOT_DIR}/scripts/sincronizar-estado.sh"
+
 echo "=== Inicio de actualización de Discord 2 (dry-run=${DRY_RUN}) ==="
 
 # Comprobar que el demonio de Docker responde (Docker Desktop encendido).
@@ -141,7 +146,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
   fi
 
   echo "[dry-run] Imágenes: haría 'docker compose pull --quiet' para comprobar nuevas versiones en GHCR."
-  echo "[dry-run] Si hubiese cambios (git o imágenes), ejecutaría 'docker compose up -d --no-build --remove-orphans' y 'docker image prune -f'."
+  echo "[dry-run] Si hubiese cambios (git o imágenes), ejecutaría 'sincronizar-estado.sh levantar --no-build --remove-orphans' (restaurar si toca + docker compose up) y 'docker image prune -f'."
   echo "[dry-run] Si no hubiese cambios, verificaría que todos los servicios estén corriendo."
   exit 0
 fi
@@ -236,7 +241,8 @@ if [ "${GIT_CHANGED}" -eq 0 ] && [ "${IMAGES_CHANGED}" -eq 0 ]; then
 
   if [ "${#MISSING_SERVICES[@]}" -gt 0 ]; then
     echo "Sin cambios en git ni imágenes, pero faltan servicios corriendo (${MISSING_SERVICES[*]}). Levantando stack..."
-    docker compose up -d --no-build --remove-orphans
+    # 'levantar' restaura antes el estado del disco compartido si el otro sistema lo dejó más nuevo.
+    "${SINCRO}" levantar --no-build --remove-orphans
     echo "Estado actual de los servicios:"
     docker compose ps --format 'table {{.Service}}\t{{.Status}}'
   else
@@ -250,14 +256,14 @@ if [ "${IMAGES_CHANGED}" -eq 1 ]; then
   echo "Imágenes actualizadas: ${CHANGED_IMAGES[*]}"
 fi
 
-echo "Aplicando cambios con 'docker compose up -d --no-build --remove-orphans'..."
-docker compose up -d --no-build --remove-orphans
+echo "Aplicando cambios con 'docker compose up -d --no-build --remove-orphans' (vía sincronizar-estado.sh levantar)..."
+"${SINCRO}" levantar --no-build --remove-orphans
 
 if [ "${GIT_CHANGED}" -eq 1 ] && [ -n "${CHANGED_FILES}" ]; then
   detect_force_recreate_services "${CHANGED_FILES}"
   if [ "${#FORCE_RECREATE_SERVICES[@]}" -gt 0 ]; then
     echo "Recreando servicios por cambios de configuración montada: ${FORCE_RECREATE_SERVICES[*]}"
-    docker compose up -d --no-build --force-recreate "${FORCE_RECREATE_SERVICES[@]}"
+    "${SINCRO}" levantar --no-build --force-recreate "${FORCE_RECREATE_SERVICES[@]}"
   fi
 fi
 
