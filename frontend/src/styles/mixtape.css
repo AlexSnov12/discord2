@@ -740,6 +740,19 @@ input[type='checkbox']:not(.ui-switch) {
 
 }
 
+/* Barra lateral de 236px: los iconos del panel de usuario van en dos filas para dejar sitio al
+   nombre. Las dos filas caben en --mx-footer-h, así la franja sigue alineada con la de llamada. */
+@media (min-width: 721px) and (max-width: 900px) {
+  .user-actions {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+  }
+
+  .user-actions .icon-btn-sm {
+    height: 30px;
+  }
+}
+
 @media (max-width: 720px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);

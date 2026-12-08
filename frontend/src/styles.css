@@ -674,6 +674,7 @@ h4 {
 
 .user-identity {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 0.6rem;
   min-width: 0;
@@ -703,6 +704,7 @@ h4 {
 
 .user-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 2px;
 }
 

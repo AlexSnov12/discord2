@@ -300,7 +300,10 @@ export function ChannelSidebar({
       </div>
 
       <div className="user-bar">
-        <div className="user-identity">
+        <div
+          className="user-identity"
+          title={user.displayName ? `${user.displayName} (@${user.username})` : user.username}
+        >
           <Avatar src={user.avatarUrl} name={user.displayName || user.username} />
           <div className="user-meta">
             <span className="user-name">{user.displayName || user.username}</span>
