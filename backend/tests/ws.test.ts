@@ -595,6 +595,18 @@ describe('WebSocket hub', () => {
       }
     });
 
+    it('forwards the playlist video target used by the shared player', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      ana.send({ type: 'voice:join', channelId: voiceChannelId() });
+      beto.send({ type: 'voice:join', channelId: voiceChannelId() });
+      await beto.next((m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[]).filter((u) => u.voiceChannelId).length === 2);
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'playlist' }, isReaction);
+      expect(mine.streamId).toBe('playlist');
+      expect((await beto.next(isReaction)).streamId).toBe('playlist');
+    });
+
     it('requires being in a voice channel and a valid sticker', async () => {
       seedSticker();
       const ana = await connectReady(anaCookie);

@@ -7,6 +7,7 @@ import {
   useState,
   type DragEvent,
   type FormEvent,
+  type ReactNode,
 } from 'react';
 import {
   ListMusic,
@@ -69,6 +70,8 @@ interface PlaylistPanelProps {
   background?: boolean;
   /** Pide volver a la vista Playlist (botón de la barra en segundo plano). */
   onOpen?: () => void;
+  /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
+  reactionLayer?: ReactNode;
 }
 
 interface YTPlayerInstance {
@@ -144,6 +147,7 @@ export function PlaylistPanel({
   onLeave,
   background = false,
   onOpen,
+  reactionLayer,
 }: PlaylistPanelProps) {
   const [urlInput, setUrlInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
@@ -863,6 +867,7 @@ export function PlaylistPanel({
                 onEnded={() => onEnded?.(currentItem.id)}
               />
             )}
+            {reactionLayer}
           </div>
 
           <div className="transport-bar">

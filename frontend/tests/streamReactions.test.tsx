@@ -520,3 +520,95 @@ describe('VoiceStage reacciones sobre transmisiones', () => {
     expect(screen.getByRole('img', { name: 'Sticker de Eva' })).toBeInTheDocument();
   });
 });
+
+describe('VoiceStage barra compacta (fuera de la sala) con reacciones', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(playStickerSound).mockClear();
+    resetStickerFavorites();
+    mockRoomState.initialRemotes = () => new Map();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn(nativeBridge, 'connect').mockResolvedValue(false);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'fake-token', url: 'wss://livekit.test' });
+    vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+  });
+
+  function renderDock(extra: Partial<NonNullable<Parameters<typeof VoiceStage>[0]['stickers']>> = {}) {
+    const bus = createReactionBus();
+    const onReact = vi.fn();
+    const view = render(
+      <VoiceStage
+        channel={{ id: 10, name: 'General', type: 'voice' }}
+        compact
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+        stickers={{ user: SAMPLE_USER, subscribe: bus.subscribe, onReact, cooldownUntil: 0, ...extra }}
+      />,
+    );
+    return { ...view, bus, onReact };
+  }
+
+  it('pone el botón junto al de silenciarse y envía una reacción general al canal (sin streamId)', async () => {
+    const { container, onReact } = renderDock();
+    const bar = container.querySelector('.voice-dock-actions') as HTMLElement;
+    const reactBtn = within(bar).getByRole('button', { name: 'Reaccionar con sticker' });
+    const micBtn = within(bar).getByTitle('Silenciar micrófono');
+    expect(micBtn.nextElementSibling).toContainElement(reactBtn);
+    expect(reactBtn).toHaveAttribute('title', 'Reaccionar con sticker al canal de voz');
+
+    fireEvent.click(reactBtn);
+    expect(reactBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sticker' }));
+
+    expect(onReact.mock.calls).toEqual([['aaaaaaaa-0001']]);
+    expect(screen.queryByRole('button', { name: 'Sticker' })).toBeNull();
+  });
+
+  it('respeta el cooldown: muestra los segundos y deshabilita el selector', async () => {
+    const { container, onReact } = renderDock({ cooldownUntil: Date.now() + 5_000 });
+    const bar = container.querySelector('.voice-dock-actions') as HTMLElement;
+    const reactBtn = within(bar).getByRole('button', { name: 'Reaccionar con sticker' });
+    expect(reactBtn.getAttribute('title')).toMatch(/\(\d s\)/);
+    fireEvent.click(reactBtn);
+    expect(await screen.findByText(/Espera \d s para volver a reaccionar/)).toBeInTheDocument();
+    const sticker = await screen.findByRole('button', { name: 'Sticker' });
+    fireEvent.click(sticker);
+    expect(onReact).not.toHaveBeenCalled();
+  });
+
+  it('en la pestaña de lista envía al video y no duplica las reacciones que muestra el reproductor', async () => {
+    const { container, onReact, bus } = renderDock({
+      dockTargetStreamId: 'playlist',
+      shownElsewhere: ['playlist'],
+    });
+    const bar = container.querySelector('.voice-dock-actions') as HTMLElement;
+    const reactBtn = within(bar).getByRole('button', { name: 'Reaccionar con sticker' });
+    expect(reactBtn).toHaveAttribute('title', 'Reaccionar con sticker al video');
+    fireEvent.click(reactBtn);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sticker' }));
+    expect(onReact.mock.calls).toEqual([['aaaaaaaa-0001', 'playlist']]);
+
+    bus.emit(makeReaction({ username: 'Lista', streamId: 'playlist' }));
+    expect(screen.queryByRole('img', { name: 'Sticker de Lista' })).toBeNull();
+    expect(playStickerSound).not.toHaveBeenCalled();
+
+    bus.emit(makeReaction({ userId: 20, username: 'Canal', streamId: null }));
+    expect(screen.getByRole('img', { name: 'Sticker de Canal' })).toBeInTheDocument();
+  });
+
+  it('sin el reproductor visible muestra en la barra las reacciones dirigidas al video', () => {
+    const { bus } = renderDock();
+    bus.emit(makeReaction({ username: 'Lista', streamId: 'playlist' }));
+    expect(screen.getByRole('img', { name: 'Sticker de Lista' })).toBeInTheDocument();
+  });
+
+  it('avisa del ensordecido para silenciar los stickers del reproductor', async () => {
+    const onDeafenedChange = vi.fn();
+    const { container } = renderDock({ onDeafenedChange });
+    expect(onDeafenedChange).toHaveBeenLastCalledWith(false);
+    const bar = container.querySelector('.voice-dock-actions') as HTMLElement;
+    fireEvent.click(within(bar).getByTitle('Ensordecer'));
+    await waitFor(() => expect(onDeafenedChange).toHaveBeenLastCalledWith(true));
+  });
+});

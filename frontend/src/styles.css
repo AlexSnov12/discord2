@@ -2822,6 +2822,42 @@ button.chat-image-wrap {
   bottom: calc(100% + 0.6rem);
 }
 
+/* Botón de reaccionar en la barra compacta de voz (fuera de la sala) */
+.dock-react-anchor .icon-btn {
+  position: relative;
+}
+
+.dock-react-anchor .icon-btn.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.dock-react-anchor .sticker-picker {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.dock-react-cooldown {
+  position: absolute;
+  right: -0.3rem;
+  top: -0.3rem;
+  min-width: 1rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  font-size: 0.65rem;
+  line-height: 1rem;
+}
+
+/* Reacciones dentro del reproductor de la lista: arriba a la derecha del video */
+.player-frame .sticker-reactions {
+  top: 0.65rem;
+  right: 0.75rem;
+  bottom: auto;
+  z-index: 20;
+}
+
 .sticker-sound-control {
   display: flex;
   align-items: center;
