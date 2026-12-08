@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -997,10 +997,13 @@ describe('chat menu actions (edit, react, reply, pin)', () => {
     const anas = addMessage('ana', 'importante');
     const betos = addMessage('beto', 'mio');
     await beto.request({ type: 'chat:pin', messageId: anas, pinned: true }, err('FORBIDDEN'));
+    // Los dos fijados caen en el mismo milisegundo: el listado debe seguir el orden en que se fijaron.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const pinned = await beto.request({ type: 'chat:pin', messageId: betos, pinned: true }, type('chat:pinned'));
     expect(pinned).toMatchObject({ messageId: betos, pinned: true });
     expect((pinned.message as { pinnedAt: number }).pinnedAt).toBeGreaterThan(0);
     await ana.request({ type: 'chat:pin', messageId: anas, pinned: true }, (m) => m.type === 'chat:pinned' && m.messageId === anas);
+    clock.mockRestore();
 
     const pins = (await app.inject({ method: 'GET', url: `/api/channels/${channelId()}/pins`, headers: { cookie: cookies.beto! } })).json() as {
       messages: Array<{ id: number }>;
