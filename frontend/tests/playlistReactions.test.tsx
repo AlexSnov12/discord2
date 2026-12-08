@@ -67,3 +67,37 @@ describe('Reacciones dentro del reproductor de la lista', () => {
     expect(playStickerSound).not.toHaveBeenCalled();
   });
 });
+
+describe('Botón de reaccionar en los controles del reproductor de la lista', () => {
+  it('abre el selector desde la barra de controles y envía el sticker al video', async () => {
+    const { api } = await import('../src/api/client.js');
+    const { fireEvent } = await import('@testing-library/react');
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn(api, 'listStickers').mockResolvedValue([
+      { id: 'p1', name: 'Gatitos', author: null, userId: 2, username: 'ana', createdAt: 1,
+        stickers: [{ id: 'aaaaaaaa-0001', animated: false, hasSound: false, soundMs: null }] },
+    ]);
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
+    const onReact = vi.fn();
+    render(
+      <PlaylistPanel
+        playlist={{ queue: [], currentIndex: -1, isPlaying: false, positionSec: 0, updatedAtMs: Date.now() }}
+        error={null}
+        onAdd={vi.fn()}
+        onControl={vi.fn()}
+        onRemove={vi.fn()}
+        onMove={vi.fn()}
+        joined
+        onJoin={vi.fn()}
+        onLeave={vi.fn()}
+        reactions={{ user: { id: 1, username: 'alex', role: 'member' }, cooldownUntil: 0, onReact }}
+      />,
+    );
+    const btn = document.querySelector('.playlist-react-anchor button') as HTMLButtonElement;
+    expect(btn).toHaveAccessibleName('Reaccionar con sticker');
+    fireEvent.click(btn);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sticker' }));
+    expect(onReact).toHaveBeenCalledWith('aaaaaaaa-0001');
+    expect(document.querySelector('.playlist-react-anchor .sticker-picker')).toBeNull();
+  });
+});

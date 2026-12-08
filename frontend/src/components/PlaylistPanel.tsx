@@ -40,8 +40,11 @@ import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
 import { AddToSavedButton, SaveQueueButton } from './QueueSaveControls.js';
+import { StickerPicker } from './StickerPicker.js';
+import { StreamReactionButton } from './StreamReactions.js';
+import { useCooldownSeconds } from './StickerReactionLayer.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
-import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview } from '../types/discord.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview, User } from '../types/discord.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
@@ -79,6 +82,12 @@ interface PlaylistPanelProps {
   onOpen?: () => void;
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
   reactionLayer?: ReactNode;
+  /** Sticker reactions on the video (only while in a voice channel). */
+  reactions?: {
+    user: User | null;
+    cooldownUntil: number;
+    onReact: (stickerId: string) => void;
+  };
 }
 
 interface YTPlayerInstance {
@@ -156,6 +165,7 @@ export function PlaylistPanel({
   background = false,
   onOpen,
   reactionLayer,
+  reactions,
 }: PlaylistPanelProps) {
   const [urlInput, setUrlInput] = useState('');
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
@@ -332,6 +342,34 @@ export function PlaylistPanel({
   };
   // Like YouTube's own controls: the toolbar hides after a while without moving the mouse.
   const fsAutoHide = useAutoHideControls({ disabled: !isFullscreen, initialMs: 3000, idleMs: 2500 });
+  // Sticker picker opened from the transport bar or from the fullscreen toolbar.
+  const [reactPickerAt, setReactPickerAt] = useState<'transport' | 'toolbar' | null>(null);
+  const reactCooldownSec = useCooldownSeconds(reactions?.cooldownUntil ?? 0);
+  useEffect(() => {
+    if (!reactions || background) setReactPickerAt(null);
+  }, [reactions, background]);
+  useEffect(() => {
+    // Leaving or entering fullscreen moves the toolbar: close a picker opened from it.
+    setReactPickerAt((at) => (at === 'toolbar' ? null : at));
+  }, [isFullscreen]);
+  const { hold: holdFsToolbar } = fsAutoHide;
+  useEffect(() => {
+    holdFsToolbar(reactPickerAt === 'toolbar');
+  }, [reactPickerAt, holdFsToolbar]);
+  const toggleReactPicker = (at: 'transport' | 'toolbar') => setReactPickerAt((cur) => (cur === at ? null : at));
+  const renderReactPicker = () =>
+    reactions && (
+      <StickerPicker
+        user={reactions.user}
+        disabled={reactCooldownSec > 0}
+        notice={reactCooldownSec > 0 ? `Espera ${reactCooldownSec} s para volver a reaccionar` : 'Un sticker cada 5 s'}
+        onClose={() => setReactPickerAt(null)}
+        onPick={(sticker) => {
+          reactions.onReact(sticker.id);
+          setReactPickerAt(null);
+        }}
+      />
+    );
   const toggleFsPart = (part: keyof typeof fsShow) => setFsShow((prev) => ({ ...prev, [part]: !prev[part] }));
   const fsClasses = isFullscreen
     ? ` is-fullscreen${fsShow.queue ? '' : ' fs-hide-queue'}${fsShow.search ? '' : ' fs-hide-search'}${fsShow.controls ? '' : ' fs-hide-controls'}`
@@ -969,6 +1007,16 @@ export function PlaylistPanel({
                 >
                   <SlidersHorizontal size={14} /> Controles
                 </button>
+                {reactions && (
+                  <span className="playlist-fs-react">
+                    <StreamReactionButton
+                      pickerOpen={reactPickerAt === 'toolbar'}
+                      cooldownSec={reactCooldownSec}
+                      onToggle={() => toggleReactPicker('toolbar')}
+                    />
+                    {reactPickerAt === 'toolbar' && renderReactPicker()}
+                  </span>
+                )}
                 <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
                   <Minimize2 size={14} />
                 </button>
@@ -1069,6 +1117,16 @@ export function PlaylistPanel({
                 }}
               />
             </div>
+            )}
+            {reactions && (
+              <span className="sticker-react-anchor playlist-react-anchor">
+                <StreamReactionButton
+                  pickerOpen={reactPickerAt === 'transport'}
+                  cooldownSec={reactCooldownSec}
+                  onToggle={() => toggleReactPicker('transport')}
+                />
+                {reactPickerAt === 'transport' && renderReactPicker()}
+              </span>
             )}
           </div>
         </div>

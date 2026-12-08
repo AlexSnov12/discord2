@@ -192,6 +192,15 @@ export function App() {
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
               onOpen={() => store.setActiveView('playlist')}
+              reactions={
+                activeVoiceChannel
+                  ? {
+                      user: store.user,
+                      cooldownUntil: store.stickerCooldownUntil,
+                      onReact: (stickerId) => store.sendStickerReaction(stickerId, PLAYLIST_STREAM_ID),
+                    }
+                  : undefined
+              }
               reactionLayer={
                 playlistShown && activeVoiceChannel ? (
                   <StickerReactionLayer

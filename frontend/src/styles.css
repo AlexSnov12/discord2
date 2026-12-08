@@ -2992,6 +2992,26 @@ button.chat-image-wrap {
   bottom: calc(100% + 0.6rem);
 }
 
+/* Reaccionar desde el reproductor de la lista: el selector abre hacia arriba desde los
+   controles y hacia abajo desde la barra de pantalla completa. */
+.playlist-react-anchor .sticker-picker {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.playlist-fs-react {
+  position: relative;
+  display: inline-flex;
+}
+
+.playlist-fs-react .sticker-picker {
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 0.5rem);
+  bottom: auto;
+}
+
 /* Botón de reaccionar en la barra compacta de voz (fuera de la sala) */
 .dock-react-anchor .icon-btn {
   position: relative;
