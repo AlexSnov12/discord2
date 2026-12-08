@@ -428,6 +428,19 @@ input {
   color: var(--text-secondary);
 }
 
+.badge-unread {
+  min-width: 1.15rem;
+  text-align: center;
+  font-weight: 700;
+  background: #f23f43;
+  color: #fff;
+}
+
+.channel-item.has-unread .channel-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .badge-live {
   background: rgba(35, 165, 90, 0.22);
   color: #7ee3a5;
@@ -1598,6 +1611,75 @@ input {
   flex-direction: column;
 }
 
+/* Pantalla completa del reproductor de la lista: cola, búsqueda y controles se pueden ocultar. */
+.panel-stage.is-fullscreen {
+  position: relative;
+  background: #000;
+}
+
+.panel-stage.is-fullscreen .stage-header {
+  display: none;
+}
+
+.panel-stage.is-fullscreen .player-column {
+  padding: 0.5rem;
+}
+
+.panel-stage.is-fullscreen .player-frame {
+  border: none;
+  border-radius: 0;
+}
+
+.panel-stage.fs-hide-search .playlist-add-form,
+.panel-stage.fs-hide-search .search-results-panel,
+.panel-stage.fs-hide-search .saved-playlists {
+  display: none;
+}
+
+.panel-stage.fs-hide-queue .playlist-body {
+  grid-template-columns: 1fr;
+}
+
+.panel-stage.fs-hide-queue .queue-column,
+.panel-stage.fs-hide-controls .transport-bar {
+  display: none;
+}
+
+.playlist-fs-toolbar {
+  /* Centred at the top, away from YouTube's own buttons in the top-right corner. */
+  position: absolute;
+  top: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.25rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  opacity: 1;
+  transition: opacity 0.25s ease;
+}
+
+.playlist-fs-toolbar.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.playlist-fs-hotzone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18%;
+  z-index: 15;
+}
+
+.playlist-fs-toolbar .active {
+  background: var(--accent);
+  color: #fff;
+}
+
 /* Reproducción compartida en segundo plano: el panel sigue montado (el iframe/audio no se
    reinicia) pero se saca del viewport. Nada de display:none/visibility:hidden, que pausarían o
    destruirían el reproductor. position:fixed lo saca del flujo de .stage-body (no altera el
@@ -1678,10 +1760,27 @@ input {
 }
 
 .neko-frame-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
   background: #000;
   display: flex;
+}
+
+.neko-fs-react {
+  display: none !important;
+}
+
+.neko-frame-wrap:fullscreen .neko-fs-react {
+  display: inline-flex !important;
+  position: absolute;
+  top: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  padding: 0.2rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .neko-iframe {
@@ -1701,11 +1800,6 @@ input {
 .playlist-add-form input:first-child {
   flex: 2;
   min-width: 220px;
-}
-
-.playlist-add-form .title-input {
-  flex: 1;
-  min-width: 140px;
 }
 
 .playlist-body {
@@ -1820,6 +1914,86 @@ input {
   gap: 0.35rem;
   border-radius: 8px;
   padding: 0.25rem;
+}
+
+.queue-header-actions {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.queue-save-anchor {
+  position: relative;
+}
+
+.queue-save-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 12rem;
+  max-width: 16rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  padding: 0.3rem;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.queue-save-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 15rem;
+}
+
+.queue-save-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.queue-save-form input {
+  width: 100%;
+}
+
+.queue-save-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.3rem;
+}
+
+.queue-save-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.35rem 0.45rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.queue-save-menu > button:hover {
+  background: var(--bg-hover);
+}
+
+.queue-save-menu > button span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-save-menu small,
+.queue-save-menu p {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  margin: 0.2rem 0.3rem;
 }
 
 .queue-item.active {
@@ -2764,6 +2938,19 @@ button.chat-image-wrap {
   bottom: 1rem;
 }
 
+.sticker-reactions.scattered,
+.stream-frame .sticker-reactions.scattered,
+.player-frame .sticker-reactions.scattered {
+  inset: 0;
+  display: block;
+  overflow: hidden;
+}
+
+.sticker-reaction-spot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
 .sticker-reaction {
   margin: 0;
   display: flex;
@@ -2777,8 +2964,8 @@ button.chat-image-wrap {
 }
 
 .sticker-reaction img {
-  width: 72px;
-  height: 72px;
+  width: 108px;
+  height: 108px;
   object-fit: contain;
   filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
 }
@@ -2820,6 +3007,51 @@ button.chat-image-wrap {
   left: 50%;
   transform: translateX(-50%);
   bottom: calc(100% + 0.6rem);
+}
+
+/* Reaccionar desde el reproductor de la lista: el selector abre hacia arriba desde los
+   controles y hacia abajo desde la barra de pantalla completa. */
+.playlist-react-anchor .sticker-picker {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.playlist-fs-react {
+  position: relative;
+  display: inline-flex;
+}
+
+.playlist-fs-react .sticker-picker {
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 0.5rem);
+  bottom: auto;
+}
+
+/* Botón de reaccionar de un panel (Neko) con su selector. */
+.panel-react-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.panel-react-anchor.opens-down .sticker-picker {
+  left: auto;
+  right: 0;
+  top: calc(100% + 0.5rem);
+  bottom: auto;
+}
+
+.neko-fs-react.opens-down .sticker-picker {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.panel-react-anchor.opens-up .sticker-picker {
+  left: auto;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
 }
 
 /* Botón de reaccionar en la barra compacta de voz (fuera de la sala) */

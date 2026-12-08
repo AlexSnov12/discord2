@@ -1,8 +1,11 @@
 import { Avatar } from './Avatar.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Globe, Maximize2, RefreshCw, ExternalLink } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { NekoConfig } from '../types/discord.js';
+import type { NekoConfig, User } from '../types/discord.js';
+import { StickerPicker } from './StickerPicker.js';
+import { StreamReactionButton } from './StreamReactions.js';
+import { useCooldownSeconds } from './StickerReactionLayer.js';
 
 /** Neko v3 accepts `usr`/`pwd` query params to log in without the form. */
 export function nekoUrl(config: NekoConfig | null): string {
@@ -12,7 +15,57 @@ export function nekoUrl(config: NekoConfig | null): string {
   return `${base}?${params.toString()}`;
 }
 
-export function NekoPanel() {
+export interface PanelReactions {
+  user: User | null;
+  cooldownUntil: number;
+  onReact: (stickerId: string) => void;
+}
+
+/** Botón «Reaccionar» con su selector de stickers; `opens` indica hacia dónde se abre. */
+export function PanelReactButton({
+  reactions,
+  opens = 'down',
+  className = '',
+  onOpenChange,
+}: {
+  reactions: PanelReactions;
+  opens?: 'up' | 'down';
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpenState] = useState(false);
+  const cooldownSec = useCooldownSeconds(reactions.cooldownUntil);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpenChange?.(next);
+  };
+  return (
+    <span className={`panel-react-anchor opens-${opens} ${className}`}>
+      <StreamReactionButton pickerOpen={open} cooldownSec={cooldownSec} onToggle={() => setOpen(!open)} />
+      {open && (
+        <StickerPicker
+          user={reactions.user}
+          disabled={cooldownSec > 0}
+          notice={cooldownSec > 0 ? `Espera ${cooldownSec} s para volver a reaccionar` : 'Un sticker cada 5 s'}
+          onClose={() => setOpen(false)}
+          onPick={(sticker) => {
+            reactions.onReact(sticker.id);
+            setOpen(false);
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+export function NekoPanel({
+  reactions,
+  reactionLayer,
+}: {
+  /** Reacciones sobre el navegador (compartido por todos, sin necesidad de estar en llamada). */
+  reactions?: PanelReactions;
+  reactionLayer?: ReactNode;
+} = {}) {
   const [config, setConfig] = useState<NekoConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +127,7 @@ export function NekoPanel() {
             <Maximize2 size={14} />
             Pantalla completa
           </button>
+          {reactions && <PanelReactButton reactions={reactions} opens="down" />}
           <a
             href={targetUrl}
             target="_blank"
@@ -108,6 +162,11 @@ export function NekoPanel() {
             className="neko-iframe"
             allow="autoplay; fullscreen; clipboard-read; clipboard-write"
           />
+        )}
+        {reactionLayer}
+        {reactions && (
+          // Only visible in fullscreen (the header with the other button is hidden there).
+          <PanelReactButton reactions={reactions} opens="down" className="neko-fs-react" />
         )}
       </div>
     </section>

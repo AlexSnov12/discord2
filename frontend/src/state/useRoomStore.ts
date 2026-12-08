@@ -105,7 +105,7 @@ function normalizePlaylistState(raw: Record<string, unknown>): PlaylistState {
 }
 
 /** Default cooldown assumed locally after reacting; the server's COOLDOWN error corrects it. */
-export const STICKER_COOLDOWN_MS = 10_000;
+export const STICKER_COOLDOWN_MS = 5000;
 
 export function normalizeStickerReaction(raw: Record<string, unknown>): StickerReaction | null {
   if (typeof raw.stickerId !== 'string' || typeof raw.reactionId !== 'string') return null;
@@ -152,6 +152,14 @@ export function useRoomStore() {
 
   const [stickerCooldownUntil, setStickerCooldownUntil] = useState(0);
   const stickerListenersRef = useRef<Set<(reaction: StickerReaction) => void>>(new Set());
+
+  /** Unread messages per text channel (this session): new messages from others while not looking. */
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<number, number>>({});
+  /** Text channel the user is looking at right now (null while in voice/playlist/browser). */
+  const viewingChannelRef = useRef<number | null>(null);
+  const countedUnreadRef = useRef<Set<number>>(new Set());
+  const userIdRef = useRef<number | null>(null);
+  userIdRef.current = user?.id ?? null;
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadedChannelsRef = useRef<Set<number>>(new Set());
@@ -279,6 +287,16 @@ export function useRoomStore() {
 
           if (type === 'chat:message') {
             const msg = normalizeMessage(data);
+            const looking =
+              viewingChannelRef.current === msg.channelId &&
+              (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+            if (msg.userId !== userIdRef.current && !looking && !countedUnreadRef.current.has(msg.id)) {
+              countedUnreadRef.current.add(msg.id);
+              if (countedUnreadRef.current.size > 500) {
+                countedUnreadRef.current = new Set([...countedUnreadRef.current].slice(-200));
+              }
+              setUnreadByChannel((prev) => ({ ...prev, [msg.channelId]: (prev[msg.channelId] ?? 0) + 1 }));
+            }
             setMessagesByChannel((prev) => {
               const existing = prev[msg.channelId] ?? [];
               if (existing.some((m) => m.id === msg.id)) {
@@ -512,6 +530,40 @@ export function useRoomStore() {
     }
   }, []);
 
+  const clearUnread = useCallback((channelId: number) => {
+    setUnreadByChannel((prev) => {
+      if (!prev[channelId]) return prev;
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
+  }, []);
+
+  /** Called by the UI with the text channel on screen (or null); reading it clears its count. */
+  const setViewingTextChannel = useCallback(
+    (channelId: number | null) => {
+      viewingChannelRef.current = channelId;
+      if (channelId !== null && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+        clearUnread(channelId);
+      }
+    },
+    [clearUnread],
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisible = () => {
+      const id = viewingChannelRef.current;
+      if (document.visibilityState !== 'hidden' && id !== null) clearUnread(id);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [clearUnread]);
+
   const selectTextChannel = useCallback((channelId: number) => {
     setActiveChannelId(channelId);
     setActiveView('chat');
@@ -716,6 +768,8 @@ export function useRoomStore() {
     setActiveView,
     messagesByChannel,
     pinsByChannel,
+    unreadByChannel,
+    setViewingTextChannel,
     onlineUsers,
     playlist,
     playlistJoined,

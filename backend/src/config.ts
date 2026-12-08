@@ -130,7 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const stickerMaxSoundBytes = parseIntInRange('STICKER_MAX_SOUND_BYTES', env.STICKER_MAX_SOUND_BYTES, 300 * 1024, 1024, 5 * 1024 * 1024, errors);
   const stickerMaxSoundSec = parseIntInRange('STICKER_MAX_SOUND_SEC', env.STICKER_MAX_SOUND_SEC, 10, 1, 60, errors);
 
-  const stickerReactionCooldownMs = parseIntInRange('STICKER_REACTION_COOLDOWN_MS', env.STICKER_REACTION_COOLDOWN_MS, 10_000, 0, 600_000, errors);
+  const stickerReactionCooldownMs = parseIntInRange('STICKER_REACTION_COOLDOWN_MS', env.STICKER_REACTION_COOLDOWN_MS, 5000, 0, 600_000, errors);
   const stickerPersonalMax = parseIntInRange('STICKER_PERSONAL_MAX', env.STICKER_PERSONAL_MAX, 100, 1, 1000, errors);
   const stickerPersonalCooldownMs = parseIntInRange('STICKER_PERSONAL_COOLDOWN_MS', env.STICKER_PERSONAL_COOLDOWN_MS, 3000, 0, 600_000, errors);
 

@@ -29,9 +29,9 @@ describe('parseYouTubePlaylist', () => {
     ]);
   });
 
-  it('caps the import at 200 tracks and rejects invalid json', () => {
-    const many = { entries: Array.from({ length: 300 }, (_, i) => ({ id: String(i).padStart(11, 'x'), title: `t${i}` })) };
-    expect(parseYouTubePlaylist(JSON.stringify(many), LIST)!.tracks).toHaveLength(200);
+  it('caps the import at 1000 tracks and rejects invalid json', () => {
+    const many = { entries: Array.from({ length: 1200 }, (_, i) => ({ id: String(i).padStart(11, 'x'), title: `t${i}` })) };
+    expect(parseYouTubePlaylist(JSON.stringify(many), LIST)!.tracks).toHaveLength(1000);
     expect(parseYouTubePlaylist('no json', LIST)).toBeNull();
     expect(parseYouTubePlaylist('{"title":"x"}', LIST)).toBeNull();
   });
@@ -69,7 +69,7 @@ describe('GET /api/media/playlist-info', () => {
     expect((await info('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).statusCode).toBe(400);
   });
 
-  it('returns the imported tracks, calling yt-dlp with --flat-playlist and the 200 limit, and caches the result', async () => {
+  it('returns the imported tracks, calling yt-dlp with --flat-playlist and the 1000 limit, and caches the result', async () => {
     fake.setJson(flat);
     const res = await info('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabcdefghijk123');
     expect(res.statusCode).toBe(200);
@@ -78,7 +78,7 @@ describe('GET /api/media/playlist-info', () => {
     expect(body.tracks).toHaveLength(2);
     const calls = readFileSync(fake.callsFile, 'utf8').trim().split('\n');
     expect(calls[0]).toContain('--flat-playlist');
-    expect(calls[0]).toContain('--playlist-end 200');
+    expect(calls[0]).toContain('--playlist-end 1000');
     expect(calls[0]).toContain(LIST);
     await info(LIST);
     expect(readFileSync(fake.callsFile, 'utf8').trim().split('\n')).toHaveLength(1);

@@ -312,6 +312,13 @@ describe('WebSocket hub', () => {
     const next = await beto.request({ type: 'playlist:control', action: 'next' }, (m) => m.type === 'playlist:state');
     expect(next.state).toMatchObject({ currentIndex: 1, positionSec: 0 });
 
+    // At the end of the queue it loops back to the first track and keeps playing.
+    await beto.request({ type: 'playlist:control', action: 'play' }, (m) => m.type === 'playlist:state');
+    const itemB = (s2.state as { queue: { id: number }[] }).queue[1]!;
+    const looped = await beto.request({ type: 'playlist:ended', itemId: itemB.id }, (m) => m.type === 'playlist:state');
+    expect(looped.state).toMatchObject({ currentIndex: 0, positionSec: 0, isPlaying: true });
+    await beto.request({ type: 'playlist:control', action: 'next' }, (m) => m.type === 'playlist:state');
+
     const forbiddenRemove = await beto.request({ type: 'playlist:remove', itemId: itemA!.id }, (m) => m.type === 'error');
     expect(forbiddenRemove.code).toBe('FORBIDDEN');
 
@@ -605,6 +612,20 @@ describe('WebSocket hub', () => {
       const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'playlist' }, isReaction);
       expect(mine.streamId).toBe('playlist');
       expect((await beto.next(isReaction)).streamId).toBe('playlist');
+    });
+
+    it('playlist and Neko reactions need no call and reach every connected user', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      const inVoice = await connectReady(await registerAndGetCookie(app, 'cata'));
+      inVoice.send({ type: 'voice:join', channelId: voiceChannelId() });
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'neko' }, reactOrError);
+      expect(mine).toMatchObject({ type: 'sticker:reaction', streamId: 'neko' });
+      expect((await beto.next(isReaction)).reactionId).toBe(mine.reactionId);
+      expect((await inVoice.next(isReaction)).reactionId).toBe(mine.reactionId);
+      const playlist = await beto.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'playlist' }, reactOrError);
+      expect(playlist).toMatchObject({ type: 'sticker:reaction', streamId: 'playlist' });
     });
 
     it('requires being in a voice channel and a valid sticker', async () => {

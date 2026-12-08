@@ -66,6 +66,37 @@ describe('saved playlists API', () => {
     expect(list[0].thumbnail).toBe('https://i.ytimg.com/vi/0/hq.jpg');
   });
 
+  it('saves the current queue as a new list and appends songs to saved lists', async () => {
+    const queue = [
+      { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Primera' },
+      { url: 'https://example.com/audio.mp3', title: 'Segunda' },
+      { url: 'javascript:alert(1)', title: 'Mala' },
+    ];
+    const res = await call('POST', '/api/playlists/queue', ana, { name: ' Cola del viernes ', tracks: queue });
+    expect(res.statusCode).toBe(201);
+    const saved = res.json();
+    expect(saved).toMatchObject({ name: 'Cola del viernes', source: 'paste', trackCount: 2, canDelete: true });
+    expect(saved.tracks.map((t: { title: string }) => t.title)).toEqual(['Primera', 'Segunda']);
+    expect(saved.tracks[0]).toMatchObject({ status: 'added', thumbnail: 'https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg' });
+    expect(saved.tracks[1].thumbnail).toBeNull();
+    expect((await call('POST', '/api/playlists/queue', ana, { name: 'x', tracks: [queue[2]] })).statusCode).toBe(400);
+
+    const added = await call('POST', `/api/playlists/${saved.id}/items`, beto, { url: 'https://youtu.be/bbbbbbbbbbb', title: 'Tercera' });
+    expect(added.statusCode).toBe(201);
+    expect(added.json().tracks.map((t: { title: string }) => t.title)).toEqual(['Primera', 'Segunda', 'Tercera']);
+    expect((await call('POST', `/api/playlists/${saved.id}/items`, beto, { url: 'ftp://x' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/playlists/9999/items', beto, { url: 'https://youtu.be/bbbbbbbbbbb' })).statusCode).toBe(404);
+  });
+
+  it('keeps songs added by hand when a YouTube list is refreshed', async () => {
+    const id = (await call('POST', '/api/playlists', ana, { url: LIST })).json().id;
+    await call('POST', `/api/playlists/${id}/items`, ana, { url: 'https://youtu.be/ccccccccccc', title: 'Extra' });
+    fake.setJson(flat(['Uno', 'Dos', 'Tres', 'Cuatro']));
+    const refreshed = await call('POST', `/api/playlists/${id}/refresh`, ana);
+    expect(refreshed.statusCode).toBe(200);
+    expect(refreshed.json().tracks.map((t: { title: string }) => t.title)).toEqual(['Uno', 'Dos', 'Tres', 'Cuatro', 'Extra']);
+  });
+
   it('serves tracks from the database without calling yt-dlp again', async () => {
     const id = (await call('POST', '/api/playlists', ana, { url: LIST, name: '  Fiesta ' })).json().id;
     fake.setJson({}); // any further yt-dlp call would now yield garbage

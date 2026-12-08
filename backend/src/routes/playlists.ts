@@ -27,7 +27,6 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   const insertItem = db.prepare(
     'INSERT INTO saved_playlist_items (playlist_id, position, url, title, channel, duration_sec, thumbnail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
-  const deleteItems = db.prepare('DELETE FROM saved_playlist_items WHERE playlist_id = ?');
   const touchPlaylist = db.prepare('UPDATE saved_playlists SET name = ?, updated_at = ? WHERE id = ?');
   const findBySource = db.prepare('SELECT id FROM saved_playlists WHERE source_url = ?');
   const countPlaylists = db.prepare('SELECT COUNT(*) AS n FROM saved_playlists');
@@ -106,10 +105,10 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
    */
   const mergeTracks = db.transaction((playlistId: number, fresh: SpotifyTrack[] | null) => {
     const now = Date.now();
-    const key = (artist: string | null, title: string) => `${(artist ?? '').toLowerCase()}|${title.toLowerCase()}`;
+    const key = (artist: string | null, title: string | null) => `${(artist ?? '').toLowerCase()}|${(title ?? '').toLowerCase()}`;
     const rows = db
       .prepare('SELECT id, status, source_artist AS artist, source_title AS title FROM saved_playlist_items WHERE playlist_id = ? ORDER BY position, id')
-      .all(playlistId) as Array<{ id: number; status: string; artist: string | null; title: string }>;
+      .all(playlistId) as Array<{ id: number; status: string; artist: string | null; title: string | null }>;
     if (fresh) {
       const pool = new Map<string, number[]>();
       for (const r of rows) pool.set(key(r.artist, r.title), [...(pool.get(key(r.artist, r.title)) ?? []), r.id]);
@@ -123,7 +122,13 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
           insertPending.run(playlistId, i, t.artist ? `${t.artist} - ${t.title}` : t.title, t.artist || null, t.title, t.durationSec, now);
         }
       });
-      for (const r of rows) if (!keep.has(r.id)) db.prepare('DELETE FROM saved_playlist_items WHERE id = ?').run(r.id);
+      // Tracks added by hand (no Spotify title) are not part of the source: keep them, after the rest.
+      let tail = fresh.length;
+      for (const r of rows) {
+        if (keep.has(r.id)) continue;
+        if (r.title === null) db.prepare('UPDATE saved_playlist_items SET position = ? WHERE id = ?').run(tail++, r.id);
+        else db.prepare('DELETE FROM saved_playlist_items WHERE id = ?').run(r.id);
+      }
     }
     db.prepare("UPDATE saved_playlist_items SET status = 'pending' WHERE playlist_id = ? AND status = 'unresolved'").run(playlistId);
     db.prepare('UPDATE saved_playlists SET updated_at = ? WHERE id = ?').run(now, playlistId);
@@ -261,6 +266,92 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
     },
   );
 
+  const trackSchema = {
+    type: 'object',
+    required: ['url'],
+    properties: {
+      url: { type: 'string', minLength: 1, maxLength: 2048 },
+      title: { type: 'string', maxLength: 300 },
+    },
+  } as const;
+  const maxPosition = db.prepare('SELECT COALESCE(MAX(position), -1) AS p FROM saved_playlist_items WHERE playlist_id = ?');
+  const insertAdded = db.prepare(
+    "INSERT INTO saved_playlist_items (playlist_id, position, url, title, thumbnail, status, created_at) VALUES (?, ?, ?, ?, ?, 'added', ?)",
+  );
+  /** Only http(s) links are stored; YouTube videos get their usual thumbnail. */
+  const addedTrack = (t: { url: string; title?: string }) => {
+    const url = t.url.trim();
+    if (!/^https?:\/\//i.test(url)) return null;
+    const videoId = youTubeVideoId(url);
+    return {
+      url,
+      title: t.title?.trim().slice(0, 200) || url,
+      thumbnail: videoId ? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` : null,
+    };
+  };
+
+  /** Saves the current shared queue as a new list (stored like a pasted list: refresh never replaces it). */
+  app.post<{ Body: { name: string; tracks: Array<{ url: string; title?: string }> } }>(
+    '/api/playlists/queue',
+    {
+      preHandler: auth,
+      bodyLimit: 1024 * 1024,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['name', 'tracks'],
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 120 },
+            tracks: { type: 'array', minItems: 1, maxItems: 2000, items: trackSchema },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = request.user!;
+      const name = request.body.name.trim();
+      if (!name) return reply.code(400).send({ error: 'Falta el nombre de la lista' });
+      const tracks = request.body.tracks.map(addedTrack).filter((t): t is NonNullable<typeof t> => t !== null);
+      if (tracks.length === 0) return reply.code(400).send({ error: 'La cola no tiene enlaces válidos' });
+      const full = checkCapacity(reply);
+      if (full) return full;
+      const save = db.transaction(() => {
+        const now = Date.now();
+        const id = Number(insertPlaylist.run(name, 'paste', `queue:${randomUUID()}`, user.id, now, now).lastInsertRowid);
+        tracks.forEach((t, i) => insertAdded.run(id, i, t.url, t.title, t.thumbnail, now));
+        return id;
+      });
+      const id = save();
+      return reply.code(201).send({ ...summarize(id, user), tracks: getItems.all(id) });
+    },
+  );
+
+  /** Appends one song (e.g. from the queue) to a saved list. */
+  app.post<{ Params: { id: number }; Body: { url: string; title?: string } }>(
+    '/api/playlists/:id/items',
+    {
+      preHandler: auth,
+      schema: {
+        params: { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } },
+        body: trackSchema,
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const row = getPlaylist.get(id) as { name: string } | undefined;
+      if (!row) return reply.code(404).send({ error: 'Playlist not found' });
+      const track = addedTrack(request.body);
+      if (!track) return reply.code(400).send({ error: 'Enlace no válido' });
+      const now = Date.now();
+      db.transaction(() => {
+        const { p } = maxPosition.get(id) as { p: number };
+        insertAdded.run(id, p + 1, track.url, track.title, track.thumbnail, now);
+        touchPlaylist.run(row.name, now, id);
+      })();
+      return reply.code(201).send({ ...summarize(id, request.user!), tracks: getItems.all(id) });
+    },
+  );
+
   app.get('/api/playlists', { preHandler: auth }, async (request) => {
     const user = request.user!;
     const ids = listPlaylists.all() as Array<{ id: number }>;
@@ -372,8 +463,15 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
       const result = await runImport(row.sourceUrl, true);
       if (result.status !== 200) return reply.code(result.status).send({ error: result.error });
       const replace = db.transaction(() => {
-        deleteItems.run(row.id);
+        // Tracks added by hand (status 'added') survive the re-import, after the imported ones.
+        db.prepare("DELETE FROM saved_playlist_items WHERE playlist_id = ? AND status != 'added'").run(row.id);
+        const added = db
+          .prepare('SELECT id FROM saved_playlist_items WHERE playlist_id = ? ORDER BY position, id')
+          .all(row.id) as Array<{ id: number }>;
         storeTracks(row.id, result.playlist);
+        added.forEach((a, i) =>
+          db.prepare('UPDATE saved_playlist_items SET position = ? WHERE id = ?').run(result.playlist.tracks.length + i, a.id),
+        );
         touchPlaylist.run(row.name, Date.now(), row.id);
       });
       replace();

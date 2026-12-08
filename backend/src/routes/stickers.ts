@@ -600,16 +600,18 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     const path = row ? resolveStored(row.packDir, row.fileName) : null;
     if (row && !path) reconcile(true);
     if (!row || !path) return reply.code(404).send({ error: 'Sticker not found' });
-    // Revalidate every time (cheap 304 once the file is confirmed to exist) so a deleted sticker
-    // stops showing from the browser cache instead of lingering for a day.
+    // A sticker's image never changes (new image = new id), so the browser keeps it for an hour
+    // without asking again: opening the picker does not re-check dozens of images. After that
+    // it revalidates with a cheap 304, so a deleted sticker stops showing within the hour.
     const etag = `"${row.id}"`;
-    if (request.headers['if-none-match'] === etag) return reply.code(304).header('etag', etag).header('cache-control', 'private, no-cache').send();
+    const cache = 'private, max-age=3600, stale-while-revalidate=86400';
+    if (request.headers['if-none-match'] === etag) return reply.code(304).header('etag', etag).header('cache-control', cache).send();
     return reply
       .header('content-type', row.mimeType)
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "default-src 'none'; sandbox")
       .header('etag', etag)
-      .header('cache-control', 'private, no-cache')
+      .header('cache-control', cache)
       .send(createReadStream(path));
   });
 }

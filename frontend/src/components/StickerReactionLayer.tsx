@@ -15,6 +15,17 @@ export const MAX_VISIBLE_REACTIONS = 4;
 
 interface Shown extends StickerReaction {
   leaving: boolean;
+  /** Centre of the sticker in % of the layer, only when scattering. */
+  x: number;
+  y: number;
+}
+
+/**
+ * Random spot for a scattered sticker, in % of the video. Keeps a margin so the sticker
+ * and its name never get clipped, and stays above the bottom controls.
+ */
+export function randomReactionSpot(random: () => number = Math.random): { x: number; y: number } {
+  return { x: 12 + random() * 76, y: 15 + random() * 58 };
 }
 
 /** Whole seconds left until `until` (epoch ms), re-rendering while a cooldown is active. */
@@ -34,7 +45,9 @@ export function useCooldownSeconds(until: number): number {
 }
 
 /**
- * Small stickers over the corner of the call/stream, for everyone in the voice channel.
+ * Small stickers over the call/stream, for everyone in the voice channel. With `scatter`
+ * each one pops up at a random spot over the video (like stream reactions on Twitch);
+ * otherwise they stack in a corner.
  * One sticker per person at a time (a new one replaces theirs) and at most
  * MAX_VISIBLE_REACTIONS stacked; each enters and leaves with a CSS animation.
  */
@@ -43,6 +56,7 @@ export function StickerReactionLayer({
   displayMs = REACTION_DISPLAY_MS,
   soundsEnabled = true,
   accept,
+  scatter = false,
 }: {
   subscribe: (listener: (reaction: StickerReaction) => void) => () => void;
   displayMs?: number;
@@ -50,6 +64,8 @@ export function StickerReactionLayer({
   soundsEnabled?: boolean;
   /** Optional filter: rejected reactions are ignored before `seen`, sound, or rendering. */
   accept?: (reaction: StickerReaction) => boolean;
+  /** Show each sticker at a random spot over the whole layer instead of stacked in a corner. */
+  scatter?: boolean;
 }) {
   const soundsEnabledRef = useRef(soundsEnabled);
   soundsEnabledRef.current = soundsEnabled;
@@ -76,7 +92,7 @@ export function StickerReactionLayer({
       setShown((prev) => {
         const withoutSameUser = prev.filter((r) => r.userId !== reaction.userId);
         for (const r of prev) if (r.userId === reaction.userId) clearTimers(r.reactionId);
-        const next = [...withoutSameUser, { ...reaction, leaving: false }];
+        const next = [...withoutSameUser, { ...reaction, leaving: false, ...randomReactionSpot() }];
         while (next.length > MAX_VISIBLE_REACTIONS) {
           const dropped = next.shift()!;
           clearTimers(dropped.reactionId);
@@ -105,14 +121,25 @@ export function StickerReactionLayer({
   }, [subscribe, displayMs]);
 
   if (shown.length === 0) return null;
+  const figure = (r: Shown) => (
+    <figure key={r.reactionId} className={`sticker-reaction${r.leaving ? ' leaving' : ''}`}>
+      <img src={stickerImageUrl(r.stickerId)} alt={`Sticker de ${r.username}`} draggable={false} />
+    </figure>
+  );
+  if (scatter) {
+    return (
+      <div className="sticker-reactions scattered" aria-live="polite">
+        {shown.map((r) => (
+          <span key={r.reactionId} className="sticker-reaction-spot" style={{ left: `${r.x}%`, top: `${r.y}%` }}>
+            {figure(r)}
+          </span>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="sticker-reactions" aria-live="polite">
-      {shown.map((r) => (
-        <figure key={r.reactionId} className={`sticker-reaction${r.leaving ? ' leaving' : ''}`}>
-          <img src={stickerImageUrl(r.stickerId)} alt={`Sticker de ${r.username}`} draggable={false} />
-          <figcaption>{r.username}</figcaption>
-        </figure>
-      ))}
+      {shown.map(figure)}
     </div>
   );
 }

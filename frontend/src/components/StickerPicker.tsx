@@ -8,7 +8,12 @@ import {
 } from "react";
 import { LayoutGrid, Pencil, Plus, Star, Trash2, Upload, UserRound, Volume2 } from "lucide-react";
 import { api, stickerImageUrl } from "../api/client.js";
-import { refreshStickerFavorites, setStickerFavorite as setFavoriteSticker, useStickerFavorites } from "../utils/stickerFavorites.js";
+import {
+  getStickerFavoriteIds,
+  refreshStickerFavorites,
+  setStickerFavorite as setFavoriteSticker,
+  useStickerFavorites,
+} from "../utils/stickerFavorites.js";
 import { StickerCreator } from "./StickerCreator.js";
 import type { StickerInfo, StickerPack, User } from "../types/discord.js";
 
@@ -79,6 +84,46 @@ export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
   );
 }
 
+/**
+ * Packs from the last load, kept for the whole session: reopening the picker shows them at once
+ * and refreshes in the background (stale-while-revalidate) instead of a blank "Cargando…".
+ */
+let packsCache: StickerPack[] | null = null;
+let packsLoading: Promise<StickerPack[]> | null = null;
+
+function fetchPacks(): Promise<StickerPack[]> {
+  if (!packsLoading) {
+    packsLoading = api
+      .listStickers()
+      .then((list) => {
+        packsCache = list;
+        return list;
+      })
+      .finally(() => {
+        packsLoading = null;
+      });
+  }
+  return packsLoading;
+}
+
+/** Warms the picker after login: packs, favorites and the favorite images. */
+export function preloadStickers(): void {
+  void fetchPacks().catch(() => undefined);
+  void refreshStickerFavorites().then(() => {
+    for (const id of getStickerFavoriteIds()) {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = stickerImageUrl(id);
+    }
+  });
+}
+
+/** Test helper: forget the cached packs. */
+export function resetStickerPacksCache(): void {
+  packsCache = null;
+  packsLoading = null;
+}
+
 export const ALL_TAB_ID = "__all__";
 export const FAV_TAB_ID = "__fav__";
 export const MINE_TAB_ID = "__mine__";
@@ -99,8 +144,9 @@ export function StickerPicker({
   disabled,
   notice,
 }: StickerPickerProps) {
-  const [packs, setPacks] = useState<StickerPack[] | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
+  // Always open on Favoritos: it is the quickest way to react with the usual stickers.
+  const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -120,7 +166,7 @@ export function StickerPicker({
   const load = useCallback(async () => {
     setError(null);
     try {
-      const list = await api.listStickers();
+      const list = await fetchPacks();
       setPacks(list);
       setActiveId((current) =>
         current === ALL_TAB_ID ||
@@ -131,7 +177,7 @@ export function StickerPicker({
           : (list[0]?.id ?? null),
       );
     } catch (err) {
-      setPacks([]);
+      setPacks((prev) => prev ?? []);
       setError(
         err instanceof Error
           ? err.message
@@ -187,7 +233,11 @@ export function StickerPicker({
     setError(null);
     try {
       const pack = await api.importStickerPack(file);
-      setPacks((prev) => [...(prev ?? []), pack]);
+      setPacks((prev) => {
+        const next = [...(prev ?? []), pack];
+        packsCache = next;
+        return next;
+      });
       setActiveId(pack.id);
     } catch (err) {
       setError(

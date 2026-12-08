@@ -234,7 +234,8 @@ describe('LocalNativeBroadcastTile con reacciones', () => {
     resetStickerFavorites();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   afterEach(() => {
@@ -338,7 +339,8 @@ describe('VoiceStage reacciones sobre transmisiones', () => {
       url: 'wss://livekit.test',
     });
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   afterEach(() => {
@@ -531,7 +533,8 @@ describe('VoiceStage barra compacta (fuera de la sala) con reacciones', () => {
     vi.spyOn(nativeBridge, 'connect').mockResolvedValue(false);
     vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'fake-token', url: 'wss://livekit.test' });
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   function renderDock(extra: Partial<NonNullable<Parameters<typeof VoiceStage>[0]['stickers']>> = {}) {
@@ -593,14 +596,17 @@ describe('VoiceStage barra compacta (fuera de la sala) con reacciones', () => {
     expect(screen.queryByRole('img', { name: 'Sticker de Lista' })).toBeNull();
     expect(playStickerSound).not.toHaveBeenCalled();
 
+    // Las reacciones de la llamada solo se ven en la pestaña de voz, no en la barra compacta.
     bus.emit(makeReaction({ userId: 20, username: 'Canal', streamId: null }));
-    expect(screen.getByRole('img', { name: 'Sticker de Canal' })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Sticker de Canal' })).toBeNull();
   });
 
-  it('sin el reproductor visible muestra en la barra las reacciones dirigidas al video', () => {
+  it('la barra compacta no dibuja ninguna reacción (cada pestaña muestra las suyas)', () => {
     const { bus } = renderDock();
     bus.emit(makeReaction({ username: 'Lista', streamId: 'playlist' }));
-    expect(screen.getByRole('img', { name: 'Sticker de Lista' })).toBeInTheDocument();
+    bus.emit(makeReaction({ userId: 21, username: 'Canal', streamId: null }));
+    expect(screen.queryByRole('img', { name: /Sticker de/ })).toBeNull();
+    expect(playStickerSound).not.toHaveBeenCalled();
   });
 
   it('avisa del ensordecido para silenciar los stickers del reproductor', async () => {

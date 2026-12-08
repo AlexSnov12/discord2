@@ -309,6 +309,22 @@ export const api = {
     return requestJson<SavedPlaylistDetail>('/api/playlists/paste', { method: 'POST', body: JSON.stringify({ name, text }) });
   },
 
+  /** Guarda la cola compartida actual como una lista nueva. */
+  async saveQueueAsPlaylist(name: string, tracks: Array<{ url: string; title?: string }>): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>('/api/playlists/queue', {
+      method: 'POST',
+      body: JSON.stringify({ name, tracks }),
+    });
+  },
+
+  /** Añade una canción al final de una lista guardada. */
+  async addTrackToSavedPlaylist(listId: number, track: { url: string; title?: string }): Promise<SavedPlaylistDetail> {
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${listId}/items`, {
+      method: 'POST',
+      body: JSON.stringify(track),
+    });
+  },
+
   /** Cambia la coincidencia de YouTube de una pista; «Actualizar» no la sobrescribe. */
   async replaceSavedTrack(
     listId: number,

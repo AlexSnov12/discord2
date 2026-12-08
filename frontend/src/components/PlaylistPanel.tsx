@@ -29,12 +29,22 @@ import {
   GripVertical,
   ChevronUp,
   ChevronDown,
+  Maximize2,
+  Minimize2,
+  ListOrdered,
+  SlidersHorizontal,
 } from 'lucide-react';
+import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
+import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
+import { AddToSavedButton, SaveQueueButton } from './QueueSaveControls.js';
+import { StickerPicker } from './StickerPicker.js';
+import { StreamReactionButton } from './StreamReactions.js';
+import { useCooldownSeconds } from './StickerReactionLayer.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
-import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview } from '../types/discord.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview, User } from '../types/discord.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
@@ -72,6 +82,12 @@ interface PlaylistPanelProps {
   onOpen?: () => void;
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
   reactionLayer?: ReactNode;
+  /** Sticker reactions on the video (only while in a voice channel). */
+  reactions?: {
+    user: User | null;
+    cooldownUntil: number;
+    onReact: (stickerId: string) => void;
+  };
 }
 
 interface YTPlayerInstance {
@@ -100,6 +116,7 @@ declare global {
             onReady?: () => void;
             onStateChange?: (e: { data: number }) => void;
             onAutoplayBlocked?: () => void;
+            onError?: (e: { data: number }) => void;
           };
         },
       ) => YTPlayerInstance;
@@ -148,9 +165,9 @@ export function PlaylistPanel({
   background = false,
   onOpen,
   reactionLayer,
+  reactions,
 }: PlaylistPanelProps) {
   const [urlInput, setUrlInput] = useState('');
-  const [titleInput, setTitleInput] = useState('');
   const [searchResults, setSearchResults] = useState<MediaSearchResult[]>([]);
   const [preview, setPreview] = useState<PlaylistPreview | null>(null);
   const [savedReloadKey, setSavedReloadKey] = useState(0);
@@ -164,6 +181,8 @@ export function PlaylistPanel({
   const [muted, setMuted] = useState(false);
   const [relayError, setRelayError] = useState<string | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [skipNotice, setSkipNotice] = useState<string | null>(null);
+  const currentTitleRef = useRef<string | null>(null);
   const [displayPosSec, setDisplayPosSec] = useState(() =>
     computeExpectedPosition(
       playlist.positionSec,
@@ -188,6 +207,12 @@ export function PlaylistPanel({
   const [dropSlot, setDropSlot] = useState<number | null>(null);
   const currentItemIdRef = useRef<string | number | null>(null);
   currentItemIdRef.current = currentItem ? currentItem.id : null;
+  currentTitleRef.current = currentItem?.title ?? null;
+  useEffect(() => {
+    if (!skipNotice) return;
+    const t = window.setTimeout(() => setSkipNotice(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [skipNotice]);
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
   // Depende solo de la URL: reordenar la cola (objeto nuevo, misma pista) no recalcula nada.
@@ -295,6 +320,61 @@ export function PlaylistPanel({
   const applyVolumeRef = useRef(applyVolume);
   applyVolumeRef.current = applyVolume;
 
+  // Pantalla completa propia del panel (no la del iframe de YouTube) para poder mostrar u
+  // ocultar la cola, la búsqueda y los controles compartidos encima del video.
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsShow, setFsShow] = useState({ queue: false, search: false, controls: true });
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(sectionRef.current) && getFullscreenElement() === sectionRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
+    };
+  }, []);
+  useEffect(() => {
+    if (background && isFullscreen) exitDocumentFullscreen();
+  }, [background, isFullscreen]);
+  const toggleFullscreen = () => {
+    if (isFullscreen) exitDocumentFullscreen();
+    else requestElementFullscreen(sectionRef.current).promise?.catch(() => undefined);
+  };
+  // Like YouTube's own controls: the toolbar hides after a while without moving the mouse.
+  const fsAutoHide = useAutoHideControls({ disabled: !isFullscreen, initialMs: 3000, idleMs: 2500 });
+  // Sticker picker opened from the transport bar or from the fullscreen toolbar.
+  const [reactPickerAt, setReactPickerAt] = useState<'transport' | 'toolbar' | null>(null);
+  const reactCooldownSec = useCooldownSeconds(reactions?.cooldownUntil ?? 0);
+  useEffect(() => {
+    if (!reactions || background) setReactPickerAt(null);
+  }, [reactions, background]);
+  useEffect(() => {
+    // Leaving or entering fullscreen moves the toolbar: close a picker opened from it.
+    setReactPickerAt((at) => (at === 'toolbar' ? null : at));
+  }, [isFullscreen]);
+  const { hold: holdFsToolbar } = fsAutoHide;
+  useEffect(() => {
+    holdFsToolbar(reactPickerAt === 'toolbar');
+  }, [reactPickerAt, holdFsToolbar]);
+  const toggleReactPicker = (at: 'transport' | 'toolbar') => setReactPickerAt((cur) => (cur === at ? null : at));
+  const renderReactPicker = () =>
+    reactions && (
+      <StickerPicker
+        user={reactions.user}
+        disabled={reactCooldownSec > 0}
+        notice={reactCooldownSec > 0 ? `Espera ${reactCooldownSec} s para volver a reaccionar` : 'Un sticker cada 5 s'}
+        onClose={() => setReactPickerAt(null)}
+        onPick={(sticker) => {
+          reactions.onReact(sticker.id);
+          setReactPickerAt(null);
+        }}
+      />
+    );
+  const toggleFsPart = (part: keyof typeof fsShow) => setFsShow((prev) => ({ ...prev, [part]: !prev[part] }));
+  const fsClasses = isFullscreen
+    ? ` is-fullscreen${fsShow.queue ? '' : ' fs-hide-queue'}${fsShow.search ? '' : ' fs-hide-search'}${fsShow.controls ? '' : ' fs-hide-controls'}`
+    : '';
+
   // En segundo plano la sección sigue montada pero fuera de pantalla: inert + aria-hidden
   // (React 18 no soporta el atributo `inert` de forma nativa, se aplica por DOM).
   useLayoutEffect(() => {
@@ -353,6 +433,8 @@ export function PlaylistPanel({
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
+          // Sin la pantalla completa propia del iframe: la del panel permite ver cola y controles.
+          fs: 0,
         },
         events: {
           onReady: () => {
@@ -369,6 +451,15 @@ export function PlaylistPanel({
             if (ev.data === 0 && currentItemIdRef.current !== null) {
               onEndedRef.current?.(currentItemIdRef.current);
             }
+          },
+          onError: (ev) => {
+            if (generation !== ytGenerationRef.current) return;
+            // 100: removed/private; 101/150: the owner blocks embedding (copyright, region);
+            // 2: bad id. None can be played here, so skip it like a finished track (the server
+            // ignores duplicate reports from other listeners for the same item).
+            if (![2, 100, 101, 150].includes(ev.data) || currentItemIdRef.current === null) return;
+            setSkipNotice(`«${currentTitleRef.current ?? 'Video'}» está bloqueado o no se puede insertar; se salta.`);
+            onEndedRef.current?.(currentItemIdRef.current);
           },
         },
       });
@@ -484,9 +575,8 @@ export function PlaylistPanel({
     }
 
     if (isDirectUrl(trimmed)) {
-      onAdd(trimmed, titleInput.trim() || undefined);
+      onAdd(trimmed);
       setUrlInput('');
-      setTitleInput('');
       setSearchResults([]);
       setSearchError(null);
       return;
@@ -511,7 +601,6 @@ export function PlaylistPanel({
     setPreview(null);
     setPendingVideoUrl(null);
     setUrlInput('');
-    setTitleInput('');
   };
 
   const addPreview = (play: boolean) => {
@@ -640,9 +729,10 @@ export function PlaylistPanel({
     <>
     <section
       ref={sectionRef}
-      className={`panel-stage${background ? ' is-background' : ''}`}
+      className={`panel-stage${background ? ' is-background' : ''}${fsClasses}`}
       aria-label="Playlist sincronizada"
       aria-hidden={background ? true : undefined}
+      {...(isFullscreen ? fsAutoHide.handlers : {})}
     >
       <header className="stage-header">
         <div className="stage-title">
@@ -663,6 +753,16 @@ export function PlaylistPanel({
           Modo solo audio (servidor, sin anuncios)
         </label>
 
+        <button
+          type="button"
+          className="btn-ghost btn-sm"
+          title="Ver el reproductor en pantalla completa"
+          onClick={toggleFullscreen}
+        >
+          <Maximize2 size={14} />
+          Pantalla completa
+        </button>
+
         {joined && (
           <button type="button" className="btn-ghost btn-sm" onClick={onLeave}>
             <LogOut size={14} />
@@ -674,6 +774,15 @@ export function PlaylistPanel({
       {(error || (joined && relayError) || searchError) && (
         <div className="alert-banner" role="alert">
           {error ?? (joined ? relayError : null) ?? searchError}
+        </div>
+      )}
+
+      {joined && skipNotice && (
+        <div className="warn-banner" role="status">
+          {skipNotice}
+          <button type="button" className="btn-ghost btn-xs" onClick={() => setSkipNotice(null)}>
+            Cerrar
+          </button>
         </div>
       )}
 
@@ -692,13 +801,6 @@ export function PlaylistPanel({
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           placeholder="Busca una canción/video en YouTube o pega una URL..."
-        />
-        <input
-          type="text"
-          value={titleInput}
-          onChange={(e) => setTitleInput(e.target.value)}
-          placeholder="Título opcional"
-          className="title-input"
         />
         <button type="submit" className="btn-primary" disabled={searching}>
           {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
@@ -730,7 +832,7 @@ export function PlaylistPanel({
           onOnlyVideo={
             pendingVideoUrl
               ? () => {
-                  onAdd(pendingVideoUrl, titleInput.trim() || undefined);
+                  onAdd(pendingVideoUrl);
                   closePreview();
                 }
               : undefined
@@ -868,6 +970,58 @@ export function PlaylistPanel({
               />
             )}
             {reactionLayer}
+            {isFullscreen && (
+              // The YouTube iframe swallows mouse moves; this strip over the top of the video
+              // still notices them so the toolbar can reappear.
+              <div className="playlist-fs-hotzone" aria-hidden="true" onPointerMove={fsAutoHide.handlers.onPointerMove} />
+            )}
+            {isFullscreen && (
+              <div
+                className={`playlist-fs-toolbar${fsAutoHide.visible ? '' : ' is-hidden'}`}
+                role="toolbar"
+                aria-label="Opciones de pantalla completa"
+                onPointerEnter={() => fsAutoHide.hold(true)}
+                onPointerLeave={() => fsAutoHide.hold(false)}
+              >
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.queue ? ' active' : ''}`}
+                  aria-pressed={fsShow.queue}
+                  onClick={() => toggleFsPart('queue')}
+                >
+                  <ListOrdered size={14} /> Cola
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.search ? ' active' : ''}`}
+                  aria-pressed={fsShow.search}
+                  onClick={() => toggleFsPart('search')}
+                >
+                  <Search size={14} /> Búsqueda
+                </button>
+                <button
+                  type="button"
+                  className={`btn-ghost btn-xs${fsShow.controls ? ' active' : ''}`}
+                  aria-pressed={fsShow.controls}
+                  onClick={() => toggleFsPart('controls')}
+                >
+                  <SlidersHorizontal size={14} /> Controles
+                </button>
+                {reactions && (
+                  <span className="playlist-fs-react">
+                    <StreamReactionButton
+                      pickerOpen={reactPickerAt === 'toolbar'}
+                      cooldownSec={reactCooldownSec}
+                      onToggle={() => toggleReactPicker('toolbar')}
+                    />
+                    {reactPickerAt === 'toolbar' && renderReactPicker()}
+                  </span>
+                )}
+                <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
+                  <Minimize2 size={14} />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="transport-bar">
@@ -964,17 +1118,32 @@ export function PlaylistPanel({
               />
             </div>
             )}
+            {reactions && (
+              <span className="sticker-react-anchor playlist-react-anchor">
+                <StreamReactionButton
+                  pickerOpen={reactPickerAt === 'transport'}
+                  cooldownSec={reactCooldownSec}
+                  onToggle={() => toggleReactPicker('transport')}
+                />
+                {reactPickerAt === 'transport' && renderReactPicker()}
+              </span>
+            )}
           </div>
         </div>
 
         <aside className="queue-column" aria-label="Cola de reproducción">
           <div className="section-header">
             <span className="section-label">Cola ({playlist.queue.length})</span>
-            {isAdmin && onClear && playlist.queue.length > 0 && (
-              <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
-                Vaciar
-              </button>
-            )}
+            <span className="queue-header-actions">
+              {playlist.queue.length > 0 && (
+                <SaveQueueButton queue={playlist.queue} onSaved={() => setSavedReloadKey((k) => k + 1)} />
+              )}
+              {isAdmin && onClear && playlist.queue.length > 0 && (
+                <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
+                  Vaciar
+                </button>
+              )}
+            </span>
           </div>
           {playlist.queue.length === 0 ? (
             <p className="muted-text">La cola está vacía.</p>
@@ -1031,6 +1200,7 @@ export function PlaylistPanel({
                         <small>{item.addedBy ? `Añadido por ${item.addedBy}` : item.url}</small>
                       </span>
                     </button>
+                    <AddToSavedButton item={item} onAdded={() => setSavedReloadKey((k) => k + 1)} />
                     <button
                       type="button"
                       className="icon-btn-sm danger"

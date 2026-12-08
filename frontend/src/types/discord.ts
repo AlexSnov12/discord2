@@ -98,7 +98,7 @@ export interface MediaSearchResult {
   thumbnail: string | null;
 }
 
-export type TrackStatus = 'ok' | 'doubtful' | 'pending' | 'unresolved' | 'manual';
+export type TrackStatus = 'ok' | 'doubtful' | 'pending' | 'unresolved' | 'manual' | 'added';
 
 export interface PlaylistTrack {
   /** Presente en listas guardadas. */

@@ -50,6 +50,11 @@ export async function setStickerFavorite(id: string, value: boolean): Promise<vo
   if (value && !state.infos.has(id)) void refreshStickerFavorites();
 }
 
+/** Current favorite ids (outside React). */
+export function getStickerFavoriteIds(): string[] {
+  return state.ids;
+}
+
 /** Test helper: forget everything between tests. */
 export function resetStickerFavorites(): void {
   loading = null;

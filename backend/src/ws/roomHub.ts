@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { fetchMediaTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
@@ -34,7 +35,7 @@ export const CLOSE_FORBIDDEN_ORIGIN = 4003;
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
 const MAX_CHAT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 200;
-const MAX_QUEUE_LENGTH = 200;
+const MAX_QUEUE_LENGTH = 1000;
 const HEARTBEAT_MS = 30_000;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX_MESSAGES = 40;
@@ -196,6 +197,7 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   `);
   const nextQueuePosition = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM playlist_items');
   const insertItem = db.prepare('INSERT INTO playlist_items (url, title, added_by, position, created_at) VALUES (?, ?, ?, ?, ?)');
+  const updateItemTitle = db.prepare('UPDATE playlist_items SET title = ? WHERE id = ?');
   const getItemOwner = db.prepare('SELECT added_by AS addedBy FROM playlist_items WHERE id = ?');
   const deleteItem = db.prepare('DELETE FROM playlist_items WHERE id = ?');
   const clearItems = db.prepare('DELETE FROM playlist_items');
@@ -238,8 +240,12 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   };
 
   const selectTrack = (index: number) => {
+    if (index >= playlist.queue.length && playlist.queue.length > 0) {
+      // Past the end of the queue: loop back to the first track and keep playing.
+      setPlayback({ currentIndex: 0, positionSec: 0 });
+      return;
+    }
     if (index < 0 || index >= playlist.queue.length) {
-      // Past the end of the queue: stop on the last track.
       setPlayback({ isPlaying: false, positionSec: 0, currentIndex: Math.max(0, Math.min(index, playlist.queue.length - 1)) });
       return;
     }
@@ -465,7 +471,11 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
      * and the per-user cooldown is enforced by the server clock.
      */
     'sticker:react': (client, msg) => {
-      if (client.voiceChannelId === null) {
+      // The playlist and the Neko browser are shared by everyone (one of each per server), so
+      // their reactions need no call and reach every connected client. Anything else (the call,
+      // a screen share) stays inside the reacting user's voice channel.
+      const sharedSpace = msg.streamId === 'playlist' || msg.streamId === 'neko';
+      if (!sharedSpace && client.voiceChannelId === null) {
         throw new HubError('INVALID_ACTION', 'Join a voice channel to react with stickers');
       }
       const stickerId = typeof msg.stickerId === 'string' && /^[a-f0-9-]{8,64}$/i.test(msg.stickerId) ? msg.stickerId : null;
@@ -503,7 +513,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         soundMs: sticker.soundMs,
         sentAtMs: now,
       };
-      for (const peer of clients) if (peer.voiceChannelId === client.voiceChannelId) send(peer, payload);
+      for (const peer of clients) {
+        if (sharedSpace || peer.voiceChannelId === client.voiceChannelId) send(peer, payload);
+      }
     },
 
     'voice:ring-all': (client, msg) => {
@@ -540,6 +552,21 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
       playlist.queue.push({ id, url: url.href, title, addedBy: client.user.username, addedAt });
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
+      // Pasted link without a title: look it up in the background and rename the item.
+      if (!rawTitle) {
+        void fetchMediaTitle(config, url).then((found) => {
+          if (!found) return;
+          const item = playlist.queue.find((q) => q.id === id);
+          if (!item || item.title !== title) return; // removed or already renamed
+          item.title = found.slice(0, MAX_TITLE_LENGTH);
+          try {
+            updateItemTitle.run(item.title, id);
+          } catch {
+            return; // database closed (shutting down)
+          }
+          broadcastPlaylist();
+        }).catch(() => undefined);
+      }
     },
 
     /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */

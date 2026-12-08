@@ -2,7 +2,7 @@ import type { AppConfig } from './config.js';
 import { extractYouTubePlaylistId, validateMediaUrl } from './urls.js';
 import { runYtDlp } from './ytdlp.js';
 
-export const MAX_IMPORT_TRACKS = 200;
+export const MAX_IMPORT_TRACKS = 1000;
 const IMPORT_TIMEOUT_MS = 60_000;
 const IMPORT_MAX_BYTES = 16 * 1024 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;

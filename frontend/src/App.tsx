@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
@@ -8,8 +8,9 @@ import { NekoPanel } from './components/NekoPanel.js';
 import { PlaylistPanel } from './components/PlaylistPanel.js';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
+import { preloadStickers, resetStickerPacksCache } from './components/StickerPicker.js';
 import { StickerReactionLayer } from './components/StickerReactionLayer.js';
-import { PLAYLIST_STREAM_ID } from './utils/streamId.js';
+import { NEKO_STREAM_ID, PLAYLIST_STREAM_ID, SHARED_REACTION_SPACES } from './utils/streamId.js';
 import { useRoomStore } from './state/useRoomStore.js';
 import {
   loadAudioSettings,
@@ -26,7 +27,6 @@ export function App() {
   activeVoiceChannelIdRef.current = store.activeVoiceChannelId;
   const [voiceDeafened, setVoiceDeafened] = useState(false);
   const playlistShown = store.activeView === 'playlist';
-  const playlistStreamIds = useMemo(() => (playlistShown ? [PLAYLIST_STREAM_ID] : []), [playlistShown]);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +54,31 @@ export function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, []);
+
+  // Warm the sticker picker once per signed-in user so it opens instantly.
+  const signedInUserId = store.user?.id ?? null;
+  useEffect(() => {
+    if (signedInUserId === null) return;
+    resetStickerPacksCache();
+    preloadStickers();
+  }, [signedInUserId]);
+
+  // Text channel on screen (same fallback as activeTextChannel below), for unread counts.
+  const shownTextChannelId =
+    store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text')?.id ??
+    store.channels.find((c) => c.type === 'text')?.id ??
+    null;
+  const viewingTextChannelId = store.user && store.activeView === 'chat' ? shownTextChannelId : null;
+  const { setViewingTextChannel } = store;
+  useEffect(() => {
+    setViewingTextChannel(viewingTextChannelId);
+  }, [viewingTextChannelId, setViewingTextChannel]);
+
+  const totalUnread = Object.values(store.unreadByChannel).reduce((a, b) => a + b, 0);
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\+?\) /, '');
+    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${base}` : base;
+  }, [totalUnread]);
 
   if (store.authChecking) {
     return (
@@ -94,6 +119,7 @@ export function App() {
         user={store.user}
         channels={store.channels}
         activeChannelId={activeTextChannel?.id ?? null}
+        unreadByChannel={store.unreadByChannel}
         activeVoiceChannelId={store.activeVoiceChannelId}
         activeView={store.activeView}
         wsStatus={store.wsStatus}
@@ -174,19 +200,41 @@ export function App() {
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
               onOpen={() => store.setActiveView('playlist')}
+              reactions={{
+                user: store.user,
+                cooldownUntil: store.stickerCooldownUntil,
+                onReact: (stickerId) => store.sendStickerReaction(stickerId, PLAYLIST_STREAM_ID),
+              }}
               reactionLayer={
-                playlistShown && activeVoiceChannel ? (
+                playlistShown ? (
                   <StickerReactionLayer
                     subscribe={store.subscribeStickerReactions}
                     soundsEnabled={!voiceDeafened}
                     accept={(r) => r.streamId === PLAYLIST_STREAM_ID}
+                    scatter
                   />
                 ) : undefined
               }
             />
           )}
 
-          {store.activeView === 'neko' && <NekoPanel />}
+          {store.activeView === 'neko' && (
+            <NekoPanel
+              reactions={{
+                user: store.user,
+                cooldownUntil: store.stickerCooldownUntil,
+                onReact: (stickerId) => store.sendStickerReaction(stickerId, NEKO_STREAM_ID),
+              }}
+              reactionLayer={
+                <StickerReactionLayer
+                  subscribe={store.subscribeStickerReactions}
+                  soundsEnabled={!voiceDeafened}
+                  accept={(r) => r.streamId === NEKO_STREAM_ID}
+                  scatter
+                />
+              }
+            />
+          )}
 
           {store.activeView === 'voice' && !activeVoiceChannel && (
             <div className="stage-empty">
@@ -208,8 +256,13 @@ export function App() {
                 subscribe: store.subscribeStickerReactions,
                 onReact: store.sendStickerReaction,
                 cooldownUntil: store.stickerCooldownUntil,
-                dockTargetStreamId: playlistShown ? PLAYLIST_STREAM_ID : null,
-                shownElsewhere: playlistStreamIds,
+                dockTargetStreamId: playlistShown
+                  ? PLAYLIST_STREAM_ID
+                  : store.activeView === 'neko'
+                    ? NEKO_STREAM_ID
+                    : null,
+                // Playlist and Neko reactions belong to their own tab, never to the call.
+                shownElsewhere: SHARED_REACTION_SPACES,
                 onDeafenedChange: setVoiceDeafened,
               }}
             />
