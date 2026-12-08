@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
@@ -8,6 +8,8 @@ import { NekoPanel } from './components/NekoPanel.js';
 import { PlaylistPanel } from './components/PlaylistPanel.js';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
+import { StickerReactionLayer } from './components/StickerReactionLayer.js';
+import { PLAYLIST_STREAM_ID } from './utils/streamId.js';
 import { useRoomStore } from './state/useRoomStore.js';
 import {
   loadAudioSettings,
@@ -22,6 +24,9 @@ export function App() {
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
   const activeVoiceChannelIdRef = useRef<number | null>(store.activeVoiceChannelId);
   activeVoiceChannelIdRef.current = store.activeVoiceChannelId;
+  const [voiceDeafened, setVoiceDeafened] = useState(false);
+  const playlistShown = store.activeView === 'playlist';
+  const playlistStreamIds = useMemo(() => (playlistShown ? [PLAYLIST_STREAM_ID] : []), [playlistShown]);
 
   useEffect(() => {
     let cancelled = false;
@@ -169,6 +174,15 @@ export function App() {
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
               onOpen={() => store.setActiveView('playlist')}
+              reactionLayer={
+                playlistShown && activeVoiceChannel ? (
+                  <StickerReactionLayer
+                    subscribe={store.subscribeStickerReactions}
+                    soundsEnabled={!voiceDeafened}
+                    accept={(r) => r.streamId === PLAYLIST_STREAM_ID}
+                  />
+                ) : undefined
+              }
             />
           )}
 
@@ -194,6 +208,9 @@ export function App() {
                 subscribe: store.subscribeStickerReactions,
                 onReact: store.sendStickerReaction,
                 cooldownUntil: store.stickerCooldownUntil,
+                dockTargetStreamId: playlistShown ? PLAYLIST_STREAM_ID : null,
+                shownElsewhere: playlistStreamIds,
+                onDeafenedChange: setVoiceDeafened,
               }}
             />
           )}

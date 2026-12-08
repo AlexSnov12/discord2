@@ -10,3 +10,9 @@ export function stripViewerSuffix(identity: string): string {
 export function streamIdFor(identity: string, source: string): string {
   return `${stripViewerSuffix(identity)}:${source}`;
 }
+
+/**
+ * Objetivo de las reacciones dirigidas al video de la lista de reproducción compartida.
+ * No contiene `:`, así que nunca coincide con el id de una transmisión.
+ */
+export const PLAYLIST_STREAM_ID = 'playlist';

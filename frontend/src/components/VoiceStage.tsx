@@ -92,6 +92,15 @@ interface VoiceStageProps {
     subscribe: (listener: (reaction: StickerReaction) => void) => () => void;
     onReact: (stickerId: string, streamId?: string) => void;
     cooldownUntil: number;
+    /**
+     * Objetivo de las reacciones enviadas desde la barra compacta (fuera de la sala): `null`
+     * o ausente = reacción general al canal de voz; p. ej. `PLAYLIST_STREAM_ID` en la lista.
+     */
+    dockTargetStreamId?: string | null;
+    /** streamIds que ya muestra otra capa visible (p. ej. el reproductor de la lista). */
+    shownElsewhere?: readonly string[];
+    /** Avisa del ensordecido local para que otras capas silencien también los stickers. */
+    onDeafenedChange?: (deafened: boolean) => void;
   };
 }
 
@@ -529,6 +538,10 @@ export function VoiceStage({
 }: VoiceStageProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const closeFooterPicker = useCallback(() => setPickerOpen(false), []);
+  const [dockPickerOpen, setDockPickerOpen] = useState(false);
+  const closeDockPicker = useCallback(() => setDockPickerOpen(false), []);
+  const shownElsewhereRef = useRef<readonly string[]>(stickers?.shownElsewhere ?? []);
+  shownElsewhereRef.current = stickers?.shownElsewhere ?? [];
   const cooldownSec = useCooldownSeconds(stickers?.cooldownUntil ?? 0);
   const avatarByIdentity = useMemo(
     () => new Map<string, string | null>(onlineUsers.map((u) => [`user-${u.userId}`, u.avatarUrl ?? null])),
@@ -1210,6 +1223,15 @@ export function VoiceStage({
     if (hasStreams) setPickerOpen(false);
   }, [hasStreams]);
 
+  useEffect(() => {
+    if (!compact) setDockPickerOpen(false);
+  }, [compact]);
+
+  const onDeafenedChange = stickers?.onDeafenedChange;
+  useEffect(() => {
+    onDeafenedChange?.(deafened);
+  }, [deafened, onDeafenedChange]);
+
   const localNativeIdentity =
     selfIdentity ??
     nativeParticipants.find((p) => p.is_local)?.identity ??
@@ -1289,7 +1311,10 @@ export function VoiceStage({
         <StickerReactionLayer
           subscribe={stickers.subscribe}
           soundsEnabled={!deafened}
-          accept={(r) => !r.streamId || !visibleStreamIdsRef.current.has(r.streamId)}
+          accept={(r) =>
+            !r.streamId ||
+            (!visibleStreamIdsRef.current.has(r.streamId) && !shownElsewhereRef.current.includes(r.streamId))
+          }
         />
       )}
 
@@ -1334,6 +1359,47 @@ export function VoiceStage({
             >
               {micEnabled ? <Mic size={16} /> : <MicOff size={16} />}
             </button>
+            {stickers && (
+              <div className="sticker-react-anchor dock-react-anchor">
+                <button
+                  type="button"
+                  className={`icon-btn ${dockPickerOpen ? 'active' : ''}`}
+                  aria-label="Reaccionar con sticker"
+                  aria-expanded={dockPickerOpen}
+                  title={
+                    cooldownSec > 0
+                      ? `Reaccionar con sticker (${cooldownSec} s)`
+                      : stickers.dockTargetStreamId
+                        ? 'Reaccionar con sticker al video'
+                        : 'Reaccionar con sticker al canal de voz'
+                  }
+                  onMouseDown={(e) => {
+                    if (dockPickerOpen) e.stopPropagation();
+                  }}
+                  onClick={() => setDockPickerOpen((v) => !v)}
+                >
+                  <Smile size={16} />
+                  {cooldownSec > 0 && <span className="dock-react-cooldown">{cooldownSec}</span>}
+                </button>
+                {dockPickerOpen && (
+                  <StickerPicker
+                    user={stickers.user}
+                    disabled={cooldownSec > 0}
+                    notice={
+                      cooldownSec > 0
+                        ? `Espera ${cooldownSec} s para volver a reaccionar`
+                        : 'Un sticker cada 10 s'
+                    }
+                    onClose={closeDockPicker}
+                    onPick={(sticker) => {
+                      if (stickers.dockTargetStreamId) stickers.onReact(sticker.id, stickers.dockTargetStreamId);
+                      else stickers.onReact(sticker.id);
+                      closeDockPicker();
+                    }}
+                  />
+                )}
+              </div>
+            )}
             <button
               type="button"
               className={`icon-btn ${deafened ? 'is-off' : ''}`}
