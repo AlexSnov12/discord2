@@ -234,7 +234,8 @@ describe('LocalNativeBroadcastTile con reacciones', () => {
     resetStickerFavorites();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   afterEach(() => {
@@ -338,7 +339,8 @@ describe('VoiceStage reacciones sobre transmisiones', () => {
       url: 'wss://livekit.test',
     });
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   afterEach(() => {
@@ -531,7 +533,8 @@ describe('VoiceStage barra compacta (fuera de la sala) con reacciones', () => {
     vi.spyOn(nativeBridge, 'connect').mockResolvedValue(false);
     vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'fake-token', url: 'wss://livekit.test' });
     vi.spyOn(api, 'listStickers').mockResolvedValue(SAMPLE_PACKS);
-    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: [], stickers: [] });
+    // The picker opens on Favoritos: keep the sample sticker there.
+    vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['aaaaaaaa-0001'], stickers: [] });
   });
 
   function renderDock(extra: Partial<NonNullable<Parameters<typeof VoiceStage>[0]['stickers']>> = {}) {

@@ -9,28 +9,61 @@ type SoundCue =
   | 'peerLeave';
 
 let sharedCtx: AudioContext | null = null;
+let unlockInstalled = false;
 
-function getAudioContext(): AudioContext | null {
+function createAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
-  if (!sharedCtx) {
-    sharedCtx = new AudioCtx();
-  }
-  if (sharedCtx.state === 'suspended') {
-    void sharedCtx.resume().catch(() => undefined);
+  // A closed context (device change, system sleep in some engines) can never play again.
+  if (!sharedCtx || sharedCtx.state === 'closed') {
+    try {
+      sharedCtx = new AudioCtx({ latencyHint: 'interactive' });
+    } catch {
+      return null;
+    }
   }
   return sharedCtx;
 }
 
-function playToneSequence(
-  notes: Array<{ freq: number; duration: number; delay: number; gain?: number; type?: OscillatorType }>,
-): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  const now = ctx.currentTime;
+/**
+ * Browsers start the context "suspended" until a user gesture, and it can suspend again
+ * (sleep, output device change). Resume on every pointer/key press so cues that arrive
+ * later from network events (someone joins) are not silently dropped.
+ */
+function installUnlock(): void {
+  if (unlockInstalled || typeof document === 'undefined') return;
+  unlockInstalled = true;
+  const unlock = () => {
+    const ctx = createAudioContext();
+    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+  };
+  for (const ev of ['pointerdown', 'keydown', 'touchstart'] as const) {
+    document.addEventListener(ev, unlock, { capture: true, passive: true });
+  }
+}
+
+/** Context ready to play: waits (briefly) for resume instead of scheduling into a frozen clock. */
+async function getRunningContext(): Promise<AudioContext | null> {
+  installUnlock();
+  const ctx = createAudioContext();
+  if (!ctx) return null;
+  if (ctx.state !== 'running') {
+    await Promise.race([
+      ctx.resume().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 300)),
+    ]);
+  }
+  return ctx.state === 'running' ? ctx : null;
+}
+
+type Note = { freq: number; duration: number; delay: number; gain?: number; type?: OscillatorType };
+
+function scheduleNotes(ctx: AudioContext, notes: Note[]): void {
+  // Small lead so the first attack is never in the past by the time the graph runs.
+  const now = ctx.currentTime + 0.03;
 
   for (const note of notes) {
     const osc = ctx.createOscillator();
@@ -47,7 +80,28 @@ function playToneSequence(
     amp.connect(ctx.destination);
     osc.start(now + note.delay);
     osc.stop(now + note.delay + note.duration + 0.02);
+    osc.onended = () => {
+      osc.disconnect();
+      amp.disconnect();
+    };
   }
+}
+
+function playToneSequence(notes: Note[]): void {
+  const ctx = createAudioContext();
+  if (ctx?.state === 'running') {
+    scheduleNotes(ctx, notes);
+    return;
+  }
+  void getRunningContext()
+    .then((running) => running && scheduleNotes(running, notes))
+    .catch(() => undefined);
+}
+
+/** Call from a user gesture (e.g. clicking a voice channel) so later cues can play. */
+export function primeVoiceCues(): void {
+  installUnlock();
+  if (sharedCtx && sharedCtx.state !== 'running') void sharedCtx.resume().catch(() => undefined);
 }
 
 export function playVoiceCue(cue: SoundCue): void {

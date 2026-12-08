@@ -33,6 +33,7 @@ import {
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
+import { AddToSavedButton, SaveQueueButton } from './QueueSaveControls.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
 import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview } from '../types/discord.js';
 import {
@@ -970,11 +971,16 @@ export function PlaylistPanel({
         <aside className="queue-column" aria-label="Cola de reproducción">
           <div className="section-header">
             <span className="section-label">Cola ({playlist.queue.length})</span>
-            {isAdmin && onClear && playlist.queue.length > 0 && (
-              <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
-                Vaciar
-              </button>
-            )}
+            <span className="queue-header-actions">
+              {playlist.queue.length > 0 && (
+                <SaveQueueButton queue={playlist.queue} onSaved={() => setSavedReloadKey((k) => k + 1)} />
+              )}
+              {isAdmin && onClear && playlist.queue.length > 0 && (
+                <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
+                  Vaciar
+                </button>
+              )}
+            </span>
           </div>
           {playlist.queue.length === 0 ? (
             <p className="muted-text">La cola está vacía.</p>
@@ -1031,6 +1037,7 @@ export function PlaylistPanel({
                         <small>{item.addedBy ? `Añadido por ${item.addedBy}` : item.url}</small>
                       </span>
                     </button>
+                    <AddToSavedButton item={item} onAdded={() => setSavedReloadKey((k) => k + 1)} />
                     <button
                       type="button"
                       className="icon-btn-sm danger"

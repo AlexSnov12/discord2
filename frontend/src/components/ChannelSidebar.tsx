@@ -21,6 +21,8 @@ interface ChannelSidebarProps {
   user: User;
   channels: Channel[];
   activeChannelId: number | null;
+  /** Unread message count per text channel. */
+  unreadByChannel?: Record<number, number>;
   activeVoiceChannelId: number | null;
   activeView: ActiveView;
   wsStatus: WsStatus;
@@ -41,6 +43,7 @@ export function ChannelSidebar({
   user,
   channels,
   activeChannelId,
+  unreadByChannel = {},
   activeVoiceChannelId,
   activeView,
   wsStatus,
@@ -146,17 +149,25 @@ export function ChannelSidebar({
             )}
           </div>
 
-          {textChannels.map((ch) => (
+          {textChannels.map((ch) => {
+            const unread = unreadByChannel[ch.id] ?? 0;
+            return (
             <div key={ch.id} className="channel-row">
               <button
                 type="button"
                 className={`channel-item ${
                   activeView === 'chat' && activeChannelId === ch.id ? 'active' : ''
-                }`}
+                }${unread > 0 ? ' has-unread' : ''}`}
+                aria-label={unread > 0 ? `${ch.name}, ${unread} sin leer` : undefined}
                 onClick={() => onSelectTextChannel(ch.id)}
               >
                 <Hash size={17} />
                 <span className="channel-name">{ch.name}</span>
+                {unread > 0 && (
+                  <span className="badge badge-unread" aria-hidden="true">
+                    {unread > 99 ? '99+' : unread}
+                  </span>
+                )}
               </button>
               {isAdmin && (
                 <button
@@ -170,7 +181,8 @@ export function ChannelSidebar({
                 </button>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="sidebar-section">

@@ -55,6 +55,23 @@ export function App() {
     };
   }, []);
 
+  // Text channel on screen (same fallback as activeTextChannel below), for unread counts.
+  const shownTextChannelId =
+    store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text')?.id ??
+    store.channels.find((c) => c.type === 'text')?.id ??
+    null;
+  const viewingTextChannelId = store.user && store.activeView === 'chat' ? shownTextChannelId : null;
+  const { setViewingTextChannel } = store;
+  useEffect(() => {
+    setViewingTextChannel(viewingTextChannelId);
+  }, [viewingTextChannelId, setViewingTextChannel]);
+
+  const totalUnread = Object.values(store.unreadByChannel).reduce((a, b) => a + b, 0);
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\+?\) /, '');
+    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${base}` : base;
+  }, [totalUnread]);
+
   if (store.authChecking) {
     return (
       <div className="auth-backdrop">
@@ -94,6 +111,7 @@ export function App() {
         user={store.user}
         channels={store.channels}
         activeChannelId={activeTextChannel?.id ?? null}
+        unreadByChannel={store.unreadByChannel}
         activeVoiceChannelId={store.activeVoiceChannelId}
         activeView={store.activeView}
         wsStatus={store.wsStatus}
@@ -180,6 +198,7 @@ export function App() {
                     subscribe={store.subscribeStickerReactions}
                     soundsEnabled={!voiceDeafened}
                     accept={(r) => r.streamId === PLAYLIST_STREAM_ID}
+                    scatter
                   />
                 ) : undefined
               }

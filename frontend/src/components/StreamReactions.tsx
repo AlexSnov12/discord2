@@ -87,6 +87,7 @@ export function StreamReactionOverlay({
         subscribe={reactions.subscribe}
         soundsEnabled={reactions.soundsEnabled}
         accept={(r) => r.streamId === reactions.streamId}
+        scatter
       />
       {pickerOpen && (
         <div className="stream-picker-anchor">
@@ -96,7 +97,7 @@ export function StreamReactionOverlay({
             notice={
               cooldownSec > 0
                 ? `Espera ${cooldownSec} s para volver a reaccionar`
-                : 'Un sticker cada 10 s'
+                : 'Un sticker cada 5 s'
             }
             onClose={onClosePicker}
             onPick={(sticker) => {

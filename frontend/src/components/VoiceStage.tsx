@@ -694,6 +694,18 @@ export function VoiceStage({
       nativeModeRef.current && identity === stripViewerSuffix(room.localParticipant.identity);
     const shouldIgnorePeer = (p?: Participant) =>
       !p || isViewerParticipant(p) || isSelfNative(p.identity);
+    // Native mode: join/leave cues normally come from the browser viewer room. While it is
+    // not connected (failed, reconnecting, or not up yet) the native roster plays them instead.
+    let viewerLive = false;
+    let nativeRoster: Set<string> | null = null;
+    const cueNativeRoster = (list: NativeParticipant[]) => {
+      const next = new Set(list.filter((p) => !p.is_local).map((p) => p.identity));
+      if (nativeRoster && !viewerLive) {
+        if ([...next].some((id) => !nativeRoster!.has(id))) playVoiceCue('peerJoin');
+        else if ([...nativeRoster].some((id) => !next.has(id))) playVoiceCue('peerLeave');
+      }
+      nativeRoster = next;
+    };
 
     const handleBridgeEvent = (ev: NativeBridgeEvent) => {
       if (cancelled) return;
@@ -719,9 +731,12 @@ export function VoiceStage({
             setNativePreviewUrl(data.data_url);
           }
           break;
-        case 'participants_changed':
-          setNativeParticipants(parseNativeParticipants(data.participants));
+        case 'participants_changed': {
+          const list = parseNativeParticipants(data.participants);
+          cueNativeRoster(list);
+          setNativeParticipants(list);
           break;
+        }
         case 'active_speakers_changed': {
           const ids = Array.isArray(data.speaker_ids) ? data.speaker_ids.map(String) : [];
           setSpeakerIds(new Set(ids.filter((id) => !id.endsWith('-viewer'))));
@@ -794,6 +809,7 @@ export function VoiceStage({
         }
       })
       .on(RoomEvent.Disconnected, () => {
+        viewerLive = false;
         if (cancelled) return;
         setViewerConnected(false);
         // In native mode the voice session lives in the native engine; only the
@@ -846,6 +862,7 @@ export function VoiceStage({
                 }
                 if (Array.isArray(status.participants)) {
                   const roster = parseNativeParticipants(status.participants);
+                  if (nativeRoster === null) cueNativeRoster(roster);
                   // Events may already have delivered a fresher roster.
                   setNativeParticipants((prev) => (prev.length > 0 ? prev : roster));
                 }
@@ -858,6 +875,7 @@ export function VoiceStage({
                 await room.disconnect();
                 return;
               }
+              viewerLive = true;
               setViewerConnected(true);
               syncRoomSnapshot(room);
             } catch {
@@ -1311,6 +1329,7 @@ export function VoiceStage({
         <StickerReactionLayer
           subscribe={stickers.subscribe}
           soundsEnabled={!deafened}
+          scatter={!compact}
           accept={(r) =>
             !r.streamId ||
             (!visibleStreamIdsRef.current.has(r.streamId) && !shownElsewhereRef.current.includes(r.streamId))
@@ -1388,7 +1407,7 @@ export function VoiceStage({
                     notice={
                       cooldownSec > 0
                         ? `Espera ${cooldownSec} s para volver a reaccionar`
-                        : 'Un sticker cada 10 s'
+                        : 'Un sticker cada 5 s'
                     }
                     onClose={closeDockPicker}
                     onPick={(sticker) => {
@@ -1714,7 +1733,7 @@ export function VoiceStage({
                     notice={
                       cooldownSec > 0
                         ? `Espera ${cooldownSec} s para volver a reaccionar`
-                        : 'Un sticker cada 10 s'
+                        : 'Un sticker cada 5 s'
                     }
                     onClose={closeFooterPicker}
                     onPick={(sticker) => {

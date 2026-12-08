@@ -100,7 +100,8 @@ export function StickerPicker({
   notice,
 }: StickerPickerProps) {
   const [packs, setPacks] = useState<StickerPack[] | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // Always open on Favoritos: it is the quickest way to react with the usual stickers.
+  const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);

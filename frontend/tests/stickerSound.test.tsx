@@ -144,6 +144,7 @@ describe('StickerPicker sound editing', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     render(<StickerPicker user={{ id: 1, username: 'ana', role: 'member' }} onPick={onPick} onClose={() => undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Editar sonidos' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sticker' }));
     expect(onPick).not.toHaveBeenCalled();
