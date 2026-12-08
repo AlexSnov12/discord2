@@ -60,6 +60,23 @@ describe('YouTube playlist import in the panel', () => {
     expect(screen.queryByText('Mi lista')).toBeNull();
   });
 
+  it('adds single tracks from the preview with a per-row button and keeps the preview open', async () => {
+    vi.spyOn(api, 'getPlaylistPreview').mockResolvedValue(preview);
+    const { onAdd, onAddMany } = setup();
+    paste('https://www.youtube.com/playlist?list=PLabcdefghijk123');
+    await screen.findByText('Mi lista');
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir «Dos» a la cola' }));
+    expect(onAdd).toHaveBeenCalledWith(preview.tracks[1]!.url, 'Dos');
+    expect(onAddMany).not.toHaveBeenCalled();
+    // Still open so more tracks can be picked, and the row shows it was added.
+    expect(screen.getByText('Mi lista')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Añadir «Dos» a la cola' })).toHaveTextContent('Añadida');
+    expect(screen.getByRole('button', { name: 'Añadir «Uno» a la cola' })).toHaveTextContent('Añadir');
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir «Uno» a la cola' }));
+    expect(onAdd).toHaveBeenLastCalledWith(preview.tracks[0]!.url, 'Uno');
+    expect(onAdd).toHaveBeenCalledTimes(2);
+  });
+
   it('offers "Añadir y reproducir" and "Solo este vídeo" for watch?v=…&list=… links', async () => {
     vi.spyOn(api, 'getPlaylistPreview').mockResolvedValue(preview);
     const { onAdd, onAddMany } = setup();
