@@ -111,12 +111,15 @@ describe('Brand API', () => {
         }
       });
     });
-    await new Promise<void>((resolve, reject) => {
+    const hello = await new Promise<Record<string, unknown>>((resolve, reject) => {
       ws.on('message', (data) => {
-        if (JSON.parse(data.toString()).type === 'hello') resolve();
+        const msg = JSON.parse(data.toString());
+        if (msg.type === 'hello') resolve(msg);
       });
       ws.once('error', reject);
     });
+    // The handshake carries the current brand, so reconnecting clients catch up.
+    expect(hello.brand).toEqual({ word: 'Panas', tagline: 'Esta vez es personal' });
 
     const res = await put(app, { word: 'Vagos', tagline: 'Lado B' }, admin);
     expect(res.statusCode).toBe(200);
