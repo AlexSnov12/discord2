@@ -614,6 +614,20 @@ describe('WebSocket hub', () => {
       expect((await beto.next(isReaction)).streamId).toBe('playlist');
     });
 
+    it('playlist and Neko reactions need no call and reach every connected user', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      const inVoice = await connectReady(await registerAndGetCookie(app, 'cata'));
+      inVoice.send({ type: 'voice:join', channelId: voiceChannelId() });
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'neko' }, reactOrError);
+      expect(mine).toMatchObject({ type: 'sticker:reaction', streamId: 'neko' });
+      expect((await beto.next(isReaction)).reactionId).toBe(mine.reactionId);
+      expect((await inVoice.next(isReaction)).reactionId).toBe(mine.reactionId);
+      const playlist = await beto.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'playlist' }, reactOrError);
+      expect(playlist).toMatchObject({ type: 'sticker:reaction', streamId: 'playlist' });
+    });
+
     it('requires being in a voice channel and a valid sticker', async () => {
       seedSticker();
       const ana = await connectReady(anaCookie);

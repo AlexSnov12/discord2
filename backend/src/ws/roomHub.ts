@@ -471,7 +471,11 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
      * and the per-user cooldown is enforced by the server clock.
      */
     'sticker:react': (client, msg) => {
-      if (client.voiceChannelId === null) {
+      // The playlist and the Neko browser are shared by everyone (one of each per server), so
+      // their reactions need no call and reach every connected client. Anything else (the call,
+      // a screen share) stays inside the reacting user's voice channel.
+      const sharedSpace = msg.streamId === 'playlist' || msg.streamId === 'neko';
+      if (!sharedSpace && client.voiceChannelId === null) {
         throw new HubError('INVALID_ACTION', 'Join a voice channel to react with stickers');
       }
       const stickerId = typeof msg.stickerId === 'string' && /^[a-f0-9-]{8,64}$/i.test(msg.stickerId) ? msg.stickerId : null;
@@ -509,7 +513,9 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
         soundMs: sticker.soundMs,
         sentAtMs: now,
       };
-      for (const peer of clients) if (peer.voiceChannelId === client.voiceChannelId) send(peer, payload);
+      for (const peer of clients) {
+        if (sharedSpace || peer.voiceChannelId === client.voiceChannelId) send(peer, payload);
+      }
     },
 
     'voice:ring-all': (client, msg) => {

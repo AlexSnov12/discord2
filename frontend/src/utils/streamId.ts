@@ -16,3 +16,9 @@ export function streamIdFor(identity: string, source: string): string {
  * No contiene `:`, así que nunca coincide con el id de una transmisión.
  */
 export const PLAYLIST_STREAM_ID = 'playlist';
+
+/** Objetivo de las reacciones sobre el navegador compartido Neko (también sin `:`). */
+export const NEKO_STREAM_ID = 'neko';
+
+/** Espacios compartidos por todo el servidor: sus reacciones no dependen de la llamada. */
+export const SHARED_REACTION_SPACES: readonly string[] = [PLAYLIST_STREAM_ID, NEKO_STREAM_ID];

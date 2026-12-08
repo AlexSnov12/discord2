@@ -1760,10 +1760,27 @@ input {
 }
 
 .neko-frame-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
   background: #000;
   display: flex;
+}
+
+.neko-fs-react {
+  display: none !important;
+}
+
+.neko-frame-wrap:fullscreen .neko-fs-react {
+  display: inline-flex !important;
+  position: absolute;
+  top: 0.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  padding: 0.2rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .neko-iframe {
@@ -3010,6 +3027,31 @@ button.chat-image-wrap {
   transform: translateX(-50%);
   top: calc(100% + 0.5rem);
   bottom: auto;
+}
+
+/* Botón de reaccionar de un panel (Neko) con su selector. */
+.panel-react-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.panel-react-anchor.opens-down .sticker-picker {
+  left: auto;
+  right: 0;
+  top: calc(100% + 0.5rem);
+  bottom: auto;
+}
+
+.neko-fs-react.opens-down .sticker-picker {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.panel-react-anchor.opens-up .sticker-picker {
+  left: auto;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
 }
 
 /* Botón de reaccionar en la barra compacta de voz (fuera de la sala) */

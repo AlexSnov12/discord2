@@ -1388,9 +1388,11 @@ export function VoiceStage({
                   title={
                     cooldownSec > 0
                       ? `Reaccionar con sticker (${cooldownSec} s)`
-                      : stickers.dockTargetStreamId
-                        ? 'Reaccionar con sticker al video'
-                        : 'Reaccionar con sticker al canal de voz'
+                      : stickers.dockTargetStreamId === 'neko'
+                        ? 'Reaccionar con sticker al navegador'
+                        : stickers.dockTargetStreamId
+                          ? 'Reaccionar con sticker al video'
+                          : 'Reaccionar con sticker al canal de voz'
                   }
                   onMouseDown={(e) => {
                     if (dockPickerOpen) e.stopPropagation();
