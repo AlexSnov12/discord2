@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rediseño Discord 2</title>
+<meta name="claude:search" content="Comparativa de tres direcciones visuales para el rediseño de una app de voz, playlist y navegador compartido estilo servidores: Fogata (cálida), Frecuencia (técnica, de estudio de radio) y Lumen (clara, con modo noche). Cada tarjeta enlaza a su maqueta completa.">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700&family=Space+Grotesk:wght@500;700&family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: elección entre tres caminos, clara y directa
+   IDEA: tres muestras de material puestas una junto a otra
+   PICTURE: una miniatura de la app en cada dirección
+   COLOUR and TYPE: neutro, para que mande el color de cada propuesta
+   LAYOUT: tres columnas que se apilan en el móvil */
+:root{color-scheme:light dark;--bg:light-dark(#f2f1ee,#121214);--ink:light-dark(#18181b,#f1f1f3);--ink2:light-dark(#4b4b55,#b6b6c0);--line:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.1))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Plus Jakarta Sans',system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px);max-width:1320px;margin:0 auto}
+h1{font:800 clamp(34px,5vw,52px)/1.05 'Plus Jakarta Sans',sans-serif;margin:0 0 10px;text-wrap:balance}
+.lead{color:var(--ink2);max-width:68ch;margin:0;font-size:17px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:28px}
+.pc{display:flex;flex-direction:column;text-decoration:none;color:var(--i);background:var(--b);border-radius:var(--r);overflow:hidden;border:1px solid var(--line);font-family:var(--f);transition:transform .2s}
+.pc:hover{transform:translateY(-3px)}.pc:focus-visible{outline:3px solid var(--a);outline-offset:3px}
+.mock{display:grid;grid-template-columns:30% 1fr;height:220px;margin:14px 14px 0;border-radius:calc(var(--r) * .6);overflow:hidden;border:1px solid rgba(127,127,127,.18)}
+.ms{background:var(--s);padding:12px 10px;display:flex;flex-direction:column;gap:8px}
+.ms i{height:9px;border-radius:5px;background:var(--su)}.ms i:first-child{width:28px;height:28px;border-radius:30%;margin-bottom:6px}.ms i.on{background:var(--a);opacity:.45}
+.mm{display:flex;flex-direction:column;padding:12px;gap:10px}
+.mt{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mt span{background:var(--su);border-radius:calc(var(--r) * .45);position:relative}
+.mt span::after{content:"";position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;border-radius:50%;background:var(--c);opacity:.8}
+.mt span:first-child{box-shadow:inset 0 0 0 2px var(--ok)}
+.mc{display:flex;gap:6px;justify-content:center}.mc b{width:26px;height:18px;border-radius:6px;background:var(--su)}.mc b.on{background:var(--a)}.mc b.d{background:var(--d);width:34px}
+.tx{padding:18px 20px 22px;display:flex;flex-direction:column;gap:6px;flex:1}
+.tx small{color:var(--i2);font-size:13px}.tx h2{margin:0;font-size:28px;line-height:1.1}.tx p{margin:0;color:var(--i2)}
+.chips{display:flex;gap:5px;margin:8px 0}.chips i{width:20px;height:20px;border-radius:50%;border:1px solid rgba(127,127,127,.3)}
+.go{margin-top:auto;font-weight:700;color:var(--a)}
+ul{color:var(--ink2);max-width:72ch;padding-inline-start:1.2em}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.pc{transition:none}}
+</style></head><body>
+<header class="band"><h1>Tres caminos para la nueva cara de Discord 2</h1><p class="lead">Las tres mantienen la estructura de servidor, canales de texto y salas de voz. Cambia la personalidad: el color, la forma, la tipografía y cómo se sienten los estados vacíos y de carga. Abre cada una para ver la maqueta completa, los estados del escenario, la playlist y su sistema de diseño con el contraste verificado.</p>
+<div class="grid"><a class="pc" href="fogata.html" style="--b:#16120f;--s:#1d1814;--su:#241e19;--i:#f7efe6;--i2:#d4c6b6;--a:#ff8a4c;--oa:#1f0d03;--ok:#9fd4b1;--d:#ff6b5e;--r:22px;--f:'Rubik', system-ui, sans-serif">
+  <div class="mock"><div class="ms"><i style="background:var(--a)"></i><i></i><i></i><i class="on"></i><i></i></div><div class="mm"><div class="mt"><span style="--c:#ff8a4c"></span><span style="--c:#9fd4b1"></span><span style="--c:#e8b4d0"></span><span style="--c:#ffc56b"></span></div><div class="mc"><b></b><b class="on"></b><b></b><b class="d"></b></div></div></div>
+  <div class="tx"><small>Propuesta 1</small><h2>Fogata</h2><p>Una sala de estar alrededor del fuego.</p><span class="chips"><i style="background:#16120f"></i><i style="background:#1d1814"></i><i style="background:#241e19"></i><i style="background:#2f2720"></i><i style="background:#f7efe6"></i><i style="background:#d4c6b6"></i><i style="background:#a89786"></i><i style="background:#ff8a4c"></i></span><span class="go">Ver maqueta completa →</span></div></a><a class="pc" href="frecuencia.html" style="--b:#0a0e0f;--s:#0f1517;--su:#141c1f;--i:#e6f2ef;--i2:#a9bdb8;--a:#43e8c3;--oa:#032019;--ok:#43e8c3;--d:#ff5468;--r:8px;--f:'Space Grotesk', system-ui, sans-serif">
+  <div class="mock"><div class="ms"><i style="background:var(--a)"></i><i></i><i></i><i class="on"></i><i></i></div><div class="mm"><div class="mt"><span style="--c:#43e8c3"></span><span style="--c:#f2d45c"></span><span style="--c:#8fb8ff"></span><span style="--c:#ff8fa3"></span></div><div class="mc"><b></b><b class="on"></b><b></b><b class="d"></b></div></div></div>
+  <div class="tx"><small>Propuesta 2</small><h2>Frecuencia</h2><p>Un estudio de radio entre amigos.</p><span class="chips"><i style="background:#0a0e0f"></i><i style="background:#0f1517"></i><i style="background:#141c1f"></i><i style="background:#1b2629"></i><i style="background:#e6f2ef"></i><i style="background:#a9bdb8"></i><i style="background:#85998f"></i><i style="background:#43e8c3"></i></span><span class="go">Ver maqueta completa →</span></div></a><a class="pc" href="lumen.html" style="--b:#f4f3ef;--s:#ebe9e3;--su:#ffffff;--i:#1b1d23;--i2:#464b57;--a:#2d55f0;--oa:#ffffff;--ok:#0f6e42;--d:#cf2a31;--r:18px;--f:'Plus Jakarta Sans', system-ui, sans-serif">
+  <div class="mock"><div class="ms"><i style="background:var(--a)"></i><i></i><i></i><i class="on"></i><i></i></div><div class="mm"><div class="mt"><span style="--c:#2d55f0"></span><span style="--c:#e8743b"></span><span style="--c:#1f9d6a"></span><span style="--c:#b04fc4"></span></div><div class="mc"><b></b><b class="on"></b><b></b><b class="d"></b></div></div></div>
+  <div class="tx"><small>Propuesta 3</small><h2>Lumen</h2><p>Un estudio luminoso, de día y de noche.</p><span class="chips"><i style="background:#f4f3ef"></i><i style="background:#ebe9e3"></i><i style="background:#ffffff"></i><i style="background:#1b1d23"></i><i style="background:#464b57"></i><i style="background:#5f6470"></i><i style="background:#2d55f0"></i><i style="background:#0f6e42"></i></span><span class="go">Ver maqueta completa →</span></div></a></div></header>
+<section class="band" style="padding-top:0"><h2>Qué se hará igual elijas la que elijas</h2><ul>
+<li>Tokens CSS (variables) para color, tipografía, radios, sombras y movimiento, y componentes base: botón, interruptor, input, badge, tarjeta y modal.</li>
+<li>Estados vacíos y de carga ilustrados: conectando, sala vacía, playlist vacía, Neko cargando y chat sin mensajes.</li>
+<li>Foco visible en todo, contraste AA, animaciones que respetan <code>prefers-reduced-motion</code> y una disposición que se adapta a ventanas estrechas (la barra lateral se pliega).</li>
+<li>Se mantienen Lucide (ya está instalado) y las funciones actuales: voz, playlist, Neko, stickers, reacciones y chat.</li></ul>
+<p class="lead">Puedes elegir una o mezclar, por ejemplo: “la paleta de Fogata con el dock con etiquetas de Lumen”.</p></section>
+</body></html>
