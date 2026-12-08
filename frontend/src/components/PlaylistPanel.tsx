@@ -29,7 +29,12 @@ import {
   GripVertical,
   ChevronUp,
   ChevronDown,
+  Maximize2,
+  Minimize2,
+  ListOrdered,
+  SlidersHorizontal,
 } from 'lucide-react';
+import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -296,6 +301,31 @@ export function PlaylistPanel({
   const applyVolumeRef = useRef(applyVolume);
   applyVolumeRef.current = applyVolume;
 
+  // Pantalla completa propia del panel (no la del iframe de YouTube) para poder mostrar u
+  // ocultar la cola, la búsqueda y los controles compartidos encima del video.
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsShow, setFsShow] = useState({ queue: false, search: false, controls: true });
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(sectionRef.current) && getFullscreenElement() === sectionRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
+    };
+  }, []);
+  useEffect(() => {
+    if (background && isFullscreen) exitDocumentFullscreen();
+  }, [background, isFullscreen]);
+  const toggleFullscreen = () => {
+    if (isFullscreen) exitDocumentFullscreen();
+    else requestElementFullscreen(sectionRef.current).promise?.catch(() => undefined);
+  };
+  const toggleFsPart = (part: keyof typeof fsShow) => setFsShow((prev) => ({ ...prev, [part]: !prev[part] }));
+  const fsClasses = isFullscreen
+    ? ` is-fullscreen${fsShow.queue ? '' : ' fs-hide-queue'}${fsShow.search ? '' : ' fs-hide-search'}${fsShow.controls ? '' : ' fs-hide-controls'}`
+    : '';
+
   // En segundo plano la sección sigue montada pero fuera de pantalla: inert + aria-hidden
   // (React 18 no soporta el atributo `inert` de forma nativa, se aplica por DOM).
   useLayoutEffect(() => {
@@ -354,6 +384,8 @@ export function PlaylistPanel({
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
+          // Sin la pantalla completa propia del iframe: la del panel permite ver cola y controles.
+          fs: 0,
         },
         events: {
           onReady: () => {
@@ -641,10 +673,41 @@ export function PlaylistPanel({
     <>
     <section
       ref={sectionRef}
-      className={`panel-stage${background ? ' is-background' : ''}`}
+      className={`panel-stage${background ? ' is-background' : ''}${fsClasses}`}
       aria-label="Playlist sincronizada"
       aria-hidden={background ? true : undefined}
     >
+      {isFullscreen && (
+        <div className="playlist-fs-toolbar" role="toolbar" aria-label="Opciones de pantalla completa">
+          <button
+            type="button"
+            className={`btn-ghost btn-xs${fsShow.queue ? ' active' : ''}`}
+            aria-pressed={fsShow.queue}
+            onClick={() => toggleFsPart('queue')}
+          >
+            <ListOrdered size={14} /> Cola
+          </button>
+          <button
+            type="button"
+            className={`btn-ghost btn-xs${fsShow.search ? ' active' : ''}`}
+            aria-pressed={fsShow.search}
+            onClick={() => toggleFsPart('search')}
+          >
+            <Search size={14} /> Búsqueda
+          </button>
+          <button
+            type="button"
+            className={`btn-ghost btn-xs${fsShow.controls ? ' active' : ''}`}
+            aria-pressed={fsShow.controls}
+            onClick={() => toggleFsPart('controls')}
+          >
+            <SlidersHorizontal size={14} /> Controles
+          </button>
+          <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
+            <Minimize2 size={14} />
+          </button>
+        </div>
+      )}
       <header className="stage-header">
         <div className="stage-title">
           <ListMusic size={20} className="accent-icon" />
@@ -663,6 +726,16 @@ export function PlaylistPanel({
           <Headphones size={15} />
           Modo solo audio (servidor, sin anuncios)
         </label>
+
+        <button
+          type="button"
+          className="btn-ghost btn-sm"
+          title="Ver el reproductor en pantalla completa"
+          onClick={toggleFullscreen}
+        >
+          <Maximize2 size={14} />
+          Pantalla completa
+        </button>
 
         {joined && (
           <button type="button" className="btn-ghost btn-sm" onClick={onLeave}>

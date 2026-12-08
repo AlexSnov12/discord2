@@ -1611,6 +1611,64 @@ input {
   flex-direction: column;
 }
 
+/* Pantalla completa del reproductor de la lista: cola, búsqueda y controles se pueden ocultar. */
+.panel-stage.is-fullscreen {
+  position: relative;
+  background: #000;
+}
+
+.panel-stage.is-fullscreen .stage-header {
+  display: none;
+}
+
+.panel-stage.is-fullscreen .player-column {
+  padding: 0.5rem;
+}
+
+.panel-stage.is-fullscreen .player-frame {
+  border: none;
+  border-radius: 0;
+}
+
+.panel-stage.fs-hide-search .playlist-add-form,
+.panel-stage.fs-hide-search .search-results-panel,
+.panel-stage.fs-hide-search .saved-playlists {
+  display: none;
+}
+
+.panel-stage.fs-hide-queue .playlist-body {
+  grid-template-columns: 1fr;
+}
+
+.panel-stage.fs-hide-queue .queue-column,
+.panel-stage.fs-hide-controls .transport-bar {
+  display: none;
+}
+
+.playlist-fs-toolbar {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 50;
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.25rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+}
+
+.playlist-fs-toolbar:hover,
+.playlist-fs-toolbar:focus-within {
+  opacity: 1;
+}
+
+.playlist-fs-toolbar .active {
+  background: var(--accent);
+  color: #fff;
+}
+
 /* Reproducción compartida en segundo plano: el panel sigue montado (el iframe/audio no se
    reinicia) pero se saca del viewport. Nada de display:none/visibility:hidden, que pausarían o
    destruirían el reproductor. position:fixed lo saca del flujo de .stage-body (no altera el
@@ -1858,7 +1916,30 @@ input {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-.queue-save-menu button {
+.queue-save-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 15rem;
+}
+
+.queue-save-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.queue-save-form input {
+  width: 100%;
+}
+
+.queue-save-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.3rem;
+}
+
+.queue-save-menu > button {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -1874,11 +1955,11 @@ input {
   cursor: pointer;
 }
 
-.queue-save-menu button:hover {
+.queue-save-menu > button:hover {
   background: var(--bg-hover);
 }
 
-.queue-save-menu button span {
+.queue-save-menu > button span {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;

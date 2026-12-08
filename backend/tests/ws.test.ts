@@ -312,6 +312,13 @@ describe('WebSocket hub', () => {
     const next = await beto.request({ type: 'playlist:control', action: 'next' }, (m) => m.type === 'playlist:state');
     expect(next.state).toMatchObject({ currentIndex: 1, positionSec: 0 });
 
+    // At the end of the queue it loops back to the first track and keeps playing.
+    await beto.request({ type: 'playlist:control', action: 'play' }, (m) => m.type === 'playlist:state');
+    const itemB = (s2.state as { queue: { id: number }[] }).queue[1]!;
+    const looped = await beto.request({ type: 'playlist:ended', itemId: itemB.id }, (m) => m.type === 'playlist:state');
+    expect(looped.state).toMatchObject({ currentIndex: 0, positionSec: 0, isPlaying: true });
+    await beto.request({ type: 'playlist:control', action: 'next' }, (m) => m.type === 'playlist:state');
+
     const forbiddenRemove = await beto.request({ type: 'playlist:remove', itemId: itemA!.id }, (m) => m.type === 'error');
     expect(forbiddenRemove.code).toBe('FORBIDDEN');
 

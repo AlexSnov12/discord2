@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ListPlus, Play, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste } from 'lucide-react';
+import { ChevronDown, ChevronRight, ListPlus, Play, Shuffle, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistTrack, SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
@@ -7,6 +7,15 @@ import { formatTimeSec } from '../utils/playlistSync.js';
 /** Texto con el que se muestra/encola una pista: el original de Spotify/pegado si existe. */
 const trackLabel = (t: PlaylistTrack) =>
   t.sourceTitle ? (t.sourceArtist ? `${t.sourceArtist} - ${t.sourceTitle}` : t.sourceTitle) : t.title;
+
+/** Fisher–Yates: orden aleatorio sin sesgo. */
+export function shuffleInPlace<T>(list: T[], random: () => number = Math.random): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [list[i], list[j]] = [list[j]!, list[i]!];
+  }
+  return list;
+}
 
 const STATUS_TEXT: Partial<Record<NonNullable<PlaylistTrack['status']>, string>> = {
   pending: 'Buscando en YouTube…',
@@ -134,11 +143,12 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     await fetchDetail(id);
   };
 
-  const enqueue = async (id: number, play: boolean) => {
+  const enqueue = async (id: number, play: boolean, shuffle = false) => {
     setBusyId(id);
     const detail = await fetchDetail(id);
     setBusyId(null);
     const playable = detail?.tracks.filter((t) => t.url) ?? [];
+    if (shuffle) shuffleInPlace(playable);
     if (playable.length > 0) {
       onAddMany(playable.map((t) => ({ url: t.url, title: trackLabel(t) })), play);
     } else if (detail) {
@@ -262,6 +272,16 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
                     onClick={() => void enqueue(list.id, true)}
                   >
                     <Play size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    disabled={busy}
+                    aria-label={`Reproducir ${list.name} en aleatorio`}
+                    title="Añadir a la cola en orden aleatorio y reproducir"
+                    onClick={() => void enqueue(list.id, true, true)}
+                  >
+                    <Shuffle size={14} />
                   </button>
                   <button
                     type="button"

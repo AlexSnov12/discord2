@@ -238,8 +238,12 @@ export function attachWebSocketHub(server: FastifyInstance, db: DB, config: AppC
   };
 
   const selectTrack = (index: number) => {
+    if (index >= playlist.queue.length && playlist.queue.length > 0) {
+      // Past the end of the queue: loop back to the first track and keep playing.
+      setPlayback({ currentIndex: 0, positionSec: 0 });
+      return;
+    }
     if (index < 0 || index >= playlist.queue.length) {
-      // Past the end of the queue: stop on the last track.
       setPlayback({ isPlaying: false, positionSec: 0, currentIndex: Math.max(0, Math.min(index, playlist.queue.length - 1)) });
       return;
     }

@@ -1,43 +1,120 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Bookmark, Check, ListPlus } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { PlaylistItem, SavedPlaylistSummary } from '../types/discord.js';
 
-/** "Guardar" en la cabecera de la cola: guarda la cola actual como playlist nueva. */
+/** Posición fija junto a un ancla (la cola tiene scroll y recortaría un menú absoluto). */
+function popoverStyle(anchor: HTMLElement | null, height = 260): CSSProperties {
+  const rect = anchor?.getBoundingClientRect();
+  if (!rect) return {};
+  const openUp = rect.bottom + height > window.innerHeight;
+  return {
+    position: 'fixed',
+    right: Math.max(8, window.innerWidth - rect.right),
+    ...(openUp ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+  };
+}
+
+/** Cierra un popover al pulsar fuera o con Escape. */
+function useDismiss(open: boolean, rootRef: React.RefObject<HTMLElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, rootRef, close]);
+}
+
+/**
+ * "Guardar" en la cabecera de la cola: guarda la cola actual como playlist nueva.
+ * El nombre se pide en un campo propio: la app de escritorio (Electron) no soporta window.prompt.
+ */
 export function SaveQueueButton({ queue, onSaved }: { queue: PlaylistItem[]; onSaved?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [style, setStyle] = useState<CSSProperties>({});
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, rootRef, close);
 
-  const save = async () => {
-    const suggested = `Cola ${new Date().toLocaleDateString('es')}`;
-    const name = window.prompt('Nombre de la nueva playlist', suggested)?.trim();
-    if (!name) return;
+  const toggle = () => {
+    if (!open) {
+      setName(`Cola ${new Date().toLocaleDateString('es')}`);
+      setError(null);
+      setStyle(popoverStyle(rootRef.current, 140));
+    }
+    setOpen((v) => !v);
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
     setBusy(true);
+    setError(null);
     try {
       await api.saveQueueAsPlaylist(
-        name,
+        trimmed,
         queue.map((item) => ({ url: item.url, title: item.title })),
       );
+      setOpen(false);
       setDone(true);
       window.setTimeout(() => setDone(false), 2000);
       onSaved?.();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'No se pudo guardar la cola');
+      setError(err instanceof Error ? err.message : 'No se pudo guardar la cola');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <button
-      type="button"
-      className="btn-ghost btn-xs"
-      disabled={busy || queue.length === 0}
-      title="Guardar la cola actual como playlist"
-      onClick={() => void save()}
-    >
-      {done ? <Check size={13} /> : <Bookmark size={13} />} {done ? 'Guardada' : 'Guardar'}
-    </button>
+    <span className="queue-save-anchor" ref={rootRef}>
+      <button
+        type="button"
+        className="btn-ghost btn-xs"
+        disabled={queue.length === 0}
+        aria-expanded={open}
+        title="Guardar la cola actual como playlist"
+        onClick={toggle}
+      >
+        {done ? <Check size={13} /> : <Bookmark size={13} />} {done ? 'Guardada' : 'Guardar'}
+      </button>
+      {open && (
+        <form className="queue-save-menu queue-save-form" style={style} onSubmit={(e) => void save(e)}>
+          <label>
+            <small>Nombre de la nueva playlist ({queue.length} canciones)</small>
+            <input
+              type="text"
+              value={name}
+              maxLength={120}
+              autoFocus
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          {error && <p className="error-text">{error}</p>}
+          <div className="queue-save-form-actions">
+            <button type="button" className="btn-ghost btn-xs" onClick={close}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn-primary btn-xs" disabled={busy || !name.trim()}>
+              {busy ? 'Guardando…' : 'Guardar playlist'}
+            </button>
+          </div>
+        </form>
+      )}
+    </span>
   );
 }
 
@@ -49,20 +126,11 @@ export function AddToSavedButton({ item, onAdded }: { item: PlaylistItem; onAdde
   const [addedTo, setAddedTo] = useState<number | null>(null);
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, rootRef, close);
 
-  // The queue scrolls (overflow), so the menu is fixed to the viewport next to the button.
   const toggle = () => {
-    if (!open) {
-      const rect = rootRef.current?.getBoundingClientRect();
-      if (rect) {
-        const openUp = rect.bottom + 260 > window.innerHeight;
-        setMenuStyle({
-          position: 'fixed',
-          right: Math.max(8, window.innerWidth - rect.right),
-          ...(openUp ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
-        });
-      }
-    }
+    if (!open) setMenuStyle(popoverStyle(rootRef.current));
     setOpen((v) => !v);
   };
 
@@ -75,16 +143,8 @@ export function AddToSavedButton({ item, onAdded }: { item: PlaylistItem; onAdde
       .listSavedPlaylists()
       .then((l) => !cancelled && setLists(l))
       .catch((err) => !cancelled && setError(err instanceof Error ? err.message : 'No se pudieron cargar las playlists'));
-    const onDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       cancelled = true;
-      document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [open]);
 
