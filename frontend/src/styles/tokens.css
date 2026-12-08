@@ -46,6 +46,14 @@
   --mx-id-5: #a99bf0;
   --mx-id-6: #6fd39a;
 
+  /* Etiquetas de las cintas de playlists guardadas (color estable por nombre de la lista). */
+  --mx-etiqueta-1: var(--mx-id-1);
+  --mx-etiqueta-2: var(--mx-id-2);
+  --mx-etiqueta-3: var(--mx-id-3);
+  --mx-etiqueta-4: var(--mx-id-4);
+  --mx-etiqueta-5: var(--mx-id-5);
+  --mx-etiqueta-6: var(--mx-id-6);
+
   /* --- Tipografía --- */
   --mx-font-ui: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mx-font-display: 'Anton', Impact, 'Arial Narrow', sans-serif;
@@ -87,6 +95,7 @@
   --mx-header-h: 56px;
   --mx-control-h: 40px;
   --mx-control-h-sm: 32px;
+  --mx-footer-h: 64px; /* franja inferior: panel de usuario y barra de llamada */
 
   /* --- Alias heredados (no usar en código nuevo; se mantienen para el CSS existente) --- */
   --bg-deep: var(--mx-asfalto);

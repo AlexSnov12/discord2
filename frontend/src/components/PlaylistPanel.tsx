@@ -815,18 +815,21 @@ export function PlaylistPanel({
       )}
 
       <div className="playlist-toolbar">
-        <form className="playlist-add-form" onSubmit={(e) => void handleAdd(e)}>
-          <input
-            type="text"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="Busca una canción/video en YouTube o pega una URL..."
-          />
-          <button type="submit" className="btn-primary" disabled={searching}>
-            {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
-            {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
-          </button>
-        </form>
+        <div className="playlist-search-row">
+          <form className="playlist-add-form" onSubmit={(e) => void handleAdd(e)}>
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="Busca una canción/video en YouTube o pega una URL..."
+            />
+            <button type="submit" className="btn-primary" disabled={searching}>
+              {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
+              {searching ? 'Buscando...' : isDirectUrl(urlInput) ? 'Añadir' : 'Buscar'}
+            </button>
+          </form>
+          {onAddMany && <SavedPlaylists onAddMany={onAddMany} reloadKey={savedReloadKey} />}
+        </div>
 
         {spotifyPreview && (
           <SpotifyImportCard
@@ -903,8 +906,6 @@ export function PlaylistPanel({
             </div>
           </div>
         )}
-
-        {onAddMany && <SavedPlaylists onAddMany={onAddMany} reloadKey={savedReloadKey} />}
       </div>
 
       <div className="playlist-body">

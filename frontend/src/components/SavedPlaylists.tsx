@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ListPlus, Play, Shuffle, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ListPlus, Play, Shuffle, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistTrack, SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
+import { getFullscreenElement } from '../utils/fullscreenStage.js';
+import { CassetteArt } from './ui/CassetteArt.js';
+import { EmptyState } from './ui/EmptyState.js';
 
 /** Texto con el que se muestra/encola una pista: el original de Spotify/pegado si existe. */
 const trackLabel = (t: PlaylistTrack) =>
@@ -23,6 +27,13 @@ const STATUS_TEXT: Partial<Record<NonNullable<PlaylistTrack['status']>, string>>
   unresolved: 'Sin resultado',
 };
 
+const SOURCE_CAPTION: Record<SavedPlaylistSummary['source'], string> = {
+  youtube: 'YOUTUBE',
+  spotify: 'SPOTIFY',
+  paste: 'PEGADA',
+};
+
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href]';
 
 interface SavedPlaylistsProps {
   onAddMany: (items: Array<{ url: string; title?: string }>, play?: boolean) => void;
@@ -32,7 +43,7 @@ interface SavedPlaylistsProps {
   pollMs?: number;
 }
 
-/** Sección plegable "Playlists guardadas": el contenido sale de la copia local del servidor. */
+/** Botón "Playlists guardadas" y su ventana: el contenido sale de la copia local del servidor. */
 export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: SavedPlaylistsProps) {
   const [open, setOpen] = useState(false);
   const [lists, setLists] = useState<SavedPlaylistSummary[] | null>(null);
@@ -44,6 +55,10 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
   const [pasteName, setPasteName] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [changingId, setChangingId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
   const expandedRef = useRef<number | null>(null);
   expandedRef.current = expandedId;
 
@@ -80,6 +95,42 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     }, pollMs);
     return () => clearInterval(timer);
   }, [open, hasPending, pollMs]);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    setNotice(null);
+    // Al reabrir se recargan las listas: una tarjeta abierta se quedaría sin sus canciones.
+    setExpandedId(null);
+    setChangingId(null);
+  }, []);
+
+  // Ventana modal: foco dentro mientras está abierta, Esc la cierra y el foco vuelve al botón.
+  useEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+      if (items.length === 0) return;
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      const edge = e.shiftKey ? index <= 0 : index === -1 || index === items.length - 1;
+      if (edge) {
+        e.preventDefault();
+        items[e.shiftKey ? items.length - 1 : 0]!.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      trigger?.focus();
+    };
+  }, [open, close]);
 
   const upsert = (detail: SavedPlaylistDetail) => {
     setDetails((prev) => ({ ...prev, [detail.id]: detail }));
@@ -151,6 +202,7 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     if (shuffle) shuffleInPlace(playable);
     if (playable.length > 0) {
       onAddMany(playable.map((t) => ({ url: t.url, title: trackLabel(t) })), play);
+      setNotice(`«${detail!.name}»: ${playable.length === 1 ? '1 canción enviada' : `${playable.length} canciones enviadas`} a la cola.`);
     } else if (detail) {
       setError(detail.trackCount > 0 ? 'Todavía no hay pistas resueltas en YouTube en esta lista.' : 'La lista está vacía.');
     }
@@ -176,6 +228,8 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
       await api.deleteSavedPlaylist(list.id);
       setLists((prev) => prev?.filter((l) => l.id !== list.id) ?? prev);
       if (expandedId === list.id) setExpandedId(null);
+      // La tarjeta (y su botón) desaparece: el foco se queda en la ventana.
+      dialogRef.current?.focus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo borrar la playlist');
     } finally {
@@ -183,157 +237,237 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     }
   };
 
+  const pasteToggle = () => setPasting((v) => !v);
+
+  const body = () => {
+    if (lists === null) {
+      return error ? (
+        <EmptyState
+          compact
+          art="signal"
+          title="Sin señal"
+          description="No se pudieron cargar las playlists guardadas."
+          actions={
+            <button type="button" className="btn-ghost btn-sm" onClick={() => void load()}>
+              <RefreshCw size={14} />
+              Reintentar
+            </button>
+          }
+        />
+      ) : (
+        <EmptyState compact art="tape" busy title="Rebobinando" description="Cargando tus cintas…" />
+      );
+    }
+    if (lists.length === 0) {
+      return (
+        <EmptyState
+          compact
+          art="blank-tape"
+          title="Cinta en blanco"
+          description="Pega un enlace de playlist de YouTube o Spotify en el buscador y pulsa «Guardar», o pega una lista de canciones."
+          actions={
+            !pasting && (
+              <button type="button" className="btn-ghost btn-sm" onClick={pasteToggle}>
+                <ClipboardPaste size={14} />
+                Pegar una lista
+              </button>
+            )
+          }
+        />
+      );
+    }
+    return <ul className="saved-grid">{lists.map(card)}</ul>;
+  };
+
+  const card = (list: SavedPlaylistSummary) => {
+    const expanded = expandedId === list.id;
+    const busy = busyId === list.id;
+    const pending = list.pendingCount ?? 0;
+    const doubtful = list.doubtfulCount ?? 0;
+    return (
+      <li key={list.id} className={`saved-card${expanded ? ' is-expanded' : ''}`}>
+        <div className="saved-card-main">
+          <button
+            type="button"
+            className="saved-card-open"
+            aria-expanded={expanded}
+            title={expanded ? 'Ocultar las canciones' : 'Ver las canciones'}
+            onClick={() => void toggle(list.id)}
+          >
+            <CassetteArt name={list.name} caption={SOURCE_CAPTION[list.source]} />
+            <strong>{list.name}</strong>
+            <small>
+              {list.trackCount} pistas
+              {list.totalDurationSec > 0 ? ` · ${formatTimeSec(list.totalDurationSec)}` : ''}
+              {list.createdBy ? ` · ${list.createdBy}` : ''}
+              {pending > 0 ? ` · buscando ${pending} en YouTube…` : ''}
+              {pending === 0 && doubtful > 0 ? ` · ${doubtful} por revisar` : ''}
+            </small>
+          </button>
+          <div className="saved-card-actions" role="group" aria-label={`Acciones de ${list.name}`}>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              disabled={busy}
+              aria-label={`Reproducir ${list.name}`}
+              title="Añadir a la cola y reproducir"
+              onClick={() => void enqueue(list.id, true)}
+            >
+              <Play size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              disabled={busy}
+              aria-label={`Reproducir ${list.name} en aleatorio`}
+              title="Añadir a la cola en orden aleatorio y reproducir"
+              onClick={() => void enqueue(list.id, true, true)}
+            >
+              <Shuffle size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              disabled={busy}
+              aria-label={`Añadir ${list.name} a la cola`}
+              title="Añadir a la cola"
+              onClick={() => void enqueue(list.id, false)}
+            >
+              <ListPlus size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              disabled={busy}
+              aria-label={`Actualizar ${list.name}`}
+              title="Sincronizar con el origen"
+              onClick={() => void refresh(list.id)}
+            >
+              <RefreshCw size={16} />
+            </button>
+            {list.canDelete && (
+              <button
+                type="button"
+                className="icon-btn-sm danger saved-card-delete"
+                disabled={busy}
+                aria-label={`Borrar ${list.name}`}
+                title="Borrar playlist"
+                onClick={() => void remove(list)}
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+        {expanded &&
+          (details[list.id] ? (
+            <SavedTrackList
+              list={list}
+              tracks={details[list.id]!.tracks}
+              changingId={changingId}
+              onChange={(id) => setChangingId((cur) => (cur === id ? null : id))}
+              onPick={(track, pick) => void changeTrack(list.id, track, pick)}
+              onAdd={(track) => {
+                onAddMany([{ url: track.url, title: trackLabel(track) }], false);
+                setNotice(`«${trackLabel(track)}» añadida a la cola.`);
+              }}
+            />
+          ) : (
+            <p className="saved-card-loading" role="status">
+              Cargando…
+            </p>
+          ))}
+      </li>
+    );
+  };
+
   return (
     <div className="saved-playlists">
       <button
+        ref={triggerRef}
         type="button"
-        className="saved-playlists-toggle"
+        className="btn-ghost saved-playlists-trigger"
+        aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        aria-label="Playlists guardadas"
+        title="Playlists guardadas"
+        onClick={() => setOpen(true)}
       >
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <Bookmark size={14} />
-        Playlists guardadas
-        {lists ? ` (${lists.length})` : ''}
+        <Bookmark size={16} />
+        <span>Guardadas</span>
       </button>
-      {open && (
-        <div className="saved-playlists-body">
-          {error && (
-            <div className="playlist-error" role="alert">
-              {error}
-            </div>
-          )}
-          <div className="playlist-import-actions">
-            <button type="button" className="btn-ghost btn-sm" aria-expanded={pasting} onClick={() => setPasting((v) => !v)}>
-              <ClipboardPaste size={14} />
-              Pegar lista
-            </button>
-          </div>
-          {pasting && (
-            <div className="saved-paste">
-              <input
-                type="text"
-                value={pasteName}
-                maxLength={120}
-                placeholder="Nombre de la lista"
-                aria-label="Nombre de la lista pegada"
-                onChange={(e) => setPasteName(e.target.value)}
-              />
-              <textarea
-                value={pasteText}
-                placeholder={'Una canción por línea: artista - título\n(o CSV: artista,título). Máximo 300 líneas.'}
-                aria-label="Canciones, una por línea"
-                onChange={(e) => setPasteText(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn-primary btn-sm"
-                disabled={busyId === -1 || !pasteName.trim() || !pasteText.trim()}
-                onClick={() => void savePaste()}
-              >
-                <Bookmark size={14} />
-                Guardar y buscar en YouTube
-              </button>
-            </div>
-          )}
-          {lists && lists.length === 0 && (
-            <p className="empty-state">
-              Aún no hay listas guardadas. Pega un enlace de playlist de YouTube y pulsa «Guardar».
-            </p>
-          )}
-          {lists?.map((list) => {
-            const expanded = expandedId === list.id;
-            const busy = busyId === list.id;
-            return (
-              <div key={list.id} className="saved-playlist">
-                <div className="saved-playlist-head">
+      {open &&
+        createPortal(
+          <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+            <div
+              ref={dialogRef}
+              className="modal-card saved-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Playlists guardadas"
+              tabIndex={-1}
+            >
+              <header className="modal-header">
+                <div className="saved-modal-title">
+                  <h3>Playlists guardadas</h3>
+                  {lists && <span className="saved-modal-count">{lists.length}</span>}
                   <button
                     type="button"
-                    className="saved-playlist-title"
-                    aria-expanded={expanded}
-                    onClick={() => void toggle(list.id)}
+                    className={`icon-btn${pasting ? ' active' : ''}`}
+                    aria-label="Pegar lista"
+                    aria-expanded={pasting}
+                    title="Pegar lista"
+                    onClick={pasteToggle}
                   >
-                    {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <strong>{list.name}</strong>
-                    <small>
-                      {list.trackCount} pistas
-                      {list.totalDurationSec > 0 ? ` · ${formatTimeSec(list.totalDurationSec)}` : ''}
-                      {list.createdBy ? ` · ${list.createdBy}` : ''}
-                      {(list.pendingCount ?? 0) > 0 ? ` · buscando ${list.pendingCount} en YouTube…` : ''}
-                      {(list.pendingCount ?? 0) === 0 && (list.doubtfulCount ?? 0) > 0 ? ` · ${list.doubtfulCount} por revisar` : ''}
-                    </small>
+                    <ClipboardPaste size={18} />
                   </button>
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    disabled={busy}
-                    aria-label={`Reproducir ${list.name}`}
-                    title="Añadir a la cola y reproducir"
-                    onClick={() => void enqueue(list.id, true)}
-                  >
-                    <Play size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    disabled={busy}
-                    aria-label={`Reproducir ${list.name} en aleatorio`}
-                    title="Añadir a la cola en orden aleatorio y reproducir"
-                    onClick={() => void enqueue(list.id, true, true)}
-                  >
-                    <Shuffle size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    disabled={busy}
-                    aria-label={`Añadir ${list.name} a la cola`}
-                    title="Añadir a la cola"
-                    onClick={() => void enqueue(list.id, false)}
-                  >
-                    <ListPlus size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    disabled={busy}
-                    aria-label={`Actualizar ${list.name}`}
-                    title="Actualizar desde YouTube"
-                    onClick={() => void refresh(list.id)}
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                  {list.canDelete && (
+                </div>
+                <button ref={closeRef} type="button" className="icon-btn" aria-label="Cerrar" title="Cerrar (Esc)" onClick={close}>
+                  <X size={18} />
+                </button>
+              </header>
+              <div className="saved-modal-body">
+                {error && (
+                  <div className="playlist-error" role="alert">
+                    {error}
+                  </div>
+                )}
+                <p className="saved-notice" role="status">
+                  {notice}
+                </p>
+                {pasting && (
+                  <div className="saved-paste">
+                    <input
+                      type="text"
+                      value={pasteName}
+                      maxLength={120}
+                      placeholder="Nombre de la lista"
+                      aria-label="Nombre de la lista pegada"
+                      onChange={(e) => setPasteName(e.target.value)}
+                    />
+                    <textarea
+                      value={pasteText}
+                      placeholder={'Una canción por línea: artista - título\n(o CSV: artista,título). Máximo 300 líneas.'}
+                      aria-label="Canciones, una por línea"
+                      onChange={(e) => setPasteText(e.target.value)}
+                    />
                     <button
                       type="button"
-                      className="icon-btn-sm danger"
-                      disabled={busy}
-                      aria-label={`Borrar ${list.name}`}
-                      onClick={() => void remove(list)}
+                      className="btn-primary btn-sm"
+                      disabled={busyId === -1 || !pasteName.trim() || !pasteText.trim()}
+                      onClick={() => void savePaste()}
                     >
-                      <Trash2 size={14} />
+                      <Bookmark size={14} />
+                      Guardar y buscar en YouTube
                     </button>
-                  )}
-                </div>
-                {expanded && (
-                  details[list.id] ? (
-                    <SavedTrackList
-                      list={list}
-                      tracks={details[list.id]!.tracks}
-                      changingId={changingId}
-                      onChange={(id) => setChangingId((cur) => (cur === id ? null : id))}
-                      onPick={(track, pick) => void changeTrack(list.id, track, pick)}
-                      onAdd={(track) => onAddMany([{ url: track.url, title: trackLabel(track) }], false)}
-                    />
-                  ) : (
-                    <p className="empty-state">Cargando…</p>
-                  )
+                  </div>
                 )}
+                {body()}
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
+          </div>,
+          getFullscreenElement() ?? document.body,
+        )}
     </div>
   );
 }

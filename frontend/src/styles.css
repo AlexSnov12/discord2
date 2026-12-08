@@ -660,9 +660,11 @@ h4 {
 }
 
 .user-bar {
-  padding: 0.6rem 0.65rem;
-  background: var(--mx-asfalto);
-  border-top: 1px solid var(--mx-linea);
+  /* Misma altura y borde superior que .voice-controls: forman una sola franja inferior. */
+  height: var(--mx-footer-h);
+  padding: 0 0.65rem;
+  background: var(--mx-persiana);
+  border-top: var(--mx-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1700,7 +1702,8 @@ h4 {
 }
 
 .voice-controls {
-  padding: 0.7rem 1rem;
+  min-height: var(--mx-footer-h);
+  padding: 0.5rem 1rem;
   border-top: var(--mx-border);
   background: var(--mx-persiana);
   display: flex;
@@ -1754,6 +1757,10 @@ h4 {
 }
 
 .voice-dock {
+  min-height: var(--mx-footer-h);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   border-top: var(--mx-border);
   background: var(--mx-persiana);
   padding: 0.5rem 1rem;
@@ -1832,9 +1839,8 @@ h4 {
   border-radius: 0;
 }
 
-.panel-stage.fs-hide-search .playlist-add-form,
-.panel-stage.fs-hide-search .search-results-panel,
-.panel-stage.fs-hide-search .saved-playlists {
+.panel-stage.fs-hide-search .playlist-search-row,
+.panel-stage.fs-hide-search .search-results-panel {
   display: none;
 }
 
@@ -3373,48 +3379,6 @@ button.chat-image-wrap {
   flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
-}
-
-.saved-playlists {
-  margin: 4px 0 8px;
-}
-.saved-playlists-toggle,
-.saved-playlist-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: none;
-  border: 0;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-}
-.saved-playlists-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px 0 0 8px;
-  max-height: 320px;
-  overflow-y: auto;
-}
-.saved-playlist-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.saved-playlist-title {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-}
-.saved-playlist-title strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.saved-playlist-title small {
-  opacity: 0.7;
-  white-space: nowrap;
 }
 
 .spotify-note {

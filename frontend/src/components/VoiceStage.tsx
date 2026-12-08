@@ -1733,6 +1733,8 @@ export function VoiceStage({
               type="button"
               className={`control-btn ${!micEnabled ? 'off' : ''}`}
               onClick={() => void toggleMic()}
+              aria-label={micEnabled ? 'Silenciar' : 'Activar mic'}
+              title={micEnabled ? 'Silenciar' : 'Activar mic'}
             >
               {micEnabled ? <Mic size={18} /> : <MicOff size={18} />}
               <span>{micEnabled ? 'Silenciar' : 'Activar mic'}</span>
@@ -1742,6 +1744,8 @@ export function VoiceStage({
               type="button"
               className={`control-btn ${deafened ? 'off' : ''}`}
               onClick={() => void toggleDeafen()}
+              aria-label={deafened ? 'Quitar ensordecido' : 'Ensordecer'}
+              title={deafened ? 'Quitar ensordecido' : 'Ensordecer'}
             >
               {deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
               <span>{deafened ? 'Quitar ensordecido' : 'Ensordecer'}</span>
@@ -1752,7 +1756,8 @@ export function VoiceStage({
               className={`control-btn ${cameraEnabled ? 'active' : ''}`}
               onClick={() => void toggleCamera()}
               disabled={nativeMode}
-              title={nativeMode ? 'Cámara web deshabilitada en modo nativo' : undefined}
+              aria-label={cameraEnabled ? 'Apagar cámara' : 'Cámara'}
+              title={nativeMode ? 'Cámara web deshabilitada en modo nativo' : cameraEnabled ? 'Apagar cámara' : 'Cámara'}
             >
               {cameraEnabled ? <Video size={18} /> : <VideoOff size={18} />}
               <span>{cameraEnabled ? 'Apagar cámara' : 'Cámara'}</span>
@@ -1802,7 +1807,7 @@ export function VoiceStage({
 
             {stickers && <StickerSoundControl />}
 
-            <button type="button" className="control-btn danger" onClick={onLeave}>
+            <button type="button" className="control-btn danger" aria-label="Colgar" title="Colgar" onClick={onLeave}>
               <PhoneOff size={18} />
               <span>Colgar</span>
             </button>

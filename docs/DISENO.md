@@ -55,6 +55,7 @@ Usa siempre `var(--mx-…)`. Si te falta un valor, añádelo a `tokens.css` con 
 | `--mx-aviso` | Advertencias | — |
 | `--mx-alarma` (texto encima: `--mx-sobre-alarma`) / `--mx-alarma-texto` | Acciones destructivas (salir, borrar, colgar) y errores | `--mx-alarma-texto` es la variante legible como texto sobre fondo oscuro |
 | `--mx-id-1` … `--mx-id-6` | Color de identidad de cada persona (avatar) | Solo los asigna `avatarColorIndex()` |
+| `--mx-etiqueta-1` … `--mx-etiqueta-6` | Etiqueta de las cintas de playlists guardadas (por nombre de la lista) | Solo en `CassetteArt`; texto encima en `--mx-tinta` |
 
 ### Forma, tipografía, espacio y movimiento
 
@@ -68,7 +69,7 @@ Usa siempre `var(--mx-…)`. Si te falta un valor, añádelo a `tokens.css` con 
   - **Prohibido** `box-shadow` con blur para dar elevación.
 - **Texto:** `--mx-text-xs` 12px · `sm` 13px · `md` 15px · `lg` 20px · `xl` 32px. No bajes de 12px.
 - **Movimiento:** `--mx-fast` (90ms) y `--mx-base` (160ms). No hagas animaciones largas ni en bucle salvo en estados de carga.
-- **Alturas:** `--mx-header-h` (56px), `--mx-control-h` (40px) y `--mx-control-h-sm` (32px).
+- **Alturas:** `--mx-header-h` (56px), `--mx-control-h` (40px), `--mx-control-h-sm` (32px) y `--mx-footer-h` (64px: panel de usuario y barras de llamada, que forman una sola franja inferior).
 
 Los alias heredados (`--bg-deep`, `--accent`, `--text-muted`…) existen para que el CSS antiguo herede la paleta. En código nuevo usa los `--mx-*`.
 
