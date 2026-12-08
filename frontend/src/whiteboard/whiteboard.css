@@ -1,0 +1,49 @@
+/* Pizarrón: estilos mínimos y aislados (la identidad visual se ajustará tras el rediseño). */
+.whiteboard-panel {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+.whiteboard-panel .excalidraw {
+  --color-primary: #7c8cff;
+}
+
+.whiteboard-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.whiteboard-peers {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--island-bg-color, rgba(0, 0, 0, 0.3));
+  color: var(--text-primary-color, #ddd);
+  white-space: nowrap;
+}
+
+.whiteboard-clear {
+  padding: 4px 10px;
+  border: 1px solid #a33;
+  border-radius: 6px;
+  background: transparent;
+  color: #f77;
+  cursor: pointer;
+  font: inherit;
+}
+
+.whiteboard-clear:hover {
+  background: rgba(255, 80, 80, 0.12);
+}
+
+.whiteboard-loading {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  color: #aaa;
+}

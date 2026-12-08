@@ -10,6 +10,7 @@ import {
   LogOut,
   PhoneOff,
   Radio,
+  PenTool,
   RefreshCw,
   Settings,
 } from 'lucide-react';
@@ -127,6 +128,15 @@ export function ChannelSidebar({
           >
             <Globe size={17} />
             <span className="channel-name">Navegador (Neko)</span>
+          </button>
+
+          <button
+            type="button"
+            className={`channel-item ${activeView === 'whiteboard' ? 'active' : ''}`}
+            onClick={() => onSelectView('whiteboard')}
+          >
+            <PenTool size={17} />
+            <span className="channel-name">Pizarrón</span>
           </button>
         </div>
 

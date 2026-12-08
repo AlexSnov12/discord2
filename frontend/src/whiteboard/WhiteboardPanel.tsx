@@ -1,0 +1,339 @@
+import './excalidrawAssets.js';
+import '@excalidraw/excalidraw/index.css';
+import './whiteboard.css';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CaptureUpdateAction, Excalidraw } from '@excalidraw/excalidraw';
+import type {
+  AppState,
+  BinaryFileData,
+  BinaryFiles,
+  Collaborator,
+  ExcalidrawImperativeAPI,
+  SocketId,
+} from '@excalidraw/excalidraw/types';
+import type { User } from '../types/discord.js';
+import type { WhiteboardWsMessage } from '../state/useRoomStore.js';
+import {
+  VersionTracker,
+  batchBySize,
+  blobToDataUrl,
+  cursorColor,
+  dataUrlToBlob,
+  imageFileIds,
+  mergeRemote,
+  throttle,
+  type SyncElement,
+} from './whiteboardSync.js';
+
+/** Keep each frame well under the server's 256 KB WebSocket limit. */
+const MAX_BATCH_BYTES = 180 * 1024;
+const MAX_BATCH_COUNT = 400;
+const SEND_EVERY_MS = 80;
+const CURSOR_EVERY_MS = 60;
+const CURSOR_IDLE_MS = 10_000;
+/** Element types the server refuses (embeds load arbitrary sites): never sent. */
+const LOCAL_ONLY_TYPES = new Set(['embeddable', 'iframe']);
+
+export interface WhiteboardPanelProps {
+  user: User | null;
+  wsStatus: string;
+  subscribe: (listener: (msg: WhiteboardWsMessage) => void) => () => void;
+  send: (msg: WhiteboardWsMessage) => boolean;
+}
+
+type Peer = { id: number; username: string };
+type SceneElement = SyncElement & Record<string, unknown>;
+
+export function fileUrl(id: string): string {
+  return `/api/whiteboard/files/${encodeURIComponent(id)}`;
+}
+
+/**
+ * Pizarrón: shared Excalidraw canvas. Elements sync through `whiteboard:*` WebSocket messages
+ * (the server merges by version and persists them); pasted images go to
+ * PUT /api/whiteboard/files/:id and peers download them by id.
+ */
+export default function WhiteboardPanel({ user, wsStatus, subscribe, send }: WhiteboardPanelProps) {
+  const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
+  const [peers, setPeers] = useState<Peer[]>([]);
+  const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
+  const tracker = useRef(new VersionTracker());
+  /** File ids the server already has (uploaded by us or downloaded from it). */
+  const serverFiles = useRef(new Set<string>());
+  const uploading = useRef(new Set<string>());
+  const downloading = useRef(new Set<string>());
+  const failedUploads = useRef(new Set<string>());
+  const collaborators = useRef(new Map<SocketId, Collaborator>());
+  const lastSeen = useRef(new Map<string, number>());
+  const isAdmin = user?.role === 'admin';
+
+  const toast = useCallback(
+    (message: string) => api?.setToast({ message, duration: 4000, closable: true }),
+    [api],
+  );
+
+  // ---- outgoing ------------------------------------------------------------
+  const sendChanges = useMemo(
+    () =>
+      throttle(() => {
+        if (!api || !readyRef.current) return;
+        const elements = api.getSceneElementsIncludingDeleted() as unknown as SceneElement[];
+        const changed = tracker.current.changes(elements).filter((el) => {
+          if (LOCAL_ONLY_TYPES.has(String(el.type))) return false;
+          // An image is shared once its file is on the server, so peers can always load it.
+          if (el.type === 'image' && !el.isDeleted && typeof el.fileId === 'string') {
+            return serverFiles.current.has(el.fileId);
+          }
+          return true;
+        });
+        if (changed.length === 0) return;
+        for (const batch of batchBySize(changed, MAX_BATCH_BYTES, MAX_BATCH_COUNT)) {
+          if (!send({ type: 'whiteboard:update', elements: batch })) return; // offline: resent after rejoin
+          tracker.current.markKnown(batch);
+        }
+      }, SEND_EVERY_MS),
+    [api, send],
+  );
+
+  const sendCursor = useMemo(
+    () =>
+      throttle((x: number, y: number, button: 'up' | 'down', tool: 'pointer' | 'laser') => {
+        send({ type: 'whiteboard:cursor', x, y, button, tool });
+      }, CURSOR_EVERY_MS),
+    [send],
+  );
+
+  useEffect(() => () => {
+    sendChanges.flush();
+    sendCursor.cancel();
+  }, [sendChanges, sendCursor]);
+
+  const uploadFiles = useCallback(
+    (elements: readonly SceneElement[], files: BinaryFiles) => {
+      for (const id of imageFileIds(elements)) {
+        if (serverFiles.current.has(id) || uploading.current.has(id) || failedUploads.current.has(id)) continue;
+        const file = files[id];
+        if (!file?.dataURL) continue; // a remote image still downloading
+        const blob = dataUrlToBlob(file.dataURL);
+        if (!blob) continue;
+        uploading.current.add(id);
+        void fetch(fileUrl(id), {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'content-type': blob.type || 'application/octet-stream' },
+          body: blob,
+        })
+          .then(async (res) => {
+            if (res.ok) {
+              serverFiles.current.add(id);
+              sendChanges();
+              return;
+            }
+            failedUploads.current.add(id);
+            const body = (await res.json().catch(() => null)) as { error?: string } | null;
+            toast(
+              res.status === 413
+                ? 'La imagen es demasiado grande para el pizarrón'
+                : res.status === 409
+                  ? 'El pizarrón ya tiene el máximo de imágenes'
+                  : res.status === 415
+                    ? 'Solo se admiten imágenes PNG, JPG, WebP o GIF'
+                    : `No se pudo subir la imagen${body?.error ? `: ${body.error}` : ''}`,
+            );
+          })
+          .catch(() => toast('No se pudo subir la imagen (sin conexión)'))
+          .finally(() => uploading.current.delete(id));
+      }
+    },
+    [sendChanges, toast],
+  );
+
+  // ---- incoming ------------------------------------------------------------
+  const downloadFiles = useCallback(
+    (elements: readonly SceneElement[]) => {
+      if (!api) return;
+      const have = api.getFiles();
+      for (const id of imageFileIds(elements)) {
+        if (have[id] || downloading.current.has(id)) continue;
+        downloading.current.add(id);
+        const attempt = async (n: number): Promise<void> => {
+          const res = await fetch(fileUrl(id), { credentials: 'include' });
+          if (!res.ok) {
+            if (n < 4 && (res.status === 404 || res.status >= 500)) {
+              await new Promise((r) => setTimeout(r, 800 * 2 ** n));
+              return attempt(n + 1);
+            }
+            return;
+          }
+          const blob = await res.blob();
+          const dataURL = (await blobToDataUrl(blob)) as BinaryFileData['dataURL'];
+          serverFiles.current.add(id);
+          api.addFiles([
+            { id: id as BinaryFileData['id'], dataURL, mimeType: blob.type as BinaryFileData['mimeType'], created: Date.now() },
+          ]);
+        };
+        void attempt(0)
+          .catch(() => undefined)
+          .finally(() => downloading.current.delete(id));
+      }
+    },
+    [api],
+  );
+
+  const applyRemote = useCallback(
+    (remote: SceneElement[], replace: boolean) => {
+      if (!api) return;
+      const appState = api.getAppState();
+      const editingId = appState.editingTextElement?.id ?? appState.newElement?.id ?? null;
+      const local = api.getSceneElementsIncludingDeleted() as unknown as SceneElement[];
+      const next = replace && local.length === 0 ? remote : mergeRemote(local, remote, editingId);
+      tracker.current.markKnown(remote);
+      api.updateScene({
+        elements: next as unknown as Parameters<ExcalidrawImperativeAPI['updateScene']>[0]['elements'],
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      downloadFiles(remote);
+    },
+    [api, downloadFiles],
+  );
+
+  const refreshCollaborators = useCallback(() => {
+    api?.updateScene({ collaborators: new Map(collaborators.current) });
+  }, [api]);
+
+  useEffect(() => {
+    if (!api) return;
+    return subscribe((msg) => {
+      switch (msg.type) {
+        case 'whiteboard:snapshot': {
+          tracker.current.reset();
+          applyRemote((msg.elements as SceneElement[]) ?? [], true);
+          readyRef.current = true;
+          setReady(true);
+          sendChanges(); // anything drawn while offline
+          break;
+        }
+        case 'whiteboard:update': {
+          const elements = (msg.elements as SceneElement[]) ?? [];
+          applyRemote(elements, false);
+          if (msg.cleared === true) toast('Un administrador vació el pizarrón');
+          break;
+        }
+        case 'whiteboard:cursor': {
+          const key = String(msg.userId) as SocketId;
+          if (typeof msg.x !== 'number' || typeof msg.y !== 'number') break;
+          lastSeen.current.set(key, Date.now());
+          collaborators.current.set(key, {
+            id: key,
+            socketId: key,
+            username: String(msg.username ?? ''),
+            pointer: { x: msg.x, y: msg.y, tool: msg.tool === 'laser' ? 'laser' : 'pointer' },
+            button: msg.button === 'down' ? 'down' : 'up',
+            color: cursorColor(Number(msg.userId) || 0),
+          });
+          refreshCollaborators();
+          break;
+        }
+        case 'whiteboard:peers': {
+          const list = Array.isArray(msg.users) ? (msg.users as Peer[]) : [];
+          setPeers(list);
+          const present = new Set(list.map((p) => String(p.id)));
+          let changed = false;
+          for (const key of collaborators.current.keys()) {
+            if (!present.has(key)) {
+              collaborators.current.delete(key);
+              changed = true;
+            }
+          }
+          if (changed) refreshCollaborators();
+          break;
+        }
+        case 'error': {
+          if (typeof msg.message === 'string') toast(msg.message);
+          break;
+        }
+      }
+    });
+  }, [api, subscribe, applyRemote, refreshCollaborators, sendChanges, toast]);
+
+  // Join when the canvas is ready and after every reconnection; leave on unmount.
+  useEffect(() => {
+    if (!api || wsStatus !== 'connected') return;
+    readyRef.current = false;
+    setReady(false);
+    send({ type: 'whiteboard:join' });
+  }, [api, wsStatus, send]);
+  useEffect(() => () => void send({ type: 'whiteboard:leave' }), [send]);
+
+  // Drop cursors of people who stopped moving.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const [key, at] of lastSeen.current) {
+        if (now - at > CURSOR_IDLE_MS) {
+          lastSeen.current.delete(key);
+          collaborators.current.delete(key as SocketId);
+          changed = true;
+        }
+      }
+      if (changed) refreshCollaborators();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [refreshCollaborators]);
+
+  const onChange = useCallback(
+    (elements: readonly unknown[], _appState: AppState, files: BinaryFiles) => {
+      if (!readyRef.current) return;
+      uploadFiles(elements as SceneElement[], files);
+      sendChanges();
+    },
+    [sendChanges, uploadFiles],
+  );
+
+  const clearBoard = () => {
+    if (window.confirm('¿Vaciar el pizarrón para todos? Esta acción no se puede deshacer.')) {
+      send({ type: 'whiteboard:clear' });
+    }
+  };
+
+  return (
+    <section className="whiteboard-panel" aria-label="Pizarrón">
+      <Excalidraw
+        excalidrawAPI={setApi}
+        onChange={onChange}
+        onPointerUpdate={({ pointer, button }) => {
+          if (readyRef.current) sendCursor(pointer.x, pointer.y, button, pointer.tool);
+        }}
+        isCollaborating
+        theme="dark"
+        langCode="es-ES"
+        name="Pizarrón"
+        validateEmbeddable={() => false}
+        UIOptions={{
+          canvasActions: {
+            loadScene: false,
+            saveToActiveFile: false,
+            clearCanvas: false,
+            export: false,
+            saveAsImage: true,
+            toggleTheme: null,
+          },
+        }}
+        renderTopRightUI={() => (
+          <div className="whiteboard-toolbar">
+            <span className="whiteboard-peers" title={peers.map((p) => p.username).join(', ')}>
+              {ready ? `${peers.length} en el pizarrón` : 'Conectando…'}
+            </span>
+            {isAdmin && (
+              <button type="button" className="whiteboard-clear" onClick={clearBoard}>
+                Vaciar
+              </button>
+            )}
+          </div>
+        )}
+      />
+    </section>
+  );
+}

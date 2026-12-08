@@ -755,8 +755,9 @@ export function attachWebSocketHub(
       const { x, y } = msg;
       if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return;
       const button = msg.button === 'down' ? 'down' : 'up';
+      const tool = msg.tool === 'laser' ? 'laser' : 'pointer';
       sendToWhiteboard(
-        { type: 'whiteboard:cursor', userId: client.user.id, username: client.user.username, x, y, button },
+        { type: 'whiteboard:cursor', userId: client.user.id, username: client.user.username, x, y, button, tool },
         client,
       );
     },
