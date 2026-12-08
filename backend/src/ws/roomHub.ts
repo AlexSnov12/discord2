@@ -189,6 +189,7 @@ export function attachWebSocketHub(
   const updateContent = db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?');
   const setPinned = db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?');
   const countPins = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL');
+  const lastPin = db.prepare('SELECT MAX(pinned_at) AS at FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL');
   const findReaction = db.prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND user_id = ? AND reaction_key = ?');
   const countUserReactions = db.prepare('SELECT COUNT(*) AS n FROM message_reactions WHERE message_id = ? AND user_id = ?');
   const reactionKeyExists = db.prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND reaction_key = ? LIMIT 1');
@@ -472,7 +473,9 @@ export function attachWebSocketHub(
         if ((countPins.get(row.channelId) as { n: number }).n >= MAX_PINS_PER_CHANNEL) {
           throw new HubError('INVALID_ACTION', `A channel can have up to ${MAX_PINS_PER_CHANNEL} pinned messages`);
         }
-        setPinned.run(Date.now(), client.user.id, row.id);
+        // Estrictamente creciente por canal: dos fijados en el mismo milisegundo conservan su orden.
+        const previous = (lastPin.get(row.channelId) as { at: number | null }).at ?? 0;
+        setPinned.run(Math.max(Date.now(), previous + 1), client.user.id, row.id);
       } else {
         setPinned.run(null, null, row.id);
       }
