@@ -99,3 +99,28 @@ test('prompts user on update-downloaded and restarts if accepted', async () => {
   assert.match(dialogs[0].message, /2\.5\.0/);
   assert.equal(autoUpdater.quitAndInstallCount, 1);
 });
+
+test('dialogs use the visible brand name, not «Discord 2»', async () => {
+  const autoUpdater = makeFakeAutoUpdater();
+  const dialogs = [];
+  let name = 'Yo y los…';
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    dialog: {
+      showMessageBox: async (opts) => {
+        dialogs.push(opts);
+        return { response: 1 };
+      },
+    },
+    getMainWindow: () => null,
+    autoUpdater,
+    getAppName: () => name,
+  });
+
+  updater.init();
+  name = 'Yo y los Panas';
+  autoUpdater.emit('update-downloaded', { version: '3.0.0' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dialogs[0].message, 'Se descargó Yo y los Panas v3.0.0.');
+  assert.doesNotMatch(dialogs[0].message, /discord/i);
+});

@@ -33,6 +33,7 @@ const { SidecarManager } = require('./sidecar');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber } = require('./localRtc');
 const { createUpdater } = require('./updater');
+const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const {
   classifyNavigation,
   isPermissionAllowed,
@@ -44,6 +45,9 @@ const {
 const ROOT = path.join(__dirname, '..');
 const SETUP_PAGE = path.join(ROOT, 'ui', 'index.html');
 const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
+const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
+/** Visible name (from the page title); internally the app is still «Discord 2». */
+let visibleName = FALLBACK_APP_NAME;
 
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
@@ -88,6 +92,7 @@ const updater = createUpdater({
   dialog,
   getMainWindow: () => mainWindow,
   autoUpdater,
+  getAppName: () => visibleName,
 });
 
 // --- Window ---------------------------------------------------------------------------------
@@ -123,7 +128,7 @@ function isTrustedSender(event) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    title: 'Discord 2',
+    title: FALLBACK_APP_NAME,
     width: 1280,
     height: 800,
     minWidth: 940,
@@ -149,6 +154,12 @@ function createWindow() {
 
   const wc = mainWindow.webContents;
   mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  // The window title follows the page's document.title («Yo y los X — …», set from the
+  // server's brand, live); the tray tooltip and updater dialogs use just the name.
+  mainWindow.on('page-title-updated', (_event, title) => {
+    visibleName = appNameFromTitle(title);
+    if (tray) tray.setToolTip(visibleName);
+  });
 
   wc.on('will-navigate', (event, url) => {
     const decision = classifyNavigation({ currentUrl: wc.getURL(), targetUrl: url, serverOrigin });
@@ -221,9 +232,9 @@ function setupPermissions() {
 // --- Tray -----------------------------------------------------------------------------------
 
 function buildTray() {
-  const icon = nativeImage.createFromPath(ICON_PATH).resize({ width: 32, height: 32 });
-  tray = new Tray(icon);
-  tray.setToolTip('Discord 2');
+  // tray.png (24 px) + tray@2x.png (48 px): Electron picks the @2x file on HiDPI.
+  tray = new Tray(nativeImage.createFromPath(TRAY_ICON_PATH));
+  tray.setToolTip(visibleName);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Mostrar', click: showMain },

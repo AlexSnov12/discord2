@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Discord 2 — Conectar al servidor</title>
+    <title>Yo y los… — Conectar al servidor</title>
     <style>
       :root {
         color-scheme: dark;
@@ -64,11 +64,27 @@
       .msg { min-height: 20px; margin-top: 12px; font-size: 13px; color: var(--muted); }
       .msg.error { color: var(--danger); }
       [hidden] { display: none !important; }
+      h1.brand { display: flex; align-items: center; justify-content: center; gap: 12px; }
+      h1.brand svg { flex-shrink: 0; }
     </style>
   </head>
   <body>
     <main>
-      <h1>Discord 2</h1>
+      <h1 class="brand">
+        <!-- Casete Mixtape: misma pieza que icons/icon.svg -->
+        <svg width="44" height="44" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+          <path d="M0 0H460L512 52V512H0Z" fill="#0e0e10"/>
+          <rect x="58" y="136" width="400" height="260" rx="22" fill="#f2558f"/>
+          <rect x="40" y="118" width="400" height="260" rx="22" fill="#d4e25a" stroke="#050506" stroke-width="14"/>
+          <rect x="96" y="168" width="288" height="108" rx="54" fill="#050506"/>
+          <circle cx="156" cy="222" r="38" fill="#f2f1ea"/>
+          <circle cx="324" cy="222" r="38" fill="#f2f1ea"/>
+          <circle cx="156" cy="222" r="15" fill="#050506"/>
+          <circle cx="324" cy="222" r="15" fill="#050506"/>
+          <path d="M132 378L160 316H320L348 378Z" fill="#050506"/>
+        </svg>
+        <span>Yo y los…</span>
+      </h1>
 
       <section id="auto" hidden>
         <p class="sub">Conectando a <strong id="auto-url"></strong>…</p>
@@ -79,7 +95,7 @@
       </section>
 
       <form id="setup" hidden novalidate>
-        <p class="sub">Introduce la dirección de tu servidor Discord 2.</p>
+        <p class="sub">Introduce la dirección de tu servidor.</p>
         <label for="url">URL del servidor</label>
         <input id="url" name="url" type="url" inputmode="url" autocomplete="url" spellcheck="false"
                placeholder="https://chat.ejemplo.com" required />
