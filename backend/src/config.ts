@@ -52,6 +52,10 @@ export interface AppConfig {
   /** Personal (user-made) stickers: max per user and minimum time between creations. */
   stickerPersonalMax: number;
   stickerPersonalCooldownMs: number;
+  /** Whiteboard ("Pizarrón") limits (WHITEBOARD_* env vars). */
+  whiteboardMaxImageBytes: number;
+  whiteboardMaxImages: number;
+  whiteboardMaxElements: number;
   audioProxyMaxConcurrent: number;
   trustProxy: boolean;
 }
@@ -133,6 +137,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const stickerReactionCooldownMs = parseIntInRange('STICKER_REACTION_COOLDOWN_MS', env.STICKER_REACTION_COOLDOWN_MS, 5000, 0, 600_000, errors);
   const stickerPersonalMax = parseIntInRange('STICKER_PERSONAL_MAX', env.STICKER_PERSONAL_MAX, 100, 1, 1000, errors);
   const stickerPersonalCooldownMs = parseIntInRange('STICKER_PERSONAL_COOLDOWN_MS', env.STICKER_PERSONAL_COOLDOWN_MS, 3000, 0, 600_000, errors);
+  const whiteboardMaxImageBytes = parseIntInRange('WHITEBOARD_MAX_IMAGE_BYTES', env.WHITEBOARD_MAX_IMAGE_BYTES, 5 * 1024 * 1024, 1024, 50 * 1024 * 1024, errors);
+  const whiteboardMaxImages = parseIntInRange('WHITEBOARD_MAX_IMAGES', env.WHITEBOARD_MAX_IMAGES, 200, 1, 10_000, errors);
+  const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
 
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
@@ -187,6 +194,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     stickerReactionCooldownMs,
     stickerPersonalMax,
     stickerPersonalCooldownMs,
+    whiteboardMaxImageBytes,
+    whiteboardMaxImages,
+    whiteboardMaxElements,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }

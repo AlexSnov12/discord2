@@ -19,7 +19,10 @@ import type {
 } from '../types/discord.js';
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
 
-export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko';
+export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard';
+
+/** Raw `whiteboard:*` server message (and errors answering one), handled by the Pizarrón panel. */
+export type WhiteboardWsMessage = Record<string, unknown> & { type: string };
 export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'unauthorized';
 
 export interface IncomingRing {
@@ -152,6 +155,7 @@ export function useRoomStore() {
 
   const [stickerCooldownUntil, setStickerCooldownUntil] = useState(0);
   const stickerListenersRef = useRef<Set<(reaction: StickerReaction) => void>>(new Set());
+  const whiteboardListenersRef = useRef<Set<(msg: WhiteboardWsMessage) => void>>(new Set());
 
   /** Unread messages per text channel (this session): new messages from others while not looking. */
   const [unreadByChannel, setUnreadByChannel] = useState<Record<number, number>>({});
@@ -283,6 +287,15 @@ export function useRoomStore() {
 
           if (typeof data.serverNowMs === 'number') {
             setServerClockOffsetMs(data.serverNowMs - Date.now());
+          }
+
+          if (
+            typeof type === 'string' &&
+            (type.startsWith('whiteboard:') ||
+              (type === 'error' && typeof data.requestType === 'string' && data.requestType.startsWith('whiteboard:')))
+          ) {
+            for (const listener of whiteboardListenersRef.current) listener(data as WhiteboardWsMessage);
+            return;
           }
 
           if (type === 'chat:message') {
@@ -741,6 +754,21 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  const subscribeWhiteboard = useCallback((listener: (msg: WhiteboardWsMessage) => void) => {
+    whiteboardListenersRef.current.add(listener);
+    return () => {
+      whiteboardListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  /** Sends a `whiteboard:*` message; silent when offline (the panel re-syncs on reconnect). */
+  const sendWhiteboard = useCallback((payload: WhiteboardWsMessage): boolean => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(payload));
+    return true;
+  }, []);
+
   const joinPlaylist = useCallback(() => {
     setPlaylistJoined(true);
   }, []);
@@ -816,5 +844,7 @@ export function useRoomStore() {
     stickerCooldownUntil,
     subscribeStickerReactions,
     sendStickerReaction,
+    subscribeWhiteboard,
+    sendWhiteboard,
   };
 }

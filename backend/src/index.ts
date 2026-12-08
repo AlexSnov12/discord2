@@ -12,6 +12,8 @@ import { registerPlaylistRoutes } from './routes/playlists.js';
 import { registerUploadRoutes } from './routes/uploads.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerStickerRoutes } from './routes/stickers.js';
+import { registerWhiteboardRoutes } from './routes/whiteboard.js';
+import { Whiteboard } from './whiteboard.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 
 declare module 'fastify' {
@@ -47,8 +49,10 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerFileRoutes(app, db, config);
   registerStickerRoutes(app, db, config);
   registerDiagnosticsRoutes(app, db, config);
+  const whiteboard = new Whiteboard(db, config);
+  registerWhiteboardRoutes(app, db, config, whiteboard);
 
-  hub = attachWebSocketHub(app, db, config);
+  hub = attachWebSocketHub(app, db, config, whiteboard);
   app.decorate('hub', hub);
 
   // Close WebSockets before the HTTP server stops, then the DB last.
