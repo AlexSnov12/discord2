@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => {
   };
   const api = {
     getSceneElementsIncludingDeleted: () => state.elements,
+    getSceneElements: () => state.elements.filter((e) => !e.isDeleted),
     getAppState: () => ({ editingTextElement: null, newElement: null }),
     getFiles: () => state.files,
     updateScene: vi.fn((scene: { elements?: Array<Record<string, unknown>>; collaborators?: Map<string, unknown> }) => {
@@ -26,20 +27,24 @@ const fake = vi.hoisted(() => {
     }),
     setToast: vi.fn((t: { message: string }) => state.toasts.push(t.message)),
   };
-  return { state, api };
+  const exportToBlob = vi.fn(async () => new Blob(['png'], { type: 'image/png' }));
+  return { state, api, exportToBlob };
 });
 
 vi.mock('@excalidraw/excalidraw', async () => {
   const React = await import('react');
   return {
     CaptureUpdateAction: { NEVER: 'NEVER', IMMEDIATELY: 'IMMEDIATELY' },
+    exportToBlob: fake.exportToBlob,
+    MainMenu: Object.assign(() => null, {
+      DefaultItems: { SaveAsImage: () => null, SearchMenu: () => null, Help: () => null },
+    }),
     Excalidraw: (props: Record<string, unknown>) => {
       fake.state.props = props;
       React.useEffect(() => {
         (props.excalidrawAPI as (api: unknown) => void)(fake.api);
       }, []);
-      const renderTopRightUI = props.renderTopRightUI as () => React.ReactNode;
-      return React.createElement('div', { 'data-testid': 'excalidraw' }, renderTopRightUI());
+      return React.createElement('div', { 'data-testid': 'excalidraw' });
     },
   };
 });
@@ -57,7 +62,7 @@ const el = (id: string, version: number, extra: Partial<El> = {}): El => ({
   ...extra,
 });
 
-function setup(role: 'admin' | 'member' = 'member') {
+function setup(role: 'admin' | 'member' = 'member', wsStatus = 'connected') {
   const listeners = new Set<(m: WhiteboardWsMessage) => void>();
   const sent: WhiteboardWsMessage[] = [];
   const send = vi.fn((m: WhiteboardWsMessage) => {
@@ -70,7 +75,7 @@ function setup(role: 'admin' | 'member' = 'member') {
   };
   const emit = (m: WhiteboardWsMessage) => act(() => listeners.forEach((l) => l(m)));
   const view = render(
-    <WhiteboardPanel user={{ id: 1, username: 'ana', role }} wsStatus="connected" subscribe={subscribe} send={send} />,
+    <WhiteboardPanel user={{ id: 1, username: 'ana', role }} wsStatus={wsStatus} subscribe={subscribe} send={send} />,
   );
   /** Simulates a local edit: Excalidraw mutates its scene and calls onChange. */
   const change = (elements: El[]) =>
@@ -131,7 +136,7 @@ describe('WhiteboardPanel sync', () => {
     expect(fake.state.collaborators.get('2')).toMatchObject({ username: 'beto', pointer: { x: 10, y: 20 }, button: 'down' });
     emit({ type: 'whiteboard:peers', users: [{ id: 1, username: 'ana' }] });
     expect(fake.state.collaborators.has('2')).toBe(false);
-    expect(screen.getByText('1 en el pizarrón')).toBeInTheDocument();
+    expect(screen.getByText('Solo tú')).toBeInTheDocument();
   });
 
   it('uploads a pasted image first and shares the element only once the server has it', async () => {
@@ -172,12 +177,55 @@ describe('WhiteboardPanel sync', () => {
     const member = setup('member');
     member.emit({ type: 'error', requestType: 'whiteboard:update', message: 'The whiteboard is full (5000 elements)' });
     expect(fake.state.toasts).toContain('The whiteboard is full (5000 elements)');
-    expect(screen.queryByRole('button', { name: 'Vaciar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Vaciar el pizarrón' })).toBeNull();
     member.view.unmount();
 
     const admin = setup('admin');
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Vaciar' }));
+    admin.emit({ type: 'whiteboard:snapshot', elements: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Vaciar el pizarrón' }));
     expect(admin.sent).toContainEqual({ type: 'whiteboard:clear' });
+  });
+
+  it('shows connecting / offline states and who is drawing', async () => {
+    const offline = setup('member', 'disconnected');
+    expect(screen.getByText('Sin señal')).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: /Sin conexión/ })).toBeInTheDocument();
+    offline.view.unmount();
+
+    const { emit } = setup();
+    expect(screen.getByText('Conectando', { selector: 'h3' })).toBeInTheDocument();
+    emit({ type: 'whiteboard:snapshot', elements: [] });
+    expect(screen.queryByText('Conectando', { selector: 'h3' })).toBeNull();
+    expect(screen.getByRole('status', { name: /En directo/ })).toBeInTheDocument();
+
+    emit({
+      type: 'whiteboard:peers',
+      users: [
+        { id: 1, username: 'ana', avatarUrl: null },
+        { id: 2, username: 'beto', avatarUrl: null },
+      ],
+    });
+    expect(screen.getByText('2 aquí')).toBeInTheDocument();
+    emit({ type: 'whiteboard:update', elements: [el('z', 1)], userId: 2 });
+    expect(screen.getByText('beto dibuja')).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    expect(screen.queryByText('beto dibuja')).toBeNull();
+  });
+
+  it('exports the board as PNG from the header', async () => {
+    const createUrl = vi.fn(() => 'blob:png');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const { emit } = setup();
+    const button = screen.getByRole('button', { name: 'Exportar como PNG' });
+    expect(button).toBeDisabled();
+    emit({ type: 'whiteboard:snapshot', elements: [el('a', 1)] });
+    fireEvent.click(button);
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(fake.exportToBlob).toHaveBeenCalledWith(
+      expect.objectContaining({ mimeType: 'image/png', appState: expect.objectContaining({ exportWithDarkMode: true }) }),
+    );
+    click.mockRestore();
   });
 });

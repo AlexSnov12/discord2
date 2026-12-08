@@ -306,8 +306,12 @@ export function attachWebSocketHub(
   };
   /** Who has the board open (deduplicated by user), so viewers can drop stale cursors. */
   const broadcastWhiteboardPeers = () => {
-    const users = new Map<number, { id: number; username: string }>();
-    for (const c of clients) if (c.whiteboard) users.set(c.user.id, { id: c.user.id, username: c.user.username });
+    const users = new Map<number, { id: number; username: string; avatarUrl: string | null }>();
+    for (const c of clients) {
+      if (c.whiteboard && !users.has(c.user.id)) {
+        users.set(c.user.id, { id: c.user.id, username: c.user.username, avatarUrl: avatarOfUser(c.user.id) });
+      }
+    }
     sendToWhiteboard({ type: 'whiteboard:peers', users: [...users.values()] });
   };
 

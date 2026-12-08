@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
@@ -18,10 +18,8 @@ import {
   type AudioSettings,
 } from './utils/audioSettings.js';
 import { nativeBridge } from './utils/nativeBridge.js';
+import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { EmptyState } from './components/ui/EmptyState.js';
-
-/** Excalidraw is heavy: the Pizarrón chunk only loads when the panel is opened. */
-const WhiteboardPanel = lazy(() => import('./whiteboard/WhiteboardPanel.js'));
 
 export function App() {
   const store = useRoomStore();
@@ -270,14 +268,12 @@ export function App() {
           )}
 
           {store.activeView === 'whiteboard' && (
-            <Suspense fallback={<div className="stage-empty">Cargando pizarrón…</div>}>
-              <WhiteboardPanel
-                user={store.user}
-                wsStatus={store.wsStatus}
-                subscribe={store.subscribeWhiteboard}
-                send={store.sendWhiteboard}
-              />
-            </Suspense>
+            <WhiteboardView
+              user={store.user}
+              wsStatus={store.wsStatus}
+              subscribe={store.subscribeWhiteboard}
+              send={store.sendWhiteboard}
+            />
           )}
 
           {store.activeView === 'voice' && !activeVoiceChannel && (
