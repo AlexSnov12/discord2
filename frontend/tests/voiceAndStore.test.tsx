@@ -582,6 +582,61 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.getByText('Desconectado')).toBeInTheDocument();
   });
 
+  it('VoiceStage opens the Windows source picker when listCaptureSources returns targets and passes source_id', async () => {
+    resetBridgeMocks(true);
+    bridgeMocks.listCaptureSources.mockResolvedValue([
+      { id: 'display:1', title: 'Monitor 1', kind: 'display' },
+      { id: 'window:4242', title: 'Juego X', kind: 'window' },
+    ]);
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+
+    // Confirming options in ScreenShareMenu opens the source picker instead of starting immediately.
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+
+    const picker = await screen.findByRole('dialog', { name: /elige qué compartir/i });
+    expect(bridgeMocks.listCaptureSources).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.startScreenShare).not.toHaveBeenCalled();
+
+    // Cancelling does not start screen share.
+    fireEvent.click(within(picker).getByRole('button', { name: /cancelar/i }));
+    expect(screen.queryByRole('dialog', { name: /elige qué compartir/i })).not.toBeInTheDocument();
+    expect(bridgeMocks.startScreenShare).not.toHaveBeenCalled();
+
+    // Reopening and picking a specific window passes its source_id.
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    const picker2 = await screen.findByRole('dialog', { name: /elige qué compartir/i });
+    fireEvent.click(within(picker2).getByRole('radio', { name: /juego x/i }));
+    fireEvent.click(within(picker2).getByRole('button', { name: /^compartir$/i }));
+
+    await waitFor(() =>
+      expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source_id: 'window:4242',
+        }),
+      ),
+    );
+    expect(screen.queryByRole('dialog', { name: /elige qué compartir/i })).not.toBeInTheDocument();
+    expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
+  });
+
   it('useRoomStore handles channel:deleted for active voice channel, INVALID_URL, and 4001 WS close', async () => {
     vi.spyOn(api, 'me').mockResolvedValue({ id: 1, username: 'alex', role: 'admin' });
     vi.spyOn(api, 'listChannels').mockResolvedValue([

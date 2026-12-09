@@ -55,8 +55,10 @@ import {
   ScreenShareMenu,
   loadScreenShareSettings,
   saveScreenShareSettings,
+  summarizeScreenShareSettings,
   type ScreenShareSettings,
 } from './ScreenShareMenu.js';
+import { ScreenSourcePickerModal } from './ScreenSourcePickerModal.js';
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
@@ -101,6 +103,7 @@ import {
   nativeBridge,
   parseNativeParticipants,
   type NativeBridgeEvent,
+  type NativeCaptureSource,
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
 
@@ -704,6 +707,11 @@ export function VoiceStage({
     systemAudio: boolean;
   } | null>(null);
   const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+  const [captureSources, setCaptureSources] = useState<NativeCaptureSource[]>([]);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [startingNativeShare, setStartingNativeShare] = useState(false);
 
   const syncRoomSnapshot = useCallback((room: Room) => {
     const native = nativeModeRef.current;
@@ -1274,49 +1282,80 @@ export function VoiceStage({
     }
   };
 
+  const startNativeScreenShare = async (source?: NativeCaptureSource) => {
+    const profile = getScreenShareProfile(screenQuality);
+    // Recorded before the request: a "system audio unavailable" error event can
+    // arrive while start_screen_share is still pending.
+    setActiveShare({ quality: screenQuality, systemAudio: shareSystemAudio });
+    setStartingNativeShare(true);
+    try {
+      await nativeBridge.startScreenShare({
+        fps: profile.frameRate,
+        width: profile.width,
+        height: profile.height,
+        bitrate_bps: profile.maxBitrate,
+        ...(source ? { source_id: source.id } : {}),
+        include_system_audio: shareSystemAudio,
+        content_hint: resolveScreenContentHint(gameMode, screenQuality),
+        // With a working viewer session the preview comes from the SFU.
+        preview_frames: !viewerConnected,
+      });
+      setScreenSharing(true);
+    } catch (err) {
+      setActiveShare(null);
+      const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      setErrorMsg(
+        msg
+          ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
+          : 'No se pudo compartir pantalla con el cliente nativo.',
+      );
+    } finally {
+      setStartingNativeShare(false);
+      setSourcePickerOpen(false);
+    }
+  };
+
+  const loadCaptureSources = async (): Promise<NativeCaptureSource[] | null> => {
+    setSourcesLoading(true);
+    setSourcesError(null);
+    try {
+      const sources = await nativeBridge.listCaptureSources();
+      setCaptureSources(sources);
+      return sources;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      setSourcesError(msg || 'No se pudieron obtener las pantallas y ventanas disponibles.');
+      return null;
+    } finally {
+      setSourcesLoading(false);
+    }
+  };
+
   const toggleScreenShare = async () => {
     if (nativeModeRef.current) {
-      try {
-        if (screenSharing) {
+      if (screenSharing) {
+        try {
           await nativeBridge.stopScreenShare();
           setScreenSharing(false);
           setActiveShare(null);
           setNativePreviewUrl(null);
-        } else {
-          const profile = getScreenShareProfile(screenQuality);
-          // Recorded before the request: a "system audio unavailable" error event can
-          // arrive while start_screen_share is still pending.
-          setActiveShare({ quality: screenQuality, systemAudio: shareSystemAudio });
-          try {
-            await nativeBridge.startScreenShare({
-              fps: profile.frameRate,
-              width: profile.width,
-              height: profile.height,
-              bitrate_bps: profile.maxBitrate,
-              include_system_audio: shareSystemAudio,
-              content_hint: resolveScreenContentHint(gameMode, screenQuality),
-              // With a working viewer session the preview comes from the SFU.
-              preview_frames: !viewerConnected,
-            });
-          } catch (err) {
-            setActiveShare(null);
-            throw err;
-          }
-          setScreenSharing(true);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+          setErrorMsg(
+            msg
+              ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
+              : 'No se pudo compartir pantalla con el cliente nativo.',
+          );
         }
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : typeof err === 'string'
-              ? err
-              : '';
-        setErrorMsg(
-          msg
-            ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
-            : 'No se pudo compartir pantalla con el cliente nativo.',
-        );
+        return;
       }
+      const sources = await loadCaptureSources();
+      if (sources !== null && sources.length === 0) {
+        // Linux (xdg-desktop-portal) picks the source in its own OS dialog.
+        await startNativeScreenShare();
+        return;
+      }
+      setSourcePickerOpen(true);
       return;
     }
     const room = roomRef.current;
@@ -2029,6 +2068,21 @@ export function VoiceStage({
               onChange={updateShareSettings}
               onStart={() => void toggleScreenShare()}
               onStop={() => void toggleScreenShare()}
+            />
+
+            <ScreenSourcePickerModal
+              open={sourcePickerOpen && !screenSharing && connState !== ConnectionState.Disconnected}
+              sources={captureSources}
+              loading={sourcesLoading}
+              error={sourcesError}
+              starting={startingNativeShare}
+              qualitySummary={summarizeScreenShareSettings(shareSettings)}
+              onRefresh={() => void loadCaptureSources()}
+              onConfirm={(source) => void startNativeScreenShare(source)}
+              onFallbackPrimary={() => void startNativeScreenShare()}
+              onClose={() => {
+                if (!startingNativeShare) setSourcePickerOpen(false);
+              }}
             />
 
             {stickers && !hasStreams && (
