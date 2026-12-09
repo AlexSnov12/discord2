@@ -25,7 +25,7 @@ export function ListeningSettingsPanel() {
         <p className={`listening-settings-hint${boosted ? ' is-boosted' : ''}`}>
           {boosted
             ? 'Por encima del 100 % se amplifica: un limitador evita que sature, pero puede sonar más comprimido.'
-            : 'Voces y audio de las transmisiones. Cada persona tiene además su propio volumen (hasta 200 %). Se aplica al momento.'}
+            : 'Voces y audio de las transmisiones. Cada persona y cada transmisión tienen además su propio volumen (hasta 200 %). Se aplica al momento.'}
         </p>
       </div>
 
@@ -45,15 +45,18 @@ export function ListeningSettingsPanel() {
 
       <label className="settings-toggle-row">
         <div>
-          <strong>Bajar la playlist cuando alguien habla</strong>
-          <small>La música baja {Math.abs(DUCK_DB)} dB mientras otra persona habla y vuelve sola</small>
+          <strong>Bajar la música y las transmisiones cuando alguien habla</strong>
+          <small>
+            La playlist y el audio de las pantallas compartidas bajan {Math.abs(DUCK_DB)} dB mientras otra
+            persona habla y vuelven solos
+          </small>
         </div>
         <input
           type="checkbox"
           role="switch"
           className="ui-switch"
-          checked={prefs.duckPlaylist}
-          onChange={(e) => updateListeningPrefs({ duckPlaylist: e.target.checked })}
+          checked={prefs.duckMedia}
+          onChange={(e) => updateListeningPrefs({ duckMedia: e.target.checked })}
         />
       </label>
     </fieldset>

@@ -75,12 +75,13 @@ import { createRnnoiseTrackProcessor } from '../utils/rnnoiseProcessor.js';
 import { VolumeSlider } from './ui/VolumeSlider.js';
 import { sliderToGain, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
 import {
+  DEFAULT_STREAM_VOLUME,
   setParticipantVolumePref,
   setStreamVolumePref,
   useListeningPrefs,
 } from '../utils/listeningPrefs.js';
 import { voicePlayback, type VoiceChannel } from '../utils/voicePlayback.js';
-import { setRemoteSpeaking } from '../utils/playlistDucking.js';
+import { setRemoteSpeaking, useDuckFactor } from '../utils/playlistDucking.js';
 import {
   isViewerParticipant,
   nativeBridge,
@@ -644,6 +645,10 @@ export function VoiceStage({
   const volumes = listening.participants;
   const streamVolumes = listening.streams;
   const masterGain = sliderToGain(listening.voiceMaster);
+  // Stream (screen share) audio: own volume per person (default −6 dB) and optional ducking.
+  const streamDuck = useDuckFactor(listening.duckMedia);
+  const streamGainFor = (identity: string) =>
+    sliderToGain(listening.streams[identity] ?? DEFAULT_STREAM_VOLUME) * streamDuck;
   const [mutedUsers, setMutedUsers] = useState<Record<string, boolean>>({});
   const [mutedStreams, setMutedStreams] = useState<Record<string, boolean>>({});
   const [pinnedTrackKey, setPinnedTrackKey] = useState<string | null>(null);
@@ -1061,6 +1066,23 @@ export function VoiceStage({
       void nativeBridge.setParticipantVolume(identity, sliderToGain(pos)).catch(() => undefined);
     }
   }, [nativeMode, connState, nativeVolumeRoster]);
+
+  // Native engine: stream audio volume per person (separate from the voice; mute = 0).
+  const streamGainKey = nativeVolumeRoster
+    ? nativeVolumeRoster
+        .split('\n')
+        .map((id) => `${id}=${mutedStreams[id] ? 0 : streamGainFor(id).toFixed(4)}`)
+        .join('\n')
+    : '';
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected || !streamGainKey) return;
+    // The key only decides *when* to resend; values come from this render.
+    for (const identity of nativeVolumeRoster.split('\n')) {
+      const gain = mutedStreams[identity] ? 0 : streamGainFor(identity);
+      void nativeBridge.setStreamVolume(identity, gain).catch(() => undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeMode, connState, streamGainKey]);
 
   // Playlist ducking: is someone other than me talking?
   useEffect(() => {
@@ -1490,9 +1512,9 @@ export function VoiceStage({
         {audioTracks.map((entry) => {
           const isScreenAudio = entry.source === Track.Source.ScreenShareAudio;
           const vol = isScreenAudio
-            ? (streamVolumes[entry.participantIdentity] ?? 1)
+            ? (streamVolumes[entry.participantIdentity] ?? DEFAULT_STREAM_VOLUME)
             : (volumes[entry.participantIdentity] ?? 1);
-          const gain = sliderToGain(vol);
+          const gain = isScreenAudio ? streamGainFor(entry.participantIdentity) : sliderToGain(vol);
           const muted = isScreenAudio
             ? Boolean(mutedStreams[entry.participantIdentity])
             : Boolean(mutedUsers[entry.participantIdentity]);
@@ -1725,7 +1747,7 @@ export function VoiceStage({
                         ? Boolean(mutedStreams[entry.participantIdentity])
                         : Boolean(mutedUsers[entry.participantIdentity]);
                       const tileVolume = isScreen
-                        ? (streamVolumes[entry.participantIdentity] ?? 1)
+                        ? (streamVolumes[entry.participantIdentity] ?? DEFAULT_STREAM_VOLUME)
                         : (volumes[entry.participantIdentity] ?? 1);
                       const tileIsFullscreen = fullscreenStreamKey === entry.key;
                       const entryStreamId = streamIdFor(entry.participantIdentity, entry.source);

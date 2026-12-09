@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { sliderToGain } from '../src/utils/volumeCurve.js';
+import { DEFAULT_STREAM_VOLUME } from '../src/utils/listeningPrefs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RoomEvent, Track } from 'livekit-client';
 import {
@@ -594,7 +596,9 @@ describe('Silencio automático de otras transmisiones en pantalla completa', () 
     // Ana's stream is the first fullscreen button.
     fireEvent.click(screen.getAllByRole('button', { name: 'Pantalla completa' })[0]!);
     await waitFor(() => expect(audios().map((a) => a.muted)).toEqual([false, false, true, false]));
-    expect(audios().map((a) => a.volume)).toEqual([1, 1, 1, 1]);
+    // Stream audio plays at its own default (−6 dB), voices at 100 %; muting changes neither.
+    const streamGain = sliderToGain(DEFAULT_STREAM_VOLUME);
+    expect(audios().map((a) => a.volume)).toEqual([streamGain, 1, streamGain, 1]);
 
     act(() => fs.setFullscreenElement(null));
     await waitFor(() => expect(audios().map((a) => a.muted)).toEqual([false, false, false, false]));

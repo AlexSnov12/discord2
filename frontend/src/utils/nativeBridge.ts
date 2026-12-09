@@ -350,6 +350,11 @@ export class NativeBridgeClient {
     });
   }
 
+  /** Linear gain of one person's stream (screen share) audio, separate from the voice. */
+  setStreamVolume(identity: string, volume: number): Promise<unknown> {
+    return this.request('set_stream_volume', { identity, volume: clampGain(volume) });
+  }
+
   /** Linear gain applied to the whole call mix before the limiter (engines ≥ the volume update). */
   setOutputVolume(volume: number): Promise<unknown> {
     return this.request('set_output_volume', { volume: clampGain(volume) });

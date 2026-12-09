@@ -6,7 +6,7 @@
 //!
 //! Methods: `get_status` (includes the participant roster), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
-//! `set_output_volume`, `set_voice_leveling`,
+//! `set_stream_volume`, `set_output_volume`, `set_voice_leveling`,
 //! `list_devices`, `set_audio_settings`, `list_capture_sources`,
 //! `start_screen_share`, `stop_screen_share`.
 
@@ -312,6 +312,14 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
                 client.set_participant_volume(&p.identity, p.volume);
                 Ok(ok())
             }),
+        "set_stream_volume" => parse_required::<SetParticipantVolumeParams>(method, params)
+            .and_then(|p| {
+                if !p.volume.is_finite() || p.volume < 0.0 {
+                    anyhow::bail!("volume must be a finite number >= 0");
+                }
+                client.set_stream_volume(&p.identity, p.volume);
+                Ok(ok())
+            }),
         "set_output_volume" => parse_required::<SetOutputVolumeParams>(method, params)
             .and_then(|p| {
                 if !p.volume.is_finite() || p.volume < 0.0 {
@@ -608,6 +616,10 @@ mod tests {
         let r = call(&c, json!({ "id": 8, "method": "set_voice_leveling", "params": { "enabled": true } })).await;
         assert_eq!(r["result"], json!({ "ok": true }));
         let r = call(&c, json!({ "id": 9, "method": "set_voice_leveling", "params": {} })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 10, "method": "set_stream_volume", "params": { "identity": "user-2", "volume": 0.4 } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 11, "method": "set_stream_volume", "params": { "identity": "user-2", "volume": -2.0 } })).await;
         assert_eq!(r["error"]["code"], json!(-32000));
     }
 

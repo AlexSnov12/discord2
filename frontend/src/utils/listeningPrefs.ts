@@ -12,13 +12,13 @@ export interface ListeningPrefs {
   voiceMaster: number;
   /** Evens out loud and quiet voices with a gentle per-voice compressor. */
   levelVoices: boolean;
-  /** Lowers the playlist while someone else is talking. */
-  duckPlaylist: boolean;
+  /** Lowers the playlist and stream (screen share) audio while someone else is talking. */
+  duckMedia: boolean;
   /** Playlist player (YouTube or the server audio relay), 0..1. */
   playlistVolume: number;
   /** Per-person voice volume by LiveKit identity, 0..2 (missing = 100 %). */
   participants: Record<string, number>;
-  /** Per-person stream (screen share) audio volume by identity, 0..2. */
+  /** Per-person stream (screen share) audio volume by identity, 0..2 (missing = default). */
   streams: Record<string, number>;
 }
 
@@ -26,11 +26,16 @@ export const LISTENING_PREFS_KEY = 'discord2.listening';
 const PREFS_VERSION = 1;
 /** Remembered people per map; the oldest entries go first. */
 const MAX_REMEMBERED = 200;
+/**
+ * Default volume of stream (screen share) audio: 85 % on the curve (−6 dB). Shared music and
+ * games are mastered much louder than speech; at 100 % they mask the voices.
+ */
+export const DEFAULT_STREAM_VOLUME = 0.85;
 
 export const DEFAULT_LISTENING_PREFS: ListeningPrefs = {
   voiceMaster: 1,
   levelVoices: false,
-  duckPlaylist: false,
+  duckMedia: false,
   playlistVolume: 0.85,
   participants: {},
   streams: {},
@@ -53,7 +58,7 @@ export function normalizeListeningPrefs(raw: unknown): ListeningPrefs {
   return {
     voiceMaster: clampSlider(obj.voiceMaster, VOICE_SLIDER_MAX, DEFAULT_LISTENING_PREFS.voiceMaster),
     levelVoices: obj.levelVoices === true,
-    duckPlaylist: obj.duckPlaylist === true,
+    duckMedia: obj.duckMedia === true,
     playlistVolume: clampSlider(obj.playlistVolume, 1, DEFAULT_LISTENING_PREFS.playlistVolume),
     participants: normalizeMap(obj.participants),
     streams: normalizeMap(obj.streams),
@@ -89,22 +94,27 @@ export function updateListeningPrefs(patch: Partial<ListeningPrefs>): void {
   setListeningPrefs({ ...getListeningPrefs(), ...patch });
 }
 
-function withEntry(map: Record<string, number>, key: string, pos: number): Record<string, number> {
+function withEntry(
+  map: Record<string, number>,
+  key: string,
+  pos: number,
+  defaultPos: number,
+): Record<string, number> {
   const next = { ...map };
   delete next[key]; // re-insert last so it counts as the most recent
   const value = clampSlider(pos, VOICE_SLIDER_MAX);
-  if (value !== 1) next[key] = value;
+  if (value !== defaultPos) next[key] = value;
   return next;
 }
 
 export function setParticipantVolumePref(identity: string, pos: number): void {
   const current = getListeningPrefs();
-  setListeningPrefs({ ...current, participants: withEntry(current.participants, identity, pos) });
+  setListeningPrefs({ ...current, participants: withEntry(current.participants, identity, pos, 1) });
 }
 
 export function setStreamVolumePref(identity: string, pos: number): void {
   const current = getListeningPrefs();
-  setListeningPrefs({ ...current, streams: withEntry(current.streams, identity, pos) });
+  setListeningPrefs({ ...current, streams: withEntry(current.streams, identity, pos, DEFAULT_STREAM_VOLUME) });
 }
 
 export function subscribeListeningPrefs(listener: () => void): () => void {

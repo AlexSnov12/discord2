@@ -186,7 +186,7 @@ export function PlaylistPanel({
   const listening = useListeningPrefs();
   const volume = listening.playlistVolume;
   const setVolume = useCallback((next: number) => updateListeningPrefs({ playlistVolume: next }), []);
-  const duck = useDuckFactor(listening.duckPlaylist);
+  const duck = useDuckFactor(listening.duckMedia);
   const playerGain = sliderToGain(volume) * duck;
   const [muted, setMuted] = useState(false);
   const [relayError, setRelayError] = useState<string | null>(null);

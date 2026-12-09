@@ -7,6 +7,8 @@ import {
   loadListeningPrefs,
   resetListeningPrefsCache,
   setParticipantVolumePref,
+  setStreamVolumePref,
+  DEFAULT_STREAM_VOLUME,
   updateListeningPrefs,
 } from '../src/utils/listeningPrefs.js';
 import { DUCK_GAIN, DUCK_RELEASE_MS, setRemoteSpeaking, useDuckFactor } from '../src/utils/playlistDucking.js';
@@ -26,7 +28,7 @@ describe('preferencias de escucha', () => {
   it('guardan volúmenes por persona, general y de playlist, y sobreviven a recargar', () => {
     setParticipantVolumePref('user-2', 1.6);
     setParticipantVolumePref('user-3', 0.4);
-    updateListeningPrefs({ voiceMaster: 1.3, playlistVolume: 0.5, levelVoices: true, duckPlaylist: true });
+    updateListeningPrefs({ voiceMaster: 1.3, playlistVolume: 0.5, levelVoices: true, duckMedia: true });
 
     resetListeningPrefsCache();
     expect(getListeningPrefs()).toEqual({
@@ -34,7 +36,7 @@ describe('preferencias de escucha', () => {
       voiceMaster: 1.3,
       playlistVolume: 0.5,
       levelVoices: true,
-      duckPlaylist: true,
+      duckMedia: true,
       participants: { 'user-2': 1.6, 'user-3': 0.4 },
     });
     expect(JSON.parse(localStorage.getItem(LISTENING_PREFS_KEY)!)).toMatchObject({ v: 1 });
@@ -42,6 +44,14 @@ describe('preferencias de escucha', () => {
     // Back to 100 % forgets the entry (the default).
     setParticipantVolumePref('user-2', 1);
     expect(getListeningPrefs().participants).toEqual({ 'user-3': 0.4 });
+
+    // Stream audio has its own volume and default, apart from the voice.
+    expect(DEFAULT_STREAM_VOLUME).toBeLessThan(1);
+    setStreamVolumePref('user-3', 1.2);
+    expect(getListeningPrefs().streams).toEqual({ 'user-3': 1.2 });
+    expect(getListeningPrefs().participants['user-3']).toBe(0.4);
+    setStreamVolumePref('user-3', DEFAULT_STREAM_VOLUME);
+    expect(getListeningPrefs().streams).toEqual({});
   });
 
   it('descartan valores inválidos o fuera de rango', () => {
@@ -130,8 +140,8 @@ describe('VolumeSlider y Ajustes › Escucha', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: /Igualar volumen de voces/ }));
     expect(getListeningPrefs().levelVoices).toBe(true);
-    fireEvent.click(screen.getByRole('switch', { name: /Bajar la playlist/ }));
-    expect(getListeningPrefs().duckPlaylist).toBe(true);
+    fireEvent.click(screen.getByRole('switch', { name: /Bajar la música/ }));
+    expect(getListeningPrefs().duckMedia).toBe(true);
   });
 });
 

@@ -494,6 +494,12 @@ impl LiveKitClient {
         self.mixer.set_participant_muted(identity, muted);
     }
 
+    /// Local playback volume of a participant's stream (screen share) audio,
+    /// separate from their voice (`1.0` = 100 %).
+    pub fn set_stream_volume(&self, identity: &str, volume: f32) {
+        self.mixer.set_stream_volume(identity, volume);
+    }
+
     /// Master gain of the whole call mix (`1.0` = 100 %, limited so boosts never clip).
     pub fn set_output_volume(&self, volume: f32) {
         self.mixer.set_output_volume(volume);

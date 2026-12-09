@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { sliderToGain } from '../src/utils/volumeCurve.js';
-import { getListeningPrefs } from '../src/utils/listeningPrefs.js';
+import { DEFAULT_STREAM_VOLUME, getListeningPrefs } from '../src/utils/listeningPrefs.js';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { api } from '../src/api/client.js';
 import { VoiceStage } from '../src/components/VoiceStage.js';
@@ -51,6 +51,7 @@ const bridgeMocks = vi.hoisted(() => ({
   setDeafened: vi.fn(),
   setParticipantVolume: vi.fn(),
   setOutputVolume: vi.fn(),
+  setStreamVolume: vi.fn(),
   setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
   startScreenShare: vi.fn(),
@@ -83,6 +84,7 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.setDeafened.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantVolume.mockResolvedValue({ ok: true });
   bridgeMocks.setOutputVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setStreamVolume.mockResolvedValue({ ok: true });
   bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
   bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });
@@ -346,6 +348,11 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', sliderToGain(0.5));
     fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));
     expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-2', true);
+    // Stream audio volume goes to the native mixer on its own, apart from the voice.
+    await waitFor(() =>
+      expect(bridgeMocks.setStreamVolume).toHaveBeenCalledWith('user-2', sliderToGain(DEFAULT_STREAM_VOLUME)),
+    );
+    expect(bridgeMocks.setOutputVolume).toHaveBeenCalledWith(1);
 
     // Audio settings are forwarded to the native engine
     await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalled());

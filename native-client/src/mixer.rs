@@ -31,6 +31,10 @@ const MAX_OUTPUT_VOLUME: f32 = 4.0;
 const OUTPUT_LIMIT_LEVEL: f32 = LIMITER_KNEE * 0.98;
 /// Limiter release time (gain recovers toward unity after a loud peak).
 const OUTPUT_LIMIT_RELEASE_S: f64 = 0.15;
+/// Stream (screen share) audio is limited on its own to this level (≈ −6 dBFS) before it
+/// joins the voices: mastered music or games peak near full scale and would otherwise
+/// drive the output limiter, which turns *everything* down — voices included.
+const STREAM_LIMIT_LEVEL: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
 struct ParticipantSettings {
@@ -72,6 +76,12 @@ struct MixerState {
     total_frames: u64,
     /// Current gain reduction of the output limiter (`0.0` = none, gain = `1 - value`).
     limiter_reduction: f32,
+    /// Reusable accumulator for stream (screen share) audio.
+    stream_accum: Vec<i32>,
+    /// Current gain reduction of the stream sub-mix limiter.
+    stream_reduction: f32,
+    /// Stream audio volume per *identity* (applies to every `identity#sid` key).
+    stream_volumes: HashMap<String, f32>,
 }
 
 /// Mixes remote participants' audio for local playback.
@@ -239,6 +249,20 @@ impl AudioMixer {
             .volume = volume;
     }
 
+    /// Sets the playback gain of a participant's stream (screen share) audio,
+    /// independent from their voice (`1.0` = unity, clamped to `0.0..=4.0`).
+    /// Kept across stream restarts and participant leave/rejoin.
+    pub fn set_stream_volume(&self, identity: &str, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, MAX_PARTICIPANT_VOLUME)
+        } else {
+            1.0
+        };
+        self.lock()
+            .stream_volumes
+            .insert(identity.to_string(), volume);
+    }
+
     /// Locally mutes/unmutes a single participant.
     pub fn set_participant_muted(&self, participant_id: &str, muted: bool) {
         self.lock()
@@ -272,20 +296,41 @@ impl AudioMixer {
 
         state.accum.clear();
         state.accum.resize(in_len, 0);
+        state.stream_accum.clear();
+        state.stream_accum.resize(in_len, 0);
+        let mut has_stream = false;
 
-        for participant in state.participants.values_mut() {
+        let MixerState {
+            participants,
+            accum,
+            stream_accum,
+            stream_volumes,
+            ..
+        } = &mut *state;
+        for (key, participant) in participants.iter_mut() {
             let n = in_len.min(participant.buffer.len());
             if n == 0 {
                 continue;
             }
+            // Voices and stream audio are summed apart: streams get their own volume
+            // (by identity) and their own limiter below.
+            let stream_identity = key.split_once('#').map(|(identity, _)| identity);
             let gain = if deafened || participant.settings.muted {
                 0.0
+            } else if let Some(identity) = stream_identity {
+                stream_volumes.get(identity).copied().unwrap_or(1.0)
             } else {
                 participant.settings.volume
             };
+            let target = if stream_identity.is_some() {
+                has_stream = true;
+                &mut *stream_accum
+            } else {
+                &mut *accum
+            };
             if gain > 0.0 {
                 let unity = (gain - 1.0).abs() < f32::EPSILON;
-                for (acc, s) in state.accum.iter_mut().zip(participant.buffer.drain(..n)) {
+                for (acc, s) in target.iter_mut().zip(participant.buffer.drain(..n)) {
                     *acc += if unity {
                         s as i32
                     } else {
@@ -297,33 +342,44 @@ impl AudioMixer {
             }
         }
 
+        // Stream sub-mix limiter: same instant-attack / smooth-release law as the
+        // output limiter, at STREAM_LIMIT_LEVEL, so loud streams keep headroom for voices.
+        const SCALE: f32 = 1.0 / 32768.0;
+        let release_coeff =
+            (1.0 - (-(in_frames as f64) / (OUTPUT_LIMIT_RELEASE_S * self.sample_rate as f64)).exp())
+                as f32;
+        if has_stream || state.stream_reduction > 0.0 {
+            let peak = state
+                .stream_accum
+                .iter()
+                .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE).abs()));
+            let (prev, next) =
+                limiter_step(1.0 - state.stream_reduction, peak, STREAM_LIMIT_LEVEL, release_coeff);
+            state.stream_reduction = 1.0 - next;
+            let step = if in_frames > 0 { (next - prev) / in_frames as f32 } else { 0.0 };
+            let MixerState { accum, stream_accum, .. } = &mut *state;
+            for (i, (acc, &st)) in accum.iter_mut().zip(stream_accum.iter()).enumerate() {
+                if st != 0 {
+                    let g = prev + step * ((i / ch) as f32 + 1.0);
+                    *acc += (st as f32 * g).round() as i32;
+                }
+            }
+        }
+
         // Output stage: master gain, then a peak limiter (instant attack, smooth
         // release, gain ramped across the block) and a soft clipper, so boosted
         // voices or several loud people at once never hard-clip.
-        const SCALE: f32 = 1.0 / 32768.0;
         let master = self.output_volume();
         let peak = state
             .accum
             .iter()
             .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE * master).abs()));
-        let prev_gain = 1.0 - state.limiter_reduction;
-        let target = if peak > OUTPUT_LIMIT_LEVEL {
-            OUTPUT_LIMIT_LEVEL / peak
-        } else {
-            1.0
-        };
-        let next_gain = if target < prev_gain {
-            target
-        } else {
-            let coeff = 1.0
-                - (-(in_frames as f64) / (OUTPUT_LIMIT_RELEASE_S * self.sample_rate as f64)).exp();
-            prev_gain + (target - prev_gain) * coeff as f32
-        };
-        let next_gain = if next_gain.is_finite() {
-            next_gain.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        let (prev_gain, next_gain) = limiter_step(
+            1.0 - state.limiter_reduction,
+            peak,
+            OUTPUT_LIMIT_LEVEL,
+            release_coeff,
+        );
         state.limiter_reduction = 1.0 - next_gain;
         let step = if in_frames > 0 {
             (next_gain - prev_gain) / in_frames as f32
@@ -388,6 +444,20 @@ impl AudioMixer {
         let skip = ((start - oldest) as usize) * ch;
         (start, state.recent.iter().skip(skip).copied().collect())
     }
+}
+
+/// One block of a peak limiter: returns `(previous_gain, next_gain)`. The gain drops
+/// at once to keep `peak` under `level` and recovers with `release_coeff` per block.
+fn limiter_step(prev: f32, peak: f32, level: f32, release_coeff: f32) -> (f32, f32) {
+    let prev = if prev.is_finite() { prev.clamp(0.0, 1.0) } else { 1.0 };
+    let target = if peak > level { level / peak } else { 1.0 };
+    let next = if target < prev {
+        target
+    } else {
+        prev + (target - prev) * release_coeff
+    };
+    let next = if next.is_finite() { next.clamp(0.0, 1.0) } else { 1.0 };
+    (prev, next)
 }
 
 /// Reads channel `out_c` of `frame`, adapting from `in_ch` to `out_ch` channels
@@ -632,6 +702,46 @@ mod tests {
         assert_eq!(mixer.output_volume(), 1.0);
         mixer.set_output_volume(99.0);
         assert_eq!(mixer.output_volume(), MAX_OUTPUT_VOLUME);
+    }
+
+    #[test]
+    fn stream_audio_has_its_own_volume_and_never_buries_the_voice() {
+        let mixer = AudioMixer::new(48_000, 1);
+        let mut out = vec![0i16; 480];
+
+        // Stream volume is per identity, independent of the voice volume.
+        mixer.set_participant_volume("ana", 0.5);
+        mixer.set_stream_volume("ana", 0.25);
+        mixer.push_remote_samples("ana", &[4000; 480], 48_000, 1);
+        mixer.push_remote_samples("ana#TR_a", &[4000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 2000 + 1000), "{:?}", &out[..4]);
+
+        // A full-scale stream (mastered music/game) next to a normal voice: the stream
+        // is limited on its own, so the voice keeps (almost) all of its level instead of
+        // being pulled down by the output limiter.
+        mixer.set_participant_volume("ana", 1.0);
+        mixer.set_stream_volume("ana", 1.0);
+        let voice = 6000i16;
+        for _ in 0..100 {
+            mixer.push_remote_samples("luis", &[voice; 480], 48_000, 1);
+            mixer.push_remote_samples("ana#TR_a", &[32_000; 480], 48_000, 1);
+            mixer.mix_into(&mut out, 48_000, 1);
+        }
+        let stream_alone = (STREAM_LIMIT_LEVEL * 32768.0) as i16;
+        let expected = voice as i32 + stream_alone as i32;
+        assert!(
+            out.iter().all(|&s| (s as i32 - expected).abs() <= 40),
+            "voice + limited stream ≈ {expected}, got {:?}",
+            &out[..4]
+        );
+
+        // The stream setting survives the stream's buffer being removed.
+        mixer.remove_participant("ana#TR_a");
+        mixer.set_stream_volume("ana", 0.0);
+        mixer.push_remote_samples("ana#TR_b", &[4000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 0));
     }
 
     #[test]
