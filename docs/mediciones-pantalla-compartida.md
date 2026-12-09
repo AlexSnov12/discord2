@@ -176,3 +176,118 @@ falta ~0,07–0,1. Cambios:
   bitrate a igual calidad, pero hay que negociarlo en el SDP con LiveKit y comprobar los
   decodificadores de los espectadores (Firefox usa OpenH264).
 
+
+## Caídas a bajo bitrate a ratos (2.6.0, 2026-12-09)
+
+Síntoma: la pantalla compartida se ve bien y de repente unos segundos (a veces minutos) parece de
+muy poco bitrate, borrosa, y luego se recupera sola.
+
+### Qué se midió
+
+`docker logs discord2-livekit` del 05/12 18:52Z al 09/12 21:22Z (LiveKit 1.13.11, nivel `info`).
+Todas las líneas `remote bwe: channel congestion detected` (96) y `stream allocator: state change`
+(10) son **del lado de los espectadores** (el SFU enviando a alguien), y siempre a espectadores
+**remotos a través del túnel AirVPN** (`user-2` Chrome/Windows, `user-5` Opera/Windows). Los
+espectadores locales (`user-1-viewer`, candidato `172.18.0.1`) no tienen ni una.
+
+Ejemplo (09/12, `user-1` comparte 1080p H.264 6 Mbps + capa 360p; `user-5` mira desde fuera):
+
+| Hora (Z) | Motivo | Capacidad antes → después | REMB del espectador | NACK repetidos |
+|---|---|---|---|---|
+| 04:18:14 | LOSS | 100 Mbps → 4,1 Mbps | 4,1 Mbps | 8 % |
+| 04:18:25 | LOSS | 100 Mbps → 1,5 Mbps → **121 kbps** | 4,9 Mbps | 46 % |
+| 04:19:15 | LOSS | 100 Mbps → 4,3 Mbps → **341 kbps** | 9,6 Mbps (subiendo) | 20 % |
+
+El 05/12 de 21:33 a 21:42Z (`user-2` mirando a `user-5`, una sola capa 2,5 Mbps) la capacidad
+estuvo **ocho minutos** entre 0 y 2 Mbps, con el REMB del espectador en 5–10 Mbps todo el rato.
+
+### Causa
+
+El control de congestión de LiveKit hacia cada espectador (`remotebwe`, el que usa por defecto)
+declara congestión **por pérdidas** cuando más del **8 %** de los paquetes de una ventana de 2–3 s
+reciben NACK repetidos, y fija la capacidad a `uso esperado × (1 − 0,4 × ratio)`. Con dos capas
+(1080p a 6–12 Mbps y 360p a 500 kbps) cualquier recorte por debajo de la capa alta manda al
+espectador a **360p/500 kbps**; y como la misma ventana de NACK sigue activa, el siguiente REMB
+recorta otra vez sobre el uso de la capa baja (de 4,3 Mbps a 341 kbps en 40 ms). Para volver,
+LiveKit sondea, pero el sondeo se aborta con solo un **4 %** de NACK repetidos en 0,5–1 s, así que
+con pérdidas sueltas el espectador se queda abajo mucho más.
+
+Las pérdidas del túnel (RTT ~170 ms, pérdidas sueltas o en ráfagas) no son congestión: el REMB del
+propio espectador (que mira el retardo) dice 5–10 Mbps y sube. Con RTT alto, además, Chrome repite
+NACK de paquetes cuya retransmisión llega un poco tarde, lo que infla el ratio.
+
+Hipótesis descartadas o no confirmadas con estos datos:
+
+- **Límite del túnel / MTU**: gluetun fija `tun0` a MTU 1440 (los paquetes RTP son ~1200 B) y el REMB
+  del espectador no baja; no hay recortes por `ESTIMATE` salvo dos (19:48 del 05/12 y 04:18:58 del
+  09/12, REMB ~4,7 Mbps frente a una capa de 6–10 Mbps: ahí bajar sí es correcto).
+- **Emisor en Windows con la app nativa**: en estos logs el motor nativo de Windows («HP Pavilion»)
+  solo publicó en **VP8 por software** (antes de 2.5.1); no hay ninguna sesión con H.264 por GPU desde
+  Windows en este servidor, así que el lado emisor (estimación de subida, capa alta que se apaga,
+  QP del codificador) **no se pudo medir aquí**. Ver «Prueba en Windows» abajo.
+- **Keyframes grandes que provocan ráfagas**: el codificador vaon12 usa CBR con ventana de 1 s, sin
+  búfer HRD explícito, e IDR cada 5 s (`fps × 5`). Es plausible que un IDR a 6–12 Mbps se pierda en
+  parte en el túnel, pero los logs `info` de LiveKit no tienen los keyframes; las líneas
+  `screen-share sender stats` (`keyframes`, `nacks`, `plis`) del emisor permiten comprobarlo.
+- **Adaptación de resolución del motor** (`resolution_adapt.rs`): mira la estimación de subida del
+  **emisor** cada 5 s, con 20 s de arranque, 10 s para bajar y 15–30 s para subir; no puede producir
+  caídas de pocos segundos y deja su propia línea en el log.
+
+### Cambio (`infra/livekit/livekit.yaml`)
+
+`rtc.congestion_control.remote_bwe`:
+
+- `channel_observer_non_probe.nack.ratio_threshold`: 0,08 → **0,2** (ventanas iguales, 2–3 s). Las
+  pérdidas sueltas del túnel ya no bajan de capa; una ráfaga grande (46 %, 72 %) sí, y la caída del
+  REMB (congestión de verdad) sigue funcionando igual.
+- `channel_observer_probe.nack.ratio_threshold`: 0,04 → **0,1**, para que el sondeo de vuelta a la
+  capa alta no se aborte con cualquier pérdida.
+
+No sube el bitrate que se envía (lo siguen limitando el REMB de cada espectador y el máximo de la
+capa); lo que cambia es que se mantiene la capa alta con pérdidas moderadas en vez de bajar a 360p.
+Riesgo: con pérdidas reales del 10–20 % sostenidas el espectador verá algún artefacto o congelón en
+1080p en lugar de 360p limpio. Para volver atrás basta con borrar el bloque `congestion_control`.
+
+Validado con el binario de la misma imagen (`livekit-server --config`, en un contenedor con
+`--network none`): la configuración se analiza en modo estricto (una clave mal escrita da
+`field ... not found`) y el servidor arranca. Se aplica al recrear el contenedor de LiveKit
+(`./rearmar.sh`).
+
+Pendiente de decidir (más subida para el emisor): la capa de reserva es 360p a 500 kbps, que en
+pantalla se ve muy borrosa. Una capa baja de 540p a ~1 Mbps (+0,5 Mbps de subida) o una capa media
+de 720p (+2,5 Mbps) haría que, cuando sí hay que bajar, la caída se note mucho menos.
+
+### Qué mirar en los logs
+
+- Servidor: `docker logs discord2-livekit 2>&1 | grep -E "channel congestion detected|stream allocator: state change"`.
+  Por línea: `participant` (el **espectador** afectado), `reason` (`LOSS` = pérdidas, `ESTIMATE` =
+  bajó el REMB), `old(bps)` → `new(bps)`, `lastReceived(bps)` (REMB del espectador) y en
+  `channel.nack` `nackRatio`. `STABLE -> DEFICIENT` = el espectador pasa a una capa inferior;
+  `DEFICIENT -> STABLE` = vuelve. Con el cambio deberían quedar solo `LOSS` con `nackRatio` > 0,2 y
+  los `ESTIMATE`.
+- Espectador en el navegador (o la vista de la app, que es el SDK JS): en `getStats()` del
+  `inbound-rtp` de vídeo, `frameHeight` (1080 → 360 = cambio de capa), `packetsLost`, `nackCount`,
+  `keyFramesDecoded`.
+- Emisor nativo: `screen-share sender stats` (abajo).
+
+### Prueba en Windows con dos personas
+
+Emisor: la app nativa en Windows compartiendo un juego o vídeo a 1080p60 (8 Mbps). Espectador: la
+otra persona, **fuera de la casa del servidor** (pasa por el túnel), en la app o en el navegador,
+con la pantalla en grande. 10 minutos.
+
+1. Anotar la hora (UTC) de cada caída que se vea y cuánto dura.
+2. Servidor: el `grep` de arriba en ese intervalo. Si hay `reason: LOSS` con el `participant` del
+   espectador justo a esas horas, es el lado de bajada (este arreglo); si no hay nada, la caída viene
+   del emisor.
+3. Emisor: `%APPDATA%\discord2-desktop\logs\native-client.log`, líneas `screen-share sender stats`
+   de esos minutos, capa alta (`res=1920x1080`):
+   - `active=false` o `kbps` cerca de 0 en la capa alta mientras la de 360p sigue: libwebrtc apagó la
+     capa alta por falta de subida (mirar `bwe_kbps` y `limited_by=bandwidth`).
+   - `target_kbps` que cae de golpe (p. ej. 8000 → 1500) con `rtt_ms` estable: la estimación de
+     subida del emisor bajó por pérdidas en su conexión.
+   - `kbps` normal pero `qp` muy alto (> 40) en escenas con movimiento: el control de tasa del
+     codificador; `keyframes` > 1 por intervalo junto a `plis` altos = keyframes pedidos por pérdidas.
+   - `Screen-share resolution adapted to the available upload`: la adaptación de resolución del motor.
+4. Repetir 5 minutos con el espectador en la misma red que el servidor: si ahí no hay caídas, se
+   confirma que es el tramo del túnel.
