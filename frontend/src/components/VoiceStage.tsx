@@ -1324,10 +1324,10 @@ export function VoiceStage({
     setSourcesLoading(true);
     setSourcesError(null);
     try {
-      const [sources, thumbnails] = await Promise.all([
-        nativeBridge.listCaptureSources(),
-        getDesktopCaptureThumbnails(),
-      ]);
+      const sources = await nativeBridge.listCaptureSources();
+      // No sources = Linux, where xdg-desktop-portal picks in its own dialog. Asking the shell
+      // for thumbnails there would open that portal dialog an extra time (desktopCapturer).
+      const thumbnails = sources.length > 0 ? await getDesktopCaptureThumbnails() : [];
       const merged = mergeCaptureThumbnails(sources, thumbnails);
       setCaptureSources(merged);
       return merged;

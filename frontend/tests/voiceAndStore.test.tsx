@@ -582,6 +582,46 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.getByText('Desconectado')).toBeInTheDocument();
   });
 
+  it('VoiceStage on Linux (no native sources) starts sharing without asking the shell for thumbnails', async () => {
+    resetBridgeMocks(true);
+    bridgeMocks.listCaptureSources.mockResolvedValue([]);
+    const getCaptureThumbnails = vi.fn().mockResolvedValue([]);
+    (window as unknown as { discord2Desktop?: unknown }).discord2Desktop = {
+      isDesktop: true,
+      platform: 'linux',
+      getCaptureThumbnails,
+    };
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    try {
+      render(
+        <VoiceStage
+          channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+          compact={false}
+          onExpand={vi.fn()}
+          onLeave={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+
+      // The xdg-desktop-portal dialog opened by the native client is the only picker.
+      await waitFor(() => expect(bridgeMocks.startScreenShare).toHaveBeenCalledTimes(1));
+      expect(getCaptureThumbnails).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog', { name: /elige qué compartir/i })).not.toBeInTheDocument();
+    } finally {
+      delete (window as unknown as { discord2Desktop?: unknown }).discord2Desktop;
+    }
+  });
+
   it('VoiceStage opens the Windows source picker when listCaptureSources returns targets and passes source_id', async () => {
     resetBridgeMocks(true);
     bridgeMocks.listCaptureSources.mockResolvedValue([

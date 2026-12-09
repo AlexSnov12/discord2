@@ -437,6 +437,9 @@ function setupIpc() {
   });
   ipcMain.handle(IPC.captureThumbnails, async (event) => {
     if (!isTrustedSender(event)) return [];
+    // On Linux desktopCapturer goes through the xdg-desktop-portal picker, and the native client
+    // already opens that dialog to choose the source: thumbnails would show it twice.
+    if (process.platform === 'linux') return [];
     return collectCaptureThumbnails({ desktopCapturer });
   });
   ipcMain.on(IPC.openServerSetup, (event) => {
