@@ -13,7 +13,7 @@
 //!   [`AudioMixer::mix_into`] in the device's native format.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -62,8 +62,8 @@ impl AudioConfig {
     }
 }
 
-/// A selectable audio device. `id` is currently the device name (cpal 0.15
-/// exposes no stable device id).
+/// A selectable audio device. `id` is the cpal device name, or `pw:<node>`
+/// for a PipeWire node on Linux (see `devices.rs`); `name` is the label shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioDeviceInfo {
     pub id: String,
@@ -91,8 +91,15 @@ pub struct RuntimeAudioSettings {
     pub stereo_music_mode: bool,
 }
 
-/// Enumerates input and output devices of the default host.
+/// Enumerates the real input and output devices with readable names.
+/// Linux with PipeWire: its nodes (`pw-dump`); otherwise the cpal list,
+/// filtered (ALSA aliases dropped) and de-duplicated.
 pub fn list_audio_devices() -> Result<AudioDevices> {
+    #[cfg(target_os = "linux")]
+    if let Some((inputs, outputs)) = crate::devices::list_pipewire_devices() {
+        return Ok(AudioDevices { inputs, outputs });
+    }
+
     let host = cpal::default_host();
     let default_in = host.default_input_device().and_then(|d| d.name().ok());
     let default_out = host.default_output_device().and_then(|d| d.name().ok());
@@ -119,10 +126,67 @@ pub fn list_audio_devices() -> Result<AudioDevices> {
         .filter_map(|d| d.name().ok())
         .collect();
 
-    Ok(AudioDevices {
-        inputs: to_infos(inputs, &default_in),
-        outputs: to_infos(outputs, &default_out),
-    })
+    let (inputs, outputs) = (to_infos(inputs, &default_in), to_infos(outputs, &default_out));
+    #[cfg(target_os = "linux")]
+    let (inputs, outputs) = (
+        crate::devices::clean_alsa_devices(inputs),
+        crate::devices::clean_alsa_devices(outputs),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (inputs, outputs) = (
+        crate::devices::clean_named_devices(inputs),
+        crate::devices::clean_named_devices(outputs),
+    );
+    Ok(AudioDevices { inputs, outputs })
+}
+
+/// Microphone input gain and level meter, shared with the UI. Lives outside
+/// [`AudioPipeline`] so it survives pipeline restarts (device changes).
+#[derive(Debug)]
+pub struct InputControls {
+    /// Linear gain (`f32` bits) applied to the captured signal.
+    gain: AtomicU32,
+    /// Highest peak (`f32` bits, 0..1, after the gain) since the last read.
+    peak: AtomicU32,
+}
+
+/// Upper bound of the microphone input gain (+12 dB).
+pub const MAX_INPUT_GAIN: f32 = 4.0;
+
+impl Default for InputControls {
+    fn default() -> Self {
+        Self {
+            gain: AtomicU32::new(1.0f32.to_bits()),
+            peak: AtomicU32::new(0.0f32.to_bits()),
+        }
+    }
+}
+
+impl InputControls {
+    pub fn set_gain(&self, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, MAX_INPUT_GAIN)
+        } else {
+            1.0
+        };
+        self.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    /// Records a block peak (non-negative floats keep their order as bits).
+    fn report_peak(&self, peak: f32) {
+        if peak.is_finite() && peak > 0.0 {
+            self.peak.fetch_max(peak.min(1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Peak level (0..1) since the previous call, for the UI meter.
+    pub fn take_level(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0.0f32.to_bits(), Ordering::Relaxed))
+    }
 }
 
 /// Handle to the running real-time audio capture/playback thread.
@@ -295,6 +359,46 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
 // Device selection & format negotiation
 // ---------------------------------------------------------------------------
 
+/// While alive, PipeWire's ALSA plugin connects newly opened `pipewire` PCMs
+/// to `node` (`PIPEWIRE_NODE`). Restores the previous value on drop.
+struct PipewireRoute {
+    previous: Option<std::ffi::OsString>,
+}
+
+const PIPEWIRE_NODE_ENV: &str = "PIPEWIRE_NODE";
+
+impl PipewireRoute {
+    fn apply(node: &str) -> Self {
+        let previous = std::env::var_os(PIPEWIRE_NODE_ENV);
+        // The audio thread opens its streams one at a time; the variable only
+        // matters while the PCM is opened (cpal opens it while we hold this guard).
+        std::env::set_var(PIPEWIRE_NODE_ENV, node);
+        Self { previous }
+    }
+}
+
+impl Drop for PipewireRoute {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(v) => std::env::set_var(PIPEWIRE_NODE_ENV, v),
+            None => std::env::remove_var(PIPEWIRE_NODE_ENV),
+        }
+    }
+}
+
+/// Maps a requested device id to the cpal device to open: a `pw:<node>` id
+/// opens the ALSA `pipewire` PCM routed to that node (if the node is gone,
+/// PipeWire falls back to the default device). Other ids are cpal names.
+fn route_device(requested: Option<&str>) -> (Option<&str>, Option<PipewireRoute>) {
+    match crate::devices::pipewire_node(requested) {
+        Some(node) => (Some("pipewire"), Some(PipewireRoute::apply(node))),
+        None if requested.is_some_and(|r| r.starts_with(crate::devices::PIPEWIRE_ID_PREFIX)) => {
+            (None, None)
+        }
+        None => (requested, None),
+    }
+}
+
 /// Picks the index of `requested` in `names` (exact match, then case-insensitive).
 fn select_device_index(names: &[String], requested: Option<&str>) -> Option<usize> {
     let requested = requested.map(str::trim).filter(|r| !r.is_empty())?;
@@ -426,15 +530,11 @@ fn stream_config(neg: &NegotiatedConfig) -> StreamConfig {
 // ---------------------------------------------------------------------------
 
 fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::Stream> {
+    let (requested, _route) = route_device(params.settings.input_device_id.as_deref());
     let devices = host
         .input_devices()
         .context("Failed to enumerate audio input devices")?;
-    let device = pick_device(
-        devices,
-        host.default_input_device(),
-        params.settings.input_device_id.as_deref(),
-        "input",
-    )?;
+    let device = pick_device(devices, host.default_input_device(), requested, "input")?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-input".to_string());
@@ -477,6 +577,7 @@ fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::S
         Arc::clone(&params.rnnoise_enabled),
         params.pcm_tx.clone(),
         agc_enabled,
+        params.mixer.input_controls(),
     );
     let cfg = stream_config(&neg);
 
@@ -508,6 +609,25 @@ where
         |err| error!(error = %err, "cpal input stream error"),
         None,
     )
+}
+
+/// Applies the user's input gain (soft-limited above unity) and feeds the meter
+/// with the resulting peak, before mute/noise suppression/AGC.
+fn apply_input_gain(samples: &mut [i16], input: &InputControls) {
+    const SCALE: f32 = 1.0 / 32768.0;
+    let gain = input.gain();
+    let unity = (gain - 1.0).abs() < 1e-4;
+    let mut peak = 0.0f32;
+    for s in samples.iter_mut() {
+        if unity {
+            peak = peak.max((*s as f32 * SCALE).abs());
+        } else {
+            let y = soft_limit(*s as f32 * SCALE * gain);
+            peak = peak.max(y.abs());
+            *s = (y * 32768.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
+    }
+    input.report_peak(peak);
 }
 
 fn agc_allowed_by_env() -> bool {
@@ -690,6 +810,7 @@ struct CaptureProcessor {
     pcm_tx: mpsc::Sender<Vec<i16>>,
     dropped_frames: u64,
     agc: Option<SpeechAgc>,
+    input: Arc<InputControls>,
 }
 
 impl CaptureProcessor {
@@ -701,6 +822,7 @@ impl CaptureProcessor {
         rnnoise_enabled: Arc<AtomicBool>,
         pcm_tx: mpsc::Sender<Vec<i16>>,
         agc_enabled: bool,
+        input: Arc<InputControls>,
     ) -> Self {
         let denoise_capable = target.sample_rate == RNNOISE_SAMPLE_RATE && target.channels == 1;
         if !denoise_capable {
@@ -729,6 +851,7 @@ impl CaptureProcessor {
             dropped_frames: 0,
             // AGC targets speech: only for mono capture (stereo = music mode).
             agc: (agc_enabled && target.channels == 1).then(SpeechAgc::new),
+            input,
         }
     }
 
@@ -747,6 +870,7 @@ impl CaptureProcessor {
     fn process_i16(&mut self, data: &[i16]) {
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
+        apply_input_gain(&mut self.resampled, &self.input);
 
         if self.muted.load(Ordering::Relaxed) {
             if let Some(d) = self.denoiser.as_mut() {
@@ -789,15 +913,11 @@ impl CaptureProcessor {
 // ---------------------------------------------------------------------------
 
 fn open_output_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::Stream> {
+    let (requested, _route) = route_device(params.settings.output_device_id.as_deref());
     let devices = host
         .output_devices()
         .context("Failed to enumerate audio output devices")?;
-    let device = pick_device(
-        devices,
-        host.default_output_device(),
-        params.settings.output_device_id.as_deref(),
-        "output",
-    )?;
+    let device = pick_device(devices, host.default_output_device(), requested, "output")?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-output".to_string());
@@ -916,6 +1036,7 @@ mod tests {
             Arc::clone(&rn),
             tx,
             false,
+            Arc::new(InputControls::default()),
         );
         (p, muted, rn, rx)
     }
@@ -1033,7 +1154,16 @@ mod tests {
         let rn = Arc::new(AtomicBool::new(false));
         let (tx, mut rx) = mpsc::channel(512);
         let mut p =
-            CaptureProcessor::new(&AudioConfig::default(), 48_000, 1, muted, rn, tx, true);
+            CaptureProcessor::new(
+                &AudioConfig::default(),
+                48_000,
+                1,
+                muted,
+                rn,
+                tx,
+                true,
+                Arc::new(InputControls::default()),
+            );
         assert!(p.agc.is_some());
         for n in 0..200 {
             p.process_i16(&sine_frame(0.02, n * RNNOISE_FRAME_SIZE));
@@ -1055,8 +1185,54 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             tx,
             true,
+            Arc::new(InputControls::default()),
         );
         assert!(p.agc.is_none(), "music mode must bypass AGC");
+    }
+
+    #[test]
+    fn input_gain_scales_the_mic_and_feeds_the_meter() {
+        let input = InputControls::default();
+        let mut quiet = vec![1000i16; 480];
+        apply_input_gain(&mut quiet, &input);
+        assert!(quiet.iter().all(|&s| s == 1000));
+        assert!((input.take_level() - 1000.0 / 32768.0).abs() < 1e-4);
+        assert_eq!(input.take_level(), 0.0, "the meter resets after each read");
+
+        input.set_gain(2.0);
+        apply_input_gain(&mut quiet, &input);
+        assert!(quiet.iter().all(|&s| s == 2000));
+
+        // Above unity the soft limiter keeps a hot mic from clipping.
+        input.set_gain(MAX_INPUT_GAIN * 10.0);
+        assert_eq!(input.gain(), MAX_INPUT_GAIN);
+        let mut hot = vec![20_000i16; 480];
+        apply_input_gain(&mut hot, &input);
+        let ceiling = (LIMITER_CEILING * 32768.0) as i16 + 1;
+        assert!(hot.iter().all(|&s| s > 20_000 && s <= ceiling));
+        assert!(input.take_level() <= LIMITER_CEILING + 1e-3);
+
+        input.set_gain(0.0);
+        apply_input_gain(&mut hot, &input);
+        assert!(hot.iter().all(|&s| s == 0));
+        input.set_gain(f32::NAN);
+        assert_eq!(input.gain(), 1.0);
+    }
+
+    #[test]
+    fn pipewire_ids_route_through_the_pipewire_pcm() {
+        let (dev, route) = route_device(Some("pw:alsa_output.usb-G535"));
+        assert_eq!(dev, Some("pipewire"));
+        assert_eq!(std::env::var(PIPEWIRE_NODE_ENV).as_deref(), Ok("alsa_output.usb-G535"));
+        drop(route);
+        assert!(std::env::var_os(PIPEWIRE_NODE_ENV).is_none());
+        // Legacy ALSA names saved in the settings still open as before.
+        let (dev, route) = route_device(Some("front:CARD=Headset,DEV=0"));
+        assert_eq!(dev, Some("front:CARD=Headset,DEV=0"));
+        assert!(route.is_none());
+        let (dev, route) = route_device(Some("pw:"));
+        assert_eq!(dev, None);
+        assert!(route.is_none());
     }
 
     fn drain(rx: &mut mpsc::Receiver<Vec<i16>>) -> Vec<Vec<i16>> {

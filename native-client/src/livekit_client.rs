@@ -500,9 +500,19 @@ impl LiveKitClient {
         self.mixer.set_stream_volume(identity, volume);
     }
 
-    /// Master gain of the whole call mix (`1.0` = 100 %, limited so boosts never clip).
-    pub fn set_output_volume(&self, volume: f32) {
-        self.mixer.set_output_volume(volume);
+    /// General gain of all voices (`1.0` = 100 %, limited so boosts never clip).
+    pub fn set_voice_volume(&self, volume: f32) {
+        self.mixer.set_voice_volume(volume);
+    }
+
+    /// Microphone input gain (`1.0` = 100 %, soft-limited above unity).
+    pub fn set_input_gain(&self, gain: f32) {
+        self.mixer.input_controls().set_gain(gain);
+    }
+
+    /// Microphone peak level (0..1) since the previous call, for the UI meter.
+    pub fn take_input_level(&self) -> f32 {
+        self.mixer.input_controls().take_level()
     }
 
     /// Per-voice automatic leveling of remote microphones.

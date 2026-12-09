@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
 };
 
-use crate::audio::{soft_limit, SpeechAgc, LIMITER_KNEE};
+use crate::audio::{soft_limit, InputControls, SpeechAgc, LIMITER_KNEE};
 
 /// Maximum audio buffered per participant before old samples are discarded
 /// (bounds playback latency when the producer outruns the output device).
@@ -24,8 +24,8 @@ const MAX_BUFFER_MS: usize = 200;
 const SNAPSHOT_MS: usize = 1000;
 /// Upper bound for per-participant gain (400 %).
 const MAX_PARTICIPANT_VOLUME: f32 = 4.0;
-/// Upper bound for the master (whole call) gain.
-const MAX_OUTPUT_VOLUME: f32 = 4.0;
+/// Upper bound for the general voice gain.
+const MAX_VOICE_VOLUME: f32 = 4.0;
 /// Output limiter: peaks above this level are pulled down by a smoothed gain, so the
 /// sample-wise soft clipper (knee 0.80, ceiling 0.95) only catches what slips through.
 const OUTPUT_LIMIT_LEVEL: f32 = LIMITER_KNEE * 0.98;
@@ -92,8 +92,11 @@ pub struct AudioMixer {
     max_buffered: usize,
     snapshot_capacity: usize,
     deafened: AtomicBool,
-    /// Master gain of the whole mix (`f32` bits).
-    output_volume: AtomicU32,
+    /// General gain of all voices (`f32` bits); stream audio has its own volumes.
+    voice_volume: AtomicU32,
+    /// Microphone input gain and level meter (owned here so they outlive the
+    /// capture pipeline, which restarts on device changes).
+    input: Arc<InputControls>,
     /// Per-voice automatic leveling of microphones.
     voice_leveling: AtomicBool,
     state: Mutex<MixerState>,
@@ -112,7 +115,8 @@ impl AudioMixer {
             max_buffered: (per_ms * MAX_BUFFER_MS).max(frame_samples),
             snapshot_capacity: (per_ms * SNAPSHOT_MS).max(frame_samples),
             deafened: AtomicBool::new(false),
-            output_volume: AtomicU32::new(1.0f32.to_bits()),
+            voice_volume: AtomicU32::new(1.0f32.to_bits()),
+            input: Arc::new(InputControls::default()),
             voice_leveling: AtomicBool::new(false),
             state: Mutex::new(MixerState::default()),
         })
@@ -205,19 +209,25 @@ impl AudioMixer {
         self.deafened.load(Ordering::Relaxed)
     }
 
-    /// Sets the master gain of the whole call (`1.0` = unity, clamped to `0.0..=4.0`).
-    /// The output limiter keeps boosted mixes from clipping.
-    pub fn set_output_volume(&self, volume: f32) {
+    /// Sets the general gain of all voices (`1.0` = unity, clamped to `0.0..=4.0`),
+    /// on top of each person's volume. Stream audio is not affected (it has its own
+    /// per-identity volumes). The output limiter keeps boosted mixes from clipping.
+    pub fn set_voice_volume(&self, volume: f32) {
         let volume = if volume.is_finite() {
-            volume.clamp(0.0, MAX_OUTPUT_VOLUME)
+            volume.clamp(0.0, MAX_VOICE_VOLUME)
         } else {
             1.0
         };
-        self.output_volume.store(volume.to_bits(), Ordering::Relaxed);
+        self.voice_volume.store(volume.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn output_volume(&self) -> f32 {
-        f32::from_bits(self.output_volume.load(Ordering::Relaxed))
+    pub fn voice_volume(&self) -> f32 {
+        f32::from_bits(self.voice_volume.load(Ordering::Relaxed))
+    }
+
+    /// Microphone input gain and level meter.
+    pub fn input_controls(&self) -> Arc<InputControls> {
+        Arc::clone(&self.input)
     }
 
     /// Enables per-voice automatic leveling of remote microphones (quiet voices
@@ -299,6 +309,7 @@ impl AudioMixer {
         state.stream_accum.clear();
         state.stream_accum.resize(in_len, 0);
         let mut has_stream = false;
+        let voice_volume = self.voice_volume();
 
         let MixerState {
             participants,
@@ -320,7 +331,7 @@ impl AudioMixer {
             } else if let Some(identity) = stream_identity {
                 stream_volumes.get(identity).copied().unwrap_or(1.0)
             } else {
-                participant.settings.volume
+                participant.settings.volume * voice_volume
             };
             let target = if stream_identity.is_some() {
                 has_stream = true;
@@ -366,14 +377,13 @@ impl AudioMixer {
             }
         }
 
-        // Output stage: master gain, then a peak limiter (instant attack, smooth
+        // Output stage: a peak limiter (instant attack, smooth
         // release, gain ramped across the block) and a soft clipper, so boosted
         // voices or several loud people at once never hard-clip.
-        let master = self.output_volume();
         let peak = state
             .accum
             .iter()
-            .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE * master).abs()));
+            .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE).abs()));
         let (prev_gain, next_gain) = limiter_step(
             1.0 - state.limiter_reduction,
             peak,
@@ -391,7 +401,7 @@ impl AudioMixer {
         mixed.clear();
         mixed.extend(accum.iter().enumerate().map(|(i, &v)| {
             let g = prev_gain + step * ((i / ch) as f32 + 1.0);
-            let y = soft_limit(v as f32 * SCALE * master * g);
+            let y = soft_limit(v as f32 * SCALE * g);
             (y * 32768.0)
                 .round()
                 .clamp(i16::MIN as f32, i16::MAX as f32) as i16
@@ -672,7 +682,7 @@ mod tests {
 
         // Loud voice at 300 % plus master boost: limited, never past the ceiling.
         const CEILING: i16 = (crate::audio::LIMITER_CEILING * 32768.0) as i16 + 1;
-        mixer.set_output_volume(2.0);
+        mixer.set_voice_volume(2.0);
         for _ in 0..10 {
             let wave: Vec<i16> = (0..480)
                 .map(|i| ((i as f32 * 0.13).sin() * 20_000.0) as i16)
@@ -682,7 +692,7 @@ mod tests {
             assert!(out.iter().all(|&s| s.abs() <= CEILING));
         }
         // After the peak the limiter releases back to unity.
-        mixer.set_output_volume(1.0);
+        mixer.set_voice_volume(1.0);
         for _ in 0..200 {
             mixer.push_remote_samples("quiet", &[2000; 480], 48_000, 1);
             mixer.mix_into(&mut out, 48_000, 1);
@@ -691,17 +701,18 @@ mod tests {
     }
 
     #[test]
-    fn output_volume_scales_the_mix_and_is_clamped() {
+    fn voice_volume_scales_voices_only_and_is_clamped() {
         let mixer = AudioMixer::new(48_000, 1);
-        mixer.set_output_volume(0.5);
+        mixer.set_voice_volume(0.5);
         mixer.push_remote_samples("a", &[4000; 480], 48_000, 1);
+        mixer.push_remote_samples("b#TR_s", &[1000; 480], 48_000, 1);
         let mut out = vec![0i16; 480];
         mixer.mix_into(&mut out, 48_000, 1);
-        assert!(out.iter().all(|&s| s == 2000));
-        mixer.set_output_volume(f32::NAN);
-        assert_eq!(mixer.output_volume(), 1.0);
-        mixer.set_output_volume(99.0);
-        assert_eq!(mixer.output_volume(), MAX_OUTPUT_VOLUME);
+        assert!(out.iter().all(|&s| s == 2000 + 1000), "{:?}", &out[..4]);
+        mixer.set_voice_volume(f32::NAN);
+        assert_eq!(mixer.voice_volume(), 1.0);
+        mixer.set_voice_volume(99.0);
+        assert_eq!(mixer.voice_volume(), MAX_VOICE_VOLUME);
     }
 
     #[test]
