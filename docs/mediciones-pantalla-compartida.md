@@ -101,8 +101,8 @@ codificador H.264 por GPU), primero 1080p y luego 720p.
 
 ### Qué mirar en la próxima prueba en Windows
 
-Fichero: `%APPDATA%\Discord2\logs\native-client.log` (rota a `native-client.log.1` a los 5 MB;
-en Linux `~/.config/Discord2/logs/`). Cada línea lleva la hora en UTC.
+Fichero: `%APPDATA%\discord2-desktop\logs\native-client.log` (rota a `native-client.log.1` a los 5 MB;
+en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
 
 1. `Screen-share encoder selected` → `available=[...]`, `codec`, `backend`. `Vaapi` = GPU (vaon12/D3D12);
    `VP8`/`Auto` = software (más CPU; se limita a 1080p30 con `DISCORD2_SOFTWARE_SHARE_MAX`).

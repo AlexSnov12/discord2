@@ -40,9 +40,13 @@ nsis:
   oneClick: true
   perMachine: false
   # Visible name of the Start menu / desktop shortcut and of «Apps instaladas». Internally the
-  # app stays «Discord2» (productName, exe, appId, userData) so existing installs keep working.
+  # app stays «Discord2» (productName, exe, appId) and userData stays `discord2-desktop` (the
+  # `name` in package.json), so existing installs keep working. Do not rename any of them.
   shortcutName: "Yo y los…"
   uninstallDisplayName: "Yo y los…"
+  # Reinstalling or updating must keep the login and the saved server (userData =
+  # %APPDATA%\discord2-desktop, see src/persistence.js). Never set this to true.
+  deleteAppDataOnUninstall: false
 publish:
   provider: generic
   url: https://disc2.duckdns.org:18178/download

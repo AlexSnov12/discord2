@@ -201,7 +201,13 @@
         });
 
         var params = new URLSearchParams(window.location.search);
+        // The shell keeps its own copy of the last server (desktop-state.json): use it if this
+        // page's Local Storage was lost (e.g. after a reinstall).
         var saved = load();
+        if (!saved && params.get('saved')) {
+          saved = params.get('saved');
+          try { save(normalize(saved)); } catch (e) { /* invalid copy: ignore */ }
+        }
         var validSaved = null;
         try { validSaved = saved ? normalize(saved) : null; } catch (e) { validSaved = null; }
 
