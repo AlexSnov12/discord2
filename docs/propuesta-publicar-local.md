@@ -30,6 +30,37 @@ Estado: **opción A implementada** (rama `feat/publicar-local`, OK del usuario e
   loopback, se mantiene su TCP como respaldo y el cliente **no envía** sus propios candidatos (los
   retiene hasta 2 s mientras decide). Verificado en producción: 0 cambios de par.
 
+### Windows (Docker Desktop), 2026-12-09
+
+En Windows el atajo se decidía (`local RTC shortcut: LiveKit is on this PC`) pero nunca se usaba:
+LiveKit elegía `tcp prflx <IP pública de casa>` → `198.44.159.43`, es decir, internet + AirVPN
+(RTT 160–470 ms, BWE 0,3–4 Mbps, bajada a 540p).
+
+- Causa: Windows aplica el modelo de **host estricto**. libwebrtc liga un socket por interfaz
+  (p. ej. `192.168.1.184`) y Windows no deja enviar desde ese socket a `127.0.0.1`: `sendto` y
+  `connect` fallan con WSAEADDRNOTAVAIL (`La dirección solicitada no es válida en este contexto`),
+  en UDP y en TCP. Probado con sockets ligados a cada IP del PC. El contador del DNAT UDP de gluetun
+  seguía a 0 tras 49 minutos de llamada: no llegaba ni un paquete. Linux sí lo permite, por eso
+  en Fedora funcionaba. (La vista previa del renderer llegó a usar `tcp prflx 172.18.0.1` porque
+  Chromium abre sus sockets TCP cliente sin ligarlos a una IP, pero ese par empata con el de la VPN
+  y LiveKit cambiaba a la VPN.)
+- Lo que sí funciona: un socket ligado a `192.168.1.184` puede enviar a `192.168.1.184`. Con el
+  puerto publicado en todas las interfaces, Docker Desktop lo entrega a gluetun por `eth0` con
+  origen `172.18.0.1` (el DNAT `-i eth0` coincide y la respuesta vuelve por `eth0`). Probado
+  con un contenedor desechable con eco UDP/TCP.
+- Arreglo:
+  - `docker-compose.windows.yml` publica el puerto RTC en `0.0.0.0` (solo Windows; queda
+    accesible desde la red de casa, como HTTPS y Neko; desde internet sigue entrando por `tun0`).
+  - El motor (`local_rtc.rs`) y el frontend (`localRtcShortcut.ts`, con
+    `discord2Desktop.localRtcHosts` de `desktop/src/localRtc.js`) añaden, además de `127.0.0.1`,
+    el candidato `<IP propia en la ruta al servidor>:<puerto>` (UDP y TCP pasivo, prioridad un poco
+    menor que loopback). En Linux ese candidato simplemente falla.
+  - Las ofertas de renegociación llevan los candidatos ya recogidos (libwebrtc y Chromium los
+    copian en cada oferta nueva): por eso LiveKit veía todos los candidatos del cliente aunque no
+    se enviaran por trickle. Ahora, con servidor local, se quitan las líneas `a=candidate` de las
+    ofertas/respuestas que se envían.
+  - `resolution_adapt.rs`: no baja de resolución durante los primeros 20 s (arranque del BWE).
+
 Estado original de la propuesta:
 
 ## Problema
