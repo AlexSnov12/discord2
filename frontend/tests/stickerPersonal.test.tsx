@@ -9,6 +9,24 @@ import * as stickerImage from '../src/utils/stickerImage.js';
 
 const user = { id: 1, username: 'ana', role: 'member' as const };
 
+/** Minimal animated WebP header (VP8X with the animation flag) of the given canvas size. */
+function animatedWebp(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(new ArrayBuffer(40));
+  const put = (at: number, s: string) => [...s].forEach((c, i) => (b[at + i] = c.charCodeAt(0)));
+  put(0, 'RIFF');
+  put(8, 'WEBP');
+  put(12, 'VP8X');
+  b[20] = 0x02;
+  const u24 = (at: number, v: number) => {
+    b[at] = v & 0xff;
+    b[at + 1] = (v >> 8) & 0xff;
+    b[at + 2] = (v >> 16) & 0xff;
+  };
+  u24(24, width - 1);
+  u24(27, height - 1);
+  return b;
+}
+
 describe('fit math', () => {
   const calls: number[][] = [];
   const ctx = { clearRect: vi.fn(), drawImage: (_s: unknown, ...a: number[]) => calls.push(a) } as unknown as CanvasRenderingContext2D;
@@ -84,6 +102,38 @@ describe('Mis stickers tab', () => {
     await waitFor(() => expect(putSound).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('sticker-grid-mine').querySelectorAll('button.sticker-cell')).toHaveLength(1));
     vi.unstubAllGlobals();
+  });
+
+  it('uploads an animated WebP untouched (no canvas re-encode) and refuses one larger than 512x512', async () => {
+    vi.spyOn(api, 'listMyStickers').mockResolvedValue([]);
+    const renderBlob = vi.spyOn(stickerImage, 'renderStickerBlob');
+    const create = vi.spyOn(api, 'createPersonalSticker').mockResolvedValue({ id: 'a1', name: 'baile', animated: true, hasSound: false, soundMs: null });
+    URL.revokeObjectURL = vi.fn();
+    URL.createObjectURL = vi.fn(() => 'blob:anim');
+    const anim = new File([animatedWebp(512, 512)], 'baile.webp', { type: 'image/webp' });
+    const huge = new File([animatedWebp(600, 600)], 'grande.webp', { type: 'image/webp' });
+
+    await open();
+    fireEvent.click(screen.getByRole('tab', { name: 'Mis stickers' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Crear sticker/ }));
+    const img = document.querySelectorAll<HTMLInputElement>('.sticker-creator input[type=file]')[0]!;
+    fireEvent.change(img, { target: { files: [huge] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('512×512');
+
+    fireEvent.change(img, { target: { files: [anim] } });
+    expect(await screen.findByAltText('Vista previa')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Recortar' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar sticker' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(anim, 'baile'));
+    expect(renderBlob).not.toHaveBeenCalled();
+  });
+
+  it('detects animated WebP headers', () => {
+    expect(stickerImage.animatedWebpSize(animatedWebp(320, 240))).toEqual({ width: 320, height: 240 });
+    const still = animatedWebp(8, 8);
+    still[20] = 0;
+    expect(stickerImage.animatedWebpSize(still)).toBeNull();
+    expect(stickerImage.animatedWebpSize(new Uint8Array(10))).toBeNull();
   });
 
   it('rejects oversized or wrong-type sounds before uploading', async () => {

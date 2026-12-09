@@ -444,7 +444,8 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
           const info = sniffImage(body);
           const size = info?.ext === 'webp' ? webpSize(body) : null;
           if (!info || info.ext !== 'webp' || !size) throw new FileHttpError(400, 'The image must be a valid WebP');
-          if (info.animated) throw new FileHttpError(400, 'Animated images are not allowed here');
+          // Animated WebP (e.g. WhatsApp stickers) is stored as uploaded, within the same size and
+          // byte limits; the client sends it untouched because its canvas path keeps one frame.
           if (size.width > PERSONAL_SIZE || size.height > PERSONAL_SIZE) {
             throw new FileHttpError(400, `The image must be at most ${PERSONAL_SIZE}x${PERSONAL_SIZE}`);
           }
@@ -470,13 +471,13 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
           const fileName = `${id}.webp`;
           writeFileSync(join(dir, fileName), body, { flag: 'wx', mode: 0o640 });
           try {
-            insertSticker.run(id, pack.id, (nextPosition.get(pack.id) as { n: number }).n, fileName, 'image/webp', body.length, 0, null, null, null, null);
+            insertSticker.run(id, pack.id, (nextPosition.get(pack.id) as { n: number }).n, fileName, 'image/webp', body.length, info.animated ? 1 : 0, null, null, null, null);
             renameSticker.run(name, id);
           } catch (err) {
             rmSync(join(dir, fileName), { force: true });
             throw err;
           }
-          return reply.code(201).send({ sticker: { id, name, animated: false, hasSound: false, soundMs: null } });
+          return reply.code(201).send({ sticker: { id, name, animated: info.animated, hasSound: false, soundMs: null } });
         } catch (err) {
           if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
           request.log.error({ err }, 'personal sticker creation failed');

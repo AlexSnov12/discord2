@@ -14,6 +14,34 @@ export interface FitOptions {
 
 export const DEFAULT_FIT: FitOptions = { mode: 'cover', zoom: 1, offsetX: 0, offsetY: 0 };
 
+/** Largest animated WebP accepted as-is (same limit the server applies to every sticker image). */
+export const ANIMATED_MAX_BYTES = 500 * 1024;
+
+/**
+ * Canvas size of an animated WebP (VP8X header with the animation flag), or null when `bytes` is
+ * not one. Animated stickers (e.g. from WhatsApp) are uploaded untouched: a canvas would keep only
+ * the first frame.
+ */
+export function animatedWebpSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 30) return null;
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || tag(12) !== 'VP8X' || (bytes[20]! & 0x02) === 0) return null;
+  const u24 = (at: number) => bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16);
+  return { width: 1 + u24(24), height: 1 + u24(27) };
+}
+
+/** Reads the header of a chosen file and returns its size if it is an animated WebP. */
+export async function readAnimatedWebp(file: File): Promise<{ width: number; height: number } | null> {
+  if (file.type !== 'image/webp') return null;
+  const head = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+    reader.readAsArrayBuffer(file.slice(0, 30));
+  });
+  return animatedWebpSize(new Uint8Array(head));
+}
+
 /** Draws `source` (w x h) into a square canvas context of `size` px according to `fit`. */
 export function drawFitted(
   ctx: CanvasRenderingContext2D,

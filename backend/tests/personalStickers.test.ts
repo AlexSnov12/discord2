@@ -80,7 +80,6 @@ describe('Personal stickers', () => {
       ['png', fakePng()],
       ['text', Buffer.from('<script>alert(1)</script>')],
       ['truncated webp', sizedWebp(10, 10).subarray(0, 20)],
-      ['animated', fakeWebp({ animated: true, size: 64 })],
       ['too big', sizedWebp(513, 512)],
       ['huge dims', sizedWebp(16000, 16000)],
     ];
@@ -88,6 +87,17 @@ describe('Personal stickers', () => {
     expect((await create(bea, Buffer.alloc(0))).statusCode).toBe(415);
     expect((await create(bea, Buffer.alloc(600 * 1024, 1))).statusCode).toBe(413);
     expect((await mine(bea)).personal).toEqual([]);
+  });
+
+  it('keeps animated WebP stickers (WhatsApp) as uploaded and flags them animated', async () => {
+    const { bea, create, mine, call } = await setup();
+    const anim = fakeWebp({ animated: true, size: 64 });
+    const res = await create(bea, anim, 'Baile');
+    expect(res.statusCode).toBe(201);
+    expect(res.json().sticker.animated).toBe(true);
+    expect((await mine(bea)).personal[0].animated).toBe(true);
+    const img = await call('GET', `/api/stickers/${res.json().sticker.id}/image`, bea);
+    expect(Buffer.compare(img.rawPayload, anim)).toBe(0);
   });
 
   it('cannot escape the folder through the user name or sticker name', async () => {
