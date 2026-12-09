@@ -1,8 +1,10 @@
 # electron-builder config for the Discord 2 desktop shell.
 #
 # Linux: `scripts/build-linux-desktop.sh` builds the unpacked app (`--linux dir`) and wraps it
-# into `releases/discord2.AppImage` with our own AppRun (`linux/AppRun`, sandbox detection) via
-# appimagetool, so electron-builder's AppImage target is not used.
+# into `Discord2-<version>.AppImage` with our own AppRun (`linux/AppRun`, sandbox detection,
+# update hook) via appimagetool, plus `latest-linux.yml` (scripts/generar-latest-linux.js), so
+# electron-builder's AppImage target is not used. The `dir` target still writes
+# resources/app-update.yml (updaterCacheDirName), which electron-updater needs.
 appId: app.discord2.desktop
 productName: Discord2
 executableName: discord2

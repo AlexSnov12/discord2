@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
-# Builds releases/discord2.AppImage: Electron shell (desktop/) + discord2-native-client.
+# Builds the Linux AppImage: Electron shell (desktop/) + discord2-native-client.
 #
 # Everything runs inside a reusable Podman builder image (Ubuntu 24.04, Rust, Node 22,
 # appimagetool). electron-builder only produces the unpacked app (`--linux dir`);
-# scripts/package-appimage.sh wraps it with our own AppRun (sandbox detection).
+# scripts/package-appimage.sh wraps it with our own AppRun (sandbox detection, update hooks).
+#
+# Output (NOT published: scripts/publicar-linux.sh signs and copies it to /download):
+#   $APPIMAGE_OUT_DIR/Discord2-<version>.AppImage
+#   $APPIMAGE_OUT_DIR/latest-linux.yml   (electron-updater feed, unsigned)
+# APPIMAGE_OUT_DIR defaults to releases/linux in the checkout.
+# APPIMAGE_VERSION=<x.y.z> overrides desktop/package.json's version (only for update tests:
+# docs/actualizaciones-firmadas.md, «Prueba manual»).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
+OUT_DIR="${APPIMAGE_OUT_DIR:-${ROOT_DIR}/releases/linux}"
+VERSION="${APPIMAGE_VERSION:-$(node -p "require('${ROOT_DIR}/desktop/package.json').version")}"
+if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+  echo "Versión no válida: ${VERSION}" >&2
+  exit 2
+fi
+APPIMAGE_NAME="Discord2-${VERSION}.AppImage"
 CACHE_VOL="discord2-linux-build-cache"
 BUILDER_IMG="discord2-linux-builder:ubuntu24-v4"
 mkdir -p "${OUT_DIR}"
@@ -39,6 +52,9 @@ echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
 # Public resolvers: the host may use a resolver containers cannot reach (e.g. Tailscale
 # MagicDNS at 100.100.100.100), which breaks the libwebrtc / Electron downloads.
 podman run --rm \
+  -e "APPIMAGE_VERSION=${APPIMAGE_VERSION:-}" \
+  -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
+  -e "VERSION=${VERSION}" \
   --dns 1.1.1.1 --dns 9.9.9.9 \
   -v "${ROOT_DIR}:/src:Z" \
   -v "${OUT_DIR}:/out:Z" \
@@ -80,11 +96,14 @@ podman run --rm \
     npm ci --no-audit --no-fund --silent
     npm test
     rm -rf dist
-    npx electron-builder --linux dir --publish never
+    EXTRA=()
+    if [ -n "${APPIMAGE_VERSION}" ]; then EXTRA+=("-c.extraMetadata.version=${APPIMAGE_VERSION}"); fi
+    npx electron-builder --linux dir --publish never "${EXTRA[@]}"
 
-    /src/scripts/package-appimage.sh /src/desktop/dist/linux-unpacked /out/discord2.AppImage
+    /src/scripts/package-appimage.sh /src/desktop/dist/linux-unpacked "/out/${APPIMAGE_NAME}"
+    node /src/scripts/generar-latest-linux.js "/out/${APPIMAGE_NAME}" "${VERSION}"
     rm -rf /src/desktop/binaries /src/desktop/dist
   '
 
-echo "[2/2] Done! Saved to ${OUT_DIR}/discord2.AppImage"
-ls -lh "${OUT_DIR}/discord2.AppImage"
+echo "[2/2] Done! ${OUT_DIR}/${APPIMAGE_NAME} + latest-linux.yml (sin firmar; publica con scripts/publicar-linux.sh)"
+ls -lh "${OUT_DIR}/${APPIMAGE_NAME}"

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Wraps electron-builder's unpacked Linux app into an AppImage with our own AppRun
-# (desktop/linux/AppRun: Chromium sandbox detection).
+# (desktop/linux/AppRun: Chromium sandbox detection, electron-updater install hook).
+# electron-updater's AppImageUpdater works with it: it replaces the file at $APPIMAGE and runs
+# the new image once with APPIMAGE_EXIT_AFTER_INSTALL=true, which AppRun answers by exiting.
 #
 # Usage: scripts/package-appimage.sh <linux-unpacked dir> <output .AppImage> [appimagetool]
 set -euo pipefail

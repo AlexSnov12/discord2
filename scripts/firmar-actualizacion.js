@@ -2,16 +2,20 @@
 'use strict';
 
 /**
- * Firma las actualizaciones de la app de escritorio de Windows con la clave Ed25519 del proyecto.
+ * Firma las actualizaciones de la app de escritorio (Windows y AppImage de Linux) con la clave
+ * Ed25519 del proyecto.
  *
- * La app (desktop/src/updateSignature.js) solo instala un instalador cuyo sha512 y versión vengan
+ * La app (desktop/src/updateSignature.js) solo instala un archivo cuyo sha512 y versión vengan
  * firmados con una de las claves públicas de desktop/src/updateKeys.js. La firma va como un campo
- * más de latest.yml (`discord2Signature`), así que Caddy no necesita servir ningún archivo nuevo.
+ * más del feed (`discord2Signature` en latest.yml para Windows y en latest-linux.yml para la
+ * AppImage), así que Caddy no necesita servir ningún archivo nuevo.
  *
  * Uso:
- *   node scripts/firmar-actualizacion.js <carpeta>          firma <carpeta>/latest.yml
- *   node scripts/firmar-actualizacion.js --verificar <carpeta>
- *   node scripts/firmar-actualizacion.js --generar          crea la clave (no sobrescribe)
+ *   node scripts/firmar-actualizacion.js <carpeta>             firma latest.yml y/o latest-linux.yml
+ *   node scripts/firmar-actualizacion.js <carpeta>/latest-linux.yml   firma solo ese feed
+ *   node scripts/firmar-actualizacion.js --verificar <carpeta | feed.yml>
+ *   node scripts/firmar-actualizacion.js --comprobar-clave     la clave existe y es de updateKeys.js
+ *   node scripts/firmar-actualizacion.js --generar             crea la clave (no sobrescribe)
  *
  * Clave privada: $DISCORD2_UPDATE_KEY o ~/.config/discord2/firma-actualizaciones.pem (permisos
  * 600, nunca en el repo). Ver docs/actualizaciones-firmadas.md.
@@ -30,15 +34,20 @@ const {
 } = require('../desktop/src/updateSignature');
 const { UPDATE_PUBLIC_KEYS } = require('../desktop/src/updateKeys');
 
+/** Feeds de electron-updater que se firman: Windows (NSIS) y Linux (AppImage). */
+const FEED_FILES = Object.freeze(['latest.yml', 'latest-linux.yml']);
+
 const DEFAULT_KEY = path.join(os.homedir(), '.config', 'discord2', 'firma-actualizaciones.pem');
 const keyPath = () => process.env.DISCORD2_UPDATE_KEY || DEFAULT_KEY;
+
+class FirmaError extends Error {}
 
 function die(msg) {
   console.error(`firmar-actualizacion: ${msg}`);
   process.exit(1);
 }
 
-/** Lee los campos de primer nivel `version`, `path`, `sha512` de latest.yml (formato de electron-builder). */
+/** Lee los campos de primer nivel `version`, `path`, `sha512` de latest*.yml (formato de electron-builder). */
 function readTopLevel(yml) {
   const out = {};
   for (const line of yml.split(/\r?\n/)) {
@@ -58,39 +67,83 @@ function withSignature(yml, signature) {
   return `${lines.join('\n')}\n`;
 }
 
-async function inspect(dir) {
-  const ymlPath = path.join(dir, 'latest.yml');
-  if (!fs.existsSync(ymlPath)) die(`no existe ${ymlPath}`);
+/** `<carpeta>` → sus feeds presentes; `<algo>.yml` → solo ese. Lanza si no hay ninguno. */
+function resolveFeeds(target) {
+  if (/\.ya?ml$/i.test(target)) {
+    if (!fs.existsSync(target)) throw new FirmaError(`no existe ${target}`);
+    return [target];
+  }
+  const found = FEED_FILES.map((f) => path.join(target, f)).filter((f) => fs.existsSync(f));
+  if (found.length === 0) throw new FirmaError(`no hay ${FEED_FILES.join(' ni ')} en ${target}`);
+  return found;
+}
+
+async function inspect(ymlPath) {
   const yml = fs.readFileSync(ymlPath, 'utf8');
   const top = readTopLevel(yml);
-  if (!top.version || !top.path) die('latest.yml sin version/path');
-  const installer = path.join(dir, path.basename(top.path));
-  if (!fs.existsSync(installer)) die(`no existe el instalador ${installer}`);
-  const sha512 = await sha512File(installer);
-  if (top.sha512 && top.sha512 !== sha512) die(`el sha512 de latest.yml no coincide con ${path.basename(installer)}`);
-  return { ymlPath, yml, top, installer, sha512 };
+  const name = path.basename(ymlPath);
+  if (!top.version || !top.path) throw new FirmaError(`${name} sin version/path`);
+  const file = path.join(path.dirname(ymlPath), path.basename(top.path));
+  if (!fs.existsSync(file)) throw new FirmaError(`${name}: no existe ${file}`);
+  const sha512 = await sha512File(file);
+  if (top.sha512 && top.sha512 !== sha512) throw new FirmaError(`el sha512 de ${name} no coincide con ${path.basename(file)}`);
+  return { ymlPath, yml, top, file, sha512 };
 }
 
-async function sign(dir) {
-  const file = keyPath();
-  if (!fs.existsSync(file)) die(`no encuentro la clave privada en ${file} (usa --generar o DISCORD2_UPDATE_KEY)`);
-  const mode = fs.statSync(file).mode & 0o077;
-  if (mode) console.warn(`aviso: ${file} es legible por otros usuarios; ejecuta chmod 600 "${file}"`);
-  const key = crypto.createPrivateKey(fs.readFileSync(file));
-  const { ymlPath, yml, top, sha512 } = await inspect(dir);
-  const signature = crypto.sign(null, Buffer.from(signedMessage(top.version, sha512)), key).toString('base64');
-  if (!verifyUpdateSignature({ version: top.version, sha512, signature, publicKeys: UPDATE_PUBLIC_KEYS })) {
-    die('la firma no verifica con ninguna clave de desktop/src/updateKeys.js: ¿clave equivocada?');
+/** Firma un feed. Solo escribe si la firma verifica con `publicKeys` (las de la app). */
+async function signFeed(ymlPath, { privateKey, publicKeys = UPDATE_PUBLIC_KEYS }) {
+  const { yml, top, sha512 } = await inspect(ymlPath);
+  const signature = crypto.sign(null, Buffer.from(signedMessage(top.version, sha512)), privateKey).toString('base64');
+  if (!verifyUpdateSignature({ version: top.version, sha512, signature, publicKeys })) {
+    throw new FirmaError('la firma no verifica con ninguna clave de desktop/src/updateKeys.js: ¿clave equivocada?');
   }
   fs.writeFileSync(ymlPath, withSignature(yml, signature));
-  console.log(`Firmado ${top.version} (${path.basename(top.path)}) en ${ymlPath}`);
+  return { version: top.version, file: path.basename(top.path), ymlPath };
 }
 
-async function check(dir) {
-  const { top, sha512 } = await inspect(dir);
-  const ok = verifyUpdateSignature({ version: top.version, sha512, signature: top[SIGNATURE_FIELD], publicKeys: UPDATE_PUBLIC_KEYS });
-  console.log(ok ? `OK: ${top.version} firmado correctamente` : `MAL: ${top.version} sin firma válida`);
-  process.exit(ok ? 0 : 1);
+/** `{ ok, version, ymlPath }`: la firma del feed corresponde a su archivo y a una clave de la app. */
+async function checkFeed(ymlPath, { publicKeys = UPDATE_PUBLIC_KEYS } = {}) {
+  const { top, sha512 } = await inspect(ymlPath);
+  const ok = verifyUpdateSignature({ version: top.version, sha512, signature: top[SIGNATURE_FIELD], publicKeys });
+  return { ok, version: top.version, ymlPath };
+}
+
+function loadPrivateKey() {
+  const file = keyPath();
+  if (!fs.existsSync(file)) throw new FirmaError(`no encuentro la clave privada en ${file} (usa --generar o DISCORD2_UPDATE_KEY)`);
+  const mode = fs.statSync(file).mode & 0o077;
+  if (mode) console.warn(`aviso: ${file} es legible por otros usuarios; ejecuta chmod 600 "${file}"`);
+  return crypto.createPrivateKey(fs.readFileSync(file));
+}
+
+async function sign(target) {
+  const privateKey = loadPrivateKey();
+  for (const ymlPath of resolveFeeds(target)) {
+    const r = await signFeed(ymlPath, { privateKey });
+    console.log(`Firmado ${r.version} (${r.file}) en ${r.ymlPath}`);
+  }
+}
+
+async function check(target) {
+  let allOk = true;
+  for (const ymlPath of resolveFeeds(target)) {
+    const r = await checkFeed(ymlPath);
+    console.log(r.ok ? `OK: ${path.basename(ymlPath)} ${r.version} firmado correctamente` : `MAL: ${path.basename(ymlPath)} ${r.version} sin firma válida`);
+    allOk = allOk && r.ok;
+  }
+  process.exit(allOk ? 0 : 1);
+}
+
+/** Falla antes de compilar nada si la clave no está o no es la que la app acepta. */
+function checkKey() {
+  const privateKey = loadPrivateKey();
+  const msg = Buffer.from('discord2-comprobar-clave');
+  const sig = crypto.sign(null, msg, privateKey);
+  const pub = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).toString('base64');
+  if (!UPDATE_PUBLIC_KEYS.includes(pub) || !crypto.verify(null, msg, crypto.createPublicKey(privateKey), sig)) {
+    throw new FirmaError(`la clave de ${keyPath()} no es ninguna de desktop/src/updateKeys.js`);
+  }
+  console.log(`Clave de firma lista (${keyPath()}).`);
 }
 
 function generate() {
@@ -104,14 +157,16 @@ function generate() {
   console.log(`Clave pública (añádela a desktop/src/updateKeys.js):\n${pub}`);
 }
 
-module.exports = { readTopLevel, withSignature };
+module.exports = { FEED_FILES, readTopLevel, withSignature, resolveFeeds, signFeed, checkFeed };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
   const run = args[0] === '--generar'
-    ? Promise.resolve(generate())
-    : args[0] === '--verificar'
-      ? check(args[1] || die('falta la carpeta'))
-      : sign(args[0] || die('uso: firmar-actualizacion.js <carpeta con latest.yml>'));
+    ? Promise.resolve().then(generate)
+    : args[0] === '--comprobar-clave'
+      ? Promise.resolve().then(checkKey)
+      : args[0] === '--verificar'
+        ? check(args[1] || die('falta la carpeta'))
+        : sign(args[0] || die('uso: firmar-actualizacion.js <carpeta con latest.yml / latest-linux.yml>'));
   run.catch((err) => die(err && err.message ? err.message : String(err)));
 }

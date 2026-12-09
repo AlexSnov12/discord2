@@ -439,25 +439,6 @@ test('changing server moves the feed only to the newly configured server', () =>
   assert.equal(autoUpdater.autoInstallOnAppQuit, false, 'an update from the previous server is not installed on quit');
 });
 
-test('Linux (AppImage): never looks for latest-linux.yml', async () => {
-  const autoUpdater = makeFakeAutoUpdater();
-  const dialogs = [];
-  const updater = createUpdater({
-    app: { isPackaged: true },
-    platform: 'linux',
-    dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
-    getMainWindow: () => null,
-    autoUpdater,
-  });
-  updater.init();
-  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
-  assert.equal(await updater.checkNow({ interactive: true }), false);
-  assert.equal(autoUpdater.checkCount, 0);
-  assert.deepEqual(autoUpdater.feedConfigs, []);
-  assert.equal(autoUpdater.listenerCount('error'), 0, 'no listeners: nothing logged');
-  assert.match(dialogs[0].message, /Linux/);
-});
-
 test('verifyUpdateSignature rejects garbage and accepts any configured key', () => {
   const buf = Buffer.from('x');
   const sig = signWith(projectKeys.privateKey, '1.0.0', buf);
