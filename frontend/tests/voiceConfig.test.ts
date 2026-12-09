@@ -5,6 +5,7 @@ import {
   SCREEN_SHARE_JITTER_BUFFER_MS,
   createVoiceRoomOptions,
   buildScreenShareOptions,
+  buildScreenShareAudioPublishOptions,
   getScreenShareProfile,
   resolveScreenContentHint,
   resolveLiveKitServerUrl,
@@ -37,11 +38,36 @@ describe('voiceConfig', () => {
 
   it('builds screen share options with optional system audio and bandwidth-safe limits', () => {
     const withAudio = buildScreenShareOptions(true);
-    expect(withAudio.audio).toBe(true);
+    // System audio is music, not a voice: no browser voice processing, stereo, 48 kHz.
+    expect(withAudio.audio).toEqual({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 2,
+      sampleRate: 48000,
+    });
     expect(withAudio.resolution).toBeDefined();
 
     const withoutAudio = buildScreenShareOptions(false);
     expect(withoutAudio.audio).toBe(false);
+  });
+
+  it('publishes the stream audio as stereo music without DTX, whatever the mic settings are', () => {
+    expect(buildScreenShareAudioPublishOptions()).toEqual({
+      audioPreset: AudioPresets.musicHighQualityStereo,
+      dtx: false,
+      red: false,
+      forceStereo: true,
+    });
+    expect(AudioPresets.musicHighQualityStereo.maxBitrate).toBeGreaterThanOrEqual(128_000);
+    // The room defaults (used by the microphone) stay speech-tuned; the override must win.
+    const roomDefaults = createVoiceRoomOptions().publishDefaults!;
+    expect(roomDefaults.dtx).toBe(true);
+    expect({ ...roomDefaults, ...buildScreenShareAudioPublishOptions() }).toMatchObject({
+      dtx: false,
+      forceStereo: true,
+      audioPreset: AudioPresets.musicHighQualityStereo,
+    });
   });
 
   it('uses game-friendly bitrates and maps game mode / 1080p60 to the motion hint', () => {

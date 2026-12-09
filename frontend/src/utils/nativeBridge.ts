@@ -1,3 +1,8 @@
+import { VOICE_MAX_GAIN } from './volumeCurve.js';
+
+const clampGain = (v: number) =>
+  Number.isFinite(v) ? Math.min(VOICE_MAX_GAIN, Math.max(0, v)) : 1;
+
 /**
  * Transparent bridge between the React UI and the local `discord2-native-client`
  * media engine.
@@ -337,11 +342,38 @@ export class NativeBridgeClient {
     return this.request('set_deafened', { deafened });
   }
 
+  /** Linear gain for one person (1 = unity, up to {@link VOICE_MAX_GAIN} for the boost zone). */
   setParticipantVolume(identity: string, volume: number): Promise<unknown> {
     return this.request('set_participant_volume', {
       identity,
-      volume: Math.min(1, Math.max(0, volume)),
+      volume: clampGain(volume),
     });
+  }
+
+  /** Linear gain of one person's stream (screen share) audio, separate from the voice. */
+  setStreamVolume(identity: string, volume: number): Promise<unknown> {
+    return this.request('set_stream_volume', { identity, volume: clampGain(volume) });
+  }
+
+  /** General linear gain of all voices (stream audio has its own volumes). */
+  setVoiceVolume(volume: number): Promise<unknown> {
+    return this.request('set_voice_volume', { volume: clampGain(volume) });
+  }
+
+  /** Linear gain of your own microphone (what the others hear). */
+  setInputGain(gain: number): Promise<unknown> {
+    return this.request('set_input_gain', { volume: clampGain(gain) });
+  }
+
+  /** Microphone peak level (0..1) since the previous call. */
+  async getInputLevel(): Promise<number> {
+    const res = (await this.request<{ level?: unknown }>('get_input_level')) ?? {};
+    return typeof res.level === 'number' && Number.isFinite(res.level) ? Math.min(1, Math.max(0, res.level)) : 0;
+  }
+
+  /** Per-voice automatic leveling ("igualar volumen de voces"). */
+  setVoiceLeveling(enabled: boolean): Promise<unknown> {
+    return this.request('set_voice_leveling', { enabled });
   }
 
   setParticipantMuted(identity: string, muted: boolean): Promise<unknown> {

@@ -11,6 +11,7 @@
 
 mod audio;
 mod capture;
+mod devices;
 mod ipc;
 mod livekit_client;
 mod mixer;

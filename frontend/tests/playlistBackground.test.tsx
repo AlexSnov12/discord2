@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { sliderToGain, youtubeVolumeFromGain } from '../src/utils/volumeCurve.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { api } from '../src/api/client.js';
@@ -167,7 +168,7 @@ describe('Reproducción compartida de fondo', () => {
       const { container } = render(<Harness playlist={mp3Playlist} />);
       fireEvent.click(joinButton());
       const first = container.querySelector('audio') as HTMLAudioElement;
-      expect(first.volume).toBeCloseTo(0.85);
+      expect(first.volume).toBeCloseTo(sliderToGain(0.85));
 
       fireEvent.click(screen.getByRole('button', { name: /silenciar reproductor/i }));
       expect(first.muted).toBe(true);
@@ -181,7 +182,7 @@ describe('Reproducción compartida de fondo', () => {
       const second = container.querySelector('audio') as HTMLAudioElement;
       expect(second).not.toBe(first);
       expect(second.muted).toBe(true);
-      expect(second.volume).toBeCloseTo(0.85);
+      expect(second.volume).toBeCloseTo(sliderToGain(0.85));
     });
   });
 
@@ -283,7 +284,7 @@ describe('Reproducción compartida de fondo', () => {
       fireEvent.change(within(bar).getByLabelText(/volumen de la playlist/i), {
         target: { value: '0.4' },
       });
-      expect(el.volume).toBeCloseTo(0.4);
+      expect(el.volume).toBeCloseTo(sliderToGain(0.4));
     });
 
     it('desconectar desde la barra elimina el panel y el medio', () => {
@@ -357,7 +358,7 @@ describe('Reproducción compartida de fondo', () => {
       });
       expect(player.playVideo).toHaveBeenCalled();
       expect(player.pauseVideo).not.toHaveBeenCalled();
-      expect(player.setVolume).toHaveBeenCalledWith(85);
+      expect(player.setVolume).toHaveBeenCalledWith(youtubeVolumeFromGain(sliderToGain(0.85)));
       expect(player.unMute).toHaveBeenCalled();
 
       fireEvent.click(screen.getByRole('button', { name: /ir al chat/i }));

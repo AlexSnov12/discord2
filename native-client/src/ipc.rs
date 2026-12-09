@@ -6,6 +6,8 @@
 //!
 //! Methods: `get_status` (includes the participant roster), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
+//! `set_stream_volume`, `set_voice_volume`, `set_voice_leveling`,
+//! `set_input_gain`, `get_input_level`,
 //! `list_devices`, `set_audio_settings`, `list_capture_sources`,
 //! `start_screen_share`, `stop_screen_share`.
 
@@ -74,6 +76,16 @@ struct SetDeafenedParams {
 struct SetParticipantVolumeParams {
     identity: String,
     volume: f32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetVolumeParams {
+    volume: f32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetVoiceLevelingParams {
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,6 +313,33 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
                 client.set_participant_volume(&p.identity, p.volume);
                 Ok(ok())
             }),
+        "set_stream_volume" => parse_required::<SetParticipantVolumeParams>(method, params)
+            .and_then(|p| {
+                if !p.volume.is_finite() || p.volume < 0.0 {
+                    anyhow::bail!("volume must be a finite number >= 0");
+                }
+                client.set_stream_volume(&p.identity, p.volume);
+                Ok(ok())
+            }),
+        "set_voice_volume" => parse_required::<SetVolumeParams>(method, params).and_then(|p| {
+            if !p.volume.is_finite() || p.volume < 0.0 {
+                anyhow::bail!("volume must be a finite number >= 0");
+            }
+            client.set_voice_volume(p.volume);
+            Ok(ok())
+        }),
+        "set_input_gain" => parse_required::<SetVolumeParams>(method, params).and_then(|p| {
+            if !p.volume.is_finite() || p.volume < 0.0 {
+                anyhow::bail!("volume must be a finite number >= 0");
+            }
+            client.set_input_gain(p.volume);
+            Ok(ok())
+        }),
+        "get_input_level" => Ok(json!({ "level": client.take_input_level() })),
+        "set_voice_leveling" => parse_required::<SetVoiceLevelingParams>(method, params).map(|p| {
+            client.set_voice_leveling(p.enabled);
+            ok()
+        }),
         "set_participant_muted" => {
             parse_required::<SetParticipantMutedParams>(method, params).map(|p| {
                 client.set_participant_muted(&p.identity, p.muted);
@@ -574,6 +613,28 @@ mod tests {
 
         let r = call(&c, json!({ "id": 4, "method": "set_participant_muted", "params": { "identity": "user-2", "muted": true } })).await;
         assert_eq!(r["result"], json!({ "ok": true }));
+
+        // Boost above 100 % and call-wide controls.
+        let r = call(&c, json!({ "id": 5, "method": "set_participant_volume", "params": { "identity": "user-2", "volume": 3.0 } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 6, "method": "set_voice_volume", "params": { "volume": 1.8 } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 7, "method": "set_voice_volume", "params": { "volume": -0.5 } })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 8, "method": "set_voice_leveling", "params": { "enabled": true } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 9, "method": "set_voice_leveling", "params": {} })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 10, "method": "set_stream_volume", "params": { "identity": "user-2", "volume": 0.4 } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 11, "method": "set_stream_volume", "params": { "identity": "user-2", "volume": -2.0 } })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 12, "method": "set_input_gain", "params": { "volume": 1.5 } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 13, "method": "set_input_gain", "params": { "volume": -1.0 } })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 14, "method": "get_input_level" })).await;
+        assert_eq!(r["result"], json!({ "level": 0.0 }));
     }
 
     #[tokio::test]

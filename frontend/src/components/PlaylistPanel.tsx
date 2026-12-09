@@ -9,6 +9,10 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+import { VolumeSlider } from './ui/VolumeSlider.js';
+import { sliderToGain, youtubeVolumeFromGain } from '../utils/volumeCurve.js';
+import { updateListeningPrefs, useListeningPrefs } from '../utils/listeningPrefs.js';
+import { useDuckFactor } from '../utils/playlistDucking.js';
 import {
   ListMusic,
   Play,
@@ -178,7 +182,12 @@ export function PlaylistPanel({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [audioOnlyRelay, setAudioOnlyRelay] = useState(false);
-  const [volume, setVolume] = useState(0.85);
+  // Slider position on the perceptual curve (remembered per browser); the player gets the gain.
+  const listening = useListeningPrefs();
+  const volume = listening.playlistVolume;
+  const setVolume = useCallback((next: number) => updateListeningPrefs({ playlistVolume: next }), []);
+  const duck = useDuckFactor(listening.duckMedia);
+  const playerGain = sliderToGain(volume) * duck;
   const [muted, setMuted] = useState(false);
   const [relayError, setRelayError] = useState<string | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -301,13 +310,13 @@ export function PlaylistPanel({
   const applyVolume = useCallback(() => {
     const el = mediaRef.current;
     if (el) {
-      el.volume = Math.min(1, Math.max(0, volume));
+      el.volume = Math.min(1, Math.max(0, playerGain));
       el.muted = muted;
     }
     const yt = ytPlayerRef.current;
     if (yt && ytReadyRef.current) {
       try {
-        yt.setVolume?.(Math.round(volume * 100));
+        yt.setVolume?.(youtubeVolumeFromGain(playerGain));
         if (muted || volume === 0) {
           yt.mute?.();
         } else {
@@ -317,7 +326,7 @@ export function PlaylistPanel({
         // Ignore if YT player is tearing down
       }
     }
-  }, [volume, muted]);
+  }, [playerGain, volume, muted]);
   const applyVolumeRef = useRef(applyVolume);
   applyVolumeRef.current = applyVolume;
 
@@ -721,7 +730,7 @@ export function PlaylistPanel({
   const attachMedia = (el: HTMLVideoElement | HTMLAudioElement | null) => {
     mediaRef.current = el;
     if (el) {
-      el.volume = Math.min(1, Math.max(0, volume));
+      el.volume = Math.min(1, Math.max(0, playerGain));
       el.muted = muted;
     }
   };
@@ -1129,15 +1138,10 @@ export function PlaylistPanel({
               >
                 {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
               </button>
-              <input
-                type="range"
-                aria-label="Volumen del reproductor"
-                min={0}
-                max={1}
-                step={0.05}
+              <VolumeSlider
+                label="Volumen del reproductor"
                 value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
+                onChange={(next) => {
                   setVolume(next);
                   if (next > 0 && muted) setMuted(false);
                 }}
@@ -1284,15 +1288,10 @@ export function PlaylistPanel({
           >
             {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
-          <input
-            type="range"
-            aria-label="Volumen de la playlist"
-            min={0}
-            max={1}
-            step={0.05}
+          <VolumeSlider
+            label="Volumen de la playlist"
             value={muted ? 0 : volume}
-            onChange={(e) => {
-              const next = Number(e.target.value);
+            onChange={(next) => {
               setVolume(next);
               if (next > 0 && muted) setMuted(false);
             }}

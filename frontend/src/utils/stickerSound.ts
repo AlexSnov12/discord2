@@ -1,13 +1,16 @@
 import { stickerSoundUrl } from '../api/client.js';
+import { gainToSlider, sliderToGain } from './volumeCurve.js';
 
 /** Fixed base level of sticker sounds, well below voices (which play at 1.0). */
 export const STICKER_SOUND_BASE_GAIN = 0.35;
 const PREFS_KEY = 'discord2.stickerSound';
+/** Marks prefs whose volume is already a curve position (older ones stored a linear gain). */
+const VOLUME_SCALE = 'perceptual';
 const MAX_CACHED_BUFFERS = 30;
 
 export interface StickerSoundPrefs {
   muted: boolean;
-  /** 0..1 multiplier on top of the base gain. */
+  /** 0..1 slider position (perceptual curve, `utils/volumeCurve.ts`) on top of the base gain. */
   volume: number;
 }
 
@@ -15,11 +18,13 @@ export const DEFAULT_STICKER_SOUND_PREFS: StickerSoundPrefs = { muted: false, vo
 
 export function loadStickerSoundPrefs(): StickerSoundPrefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<StickerSoundPrefs> | null;
-    return {
-      muted: raw?.muted === true,
-      volume: typeof raw?.volume === 'number' ? Math.min(1, Math.max(0, raw.volume)) : 1,
-    };
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as
+      | (Partial<StickerSoundPrefs> & { volumeScale?: unknown })
+      | null;
+    let volume = typeof raw?.volume === 'number' && Number.isFinite(raw.volume) ? Math.min(1, Math.max(0, raw.volume)) : 1;
+    // Migration: the volume used to be the linear gain; keep the same loudness.
+    if (raw && raw.volumeScale !== VOLUME_SCALE) volume = gainToSlider(volume);
+    return { muted: raw?.muted === true, volume };
   } catch {
     return { ...DEFAULT_STICKER_SOUND_PREFS };
   }
@@ -27,7 +32,7 @@ export function loadStickerSoundPrefs(): StickerSoundPrefs {
 
 export function saveStickerSoundPrefs(prefs: StickerSoundPrefs): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs, volumeScale: VOLUME_SCALE }));
   } catch {
     /* storage unavailable */
   }
@@ -104,7 +109,7 @@ export async function playStickerSound(stickerId: string, senderId: number): Pro
   }
   const source = context.createBufferSource();
   const gain = context.createGain();
-  gain.gain.value = STICKER_SOUND_BASE_GAIN * latest.volume;
+  gain.gain.value = STICKER_SOUND_BASE_GAIN * sliderToGain(latest.volume);
   source.buffer = buffer;
   source.connect(gain);
   gain.connect(context.destination);

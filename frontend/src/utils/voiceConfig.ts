@@ -4,6 +4,7 @@ import {
   VideoPresets,
   type RoomOptions,
   type ScreenShareCaptureOptions,
+  type TrackPublishOptions,
 } from 'livekit-client';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from './audioSettings.js';
 
@@ -95,6 +96,40 @@ export function createVoiceRoomOptions(
   };
 }
 
+/**
+ * Capture of the shared system/tab audio: music and games, not a voice. The browser's voice
+ * processing (echo cancellation, noise suppression, auto gain) must stay off or it chops and
+ * pumps the sound, and it stays stereo at 48 kHz. Our RNNoise processor only ever goes on the
+ * microphone track.
+ */
+export const SCREEN_SHARE_AUDIO_CAPTURE = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+  channelCount: 2,
+  sampleRate: 48000,
+} as const;
+
+/**
+ * Publish options for the screen share (`setScreenShareEnabled`'s third argument). Without them
+ * the stream audio inherits the room's microphone defaults (speech preset 24 kbps, mono, DTX),
+ * which made shared system audio sound like a cheap, choppy microphone.
+ * - `musicHighQualityStereo`: 128 kbps Opus stereo.
+ * - `dtx: false`: DTX drops "silent" frames, which cuts music and game sound.
+ * - `red: false`: redundancy doubles the bitrate of a 128 kbps stream; LiveKit also turns it off
+ *   for stereo tracks by default.
+ * - `forceStereo: true`: Chrome does not always report `channelCount`, keep both channels.
+ * These fields only affect audio, so the screen video keeps the room's screen share encoding.
+ */
+export function buildScreenShareAudioPublishOptions(): TrackPublishOptions {
+  return {
+    audioPreset: AudioPresets.musicHighQualityStereo,
+    dtx: false,
+    red: false,
+    forceStereo: true,
+  };
+}
+
 export function buildScreenShareOptions(
   includeSystemAudio: boolean,
   screenQuality: ScreenShareQuality = '720p30',
@@ -102,7 +137,7 @@ export function buildScreenShareOptions(
 ): ScreenShareCaptureOptions {
   const profile = SCREEN_SHARE_PROFILES[screenQuality];
   return {
-    audio: includeSystemAudio,
+    audio: includeSystemAudio ? { ...SCREEN_SHARE_AUDIO_CAPTURE } : false,
     systemAudio: includeSystemAudio ? 'include' : 'exclude',
     selfBrowserSurface: 'exclude',
     contentHint: resolveScreenContentHint(gameMode, screenQuality),

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
+import { VolumeSlider } from './ui/VolumeSlider.js';
 import { stickerImageUrl } from '../api/client.js';
 import type { StickerReaction } from '../types/discord.js';
 import {
@@ -160,14 +161,10 @@ export function StickerSoundControl() {
       >
         {silent ? <VolumeX size={18} /> : <Volume2 size={18} />}
       </button>
-      <input
-        type="range"
-        min={0}
-        max={100}
-        step={5}
-        aria-label="Volumen de sonidos de stickers"
-        value={Math.round(prefs.volume * 100)}
-        onChange={(e) => setStickerSoundPrefs({ muted: false, volume: Number(e.target.value) / 100 })}
+      <VolumeSlider
+        label="Volumen de sonidos de stickers"
+        value={prefs.volume}
+        onChange={(volume) => setStickerSoundPrefs({ muted: false, volume })}
       />
     </div>
   );

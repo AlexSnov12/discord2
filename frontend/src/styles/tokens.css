@@ -34,6 +34,7 @@
   --mx-neon: #5cd0ec; /* información, enlaces, foco secundario */
   --mx-en-linea: #6fd39a; /* conectado, en línea */
   --mx-aviso: #f0b45a;
+  --mx-aviso-suave: #6b5432; /* pista de la zona amplificada (> 100 %) de los volúmenes */
   --mx-alarma: #ef5a43; /* colgar, borrar, errores */
   --mx-alarma-texto: #ff8f7a; /* texto de error sobre fondos tintados */
   --mx-sobre-alarma: #170402;

@@ -247,6 +247,71 @@ input[type='range']:disabled {
   cursor: not-allowed;
 }
 
+/* Volumen con zona amplificada (> 100 %): la parte final de la pista va en color de aviso,
+   con una muesca en el 100 %. `--boost-start` lo pone VolumeSlider (50 % si el máximo es 200 %). */
+input[type='range'].volume-slider.has-boost::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(
+      to right,
+      var(--mx-cinta-alta) 0 calc(var(--boost-start, 50%) - 1px),
+      var(--mx-tiza) calc(var(--boost-start, 50%) - 1px) calc(var(--boost-start, 50%) + 1px),
+      var(--mx-aviso-suave) calc(var(--boost-start, 50%) + 1px)
+    );
+}
+
+input[type='range'].volume-slider.has-boost::-moz-range-track {
+  background:
+    linear-gradient(
+      to right,
+      var(--mx-cinta-alta) 0 calc(var(--boost-start, 50%) - 1px),
+      var(--mx-tiza) calc(var(--boost-start, 50%) - 1px) calc(var(--boost-start, 50%) + 1px),
+      var(--mx-aviso-suave) calc(var(--boost-start, 50%) + 1px)
+    );
+}
+
+input[type='range'].volume-slider.is-boosted {
+  --range-fill: var(--mx-aviso);
+}
+
+input[type='range'].volume-slider.is-boosted::-webkit-slider-thumb {
+  background: var(--mx-aviso);
+}
+
+input[type='range'].volume-slider.is-boosted::-moz-range-thumb {
+  background: var(--mx-aviso);
+}
+
+.volume-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.volume-slider-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.volume-slider-value {
+  min-width: 3.2rem;
+  text-align: right;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-cartel);
+}
+
+.volume-slider-value.is-boosted,
+.participant-menu-volume-head .is-boosted {
+  color: var(--mx-aviso);
+}
+
+.participant-menu-volume-hint {
+  color: var(--mx-aviso);
+  font-size: var(--mx-text-xs);
+}
+
 /* Casillas que siguen siendo casillas (listas de opciones): mismo lenguaje. */
 input[type='checkbox']:not(.ui-switch) {
   width: 18px;
@@ -914,9 +979,115 @@ input[type='checkbox']:not(.ui-switch) {
   justify-content: space-between;
   gap: var(--mx-space-2);
 }
-.sound-volume-value {
+/* --- Mezclador de audio (AudioMixerPanel: Ajustes › Audio y botón «Mezcla» de la llamada) --- */
+.audio-mixer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-3);
+  min-width: 0;
+}
+.audio-mixer-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+  min-width: 0;
+}
+.audio-mixer-mic {
+  padding-top: var(--mx-space-2);
+  border-top: 1px solid var(--mx-linea);
+}
+.audio-mixer.is-compact .audio-mixer-group {
+  gap: 0.35rem;
+}
+.mixer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.mixer-row input[type='range'] {
+  width: 100%;
+  min-width: 0;
+}
+.mixer-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+  font-size: var(--mx-text-sm);
+  color: var(--mx-cartel);
+}
+.mixer-row-value {
   font-family: var(--mx-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--mx-tiza);
+}
+.mixer-row-value.is-boosted {
+  color: var(--mx-aviso);
+}
+.mixer-row-hint {
+  margin: 0;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+.mic-meter {
+  position: relative;
+  height: 8px;
+  background: var(--mx-cinta-alta);
+  border: 1px solid var(--mx-tinta);
+  overflow: hidden;
+}
+.mic-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--mx-en-linea);
+  transition: width var(--mx-fast) linear;
+}
+.mic-meter.is-hot .mic-meter-fill {
+  background: var(--mx-aviso);
+}
+.mixer-anchor {
+  position: relative;
+}
+.mixer-popover {
+  position: absolute;
+  bottom: calc(100% + 0.6rem);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(300px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 8rem);
+  overflow-y: auto;
+  padding: 0.9rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-meter-fill {
+    transition: none;
+  }
+}
+
+/* --- Ajustes › Audio › Escucha (utils/listeningPrefs.ts) --- */
+.listening-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--mx-space-2) 0;
+  border: 0;
+  border-top: 1px solid var(--mx-linea);
+  border-bottom: 1px solid var(--mx-linea);
+}
+.listening-settings-hint {
+  margin: 0;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+.listening-settings-hint.is-boosted {
+  color: var(--mx-aviso);
 }
 .sound-categories {
   display: flex;

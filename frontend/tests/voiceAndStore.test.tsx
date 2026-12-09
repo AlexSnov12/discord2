@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { sliderToGain } from '../src/utils/volumeCurve.js';
+import { DEFAULT_STREAM_VOLUME, getListeningPrefs } from '../src/utils/listeningPrefs.js';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { api } from '../src/api/client.js';
 import { VoiceStage } from '../src/components/VoiceStage.js';
@@ -48,6 +50,11 @@ const bridgeMocks = vi.hoisted(() => ({
   setMicMuted: vi.fn(),
   setDeafened: vi.fn(),
   setParticipantVolume: vi.fn(),
+  setVoiceVolume: vi.fn(),
+  setInputGain: vi.fn(),
+  getInputLevel: vi.fn(),
+  setStreamVolume: vi.fn(),
+  setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
   startScreenShare: vi.fn(),
   stopScreenShare: vi.fn(),
@@ -78,6 +85,11 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.setMicMuted.mockResolvedValue({ ok: true });
   bridgeMocks.setDeafened.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setVoiceVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setInputGain.mockResolvedValue({ ok: true });
+  bridgeMocks.getInputLevel.mockResolvedValue(0);
+  bridgeMocks.setStreamVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
   bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });
   bridgeMocks.stopScreenShare.mockResolvedValue({ ok: true });
@@ -107,9 +119,9 @@ vi.mock('livekit-client', async (importOriginal) => {
         this.localParticipant.isCameraEnabled = enabled;
         return mockSetCameraEnabled(enabled);
       },
-      setScreenShareEnabled: async (enabled: boolean, opts?: unknown) => {
+      setScreenShareEnabled: async (enabled: boolean, opts?: unknown, publishOpts?: unknown) => {
         this.localParticipant.isScreenShareEnabled = enabled;
-        return mockSetScreenShareEnabled(enabled, opts);
+        return mockSetScreenShareEnabled(enabled, opts, publishOpts);
       },
     };
     remoteParticipants = new Map(roomFixture.remotes.map((p) => [p.identity, p]));
@@ -221,10 +233,13 @@ describe('VoiceStage and useRoomStore integration', () => {
       }),
     });
 
-    // Per-participant volume slider capped safely at 100%
+    // Per-participant volume slider goes up to 200 % (boost zone, real gain + limiter)
     fireEvent.click((await screen.findAllByRole('button', { name: /^Opciones de/ }))[0]);
     const slider = await screen.findByRole('slider');
-    expect(slider).toHaveAttribute('max', '1');
+    expect(slider).toHaveAttribute('max', '2');
+    fireEvent.change(slider, { target: { value: '1.5' } });
+    expect(slider).toHaveAttribute('aria-valuetext', '150% (amplificado)');
+    expect(getListeningPrefs().participants).toEqual({ marta: 1.5 });
 
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
     // Opening the menu does not request the screen yet; only confirming does.
@@ -233,7 +248,10 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() => {
       expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ audio: true }),
+        expect.objectContaining({
+          audio: expect.objectContaining({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
+        }),
+        expect.objectContaining({ dtx: false, forceStereo: true }),
       );
     });
 
@@ -331,9 +349,15 @@ describe('VoiceStage and useRoomStore integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Opciones de/ }));
     fireEvent.change(screen.getByRole('slider'), { target: { value: '0.5' } });
-    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.5);
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', sliderToGain(0.5));
     fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));
     expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-2', true);
+    // Stream audio volume goes to the native mixer on its own, apart from the voice.
+    await waitFor(() =>
+      expect(bridgeMocks.setStreamVolume).toHaveBeenCalledWith('user-2', sliderToGain(DEFAULT_STREAM_VOLUME)),
+    );
+    expect(bridgeMocks.setVoiceVolume).toHaveBeenCalledWith(1);
+    expect(bridgeMocks.setInputGain).toHaveBeenCalledWith(1);
 
     // Audio settings are forwarded to the native engine
     await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalled());
@@ -416,7 +440,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     // Per-user volume / mute go to the native mixer.
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
     fireEvent.change(screen.getByLabelText('Volumen de Marta'), { target: { value: '0.3' } });
-    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.3);
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', sliderToGain(0.3));
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Leo' }));
     fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));

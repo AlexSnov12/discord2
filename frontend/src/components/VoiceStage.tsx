@@ -61,6 +61,7 @@ import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from '.
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptions,
+  buildScreenShareAudioPublishOptions,
   createVoiceRoomOptions,
   getScreenShareProfile,
   resolveLiveKitServerUrl,
@@ -70,7 +71,24 @@ import {
 import { playVoiceCue } from '../utils/soundEffects.js';
 import { feedback } from '../utils/feedback.js';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../utils/audioSettings.js';
-import { createRnnoiseTrackProcessor } from '../utils/rnnoiseProcessor.js';
+import {
+  MIC_PROCESSOR_NAMES,
+  createMicProcessor,
+  createTrackLevelSource,
+  micNeedsProcessor,
+  setMicLevelSource,
+} from '../utils/micProcessor.js';
+import { VolumeSlider } from './ui/VolumeSlider.js';
+import { MixerMenu } from './MixerMenu.js';
+import { sliderToGain, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
+import {
+  DEFAULT_STREAM_VOLUME,
+  setParticipantVolumePref,
+  setStreamVolumePref,
+  useListeningPrefs,
+} from '../utils/listeningPrefs.js';
+import { voicePlayback, type VoiceChannel } from '../utils/voicePlayback.js';
+import { setRemoteSpeaking, useDuckFactor } from '../utils/playlistDucking.js';
 import {
   isViewerParticipant,
   nativeBridge,
@@ -402,20 +420,16 @@ export function TrackVideoTile({
                 >
                   {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
+                <VolumeSlider
                   value={isMuted ? 0 : volume}
-                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  max={VOICE_SLIDER_MAX}
+                  onChange={onVolumeChange}
                   className="tile-volume-slider"
-                  aria-label={
+                  label={
                     isScreen
                       ? `Volumen de la transmisión de ${entry.participantName}`
                       : `Volumen de ${entry.participantName}`
                   }
-                  title={`Volumen: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
                 />
               </>
             )}
@@ -490,42 +504,104 @@ export function TrackVideoTile({
 
 function RemoteAudioRenderer({
   entry,
-  volume,
+  gain,
+  masterGain,
+  leveling,
   deafened,
   autoMuted = false,
   outputDeviceId,
 }: {
   entry: TrackEntry;
-  volume: number;
+  /** Linear gain of this person/stream (`sliderToGain` of the slider), may exceed 1. */
+  gain: number;
+  /** General linear gain of this kind of audio (voices or streams), multiplied in. */
+  masterGain: number;
+  /** Per-voice leveling (only microphones; stream audio is left alone). */
+  leveling: boolean;
   deafened: boolean;
-  /** Silencio automático (otra transmisión en pantalla completa); no altera `volume`. */
+  /** Silencio automático (otra transmisión en pantalla completa); no altera `gain`. */
   autoMuted?: boolean;
   outputDeviceId: string;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const channelRef = useRef<VoiceChannel | null>(null);
+  const effectiveGain = deafened || autoMuted ? 0 : Math.max(0, gain * masterGain);
+  const gainRef = useRef(effectiveGain);
+  gainRef.current = effectiveGain;
+  const levelingRef = useRef(leveling);
+  levelingRef.current = leveling;
+  // Web Audio only when it is needed (boost above 100 % or leveling): at 100 % or less the
+  // plain element keeps playing exactly as before (browser echo cancellation included).
+  const useWebAudio = leveling || gain * masterGain > 1.0001;
 
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     entry.track.attach(el);
-
     return () => {
       entry.track.detach(el);
     };
   }, [entry.track]);
 
   useEffect(() => {
+    const el = audioRef.current;
+    const mst = entry.track.mediaStreamTrack;
+    if (!el || !useWebAudio || !mst) return;
+    // The element keeps consuming the stream, muted, because Chrome needs that to feed
+    // remote WebRTC audio into Web Audio.
+    const channel = voicePlayback.attach(mst, { gain: gainRef.current, leveling: levelingRef.current });
+    if (!channel) return;
+    channelRef.current = channel;
+    el.muted = true;
+    return () => {
+      channel.dispose();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [entry.track, useWebAudio]);
+
+  useEffect(() => {
     const el = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     if (!el) return;
-    const clamped = Math.min(1, Math.max(0, volume));
+    const channel = channelRef.current;
+    if (channel) {
+      channel.setGain(effectiveGain);
+      el.muted = true;
+      return;
+    }
+    // (effectiveGain already includes masterGain.)
+    // Plain element (no boost, or no Web Audio here): caps at 100 %. Muting leaves `volume` alone.
+    const clamped = Math.min(1, Math.max(0, gain * masterGain));
     el.muted = deafened || autoMuted || clamped === 0;
     el.volume = clamped;
     if (outputDeviceId && typeof el.setSinkId === 'function') {
       void el.setSinkId(outputDeviceId).catch(() => undefined);
     }
-  }, [volume, deafened, autoMuted, outputDeviceId]);
+  }, [effectiveGain, gain, deafened, autoMuted, masterGain, outputDeviceId, entry.track, useWebAudio]);
+
+  useEffect(() => {
+    channelRef.current?.setLeveling(leveling);
+  }, [leveling, entry.track]);
 
   return <audio ref={audioRef} autoPlay playsInline />;
+}
+
+type MicTrack = {
+  setProcessor?: (p: unknown) => Promise<void>;
+  stopProcessor?: () => Promise<void>;
+  getProcessor?: () => { name?: string } | undefined;
+};
+
+/** Puts the right microphone processor on the track (RNNoise + gain, gain only, or none). */
+async function syncMicProcessor(track: MicTrack | undefined, rnnoise: boolean): Promise<void> {
+  if (!track?.setProcessor) return;
+  const current = track.getProcessor?.();
+  if (!micNeedsProcessor(rnnoise)) {
+    if (current && track.stopProcessor) await track.stopProcessor().catch(() => undefined);
+    return;
+  }
+  const wanted = rnnoise ? MIC_PROCESSOR_NAMES.rnnoise : MIC_PROCESSOR_NAMES.gain;
+  if (current?.name === wanted) return;
+  await track.setProcessor(createMicProcessor({ rnnoise })).catch(() => undefined);
 }
 
 export function VoiceStage({
@@ -591,9 +667,18 @@ export function VoiceStage({
   const [audioTracks, setAudioTracks] = useState<TrackEntry[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<RemoteStreamMeta[]>([]);
   const [speakerIds, setSpeakerIds] = useState<Set<string>>(new Set());
-  const [volumes, setVolumes] = useState<Record<string, number>>({});
+  // Volumes are slider positions (1 = 100 %, up to 200 %) remembered per person in this browser.
+  const listening = useListeningPrefs();
+  const volumes = listening.participants;
+  const streamVolumes = listening.streams;
+  const masterGain = sliderToGain(listening.voiceMaster);
+  // Stream (screen share) audio: own volume per person (default −6 dB), its own general
+  // volume and optional ducking — independent from the voices.
+  const streamMasterGain = sliderToGain(listening.streamMaster);
+  const streamDuck = useDuckFactor(listening.duckMedia);
+  const streamGainFor = (identity: string) =>
+    sliderToGain(listening.streams[identity] ?? DEFAULT_STREAM_VOLUME) * streamDuck;
   const [mutedUsers, setMutedUsers] = useState<Record<string, boolean>>({});
-  const [streamVolumes, setStreamVolumes] = useState<Record<string, number>>({});
   const [mutedStreams, setMutedStreams] = useState<Record<string, boolean>>({});
   const [pinnedTrackKey, setPinnedTrackKey] = useState<string | null>(null);
   const [hiddenTrackKeys, setHiddenTrackKeys] = useState<Record<string, boolean>>({});
@@ -926,13 +1011,8 @@ export function VoiceStage({
 
         try {
           await room.localParticipant.setMicrophoneEnabled(true);
-          if (audioSettingsRef.current.rnnoiseEnabled) {
-            const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
-            const localTrack = micPub?.track as { setProcessor?: (p: unknown) => Promise<void> } | undefined;
-            if (localTrack?.setProcessor) {
-              await localTrack.setProcessor(createRnnoiseTrackProcessor()).catch(() => undefined);
-            }
-          }
+          const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
+          await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current.rnnoiseEnabled);
         } catch {
           setMicEnabled(false);
           setMicWarning('No se pudo activar el micrófono; estás conectado en modo escucha.');
@@ -966,6 +1046,109 @@ export function VoiceStage({
       void room.disconnect();
     };
   }, [channel.id, syncRoomSnapshot]);
+
+  // Browser playback: output device of the shared Web Audio bus (general volumes are folded
+  // into each voice / stream gain, so voices and streams stay independent).
+  useEffect(() => {
+    if (!nativeMode) voicePlayback.setOutputDevice(audioSettings.outputDeviceId);
+  }, [nativeMode, audioSettings.outputDeviceId]);
+
+  // Native engine: master volume, leveling and the remembered per-person volumes. Re-sent when
+  // the roster changes because the mixer forgets a person's settings when they leave.
+  const nativeVolumeRoster = useMemo(
+    () =>
+      nativeMode
+        ? Array.from(
+            new Set([
+              ...participants.filter((p) => !p.isLocal).map((p) => p.identity),
+              ...nativeParticipants.filter((p) => !p.is_local).map((p) => p.identity),
+            ]),
+          )
+            .filter((id) => id !== selfIdentity)
+            .sort()
+            .join('\n')
+        : '',
+    [nativeMode, participants, nativeParticipants, selfIdentity],
+  );
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected) return;
+    void nativeBridge.setVoiceVolume(masterGain).catch(() => undefined);
+  }, [nativeMode, connState, masterGain]);
+  const micGain = sliderToGain(listening.micGain);
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected) return;
+    void nativeBridge.setInputGain(micGain).catch(() => undefined);
+  }, [nativeMode, connState, micGain]);
+
+  // Microphone level for the meter in Settings / the mixer: native engine or the published
+  // (processed) browser track.
+  useEffect(() => {
+    const room = roomRef.current;
+    if (!room || connState !== ConnectionState.Connected) return;
+    if (nativeMode) {
+      setMicLevelSource(() => nativeBridge.getInputLevel());
+      return () => setMicLevelSource(null);
+    }
+    const { source, dispose } = createTrackLevelSource(
+      () =>
+        (room.localParticipant.getTrackPublication?.(Track.Source.Microphone)?.track as
+          | { mediaStreamTrack?: MediaStreamTrack; isMuted?: boolean }
+          | undefined)?.mediaStreamTrack,
+    );
+    setMicLevelSource(source);
+    return () => {
+      setMicLevelSource(null);
+      dispose();
+    };
+  }, [nativeMode, connState]);
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected) return;
+    void nativeBridge.setVoiceLeveling(listening.levelVoices).catch(() => undefined);
+  }, [nativeMode, connState, listening.levelVoices]);
+  const volumesRef = useRef(volumes);
+  volumesRef.current = volumes;
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected || !nativeVolumeRoster) return;
+    for (const identity of nativeVolumeRoster.split('\n')) {
+      const pos = volumesRef.current[identity];
+      if (pos === undefined) continue;
+      void nativeBridge.setParticipantVolume(identity, sliderToGain(pos)).catch(() => undefined);
+    }
+  }, [nativeMode, connState, nativeVolumeRoster]);
+
+  // Native engine: stream audio volume per person (separate from the voice; mute = 0).
+  const streamGainKey = nativeVolumeRoster
+    ? nativeVolumeRoster
+        .split('\n')
+        .map((id) => `${id}=${mutedStreams[id] ? 0 : (streamGainFor(id) * streamMasterGain).toFixed(4)}`)
+        .join('\n')
+    : '';
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected || !streamGainKey) return;
+    // The key only decides *when* to resend; values come from this render.
+    for (const identity of nativeVolumeRoster.split('\n')) {
+      const gain = mutedStreams[identity] ? 0 : streamGainFor(identity) * streamMasterGain;
+      void nativeBridge.setStreamVolume(identity, gain).catch(() => undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeMode, connState, streamGainKey]);
+
+  // Playlist ducking: is someone other than me talking?
+  useEffect(() => {
+    const room = roomRef.current;
+    const ownIds = new Set<string>();
+    if (selfIdentity) ownIds.add(selfIdentity);
+    if (room?.localParticipant?.identity) {
+      ownIds.add(room.localParticipant.identity);
+      ownIds.add(stripViewerSuffix(room.localParticipant.identity));
+    }
+    setRemoteSpeaking(Array.from(speakerIds).some((id) => !ownIds.has(id)));
+  }, [speakerIds, selfIdentity]);
+  useEffect(() => () => setRemoteSpeaking(false), []);
+
+  // Web mic processor (RNNoise and/or input gain): only re-evaluated when it must be added,
+  // swapped or removed; the gain itself follows the slider live inside the processor.
+  const micProcessorOn = micNeedsProcessor(false, micGain);
 
   // Apply live audio settings changes (mic, output device, filters, RNNoise) while in call
   useEffect(() => {
@@ -1012,15 +1195,9 @@ export function VoiceStage({
           })
           .catch(() => undefined);
       }
-      if (audioSettings.rnnoiseEnabled) {
-        if (localTrack?.setProcessor && !localTrack.getProcessor?.()) {
-          await localTrack.setProcessor(createRnnoiseTrackProcessor()).catch(() => undefined);
-        }
-      } else if (localTrack?.stopProcessor && localTrack.getProcessor?.()) {
-        await localTrack.stopProcessor().catch(() => undefined);
-      }
+      await syncMicProcessor(localTrack as MicTrack | undefined, audioSettings.rnnoiseEnabled);
     })();
-  }, [audioSettings, connState, nativeMode]);
+  }, [audioSettings, connState, nativeMode, micProcessorOn]);
 
   const toggleMic = async () => {
     if (nativeModeRef.current) {
@@ -1141,6 +1318,7 @@ export function VoiceStage({
       await room.localParticipant.setScreenShareEnabled(
         !screenSharing,
         buildScreenShareOptions(shareSystemAudio, screenQuality, gameMode),
+        buildScreenShareAudioPublishOptions(),
       );
       syncRoomSnapshot(room);
     } catch {
@@ -1149,9 +1327,9 @@ export function VoiceStage({
   };
 
   const setUserVolume = (identity: string, vol: number) => {
-    setVolumes((prev) => ({ ...prev, [identity]: vol }));
+    setParticipantVolumePref(identity, vol);
     if (nativeModeRef.current) {
-      void nativeBridge.setParticipantVolume(identity, vol).catch(() => undefined);
+      void nativeBridge.setParticipantVolume(identity, sliderToGain(vol)).catch(() => undefined);
     }
     if (vol > 0 && mutedUsers[identity]) {
       setMutedUsers((prev) => ({ ...prev, [identity]: false }));
@@ -1170,7 +1348,7 @@ export function VoiceStage({
   };
 
   const setStreamVolume = (identity: string, vol: number) => {
-    setStreamVolumes((prev) => ({ ...prev, [identity]: vol }));
+    setStreamVolumePref(identity, vol);
     if (vol > 0 && mutedStreams[identity]) {
       setMutedStreams((prev) => ({ ...prev, [identity]: false }));
     }
@@ -1381,8 +1559,9 @@ export function VoiceStage({
         {audioTracks.map((entry) => {
           const isScreenAudio = entry.source === Track.Source.ScreenShareAudio;
           const vol = isScreenAudio
-            ? (streamVolumes[entry.participantIdentity] ?? 1)
+            ? (streamVolumes[entry.participantIdentity] ?? DEFAULT_STREAM_VOLUME)
             : (volumes[entry.participantIdentity] ?? 1);
+          const gain = isScreenAudio ? streamGainFor(entry.participantIdentity) : sliderToGain(vol);
           const muted = isScreenAudio
             ? Boolean(mutedStreams[entry.participantIdentity])
             : Boolean(mutedUsers[entry.participantIdentity]);
@@ -1390,7 +1569,9 @@ export function VoiceStage({
             <RemoteAudioRenderer
               key={entry.key}
               entry={entry}
-              volume={vol}
+              gain={gain}
+              masterGain={isScreenAudio ? streamMasterGain : masterGain}
+              leveling={!isScreenAudio && listening.levelVoices}
               deafened={deafened || muted}
               autoMuted={isStreamAutoMuted(entry.source, entry.participantIdentity, fullscreenAudioIdentity)}
               outputDeviceId={audioSettings.outputDeviceId}
@@ -1613,7 +1794,7 @@ export function VoiceStage({
                         ? Boolean(mutedStreams[entry.participantIdentity])
                         : Boolean(mutedUsers[entry.participantIdentity]);
                       const tileVolume = isScreen
-                        ? (streamVolumes[entry.participantIdentity] ?? 1)
+                        ? (streamVolumes[entry.participantIdentity] ?? DEFAULT_STREAM_VOLUME)
                         : (volumes[entry.participantIdentity] ?? 1);
                       const tileIsFullscreen = fullscreenStreamKey === entry.key;
                       const entryStreamId = streamIdFor(entry.participantIdentity, entry.source);
@@ -1825,6 +2006,8 @@ export function VoiceStage({
                 )}
               </div>
             )}
+
+            <MixerMenu />
 
             {stickers && <StickerSoundControl />}
 
