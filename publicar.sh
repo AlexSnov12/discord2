@@ -2,7 +2,10 @@
 # Reconstruye las imágenes de Docker Compose y reempaqueta el AppImage de Linux
 # en paralelo para publicar cambios de frontend, backend y cliente nativo.
 # El AppImage solo se recompila si cambió el motor nativo o el cascarón de escritorio
-# (o con --force-appimage); si no, se reutiliza el existente.
+# (o con --force-appimage); si no, se reutiliza el existente. Al recompilarlo se firma su
+# latest-linux.yml y se publica con scripts/publicar-linux.sh (Discord2-<versión>.AppImage,
+# copia estable discord2.AppImage y, al final, latest-linux.yml), para que las AppImage
+# instaladas se actualicen solas. Necesita la clave de firma (docs/actualizaciones-firmadas.md).
 # Opciones:
 #   --skip-tests      Omite las pruebas del frontend.
 #   --force-appimage  Fuerza la recompilación del AppImage aunque no haya cambios.
@@ -49,6 +52,25 @@ if [ "${SKIP_TESTS}" -eq 0 ]; then
   npm --prefix frontend test -- --run
 fi
 
+RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
+mkdir -p "${RELEASES_DIR}"
+
+# Huella del código que entra en el AppImage (motor nativo + cascarón + empaquetado).
+APPIMAGE_STAMP="${RELEASES_DIR}/.appimage-source-hash"
+APPIMAGE_HASH="$(git -C "${ROOT_DIR}" ls-files -s -- native-client desktop scripts/build-linux-desktop.sh scripts/package-appimage.sh | sha256sum | cut -d' ' -f1)"
+# Compilación en una carpeta propia del checkout; solo publicar-linux.sh copia a RELEASES_DIR.
+LINUX_BUILD_DIR="${ROOT_DIR}/releases/linux"
+BUILD_APPIMAGE=1
+if [ "${FORCE_APPIMAGE}" -eq 0 ] && [ -f "${RELEASES_DIR}/discord2.AppImage" ] \
+   && [ -f "${RELEASES_DIR}/latest-linux.yml" ] \
+   && [ "$(cat "${APPIMAGE_STAMP}" 2>/dev/null || true)" = "${APPIMAGE_HASH}" ]; then
+  BUILD_APPIMAGE=0
+fi
+if [ "${BUILD_APPIMAGE}" -eq 1 ]; then
+  # Sin clave no se puede firmar latest-linux.yml: mejor fallar antes de compilar nada.
+  node "${ROOT_DIR}/scripts/firmar-actualizacion.js" --comprobar-clave
+fi
+
 if [ "${DO_UP}" -eq 1 ]; then
   echo "[2/3] Reconstruyendo imágenes Docker y reempaquetando AppImage en paralelo..."
 else
@@ -57,18 +79,15 @@ fi
 "${ROOT_DIR}/scripts/compose-build-sequential.sh" "${BUILD_ARGS[@]}" &
 DOCKER_PID=$!
 
-RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
-mkdir -p "${RELEASES_DIR}"
-
-# Huella del código que entra en el AppImage (motor nativo + cascarón + empaquetado).
-APPIMAGE_STAMP="${RELEASES_DIR}/.appimage-source-hash"
-APPIMAGE_HASH="$(git -C "${ROOT_DIR}" ls-files -s -- native-client desktop scripts/build-linux-desktop.sh scripts/package-appimage.sh | sha256sum | cut -d' ' -f1)"
 APPIMAGE_PID=""
-if [ "${FORCE_APPIMAGE}" -eq 0 ] && [ -f "${RELEASES_DIR}/discord2.AppImage" ] \
-   && [ "$(cat "${APPIMAGE_STAMP}" 2>/dev/null || true)" = "${APPIMAGE_HASH}" ]; then
+if [ "${BUILD_APPIMAGE}" -eq 0 ]; then
   echo "AppImage sin cambios en motor/cascarón: se reutiliza (usa --force-appimage para recompilar)."
 else
-  { "${ROOT_DIR}/scripts/build-linux-desktop.sh" && echo "${APPIMAGE_HASH}" > "${APPIMAGE_STAMP}"; } &
+  {
+    APPIMAGE_OUT_DIR="${LINUX_BUILD_DIR}" "${ROOT_DIR}/scripts/build-linux-desktop.sh" \
+      && RELEASES_DIR="${RELEASES_DIR}" "${ROOT_DIR}/scripts/publicar-linux.sh" "${LINUX_BUILD_DIR}" \
+      && echo "${APPIMAGE_HASH}" > "${APPIMAGE_STAMP}"
+  } &
   APPIMAGE_PID=$!
 fi
 
@@ -98,7 +117,7 @@ if [ "${DO_UP}" -eq 1 ]; then
   echo ""
   echo "Publicación completa."
   echo " - Web: https://disc2.duckdns.org:18178"
-  echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage"
+  echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage (para compartir: https://disc2.duckdns.org:18178/download/discord2.AppImage)"
 else
   echo "Publicación completa (imágenes subidas a GHCR; stack local no levantado, usa --up para arrancarlo)."
   echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage"

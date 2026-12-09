@@ -41,6 +41,7 @@ const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
+const { relaunchAppImage } = require('./relaunch');
 const {
   LOAD_TIMEOUT_MS,
   describeLoadError,
@@ -93,23 +94,19 @@ const overlaySettings = loadOverlaySettings(USER_DATA);
 const runningOzone = runningOzoneFor({ platform: process.platform, env: process.env, argv: process.argv });
 const forcedX11 = process.platform === 'linux' && process.argv.includes(X11_FLAG);
 
-/** Restarts the app; on Linux with or without the XWayland flag per the overlay setting. */
-function relaunchApp(settings = overlay ? overlay.settings : overlaySettings) {
+/**
+ * Restarts the app; on Linux with or without the XWayland flag per the overlay setting.
+ * `appImage`: the image file to start (after an update it may have a new name); defaults to the
+ * running one.
+ */
+function relaunchApp(settings = overlay ? overlay.settings : overlaySettings, { appImage } = {}) {
   const args = argsWithOzone(
     process.argv.slice(1),
     shouldForceX11({ platform: process.platform, env: process.env, settings }),
   );
   if (process.env.APPIMAGE) {
-    // Inside an AppImage, Electron's relauncher helper runs from the /tmp/.mount_* squashfs,
-    // which the AppImage runtime unmounts as soon as this process exits: the helper dies and
-    // nothing comes back. Hand off to a detached shell outside the mount instead; it waits for
-    // this process to be gone (so the single-instance lock is free) and starts the image again.
-    const child = spawn(
-      '/bin/sh',
-      ['-c', 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$APPIMAGE" "$@"', String(process.pid), ...args],
-      { detached: true, stdio: 'ignore', env: process.env },
-    );
-    child.unref();
+    // app.relaunch() dies with the AppImage mount: hand off to a shell outside it (relaunch.js).
+    relaunchAppImage({ spawn, appImage: appImage || process.env.APPIMAGE, args });
     return;
   }
   app.relaunch({ args });
@@ -277,6 +274,9 @@ const updater = createUpdater({
   getMainWindow: () => mainWindow,
   autoUpdater,
   getAppName: () => visibleName,
+  // Linux: after installing over the AppImage, start the (possibly renamed) new image once this
+  // process is gone; `quitAndInstall` quits right after.
+  relaunch: ({ appImage }) => relaunchApp(undefined, { appImage }),
   onStatus: (text) => {
     updaterStatusText = text;
     refreshTrayTooltip();

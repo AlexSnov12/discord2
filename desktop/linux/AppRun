@@ -8,6 +8,15 @@
 # Fedora/Arch keep the sandbox. DISCORD2_SANDBOX=1 forces it on, DISCORD2_SANDBOX=0 forces it off.
 set -e
 
+# electron-updater (AppImageUpdater) runs the freshly installed image once with
+# APPIMAGE_EXIT_AFTER_INSTALL=true and waits for it: that call is only a hook for desktop
+# integration, which we do not do. Return at once instead of starting a second app (it would
+# block the update and fight the single-instance lock). The restart after «Reiniciar ahora» is a
+# separate launch (desktop/src/relaunch.js).
+if [ "${APPIMAGE_EXIT_AFTER_INSTALL:-}" = "true" ]; then
+    exit 0
+fi
+
 HERE="$(dirname "$(readlink -f "$0")")"
 APP="$HERE/usr/lib/discord2/discord2"
 

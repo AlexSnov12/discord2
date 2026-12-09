@@ -3,10 +3,16 @@
 /**
  * Automatic desktop updates via `electron-updater` (generic HTTP feed at `<server>/download`).
  *
- * Only active in packaged Windows builds (`app.isPackaged`, NSIS). The Linux AppImage does not
- * update itself (decision of the project): there it never looks for `latest-linux.yml`.
+ * Active in packaged Windows builds (NSIS, `latest.yml`) and, since 2.6.1, in the Linux AppImage
+ * (`latest-linux.yml`), only while really running as an AppImage (`$APPIMAGE` set by its
+ * runtime). electron-updater's AppImageUpdater replaces the file at `$APPIMAGE` with the new
+ * image; if that file or its folder cannot be written (read-only folder, someone else's file),
+ * nothing is downloaded and the user is told how to get the new version instead. After
+ * «Reiniciar ahora» the new image is started by `relaunch` (a shell outside the AppImage mount,
+ * `relaunch.js`), because `app.relaunch` dies with the mount. Outside an AppImage (unpacked
+ * build, distro package) Linux never looks for updates and «Buscar actualizaciones…» says why.
  *
- * Provenance (2.6.0):
+ * Provenance (2.6.0, same on Windows and Linux):
  *  - The feed is the server the user *configured* in the server picker, never whatever origin the
  *    window ended up on (a redirect or another site does not move the feed, and no check runs
  *    while the window shows a different origin).
@@ -22,6 +28,9 @@
  * `null` to clear) and `notify` (a system notification when a download starts). Everything is
  * cleared when the check ends, the update is downloaded or an error happens.
  */
+
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { FALLBACK_APP_NAME } = require('./brand');
 const { SIGNATURE_FIELD, verifyInstallerFile } = require('./updateSignature');
@@ -54,6 +63,28 @@ function normalizeOrigin(value) {
   }
 }
 
+/**
+ * Why the AppImage at `appImage` cannot be replaced by an update (Spanish reason), or null when it
+ * can. AppImageUpdater deletes the file and moves the new one into its folder, so both the folder
+ * and the file must be writable. Pure apart from `access`, exported for tests.
+ */
+function appImageInstallBlocker(appImage, { access = fs.accessSync } = {}) {
+  if (!appImage) return 'la app no se está ejecutando como AppImage';
+  if (!path.isAbsolute(appImage)) return `la ruta de la AppImage no es absoluta (${appImage})`;
+  const dir = path.dirname(appImage);
+  try {
+    access(dir, fs.constants.W_OK);
+  } catch {
+    return `la carpeta ${dir} es de solo lectura para tu usuario`;
+  }
+  try {
+    access(appImage, fs.constants.W_OK);
+  } catch {
+    return `no tienes permiso para modificar ${appImage}`;
+  }
+  return null;
+}
+
 function clampPercent(p) {
   if (p === null || p === undefined || p === '') return null;
   const n = Number(p);
@@ -74,8 +105,13 @@ function createUpdater({
   notify = () => {},
   log = (msg) => console.warn(msg),
   platform = process.platform,
+  env = process.env,
   /** `({ filePath, version, signature }) => Promise<null | reason>` */
   verifyInstaller = (args) => verifyInstallerFile({ ...args, publicKeys: UPDATE_PUBLIC_KEYS }),
+  /** Linux: `(appImagePath) => null | reason` (see `appImageInstallBlocker`). */
+  checkAppImage = (p) => appImageInstallBlocker(p),
+  /** Linux: `({ appImage }) => void`, starts `appImage` once this process has exited. */
+  relaunch = () => {},
 }) {
   let initialized = false;
   let lastCheckAt = 0;
@@ -89,9 +125,40 @@ function createUpdater({
   /** latest.yml of the update being downloaded (carries the signature). */
   let pendingInfo = null;
   let blockedVersion = null;
+  /** Linux: why the running AppImage cannot be replaced (null = it can), from the last check. */
+  let installBlocker = null;
+  let blockerShownForVersion = null;
+  /** Linux: new file name after an install (`appimage-filename-updated`). */
+  let installedAppImage = null;
+  let installing = false;
+
+  function isLinuxAppImage() {
+    return platform === 'linux' && Boolean(env && env.APPIMAGE);
+  }
 
   function isActive() {
-    return Boolean(app && app.isPackaged && autoUpdater && platform === 'win32');
+    return Boolean(app && app.isPackaged && autoUpdater && (platform === 'win32' || isLinuxAppImage()));
+  }
+
+  function currentInstallBlocker() {
+    if (!isLinuxAppImage()) return null;
+    try {
+      return checkAppImage(env.APPIMAGE) || null;
+    } catch (err) {
+      return `no se pudo comprobar la AppImage (${err && err.message ? err.message : err})`;
+    }
+  }
+
+  function showNotInstallable(version, reason) {
+    log(`[updater] update ${version || '?'} not installable here: ${reason}`);
+    if (blockerShownForVersion === version) return;
+    blockerShownForVersion = version;
+    const where = currentFeedUrl ? `${currentFeedUrl}/discord2.AppImage` : 'la web de tu servidor';
+    void showInfo(
+      'Actualización disponible',
+      `Hay una versión nueva${version ? ` (${version})` : ''} de ${getAppName()}, pero no se puede instalar sola: ${reason}.`,
+      `Mueve la AppImage a una carpeta tuya donde puedas escribir (por ejemplo ~/Aplicaciones) y ábrela desde ahí para que se actualice sola, o descarga la versión nueva desde ${where}.`,
+    );
   }
 
   function verifyDownloaded(filePath, info) {
@@ -148,6 +215,15 @@ function createUpdater({
     autoUpdater.autoDownload = true;
     // Turned on only after the downloaded installer passed our signature check.
     autoUpdater.autoInstallOnAppQuit = false;
+    if (isLinuxAppImage()) {
+      // Our AppImage has no embedded blockmap: always download the whole file (no noisy fallback).
+      autoUpdater.disableDifferentialDownload = true;
+      // A running «Discord2-2.6.0.AppImage» is replaced by «Discord2-2.6.1.AppImage» (versioned
+      // names follow the version); an unversioned «discord2.AppImage» keeps its name.
+      autoUpdater.on('appimage-filename-updated', (file) => {
+        installedAppImage = file ? String(file) : null;
+      });
+    }
     if (typeof autoUpdater.verifySignature === 'function') {
       // NSIS updater hook, run right after a download: a bad file is deleted at once. The gate in
       // `update-downloaded` below is what really protects (it also covers a cached download).
@@ -163,6 +239,14 @@ function createUpdater({
       autoUpdater.autoInstallOnAppQuit = false;
       pendingInfo = info || null;
       const version = info && info.version ? String(info.version) : null;
+      if (installBlocker) {
+        // Linux, AppImage not replaceable: nothing was downloaded (autoDownload off), just tell.
+        checking = false;
+        interactiveCheck = false;
+        setState(null);
+        showNotInstallable(version, installBlocker);
+        return;
+      }
       setState({ phase: 'downloading', version, percent: null });
       log(`[updater] update available: ${version || '?'} — downloading`);
       if (notifiedVersion !== version) {
@@ -215,7 +299,22 @@ function createUpdater({
           blockUpdate(version, reason);
           return;
         }
+        const blocker = currentInstallBlocker();
+        if (blocker) {
+          showNotInstallable(version, blocker);
+          return;
+        }
         autoUpdater.autoInstallOnAppQuit = true;
+        // electron-updater only registers its install-on-quit hook when the download finishes
+        // *and* autoInstallOnAppQuit is already on; ours turns on later (after the signature
+        // check), so register it now or «Más tarde» would never install.
+        if (typeof autoUpdater.addQuitHandler === 'function') {
+          try {
+            autoUpdater.addQuitHandler();
+          } catch (err) {
+            log(`[updater] could not register install-on-quit: ${err && err.message ? err.message : err}`);
+          }
+        }
         if (promptShownForVersion === version) return;
         promptShownForVersion = version;
 
@@ -233,15 +332,55 @@ function createUpdater({
           ? dialog.showMessageBox(win, opts)
           : dialog.showMessageBox(opts);
         void promise.then(({ response }) => {
-          if (response === 0) autoUpdater.quitAndInstall();
+          if (response === 0) installNow();
         });
       });
     });
   }
 
-  function showInfo(title, message) {
+  /** «Reiniciar ahora»: install the verified update, quit and (Linux) start the new image. */
+  function installNow() {
+    if (!isLinuxAppImage()) {
+      autoUpdater.quitAndInstall();
+      return;
+    }
+    if (installing) return;
+    installing = true;
+    // Silent install without «run after»: AppImageUpdater moves the new image over $APPIMAGE and
+    // runs it once with APPIMAGE_EXIT_AFTER_INSTALL (our AppRun returns at once), then quits.
+    // Install errors are dispatched synchronously as 'error' events.
+    let failure = null;
+    const onError = (err) => {
+      failure = err || new Error('error desconocido');
+    };
+    autoUpdater.on('error', onError);
+    try {
+      autoUpdater.quitAndInstall(true, false);
+    } catch (err) {
+      failure = err || new Error('error desconocido');
+    } finally {
+      autoUpdater.removeListener('error', onError);
+    }
+    if (failure) {
+      installing = false;
+      autoUpdater.autoInstallOnAppQuit = false;
+      const msg = failure && failure.message ? failure.message : String(failure);
+      log(`[updater] install failed: ${msg}`);
+      const where = currentFeedUrl ? `${currentFeedUrl}/discord2.AppImage` : 'la web de tu servidor';
+      void showInfo(
+        'No se pudo instalar la actualización',
+        `No se pudo reemplazar la AppImage: ${msg}.`,
+        `Si la app ya no abre, descarga la versión nueva desde ${where}.`,
+      );
+      return;
+    }
+    safe(relaunch, { appImage: installedAppImage || env.APPIMAGE });
+  }
+
+  function showInfo(title, message, detail) {
     const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
     const opts = { type: 'info', buttons: ['Aceptar'], title, message };
+    if (detail) opts.detail = detail;
     return win && !win.isDestroyed()
       ? dialog.showMessageBox(win, opts)
       : dialog.showMessageBox(opts);
@@ -254,7 +393,8 @@ function createUpdater({
       } else if (interactive && app && dialog && platform === 'linux') {
         void showInfo(
           'Actualizaciones',
-          'En Linux la app no se actualiza sola: descarga la AppImage nueva desde la web del servidor cuando haya una versión.',
+          'En Linux la app solo se actualiza sola cuando se abre desde la AppImage.',
+          'Esta copia no es una AppImage: descarga la última desde la web de tu servidor (…/download/discord2.AppImage) y ábrela.',
         );
       }
       return Promise.resolve(false);
@@ -278,6 +418,11 @@ function createUpdater({
       return Promise.resolve(false);
     }
     if (!interactive && now() - lastCheckAt < cooldownMs) return Promise.resolve(false);
+
+    // Linux: only download what can really be installed over the running AppImage.
+    installBlocker = currentInstallBlocker();
+    autoUpdater.autoDownload = !installBlocker;
+    if (installBlocker) log(`[updater] AppImage cannot be replaced (${installBlocker}): only checking`);
 
     checking = true;
     interactiveCheck = interactive;
@@ -348,4 +493,4 @@ function createUpdater({
   };
 }
 
-module.exports = { createUpdater, describeUpdaterStatus, normalizeOrigin };
+module.exports = { createUpdater, describeUpdaterStatus, normalizeOrigin, appImageInstallBlocker };
