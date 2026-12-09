@@ -6,6 +6,14 @@ const { EventEmitter } = require('node:events');
 
 const { createUpdater } = require('../src/updater');
 
+const SERVER = 'https://disc2.duckdns.org:18178';
+
+/** Configures the server and lets its background check finish (no update). */
+function connect(updater, autoUpdater) {
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
+  autoUpdater.emit('update-not-available');
+}
+
 function makeFakeAutoUpdater() {
   const emitter = new EventEmitter();
   emitter.autoDownload = false;
@@ -35,7 +43,7 @@ test('does nothing when app is not packaged', async () => {
     autoUpdater,
   });
 
-  updater.setServerOrigin('https://disc2.duckdns.org:18178');
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
   const ran = await updater.checkNow({ interactive: true });
   assert.equal(ran, false);
   assert.equal(autoUpdater.checkCount, 0);
@@ -47,6 +55,8 @@ test('configures generic feed URL and respects cooldown for background checks', 
   let currentTime = 1_000_000;
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async () => ({ response: 1 }) },
     getMainWindow: () => null,
     autoUpdater,
@@ -54,12 +64,13 @@ test('configures generic feed URL and respects cooldown for background checks', 
     now: () => currentTime,
   });
 
-  updater.setServerOrigin('https://disc2.duckdns.org:18178/');
+  updater.setServer({ configuredOrigin: 'https://disc2.duckdns.org:18178/', visitedOrigin: 'https://disc2.duckdns.org:18178' });
   assert.deepEqual(autoUpdater.feedConfigs, [
     { provider: 'generic', url: 'https://disc2.duckdns.org:18178/download' },
   ]);
   assert.equal(autoUpdater.autoDownload, true);
-  assert.equal(autoUpdater.autoInstallOnAppQuit, true);
+  // Only after a downloaded installer passes the signature check.
+  assert.equal(autoUpdater.autoInstallOnAppQuit, false);
   assert.equal(autoUpdater.checkCount, 1);
 
   // Still checking until an event finishes; simulate update-not-available
@@ -81,6 +92,8 @@ test('prompts user on update-downloaded and restarts if accepted', async () => {
   const dialogs = [];
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: {
       showMessageBox: async (opts) => {
         dialogs.push(opts);
@@ -106,6 +119,8 @@ test('dialogs use the visible brand name, not «Discord 2»', async () => {
   let name = 'Yo y los…';
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: {
       showMessageBox: async (opts) => {
         dialogs.push(opts);
@@ -152,6 +167,8 @@ test('interactive check shows «Buscando…», then download notification, progr
   const ui = makeUiSpy();
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async () => ({ response: 1 }) },
     getMainWindow: () => null,
     autoUpdater,
@@ -159,6 +176,7 @@ test('interactive check shows «Buscando…», then download notification, progr
     ...ui.deps,
   });
 
+  connect(updater, autoUpdater);
   await updater.checkNow({ interactive: true });
   assert.equal(ui.statuses.at(-1), 'Buscando actualizaciones…');
   autoUpdater.emit('checking-for-update');
@@ -192,11 +210,14 @@ test('error clears the progress bar and the tooltip status', async () => {
   const dialogs = [];
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
     getMainWindow: () => null,
     autoUpdater,
     ...ui.deps,
   });
+  connect(updater, autoUpdater);
   await updater.checkNow({ interactive: true });
   autoUpdater.emit('update-available', { version: '2.5.1' });
   autoUpdater.emit('download-progress', { percent: 10 });
@@ -211,12 +232,14 @@ test('a click while a background download runs is answered, not ignored', async 
   const dialogs = [];
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
     getMainWindow: () => null,
     autoUpdater,
     ...makeUiSpy().deps,
   });
-  updater.setServerOrigin('https://disc2.duckdns.org:18178');
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
   autoUpdater.emit('update-available', { version: '2.5.1' });
   autoUpdater.emit('download-progress', { percent: 55 });
   const ran = await updater.checkNow({ interactive: true });
@@ -231,12 +254,14 @@ test('a click during a silent background check shows its result', async () => {
   const dialogs = [];
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
     getMainWindow: () => null,
     autoUpdater,
     ...makeUiSpy().deps,
   });
-  updater.setServerOrigin('https://disc2.duckdns.org:18178');
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
   await updater.checkNow({ interactive: true });
   assert.equal(dialogs.length, 0);
   autoUpdater.emit('update-not-available');
@@ -250,11 +275,14 @@ test('checkForUpdates resolving null (updater disabled) does not stay «Buscando
   const ui = makeUiSpy();
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async () => ({ response: 0 }) },
     getMainWindow: () => null,
     autoUpdater,
     ...ui.deps,
   });
+  connect(updater, autoUpdater);
   await updater.checkNow({ interactive: true });
   assert.equal(ui.statuses.at(-1), null);
   assert.equal(updater.getStatus(), null);
@@ -264,6 +292,8 @@ test('a failing UI callback never breaks the updater', async () => {
   const autoUpdater = makeFakeAutoUpdater();
   const updater = createUpdater({
     app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
     dialog: { showMessageBox: async () => ({ response: 1 }) },
     getMainWindow: () => null,
     autoUpdater,
@@ -274,4 +304,196 @@ test('a failing UI callback never breaks the updater', async () => {
   });
   updater.init();
   assert.doesNotThrow(() => autoUpdater.emit('download-progress', { percent: 3 }));
+});
+
+// --- Provenance (2.6.0): fixed feed + own Ed25519 signature --------------------------------
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { signedMessage, verifyInstallerFile, verifyUpdateSignature } = require('../src/updateSignature');
+
+const projectKeys = crypto.generateKeyPairSync('ed25519');
+const foreignKeys = crypto.generateKeyPairSync('ed25519');
+const PUBLIC = [projectKeys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')];
+
+function sha512b64(buf) {
+  return crypto.createHash('sha512').update(buf).digest('base64');
+}
+function signWith(privateKey, version, buf) {
+  return crypto.sign(null, Buffer.from(signedMessage(version, sha512b64(buf))), privateKey).toString('base64');
+}
+function tempInstaller(content = 'MZ fake installer') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'd2-upd-'));
+  const file = path.join(dir, 'Discord2 Setup 2.6.0.exe');
+  fs.writeFileSync(file, content);
+  return { file, buf: Buffer.from(content) };
+}
+
+function signedUpdater({ dialogs = [], logs = [] } = {}) {
+  const autoUpdater = makeFakeAutoUpdater();
+  autoUpdater.verifySignature = async () => null; // stands for NsisUpdater's own method
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+    log: (m) => logs.push(m),
+    verifyInstaller: (args) => verifyInstallerFile({ ...args, publicKeys: PUBLIC }),
+  });
+  updater.init();
+  return { autoUpdater, updater, dialogs, logs };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 20));
+
+test('an installer signed with the project key is offered and installed', async () => {
+  const { autoUpdater, dialogs } = signedUpdater();
+  const { file, buf } = tempInstaller();
+  autoUpdater.emit('update-downloaded', { version: '2.6.0', downloadedFile: file, discord2Signature: signWith(projectKeys.privateKey, '2.6.0', buf) });
+  await flush();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].title, 'Actualización lista');
+  assert.equal(autoUpdater.autoInstallOnAppQuit, true);
+  assert.equal(autoUpdater.quitAndInstallCount, 1);
+});
+
+for (const [name, makeInfo] of [
+  ['signed with a foreign key', (file, buf) => ({ version: '2.6.0', downloadedFile: file, discord2Signature: signWith(foreignKeys.privateKey, '2.6.0', buf) })],
+  ['without a signature', (file) => ({ version: '2.6.0', downloadedFile: file })],
+  ['an old signed installer relabelled as a newer version', (file, buf) => ({ version: '9.9.9', downloadedFile: file, discord2Signature: signWith(projectKeys.privateKey, '2.6.0', buf) })],
+  ['signed for other bytes (tampered installer)', (file) => ({ version: '2.6.0', downloadedFile: file, discord2Signature: signWith(projectKeys.privateKey, '2.6.0', Buffer.from('original')) })],
+]) {
+  test(`an installer ${name} is blocked: no prompt, no install on quit`, async () => {
+    const { autoUpdater, dialogs, logs } = signedUpdater();
+    const { file, buf } = tempInstaller();
+    autoUpdater.emit('update-downloaded', makeInfo(file, buf));
+    await flush();
+    assert.equal(autoUpdater.quitAndInstallCount, 0);
+    assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].title, 'Actualización bloqueada');
+    assert.ok(logs.some((l) => l.includes('BLOCKED')));
+  });
+}
+
+test('the NSIS download hook rejects a foreign signature and accepts ours', async () => {
+  const { autoUpdater } = signedUpdater();
+  const { file, buf } = tempInstaller();
+  autoUpdater.emit('update-available', { version: '2.6.0', discord2Signature: signWith(foreignKeys.privateKey, '2.6.0', buf) });
+  assert.match(await autoUpdater.verifySignature(file), /firma/);
+  autoUpdater.emit('update-available', { version: '2.6.0', discord2Signature: signWith(projectKeys.privateKey, '2.6.0', buf) });
+  assert.equal(await autoUpdater.verifySignature(file), null);
+});
+
+test('a verified update stops installing on quit when a newer, unverified one arrives', async () => {
+  const { autoUpdater } = signedUpdater();
+  const { file, buf } = tempInstaller();
+  autoUpdater.emit('update-downloaded', { version: '2.6.0', downloadedFile: file, discord2Signature: signWith(projectKeys.privateKey, '2.6.0', buf) });
+  await flush();
+  assert.equal(autoUpdater.autoInstallOnAppQuit, true);
+  autoUpdater.emit('update-available', { version: '2.6.1' });
+  assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+});
+
+test('a redirect to another origin never becomes the feed and runs no check', () => {
+  const autoUpdater = makeFakeAutoUpdater();
+  const logs = [];
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+    log: (m) => logs.push(m),
+  });
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: 'https://evil.example' });
+  assert.deepEqual(autoUpdater.feedConfigs, []);
+  assert.equal(autoUpdater.checkCount, 0);
+  assert.ok(logs.some((l) => l.includes('evil.example')));
+  // http:// is never a feed either.
+  updater.setServer({ configuredOrigin: 'http://disc2.duckdns.org', visitedOrigin: 'http://disc2.duckdns.org' });
+  assert.deepEqual(autoUpdater.feedConfigs, []);
+});
+
+test('changing server moves the feed only to the newly configured server', () => {
+  const autoUpdater = makeFakeAutoUpdater();
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+    log: () => {},
+  });
+  connect(updater, autoUpdater);
+  // The window lands on another server without the user picking it: feed stays.
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: 'https://other.example' });
+  assert.deepEqual(autoUpdater.feedConfigs.map((c) => c.url), [`${SERVER}/download`]);
+  // The user picks another server in the picker: the feed follows (its updates still need our signature).
+  autoUpdater.autoInstallOnAppQuit = true;
+  updater.setServer({ configuredOrigin: 'https://other.example', visitedOrigin: 'https://other.example' });
+  assert.deepEqual(autoUpdater.feedConfigs.map((c) => c.url), [`${SERVER}/download`, 'https://other.example/download']);
+  assert.equal(autoUpdater.autoInstallOnAppQuit, false, 'an update from the previous server is not installed on quit');
+});
+
+test('Linux (AppImage): never looks for latest-linux.yml', async () => {
+  const autoUpdater = makeFakeAutoUpdater();
+  const dialogs = [];
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'linux',
+    dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+  });
+  updater.init();
+  updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
+  assert.equal(await updater.checkNow({ interactive: true }), false);
+  assert.equal(autoUpdater.checkCount, 0);
+  assert.deepEqual(autoUpdater.feedConfigs, []);
+  assert.equal(autoUpdater.listenerCount('error'), 0, 'no listeners: nothing logged');
+  assert.match(dialogs[0].message, /Linux/);
+});
+
+test('verifyUpdateSignature rejects garbage and accepts any configured key', () => {
+  const buf = Buffer.from('x');
+  const sig = signWith(projectKeys.privateKey, '1.0.0', buf);
+  assert.equal(verifyUpdateSignature({ version: '1.0.0', sha512: sha512b64(buf), signature: sig, publicKeys: ['bad', ...PUBLIC] }), true);
+  assert.equal(verifyUpdateSignature({ version: '1.0.0', sha512: sha512b64(buf), signature: 'AAAA', publicKeys: PUBLIC }), false);
+  assert.equal(verifyUpdateSignature({ version: '1.0.0', sha512: sha512b64(buf), signature: sig, publicKeys: [] }), false);
+});
+
+test('the shipped public key list is not empty', () => {
+  const { UPDATE_PUBLIC_KEYS } = require('../src/updateKeys');
+  assert.ok(UPDATE_PUBLIC_KEYS.length >= 1);
+  for (const k of UPDATE_PUBLIC_KEYS) assert.equal(crypto.createPublicKey({ key: Buffer.from(k, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType, 'ed25519');
+});
+
+test('release script: reads latest.yml, replaces the signature line, refuses a key the app does not trust', () => {
+  const { readTopLevel, withSignature } = require('../../scripts/firmar-actualizacion');
+  const yml = "version: 2.6.0\nfiles:\n  - url: Discord2 Setup 2.6.0.exe\n    sha512: abc\npath: Discord2 Setup 2.6.0.exe\nsha512: abc\nreleaseDate: '2026-12-09T10:00:00.000Z'\n";
+  const top = readTopLevel(yml);
+  assert.equal(top.version, '2.6.0');
+  assert.equal(top.path, 'Discord2 Setup 2.6.0.exe');
+  assert.equal(top.releaseDate, '2026-12-09T10:00:00.000Z');
+  const once = withSignature(yml, 'SIG1');
+  assert.equal(readTopLevel(withSignature(once, 'SIG2')).discord2Signature, 'SIG2');
+  assert.equal((withSignature(once, 'SIG2').match(/discord2Signature/g) || []).length, 1);
+
+  // Signing with a key that is not in updateKeys.js fails loudly and leaves latest.yml untouched.
+  const { file, buf } = tempInstaller();
+  const dir = path.dirname(file);
+  fs.writeFileSync(path.join(dir, 'latest.yml'), yml.replace(/abc/g, sha512b64(buf)));
+  const keyFile = path.join(dir, 'k.pem');
+  fs.writeFileSync(keyFile, foreignKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const res = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'firmar-actualizacion.js'), dir], {
+    env: { ...process.env, DISCORD2_UPDATE_KEY: keyFile },
+    encoding: 'utf8',
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /no verifica/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'latest.yml'), 'utf8'), /discord2Signature/);
 });

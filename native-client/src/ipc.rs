@@ -4,6 +4,8 @@
 //! notifications (`{"jsonrpc":"2.0","method":"media_event","params":{"event":..,"data":..}}`)
 //! without ever touching raw audio/video frames.
 //!
+//! Every client must first pass the launch-time challenge/response of [`crate::ipc_auth`].
+//!
 //! Methods: `get_status` (includes the participant roster), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
 //! `set_stream_volume`, `set_voice_volume`, `set_voice_leveling`,
@@ -20,16 +22,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::accept_hdr_async;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::{header, HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{error, info, warn};
 
 use crate::audio::list_audio_devices;
 use crate::capture::{list_capture_sources, CaptureConfig};
+use crate::ipc_auth::{negotiate_subprotocol, AuthSession, AuthStep, IpcAuth};
 use crate::livekit_client::{AudioSettingsUpdate, LiveKitClient, MediaEvent};
 
 /// Default loopback address for the local UI-to-native-client WebSocket bridge.
 pub const DEFAULT_IPC_ADDR: &str = "127.0.0.1:47821";
+/// A client that has not finished the challenge/response by then is dropped (`ipc_auth.rs`).
+const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
@@ -196,19 +203,26 @@ fn ok() -> Value {
 }
 
 /// Starts the local WebSocket IPC server and serves UI control connections.
-pub async fn serve_ipc(addr: SocketAddr, client: Arc<LiveKitClient>) -> Result<()> {
+pub async fn serve_ipc(addr: SocketAddr, client: Arc<LiveKitClient>, auth: IpcAuth) -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("Failed to bind IPC WebSocket listener on {addr}"))?;
 
-    info!(%addr, "Native media IPC server listening");
+    info!(%addr, insecure = auth.is_insecure(), "Native media IPC server listening");
+    if auth.is_insecure() {
+        warn!("IPC authentication DISABLED (DISCORD2_IPC_INSECURE=1): any local program can control the engine");
+    }
+    serve_listener(listener, client, Arc::new(auth)).await
+}
 
+async fn serve_listener(listener: TcpListener, client: Arc<LiveKitClient>, auth: Arc<IpcAuth>) -> Result<()> {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
                 let client_clone = Arc::clone(&client);
+                let auth = Arc::clone(&auth);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_connection(stream, peer, client_clone).await {
+                    if let Err(err) = handle_connection(stream, peer, client_clone, auth).await {
                         warn!(%peer, error = %err, "IPC client session ended with error");
                     }
                 });
@@ -220,17 +234,88 @@ pub async fn serve_ipc(addr: SocketAddr, client: Arc<LiveKitClient>) -> Result<(
     }
 }
 
+/// Handshake callback: refuses clients that do not offer the authenticated subprotocol.
+fn handshake_response(req: &Request, mut resp: Response, auth: &IpcAuth) -> Result<Response, ErrorResponse> {
+    let offered = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok());
+    match negotiate_subprotocol(offered, auth) {
+        Ok(Some(proto)) => {
+            resp.headers_mut()
+                .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(proto));
+            Ok(resp)
+        }
+        Ok(None) => Ok(resp),
+        Err(message) => {
+            let mut err = ErrorResponse::new(Some(message.to_string()));
+            *err.status_mut() = StatusCode::FORBIDDEN;
+            Err(err)
+        }
+    }
+}
+
+type WsSink = futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, Message>;
+type WsSource = futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<TcpStream>>;
+
+/// Runs the challenge/response of `ipc_auth.rs`. `Ok(false)` = the client was turned away.
+async fn authenticate(ws_tx: &mut WsSink, ws_rx: &mut WsSource, auth: &IpcAuth, peer: SocketAddr) -> Result<bool> {
+    let key = match auth {
+        IpcAuth::Insecure => return Ok(true),
+        IpcAuth::Secret(key) => key.clone(),
+    };
+    let mut session = AuthSession::new(key);
+    let outcome = tokio::time::timeout(AUTH_TIMEOUT, async {
+        loop {
+            match ws_rx.next().await {
+                Some(Ok(Message::Text(text))) => match session.handle(&text) {
+                    AuthStep::Continue(reply) => ws_tx.send(Message::Text(reply.into())).await?,
+                    AuthStep::Done(reply) => {
+                        ws_tx.send(Message::Text(reply.into())).await?;
+                        return Ok::<bool, anyhow::Error>(true);
+                    }
+                    AuthStep::Reject(reply) => {
+                        let _ = ws_tx.send(Message::Text(reply.into())).await;
+                        return Ok(false);
+                    }
+                },
+                Some(Ok(Message::Ping(payload))) => ws_tx.send(Message::Pong(payload)).await?,
+                Some(Ok(Message::Close(_))) | None => return Ok(false),
+                Some(Ok(_)) => return Ok(false),
+                Some(Err(err)) => return Err(err.into()),
+            }
+        }
+    })
+    .await;
+    let authenticated = match outcome {
+        Ok(res) => res?,
+        Err(_) => false,
+    };
+    if !authenticated {
+        warn!(%peer, "IPC client failed authentication; closing");
+        let _ = ws_tx.send(Message::Close(None)).await;
+    }
+    Ok(authenticated)
+}
+
 async fn handle_connection(
     stream: TcpStream,
     peer: SocketAddr,
     client: Arc<LiveKitClient>,
+    auth: Arc<IpcAuth>,
 ) -> Result<()> {
-    let ws_stream = accept_async(stream)
-        .await
-        .context("WebSocket handshake failed")?;
-    info!(%peer, "UI connected to native media IPC");
+    let ws_stream = accept_hdr_async(stream, |req: &Request, resp: Response| {
+        handshake_response(req, resp, &auth)
+    })
+    .await
+    .context("WebSocket handshake failed")?;
 
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    // Nothing (events included) reaches a client before it proves it knows the secret.
+    if !authenticate(&mut ws_tx, &mut ws_rx, &auth, peer).await? {
+        return Ok(());
+    }
+    info!(%peer, "UI connected to native media IPC");
     let mut events_rx = client.subscribe();
 
     loop {
@@ -665,5 +750,121 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Not connected"));
+    }
+
+    // --- Authentication over a real socket (ipc_auth.rs) -----------------------------------
+
+    use crate::ipc_auth::{engine_proof, shell_proof, SUBPROTOCOL};
+    use ring::hmac;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    const TEST_SECRET: &str = "test-secret-test-secret-test-secret!";
+
+    async fn spawn_server(auth: IpcAuth) -> (SocketAddr, Arc<LiveKitClient>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = client();
+        let served = Arc::clone(&c);
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, served, Arc::new(auth)).await;
+        });
+        (addr, c)
+    }
+
+    type ClientWs = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+    async fn open(addr: SocketAddr, subprotocol: bool) -> Result<ClientWs, tokio_tungstenite::tungstenite::Error> {
+        let mut req = format!("ws://{addr}").into_client_request().unwrap();
+        if subprotocol {
+            req.headers_mut()
+                .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+        }
+        tokio_tungstenite::connect_async(req).await.map(|(ws, _)| ws)
+    }
+
+    async fn rpc(ws: &mut ClientWs, v: Value) -> Option<Value> {
+        ws.send(Message::Text(v.to_string().into())).await.ok()?;
+        next_json(ws).await
+    }
+
+    /// Next text frame as JSON; `None` when the connection closes (or nothing comes in 1 s).
+    async fn next_json(ws: &mut ClientWs) -> Option<Value> {
+        loop {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(1), ws.next()).await.ok()??;
+            match msg {
+                Ok(Message::Text(t)) => return serde_json::from_str(&t).ok(),
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    fn test_key() -> hmac::Key {
+        hmac::Key::new(hmac::HMAC_SHA256, TEST_SECRET.as_bytes())
+    }
+
+    async fn login(ws: &mut ClientWs, key: &hmac::Key) -> Option<Value> {
+        let cn = "5a".repeat(32);
+        let hello = rpc(ws, json!({ "jsonrpc": "2.0", "id": 1, "method": "auth_hello", "params": { "client_nonce": cn } })).await?;
+        let sn = hello["result"]["server_nonce"].as_str()?.to_string();
+        assert_eq!(hello["result"]["proof"], json!(engine_proof(key, &cn, &sn)), "engine proves it knows the secret");
+        rpc(ws, json!({ "jsonrpc": "2.0", "id": 2, "method": "auth_finish", "params": { "proof": shell_proof(key, &sn, &cn) } })).await
+    }
+
+    #[tokio::test]
+    async fn client_without_subprotocol_is_refused_at_handshake() {
+        let (addr, _c) = spawn_server(IpcAuth::from_secret(TEST_SECRET).unwrap()).await;
+        assert!(open(addr, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn client_without_secret_gets_no_events_and_cannot_run_commands() {
+        let (addr, c) = spawn_server(IpcAuth::from_secret(TEST_SECRET).unwrap()).await;
+        let mut ws = open(addr, true).await.expect("handshake with subprotocol");
+        // Events emitted while it is connected must not reach it.
+        c.set_deafened(true);
+        let r = rpc(&mut ws, json!({ "jsonrpc": "2.0", "id": 7, "method": "set_deafened", "params": { "deafened": false } })).await;
+        let r = r.expect("an auth error before closing");
+        assert_eq!(r["error"]["code"], json!(crate::ipc_auth::AUTH_ERROR_CODE));
+        assert!(r.get("method").is_none(), "no media_event leaked");
+        assert_eq!(next_json(&mut ws).await, None, "connection closed");
+        assert!(c.status().deafened, "the command was not executed");
+    }
+
+    #[tokio::test]
+    async fn client_with_wrong_secret_is_closed() {
+        let (addr, c) = spawn_server(IpcAuth::from_secret(TEST_SECRET).unwrap()).await;
+        let mut ws = open(addr, true).await.unwrap();
+        let cn = "77".repeat(32);
+        let hello = rpc(&mut ws, json!({ "id": 1, "method": "auth_hello", "params": { "client_nonce": cn } })).await.unwrap();
+        let sn = hello["result"]["server_nonce"].as_str().unwrap().to_string();
+        let other = hmac::Key::new(hmac::HMAC_SHA256, b"not-the-secret-not-the-secret-xx");
+        let r = rpc(&mut ws, json!({ "id": 2, "method": "auth_finish", "params": { "proof": shell_proof(&other, &sn, &cn) } })).await.unwrap();
+        assert_eq!(r["error"]["code"], json!(crate::ipc_auth::AUTH_ERROR_CODE));
+        c.set_deafened(true);
+        assert_eq!(next_json(&mut ws).await, None);
+    }
+
+    #[tokio::test]
+    async fn authenticated_client_gets_events_and_commands() {
+        let (addr, c) = spawn_server(IpcAuth::from_secret(TEST_SECRET).unwrap()).await;
+        let mut ws = open(addr, true).await.unwrap();
+        let done = login(&mut ws, &test_key()).await.expect("auth_finish reply");
+        assert_eq!(done["result"], json!({ "ok": true }));
+        let r = rpc(&mut ws, json!({ "jsonrpc": "2.0", "id": 3, "method": "set_deafened", "params": { "deafened": true } })).await.unwrap();
+        // The event and the response may come in either order.
+        let other = next_json(&mut ws).await.unwrap();
+        let (resp, ev) = if r.get("id").is_some() { (r, other) } else { (other, r) };
+        assert_eq!(resp["result"], json!({ "ok": true }));
+        assert_eq!(ev["params"]["event"], json!("deafened_changed"));
+        assert!(c.status().deafened);
+    }
+
+    #[tokio::test]
+    async fn insecure_mode_accepts_legacy_clients() {
+        let (addr, _c) = spawn_server(IpcAuth::Insecure).await;
+        let mut ws = open(addr, false).await.expect("legacy handshake");
+        let r = rpc(&mut ws, json!({ "jsonrpc": "2.0", "id": 1, "method": "get_status" })).await.unwrap();
+        assert_eq!(r["result"]["connected"], json!(false));
     }
 }

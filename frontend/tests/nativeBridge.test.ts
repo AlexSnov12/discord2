@@ -192,17 +192,34 @@ describe('NativeBridgeClient', () => {
     expect(sockets).toHaveLength(1);
   });
 
-  it('detects the Electron shell through window.discord2Desktop and connects over ws://', async () => {
+  it('detects the Electron shell through window.discord2Desktop and prefers its IPC bridge', async () => {
     const sockets = installMockWebSocket({ open: true });
     expect(isDesktopApp()).toBe(false);
     (window as unknown as { discord2Desktop: unknown }).discord2Desktop = {
       isDesktop: true,
       shell: 'electron',
-      nativeRequest: vi.fn(),
+      nativeRequest: vi.fn(async (req: { id: number }) => ({ jsonrpc: '2.0', id: req.id, result: {} })),
       onNativeEvent: vi.fn(() => () => undefined),
     };
     expect(isDesktopApp()).toBe(true);
 
+    const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
+    await expect(bridge.connect()).resolves.toBe(true);
+    // The engine refuses unauthenticated loopback WebSockets: never try one from the shell.
+    expect(bridge.getTransport()).toBe('ipc');
+    expect(sockets).toHaveLength(0);
+  });
+
+  it('inside an older Electron shell whose IPC fails, still falls back to ws://', async () => {
+    const sockets = installMockWebSocket({ open: true });
+    (window as unknown as { discord2Desktop: unknown }).discord2Desktop = {
+      isDesktop: true,
+      shell: 'electron',
+      nativeRequest: vi.fn(async () => {
+        throw new Error('no engine');
+      }),
+      onNativeEvent: vi.fn(() => () => undefined),
+    };
     const bridge = new NativeBridgeClient({ connectTimeoutMs: 100, requireDesktop: true });
     await expect(bridge.connect()).resolves.toBe(true);
     expect(bridge.getTransport()).toBe('ws');

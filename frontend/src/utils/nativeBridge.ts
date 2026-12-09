@@ -8,7 +8,9 @@ const clampGain = (v: number) =>
  * media engine.
  *
  * Transport priority:
- *  1. JSON-RPC 2.0 over `ws://127.0.0.1:47821` (desktop app and opted-in external browsers).
+ *  0. Electron shell: its IPC bridge first (the shell authenticates with the engine; the engine
+ *     refuses unauthenticated WebSockets since 2.6.0).
+ *  1. JSON-RPC 2.0 over `ws://127.0.0.1:47821` (older shells and opted-in external browsers).
  *  2. Desktop IPC fallback when the page refuses the loopback WebSocket:
  *     - Electron shell: `window.discord2Desktop.nativeRequest()` (see `desktop/src/preload.js`).
  *     - Legacy Tauri shell: `__TAURI_INTERNALS__.invoke('native_ipc_request', ...)`, kept so
@@ -329,6 +331,14 @@ export class NativeBridgeClient {
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
       try {
+        // Inside the Electron shell go through its IPC first: the shell authenticates with the
+        // engine (launch secret + challenge/response, `desktop/src/ipcAuth.js`) and the engine
+        // refuses unauthenticated loopback WebSockets. The direct ws:// path stays for older
+        // shells and for external browsers talking to an engine run in insecure test mode.
+        if (getDesktopApi()?.nativeRequest && (await this.connectHostIpc())) {
+          this.transport = 'ipc';
+          return true;
+        }
         if (await this.connectWebSocket()) {
           this.transport = 'ws';
           return true;

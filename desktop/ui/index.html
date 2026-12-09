@@ -5,67 +5,107 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Yo y los… — Conectar al servidor</title>
     <style>
+      /* Mixtape (docs/DISENO.md). Página local del cascarón: no puede cargar
+         frontend/src/styles/tokens.css, así que copia los tokens que usa. */
       :root {
         color-scheme: dark;
-        --bg: #1e1f22;
-        --card: #2b2d31;
-        --text: #f2f3f5;
-        --muted: #b5bac1;
-        --accent: #5865f2;
-        --accent-hover: #4752c4;
-        --danger: #f23f43;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+        --mx-asfalto: #0e0e10;
+        --mx-hormigon: #19191c;
+        --mx-cinta: #222226;
+        --mx-cinta-alta: #2c2c31;
+        --mx-tinta: #050506;
+        --mx-linea-fuerte: rgba(255, 255, 255, 0.16);
+        --mx-tiza: #f2f1ea;
+        --mx-cartel: #c4c3b8;
+        --mx-polvo: #9e9d93;
+        --mx-acido: #d4e25a;
+        --mx-sobre-acido: #121208;
+        --mx-neon: #5cd0ec;
+        --mx-alarma-texto: #ff8f7a;
+        --mx-radius: 2px;
+        --mx-border: 2px solid var(--mx-tinta);
+        --mx-shadow-sm: 3px 3px 0 var(--mx-tinta);
+        --mx-shadow: 5px 5px 0 var(--mx-tinta);
+        --mx-fast: 90ms;
+        --mx-control-h: 40px;
+        --mx-font-ui: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+        --mx-font-display: 'Anton', Impact, 'Arial Narrow', sans-serif;
+        --mx-font-mono: 'DM Mono', ui-monospace, 'SFMono-Regular', monospace;
+        font-family: var(--mx-font-ui);
       }
       * { box-sizing: border-box; }
       body {
         margin: 0;
-        min-height: 100vh;
+        min-height: 100dvh;
         display: grid;
         place-items: center;
-        background: var(--bg);
-        color: var(--text);
+        background: var(--mx-asfalto);
+        color: var(--mx-tiza);
       }
       main {
-        width: min(440px, calc(100vw - 32px));
+        width: min(460px, calc(100vw - 32px));
         padding: 32px;
-        border-radius: 12px;
-        background: var(--card);
-        box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+        border: var(--mx-border);
+        border-radius: var(--mx-radius);
+        background: var(--mx-hormigon);
+        box-shadow: var(--mx-shadow);
       }
       h1 { margin: 0 0 6px; font-size: 22px; text-align: center; }
-      p.sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; text-align: center; }
-      label { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+      h2 {
+        margin: 0 0 8px;
+        font-family: var(--mx-font-display);
+        font-size: 20px;
+        font-weight: 400;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        text-align: center;
+      }
+      p.sub { margin: 0 0 24px; color: var(--mx-cartel); font-size: 15px; text-align: center; }
+      p.detail { margin: -12px 0 20px; color: var(--mx-polvo); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
+      .mono { font-family: var(--mx-font-mono); }
+      label { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--mx-cartel); }
       input {
         width: 100%;
-        padding: 10px 12px;
-        border: 1px solid #1e1f22;
-        border-radius: 6px;
-        background: #1e1f22;
-        color: var(--text);
+        height: var(--mx-control-h);
+        padding: 0 12px;
+        border: 1px solid var(--mx-linea-fuerte);
+        border-radius: var(--mx-radius);
+        background: var(--mx-cinta);
+        color: var(--mx-tiza);
+        font: inherit;
         font-size: 15px;
       }
-      input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+      input::placeholder { color: var(--mx-polvo); }
+      :focus-visible { outline: 2px solid var(--mx-neon); outline-offset: 2px; }
       .row { display: flex; gap: 8px; margin-top: 20px; }
       button {
         flex: 1;
-        padding: 11px 14px;
-        border: 0;
-        border-radius: 6px;
-        background: var(--accent);
-        color: #fff;
+        min-height: var(--mx-control-h);
+        padding: 0 14px;
+        border: var(--mx-border);
+        border-radius: var(--mx-radius);
+        background: var(--mx-cinta-alta);
+        color: var(--mx-tiza);
+        font: inherit;
         font-size: 15px;
         font-weight: 600;
         cursor: pointer;
+        box-shadow: var(--mx-shadow-sm);
+        transition: transform var(--mx-fast), box-shadow var(--mx-fast);
       }
-      button:hover { background: var(--accent-hover); }
-      button:disabled { opacity: 0.6; cursor: progress; }
-      button.secondary { background: #4e5058; }
-      button.secondary:hover { background: #6d6f78; }
-      .msg { min-height: 20px; margin-top: 12px; font-size: 13px; color: var(--muted); }
-      .msg.error { color: var(--danger); }
+      button:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--mx-tinta); }
+      button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--mx-tinta); }
+      button.primary { background: var(--mx-acido); color: var(--mx-sobre-acido); }
+      button:disabled { opacity: 0.6; cursor: progress; transform: none; }
+      .msg { min-height: 20px; margin-top: 12px; font-size: 13px; color: var(--mx-cartel); }
+      .msg.error { color: var(--mx-alarma-texto); }
       [hidden] { display: none !important; }
       h1.brand { display: flex; align-items: center; justify-content: center; gap: 12px; }
       h1.brand svg { flex-shrink: 0; }
+      .signal { display: block; margin: 0 auto 12px; color: var(--mx-alarma-texto); }
+      @media (prefers-reduced-motion: reduce) {
+        button { transition: none; }
+      }
     </style>
   </head>
   <body>
@@ -89,9 +129,28 @@
       <section id="auto" hidden>
         <p class="sub">Conectando a <strong id="auto-url"></strong>…</p>
         <div class="row">
-          <button id="auto-change" class="secondary" type="button">Cambiar servidor</button>
-          <button id="auto-go" type="button">Conectar ya</button>
+          <button id="auto-change" type="button">Cambiar servidor</button>
+          <button id="auto-go" class="primary" type="button">Conectar ya</button>
         </div>
+      </section>
+
+      <!-- El cascarón carga esta página con ?offline=<url> cuando el servidor no responde
+           (src/main.js, connectionFailure.js), para no dejar la ventana en negro. -->
+      <section id="offline" hidden aria-labelledby="offline-title">
+        <!-- Icono «signal» de EmptyState (sin conexión) -->
+        <svg class="signal" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="square" aria-hidden="true" focusable="false">
+          <path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5 5 0 0 1 7 0"/>
+          <path d="M12 19h.01"/><path d="M3 3l18 18"/>
+        </svg>
+        <h2 id="offline-title">No se puede conectar al servidor</h2>
+        <p class="sub"><strong id="offline-url" class="mono"></strong> no responde.</p>
+        <p class="detail" id="offline-reason"></p>
+        <div class="row">
+          <button id="offline-change" type="button">Cambiar servidor</button>
+          <button id="offline-retry" class="primary" type="button">Reintentar</button>
+        </div>
+        <div id="offline-msg" class="msg" role="status" aria-live="polite"></div>
       </section>
 
       <form id="setup" hidden novalidate>
@@ -100,7 +159,7 @@
         <input id="url" name="url" type="url" inputmode="url" autocomplete="url" spellcheck="false"
                placeholder="https://chat.ejemplo.com" required />
         <div class="row">
-          <button id="connect" type="submit">Conectar</button>
+          <button id="connect" class="primary" type="submit">Conectar</button>
         </div>
         <div id="msg" class="msg" role="status" aria-live="polite"></div>
       </form>
@@ -119,6 +178,46 @@
         var button = document.getElementById('connect');
         var msg = document.getElementById('msg');
         var autoTimer = null;
+        var offlineBox = document.getElementById('offline');
+        var offlineMsg = document.getElementById('offline-msg');
+        var retryButton = document.getElementById('offline-retry');
+        var OFFLINE_RETRY_MS = 15000;
+        var offlineTimer = null;
+
+        function stopOfflineRetry() {
+          if (offlineTimer) clearInterval(offlineTimer);
+          offlineTimer = null;
+        }
+
+        /** «No se puede conectar al servidor»: reintentar (a mano y cada 15 s) o cambiar de servidor. */
+        function showOffline(url, reason) {
+          autoBox.hidden = true;
+          form.hidden = true;
+          offlineBox.hidden = false;
+          document.getElementById('offline-url').textContent = url;
+          document.getElementById('offline-reason').textContent = reason || '';
+          function retry(manual) {
+            if (manual) {
+              retryButton.disabled = true;
+              offlineMsg.textContent = 'Comprobando…';
+            }
+            probe(url).then(function (ok) {
+              retryButton.disabled = false;
+              if (ok) {
+                stopOfflineRetry();
+                offlineMsg.textContent = 'Conectando…';
+                go(url);
+              } else {
+                offlineMsg.textContent = 'Sigue sin responder. Se reintenta solo cada ' + OFFLINE_RETRY_MS / 1000 + ' s.';
+              }
+            });
+          }
+          retryButton.onclick = function () { retry(true); };
+          document.getElementById('offline-change').onclick = function () { showSetup(url); };
+          stopOfflineRetry();
+          offlineTimer = setInterval(function () { retry(false); }, OFFLINE_RETRY_MS);
+          retryButton.focus();
+        }
 
         function setMessage(text, isError) {
           msg.textContent = text || '';
@@ -162,7 +261,9 @@
 
         function showSetup(prefill) {
           if (autoTimer) clearTimeout(autoTimer);
+          stopOfflineRetry();
           autoBox.hidden = true;
+          offlineBox.hidden = true;
           form.hidden = false;
           if (prefill) input.value = prefill;
           input.focus();
@@ -211,7 +312,12 @@
         var validSaved = null;
         try { validSaved = saved ? normalize(saved) : null; } catch (e) { validSaved = null; }
 
-        if (validSaved && !params.has('setup')) {
+        var offlineUrl = null;
+        try { offlineUrl = params.get('offline') ? normalize(params.get('offline')) : null; } catch (e) { offlineUrl = null; }
+
+        if (offlineUrl) {
+          showOffline(offlineUrl, params.get('reason'));
+        } else if (validSaved && !params.has('setup')) {
           autoUrl.textContent = validSaved;
           autoBox.hidden = false;
           autoTimer = setTimeout(function () { go(validSaved); }, AUTO_DELAY_MS);
