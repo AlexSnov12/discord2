@@ -240,8 +240,9 @@ test('appImageInstallBlocker: writable, read-only folder, foreign file, no AppIm
 // --- Restart outside the AppImage mount --------------------------------------------------------
 
 test('relaunch command waits for the pid and starts the given image with the args', () => {
-  const [cmd, argv] = appImageRelaunchCommand({ pid: 42, appImage: '/a/Discord2-2.6.1.AppImage', args: ['--ozone-platform=x11'] });
+  const [cmd, argv] = appImageRelaunchCommand({ pid: 42, appImage: '/a/Discord2-2.6.1.AppImage', args: ['--ozone-platform=x11'], exists: () => false });
   assert.equal(cmd, '/bin/sh');
+  assert.equal(appImageRelaunchCommand({ pid: 1, appImage: '/a', exists: () => true })[0], '/bin/bash');
   assert.equal(argv[0], '-c');
   assert.deepEqual(argv.slice(2), ['42', '/a/Discord2-2.6.1.AppImage', '--ozone-platform=x11']);
   assert.throws(() => appImageRelaunchCommand({ pid: 1, appImage: '' }));
@@ -260,6 +261,24 @@ test('relaunch helper really starts the image after the old process exits', { sk
   for (let i = 0; i < 50 && !fs.existsSync(out); i += 1) await new Promise((r) => setTimeout(r, 50));
   assert.equal(fs.readFileSync(out, 'utf8').trim(), '--a b c');
 });
+
+for (const shell of ['/bin/sh', '/bin/bash'].filter((s) => fs.existsSync(s))) {
+  test(`relaunch helper (${shell}) does not pass inherited descriptors (AppImage keepalive) to the new app`, { skip: process.platform !== 'linux' }, async () => {
+    const dir = tempDir();
+    const out = path.join(dir, 'fds.txt');
+    const img = path.join(dir, 'img.AppImage');
+    fs.writeFileSync(img, `#!/bin/sh\nls /proc/$$/fd > "${out}"\n`, { mode: 0o755 });
+    // Stand-ins for the runtime's keepalive pipe (fd 3) and a high, non-CLOEXEC fd of Electron.
+    const [cmd, argv] = appImageRelaunchCommand({ pid: 999999999, appImage: img, exists: (p) => p === '/bin/bash' && shell === '/bin/bash' });
+    const keep = fs.openSync(path.join(dir, 'keepalive'), 'w');
+    const child = spawn(cmd, argv, { stdio: ['ignore', 'ignore', 'ignore', keep, ...Array(40).fill('ignore'), keep] });
+    await new Promise((r) => child.on('exit', r));
+    fs.closeSync(keep);
+    const fds = fs.readFileSync(out, 'utf8').split(/\s+/).filter(Boolean).map(Number);
+    assert.ok(!fds.includes(3), `fd 3 leaked: ${fds}`);
+    if (shell === '/bin/bash') assert.ok(!fds.includes(43), `fd 43 leaked: ${fds}`);
+  });
+}
 
 // --- Feed: latest-linux.yml generation and signature -----------------------------------------
 

@@ -47,7 +47,10 @@ Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`
      `desktop/linux/AppRun` sale al instante) y la app se reabre con un `sh` aparte que espera a
      que termine este proceso y ejecuta el archivo nuevo (`desktop/src/relaunch.js`, el mismo que
      usa el reinicio del overlay; `app.relaunch` no sirve dentro de una AppImage porque el montaje
-     desaparece al salir). «Más tarde» la instala al cerrar la app, sin reabrirla.
+     desaparece al salir). Ese `sh` cierra antes los descriptores heredados: el runtime mantiene
+     montada la imagen mientras alguien tenga abierta su tubería «keepalive» (el fd 3 de la app),
+     y sin cerrarla la app nueva dejaba montada la vieja (y su proceso FUSE) hasta salir.
+     «Más tarde» la instala al cerrar la app, sin reabrirla.
    - Sin descargas diferenciales (nuestra AppImage no lleva blockmap): siempre baja el archivo
      entero (~140 MB).
 
@@ -171,10 +174,33 @@ Variantes que también hay que ver:
 - **Feed sin firma o con otra firma:** borra la línea `discord2Signature` de
   `$P/publicado/latest-linux.yml`: se descarga pero sale «Actualización bloqueada» y la AppImage
   no cambia.
+- **«Más tarde»:** la app sigue en 0.9.1 mientras está abierta; al cerrarla (Salir) el archivo
+  pasa a ser la 0.9.2 y no se reabre nada.
 - **Fuera de una AppImage:** `"$P/build-N"/…` desempaquetada con `--appimage-extract` y lanzada
   directamente: «Buscar actualizaciones…» dice que solo funciona con la AppImage.
 
 Al terminar: matar el servidor (`kill %1`) y borrar `$P` (lleva builds firmadas de prueba).
+
+Para no depender de pulsar el diálogo: lanzar la AppImage también con
+`--inspect=127.0.0.1:9339` y, desde fuera, sustituir `dialog.showMessageBox` del proceso
+principal por uno que responda el botón 0 (Runtime.evaluate por el inspector). `NODE_OPTIONS`
+no sirve: Electron lo ignora en apps empaquetadas. Desconectar el inspector tras responder; si
+sigue conectado, la app vieja se queda en «Waiting for the debugger to disconnect» y no reabre.
+
+### Resultado (09/12/2026, Fedora 45, Wayland)
+
+Compiladas 0.9.1 y 0.9.2 con el builder, publicada 0.9.2 con `publicar-linux.sh` en una carpeta
+de prueba y servida por HTTPS local:
+
+| Caso | Resultado |
+|---|---|
+| Actualizar y «Reiniciar ahora» | Descarga y firma verificada en ~1 s; la app 0.9.2 vuelve a estar abierta 3 s después del diálogo, con el mismo `discord2.AppImage` (ya 0.9.2) y un solo montaje |
+| «Más tarde» | Sigue en 0.9.1; al salir el archivo queda en 0.9.2 y no se reabre |
+| Carpeta de solo lectura | Aviso «Actualización disponible … solo lectura», nada descargado, archivo intacto |
+| Feed sin firma | Descarga, «Actualización bloqueada: la actualización no está firmada», archivo intacto |
+
+La primera pasada destapó la fuga del descriptor keepalive (dos montajes a la vez tras el
+reinicio); con el cierre de descriptores en `relaunch.js` queda uno.
 
 ## Generar o rotar la clave
 
