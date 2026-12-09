@@ -9,6 +9,8 @@
 //   hash <db>                  Hash del CONTENIDO (esquema + filas), no de los bytes del archivo: dos
 //                              copias con los mismos datos dan el mismo hash aunque cambie su
 //                              distribución de páginas. Si la base no existe imprime hash=ninguna.
+//   verificar <db>             Abre la base en solo lectura, exige integrity_check = ok e imprime su
+//                              hash de contenido (para validar una copia antes de restaurarla).
 // Salida: líneas clave=valor por stdout.
 'use strict';
 const fs = require('fs');
@@ -53,6 +55,19 @@ async function main() {
     const db = new Database(a, { fileMustExist: true });
     try {
       console.log(`hash=${contentHash(db)}`);
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (cmd === 'verificar') {
+    if (!a || !fs.existsSync(a)) throw new Error(`no existe la base ${a}`);
+    const db = new Database(a, { readonly: true, fileMustExist: true });
+    try {
+      const integrity = db.pragma('integrity_check', { simple: true });
+      if (integrity !== 'ok') throw new Error(`integrity_check: ${integrity}`);
+      console.log(`hash=${contentHash(db)}`);
+      console.log('integridad=ok');
     } finally {
       db.close();
     }

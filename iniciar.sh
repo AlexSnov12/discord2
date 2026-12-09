@@ -4,7 +4,8 @@ cd "$(dirname "$0")"
 
 echo "Iniciando Discord 2..."
 # Antes de levantar, trae el estado del disco compartido si el otro sistema (Fedora/Windows) lo
-# dejó más nuevo (scripts/sincronizar-estado.sh). Si falla, levanta igual con los datos locales.
+# dejó más nuevo (scripts/sincronizar-estado.sh). Si la restauración falla NO levanta nada (con
+# set -e, iniciar.sh sale con error): ver logs/sincronizar.log.
 ./scripts/sincronizar-estado.sh levantar
 echo ""
 docker compose ps

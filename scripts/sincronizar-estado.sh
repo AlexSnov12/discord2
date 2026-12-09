@@ -14,19 +14,28 @@
 #       Si la copia del disco cambió desde la última sincronización (la escribió el otro sistema)
 #       no la sobrescribe: guarda las dos en .estado/conflictos/ y avisa. --forzar: el local gana.
 #   sincronizar-estado.sh restaurar [--detener] [--forzar]
-#       Si la copia del disco es más nueva que la última sincronizada, la vuelca a los volúmenes.
-#       Exige el backend y Caddy parados; con --detener los para y los vuelve a arrancar. Si la base
-#       local también cambió desde la última sincronización es un CONFLICTO: no se sobrescribe nada,
-#       se guardan las dos y se avisa. --forzar: el disco gana (la local queda en .sincro/previas/).
+#       Si la copia del disco es más nueva que la última sincronizada, compara cada componente
+#       (base, uploads, caddy_data, caddy_config) con el manifiesto de la copia (meta.txt) y vuelca
+#       a los volúmenes los que difieren. Exige el backend y Caddy parados; con --detener los para y
+#       los vuelve a arrancar. Si la base local también cambió desde la última sincronización es un
+#       CONFLICTO: no se sobrescribe nada, se guardan las dos y se avisa. --forzar: el disco gana
+#       (la local queda en .sincro/previas/).
+#       Cada componente se extrae primero a una carpeta temporal dentro de su volumen y se valida
+#       (tar legible, hash igual al del manifiesto, integrity_check de la base); solo entonces se
+#       sustituye por renombrado, guardando lo anterior hasta comprobar el resultado. Si algo falla se
+#       revierte, no se toca la marca de sincronización, no se arranca nada y sale con código 1.
 #   sincronizar-estado.sh levantar [args de docker compose up]
 #       restaurar --detener y después 'docker compose up -d [args]', todo bajo el mismo cerrojo.
+#       Si la restauración falla NO levanta el stack (sale con error; ver logs/sincronizar.log).
 #       Es lo que usan iniciar.sh y scripts/actualizar.sh en lugar de 'docker compose up'.
 #   sincronizar-estado.sh estado
 #       Muestra la copia del disco, la última sincronización local y si hay conflicto.
 #
 # Variables (para pruebas con volúmenes desechables; los valores por defecto son los del stack real):
 #   D2_ESTADO_DIR, D2_SINCRO_LOCAL, D2_PROYECTO, D2_VOL_BACKEND, D2_VOL_CADDY_DATA,
-#   D2_VOL_CADDY_CONFIG, D2_BACKEND_CONTAINER, D2_SINCRO_IMAGEN, D2_SINCRO_COPIAS (por defecto 12).
+#   D2_VOL_CADDY_CONFIG, D2_BACKEND_CONTAINER, D2_SINCRO_IMAGEN, D2_SINCRO_COPIAS (por defecto 12),
+#   D2_SINCRO_LOG (por defecto logs/sincronizar.log), D2_COMPOSE (por defecto 'docker compose').
+#   Pruebas: scripts/tests/sincronizar-estado.test.sh.
 set -euo pipefail
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
@@ -55,7 +64,8 @@ BACKEND_CONTAINER="${D2_BACKEND_CONTAINER:-discord2-backend}"
 COPIAS="${D2_SINCRO_COPIAS:-12}"
 MARCA="${SINCRO_LOCAL}/sincronizado.txt"
 CONFLICTO_LOCAL="${SINCRO_LOCAL}/CONFLICTO"
-LOG_FILE="${ROOT_DIR}/logs/sincronizar.log"
+LOG_FILE="${D2_SINCRO_LOG:-${ROOT_DIR}/logs/sincronizar.log}"
+COMPONENTES=(db uploads caddy_data caddy_config)
 
 HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo desconocido)"
 if grep -qi microsoft /proc/version 2>/dev/null; then SISTEMA="windows-wsl"; else SISTEMA="linux"; fi
@@ -144,17 +154,33 @@ cerrojo() {
 
 # Script (sh, dentro del contenedor) que hace la copia consistente de la base y la emite como tar.
 SH_BACKUP='set -e; T=$(mktemp -d); node - backup /data/discord2.db "$T/discord2.db" > "$T/db.txt"; tar -C "$T" -cf - .; rm -rf "$T"'
-# Script (sh, dentro del contenedor) que empaqueta uploads/ y los volúmenes de Caddy, con un hash
-# del contenido de cada uno (rutas + sha256 de los archivos, independiente de fechas).
+# Hash del contenido de una carpeta (rutas + sha256 de los archivos, independiente de fechas). Omite
+# las carpetas de trabajo de la restauración (.d2-sincro-*), que solo existen mientras se restaura;
+# sin ellas el resultado es idéntico al de las copias ya existentes.
+SH_MAN='N=.d2-sincro-nuevo; P=.d2-sincro-previo
+man() { ( [ -d "$1" ] && cd "$1" && find . \( -path "./$N" -o -path "./$P" \) -prune -o -type f -print0 | xargs -0 -r sha256sum | LC_ALL=C sort ) | sha256sum | cut -c1-64; }
+'
+# Script (sh, dentro del contenedor) que empaqueta uploads/ y los volúmenes de Caddy, con el hash
+# de cada uno.
 SH_VOLS='set -e; T=$(mktemp -d)
-man() { ( [ -d "$1" ] && cd "$1" && find . -type f -print0 | xargs -0 -r sha256sum | LC_ALL=C sort ) | sha256sum | cut -c1-64; }
 if [ -d /b/uploads ]; then tar -C /b -cf "$T/uploads.tar" uploads; else tar -cf "$T/uploads.tar" -T /dev/null; fi
 echo "uploads_hash=$(man /b/uploads)" > "$T/vols.txt"
 for n in caddy_data caddy_config; do
-  if [ -d "/$n" ]; then tar -C "/$n" -cf "$T/$n.tar" .; else tar -cf "$T/$n.tar" -T /dev/null; fi
+  if [ -d "/$n" ]; then tar -C "/$n" --exclude="./$N" --exclude="./$P" -cf "$T/$n.tar" .; else tar -cf "$T/$n.tar" -T /dev/null; fi
   echo "${n}_hash=$(man "/$n")" >> "$T/vols.txt"
 done
 tar -C "$T" -cf - .; rm -rf "$T"'
+# Solo los hashes de uploads/ y de los volúmenes de Caddy (sin empaquetar).
+SH_HASHES='echo "uploads_hash=$(man /b/uploads)"
+for n in caddy_data caddy_config; do echo "${n}_hash=$(man "/$n")"; done'
+
+montajes_ro() {
+  MOUNTS=()
+  vol_exists "${VOL_BACKEND}" && MOUNTS+=(-v "${VOL_BACKEND}:/b:ro")
+  vol_exists "${VOL_CADDY_DATA}" && MOUNTS+=(-v "${VOL_CADDY_DATA}:/caddy_data:ro")
+  vol_exists "${VOL_CADDY_CONFIG}" && MOUNTS+=(-v "${VOL_CADDY_CONFIG}:/caddy_config:ro")
+  return 0
+}
 
 instantanea_local() {
   # Vuelca el estado local a la carpeta $1 (discord2.db, *.tar, meta.txt). En caliente si el
@@ -175,11 +201,8 @@ instantanea_local() {
     fi
   fi
 
-  local mounts=()
-  vol_exists "${VOL_BACKEND}" && mounts+=(-v "${VOL_BACKEND}:/b:ro")
-  vol_exists "${VOL_CADDY_DATA}" && mounts+=(-v "${VOL_CADDY_DATA}:/caddy_data:ro")
-  vol_exists "${VOL_CADDY_CONFIG}" && mounts+=(-v "${VOL_CADDY_CONFIG}:/caddy_config:ro")
-  docker run --rm --network none --user 0 --entrypoint sh "${mounts[@]}" "${img}" -c "${SH_VOLS}" \
+  montajes_ro
+  docker run --rm --network none --user 0 --entrypoint sh "${MOUNTS[@]}" "${img}" -c "${SH_MAN}${SH_VOLS}" \
     | tar -C "${dir}" -xf -
 
   local db_hash up_hash cd_hash cc_hash integridad firma
@@ -219,6 +242,70 @@ hash_db_local() {
   else
     echo "ninguna"
   fi
+}
+
+clave_de() {
+  # Clave de meta.txt con el hash de cada componente.
+  case "$1" in
+    db) echo db_hash ;;
+    uploads) echo uploads_hash ;;
+    caddy_data) echo caddy_data_hash ;;
+    caddy_config) echo caddy_config_hash ;;
+  esac
+}
+
+hashes_locales() {
+  # Escribe en $1 el hash de cada componente del estado local (db_hash=, uploads_hash=, ...), sin
+  # copiar nada. Mismo cálculo que el de instantanea_local, así se puede comparar con meta.txt.
+  local out="$1" db img vols
+  db="$(hash_db_local)" || true
+  [ -n "${db}" ] || die "No se pudo calcular el hash de la base local."
+  img="$(imagen)"
+  montajes_ro
+  vols="$(docker run --rm --network none --user 0 --entrypoint sh "${MOUNTS[@]}" "${img}" \
+    -c "${SH_MAN}${SH_HASHES}")" || die "No se pudieron calcular los hashes de los volúmenes locales."
+  printf 'db_hash=%s\n%s\n' "${db}" "${vols}" > "${out}"
+  local c
+  for c in "${COMPONENTES[@]}"; do
+    [ -n "$(kv "${out}" "$(clave_de "${c}")")" ] || die "Hash local incompleto (${c})."
+  done
+}
+
+diferencias() {
+  # Componentes cuyo hash difiere entre dos archivos clave=valor ($1 local, $2 meta.txt del disco).
+  local c k out=()
+  for c in "${COMPONENTES[@]}"; do
+    k="$(clave_de "${c}")"
+    [ "$(kv "$1" "${k}")" = "$(kv "$2" "${k}")" ] || out+=("${c}")
+  done
+  echo "${out[*]}"
+}
+
+validar_copia() {
+  # Comprueba, sin tocar nada local, que la copia $1 está completa y es coherente con su manifiesto
+  # (meta.txt): todos los hashes presentes, firma correcta y los archivos de los componentes $2...
+  # presentes y legibles. Imprime el motivo y devuelve 1 si no.
+  local src="$1"; shift
+  local m="${src}/meta.txt" c k firma
+  for c in "${COMPONENTES[@]}"; do
+    k="$(clave_de "${c}")"
+    [ -n "$(kv "${m}" "${k}")" ] || { echo "falta ${k} en ${m}"; return 1; }
+  done
+  firma="$(printf '%s|%s|%s|%s' "$(kv "${m}" db_hash)" "$(kv "${m}" uploads_hash)" \
+    "$(kv "${m}" caddy_data_hash)" "$(kv "${m}" caddy_config_hash)" | sha256sum | cut -c1-64)"
+  [ "${firma}" = "$(kv "${m}" firma)" ] || { echo "la firma de ${m} no cuadra con sus hashes"; return 1; }
+  for c in "$@"; do
+    case "${c}" in
+      db)
+        [ "$(kv "${m}" db_hash)" = "ninguna" ] && continue
+        [ -s "${src}/discord2.db" ] || { echo "falta ${src}/discord2.db"; return 1; }
+        ;;
+      *)
+        [ -f "${src}/${c}.tar" ] || { echo "falta ${src}/${c}.tar"; return 1; }
+        tar -tf "${src}/${c}.tar" >/dev/null 2>&1 || { echo "${src}/${c}.tar está dañado (no se puede leer)"; return 1; }
+        ;;
+    esac
+  done
 }
 
 copiar_a() {
@@ -370,24 +457,169 @@ volumenes_en_uso() {
   return 1
 }
 
+# Script (sh, dentro del contenedor, con los tres volúmenes montados en /b, /caddy_data y
+# /caddy_config) que aplica una copia en tres pasos. ACCION=preparar:
+#   1. Extrae cada componente pedido (COMPS) a <volumen>/.d2-sincro-nuevo y lo valida contra el
+#      manifiesto (EXP_*): hash del contenido de uploads/Caddy y, para la base, integrity_check + hash.
+#      Si algo falla no se ha tocado nada del estado vivo.
+#   2. Sustituye por renombrado (mismo sistema de archivos): lo anterior va a <volumen>/.d2-sincro-previo
+#      (con la lista de lo que entra) y lo nuevo ocupa su sitio. Si un paso falla, revierte todo.
+#   3. Deja .d2-sincro-previo hasta que el anfitrión compruebe el resultado: ACCION=confirmar lo borra,
+#      ACCION=revertir vuelve al estado anterior. Si un corte deja un .d2-sincro-previo, el siguiente
+#      'preparar' revierte primero (la marca de sincronización no se actualizó, así que se reintenta).
+SH_VOLCAR='set -u
+ROOTS="/b /caddy_data /caddy_config"
+entradas() {
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    { [ -e "$e" ] || [ -L "$e" ]; } || continue
+    b=${e##*/}
+    case "$b" in "$N"|"$P"|.d2-entrantes|.d2-fase2) continue ;; esac
+    echo "$b"
+  done
+}
+revertir() {
+  r=$1
+  [ -d "$r/$P" ] || { rm -rf "$r/$N"; return 0; }
+  if [ -f "$r/$P/.d2-fase2" ] && [ -f "$r/$P/.d2-entrantes" ]; then
+    while IFS= read -r b; do [ -n "$b" ] && rm -rf "$r/$b"; done < "$r/$P/.d2-entrantes"
+  fi
+  L=$(mktemp) || return 1
+  entradas "$r/$P" > "$L" || return 1
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    { rm -rf "$r/$b" && mv "$r/$P/$b" "$r/$b"; } || { rm -f "$L"; return 1; }
+  done < "$L"
+  rm -rf "$r/$P" "$r/$N" "$L"
+}
+revertir_todo() { ok=0; for r in $ROOTS; do revertir "$r" || { echo "ERROR: no se pudo revertir $r" >&2; ok=1; }; done; return $ok; }
+tiene() { case " $COMPS " in *" $1 "*) return 0 ;; esac; return 1; }
+fallo() { echo "ERROR: $*" >&2; for r in $ROOTS; do rm -rf "$r/$N"; done; rm -rf "${I:-/nonexistent}"; exit 1; }
+cambiar() {
+  # $1 raíz; por stdin, los nombres de lo que se sustituye en ella.
+  r=$1
+  mkdir "$r/$P" || return 1
+  entradas "$r/$N" > "$r/$P/.d2-entrantes" || return 1
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    if [ -e "$r/$b" ] || [ -L "$r/$b" ]; then mv "$r/$b" "$r/$P/$b" || return 1; fi
+  done
+  : > "$r/$P/.d2-fase2" || return 1
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    mv "$r/$N/$b" "$r/$b" || return 1
+  done < "$r/$P/.d2-entrantes"
+  rm -rf "$r/$N"
+}
+case "$ACCION" in
+  confirmar) for r in $ROOTS; do rm -rf "$r/$P" "$r/$N"; done; exit 0 ;;
+  revertir) revertir_todo; exit $? ;;
+  preparar) ;;
+  *) echo "ERROR: ACCION desconocida" >&2; exit 2 ;;
+esac
+for r in $ROOTS; do
+  [ -d "$r/$P" ] && echo "AVISO: restos de una restauración interrumpida en $r; se vuelve primero al estado anterior." >&2
+done
+revertir_todo || exit 1
+I=$(mktemp -d)
+tar -C "$I" -xf - || fallo "no se pudo leer el paquete de la copia"
+# 1. Extraer y validar.
+if tiene db; then
+  mkdir -p "/b/$N" || fallo "no se pudo preparar /b"
+  if [ "$EXP_DB" != ninguna ]; then
+    [ -s "$I/discord2.db" ] || fallo "la copia no trae discord2.db"
+    cp "$I/discord2.db" "/b/$N/discord2.db" || fallo "no se pudo copiar la base"
+    out=$(cd /app && node - verificar "/b/$N/discord2.db" < "$I/sincro-sqlite.js") \
+      || fallo "la base de la copia no pasa integrity_check"
+    h=$(printf "%s\n" "$out" | sed -n "s/^hash=//p")
+    [ "$h" = "$EXP_DB" ] || fallo "la base de la copia no coincide con su manifiesto ($h != $EXP_DB)"
+  fi
+fi
+if tiene uploads; then
+  mkdir -p "/b/$N" || fallo "no se pudo preparar /b"
+  tar -C "/b/$N" -xf "$I/uploads.tar" || fallo "uploads.tar dañado"
+  [ ! -e "/b/$N/discord2.db" ] || tiene db || fallo "uploads.tar trae contenido inesperado"
+  h=$(man "/b/$N/uploads")
+  [ "$h" = "$EXP_UP" ] || fallo "uploads de la copia no coincide con su manifiesto"
+fi
+for n in caddy_data caddy_config; do
+  tiene "$n" || continue
+  mkdir -p "/$n/$N" || fallo "no se pudo preparar /$n"
+  tar -C "/$n/$N" -xpf "$I/$n.tar" || fallo "$n.tar dañado"
+  if [ "$n" = caddy_data ]; then exp=$EXP_CD; else exp=$EXP_CC; fi
+  h=$(man "/$n/$N")
+  [ "$h" = "$exp" ] || fallo "$n de la copia no coincide con su manifiesto"
+done
+rm -rf "$I"
+# 2. Sustituir (todo validado).
+if [ -d "/b/$N" ]; then
+  { if tiene db; then printf "%s\n" discord2.db discord2.db-wal discord2.db-shm discord2.db-journal; fi
+    if tiene uploads; then echo uploads; fi; } | cambiar /b \
+    || { revertir_todo; echo "ERROR: falló la sustitución en /b; se ha revertido." >&2; exit 1; }
+  chown -R 1000:1000 /b || { revertir_todo; echo "ERROR: chown falló; se ha revertido." >&2; exit 1; }
+fi
+for n in caddy_data caddy_config; do
+  [ -d "/$n/$N" ] || continue
+  lista=$(entradas "/$n")
+  printf "%s\n" "$lista" | cambiar "/$n" \
+    || { revertir_todo; echo "ERROR: falló la sustitución en /$n; se ha revertido." >&2; exit 1; }
+done
+exit 0'
+
+volcar_contenedor() {
+  # Ejecuta SH_VOLCAR con ACCION=$1; el resto de argumentos van a docker run (variables -e, etc.).
+  local accion="$1"; shift
+  docker run --rm -i --network none --user 0 --entrypoint sh -e "ACCION=${accion}" "$@" \
+    -v "${VOL_BACKEND}:/b" -v "${VOL_CADDY_DATA}:/caddy_data" -v "${VOL_CADDY_CONFIG}:/caddy_config" \
+    "$(imagen)" -c "${SH_MAN}${SH_VOLCAR}"
+}
+
 volcar_a_volumenes() {
-  # Sustituye el contenido de los volúmenes por la copia $1 (con todo parado).
-  local src="$1" img
-  img="$(imagen)"
+  # Sustituye en los volúmenes los componentes $2... por los de la copia $1 (con todo parado),
+  # validando antes cada archivo contra el manifiesto. Devuelve 1 sin haber cambiado nada (o tras
+  # revertir) si algo falla. Deja lo anterior apartado hasta confirmar_volcado/revertir_volcado.
+  local src="$1"; shift
+  local comps=("$@") m="${src}/meta.txt" motivo
+  if ! motivo="$(validar_copia "${src}" "${comps[@]}")"; then
+    log "ERROR: copia no válida: ${motivo}"
+    return 1
+  fi
   ensure_volume "${VOL_BACKEND}" backend_data
   ensure_volume "${VOL_CADDY_DATA}" caddy_data
   ensure_volume "${VOL_CADDY_CONFIG}" caddy_config
-  local files=(uploads.tar caddy_data.tar caddy_config.tar)
-  [ -f "${src}/discord2.db" ] && files=(discord2.db "${files[@]}")
-  tar -C "${src}" -cf - "${files[@]}" | docker run --rm -i --network none --user 0 --entrypoint sh \
-    -v "${VOL_BACKEND}:/b" -v "${VOL_CADDY_DATA}:/caddy_data" -v "${VOL_CADDY_CONFIG}:/caddy_config" \
-    "${img}" -c 'set -e; I=$(mktemp -d); tar -C "$I" -xf -
-      rm -rf /b/discord2.db /b/discord2.db-wal /b/discord2.db-shm /b/discord2.db-journal /b/uploads
-      if [ -f "$I/discord2.db" ]; then cp "$I/discord2.db" /b/discord2.db; fi
-      tar -C /b -xf "$I/uploads.tar"
-      chown -R 1000:1000 /b
-      for n in caddy_data caddy_config; do find "/$n" -mindepth 1 -delete; tar -C "/$n" -xpf "$I/$n.tar"; done
-      rm -rf "$I"'
+  local files=() c
+  for c in "${comps[@]}"; do
+    case "${c}" in
+      db) [ -f "${src}/discord2.db" ] && files+=(discord2.db) ;;
+      *) files+=("${c}.tar") ;;
+    esac
+  done
+  local rc=0
+  tar -cf - -C "$(dirname "${TOOL}")" "$(basename "${TOOL}")" -C "${src}" "${files[@]}" \
+    | volcar_contenedor preparar -e "COMPS=${comps[*]}" \
+        -e "EXP_DB=$(kv "${m}" db_hash)" -e "EXP_UP=$(kv "${m}" uploads_hash)" \
+        -e "EXP_CD=$(kv "${m}" caddy_data_hash)" -e "EXP_CC=$(kv "${m}" caddy_config_hash)" \
+        2> >(while IFS= read -r l; do log "  ${l}"; done) || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    revertir_volcado || true
+    return 1
+  fi
+}
+
+confirmar_volcado() { volcar_contenedor confirmar </dev/null >/dev/null; }
+revertir_volcado() {
+  volcar_contenedor revertir </dev/null >/dev/null 2> >(while IFS= read -r l; do log "  ${l}"; done)
+}
+
+fallo_restaurar() {
+  # Fallo de la restauración: el estado local anterior sigue en su sitio, la marca no se toca y no
+  # se arranca nada (ni lo que se paró): salir con error claro.
+  log "ERROR: $*"
+  log "ERROR: restauración abortada. El estado local anterior queda intacto, la copia NO se marca como sincronizada y no se arranca el stack."
+  if [ "${#DETENIDOS[@]}" -gt 0 ]; then
+    log "ERROR: contenedores parados que siguen parados: $(docker inspect -f '{{.Name}}' "${DETENIDOS[@]}" 2>/dev/null | tr -d / | tr '\n' ' ')"
+  fi
+  log "ERROR: para arrancar igualmente con los datos locales: cd '${ROOT_DIR}' && docker compose up -d"
+  exit 1
 }
 
 cmd_restaurar() {
@@ -420,71 +652,67 @@ cmd_restaurar() {
     log "La copia del disco ($(describir "${m_disco}")) es la ya sincronizada; nada que restaurar."
     return 0
   fi
+  local motivo
+  motivo="$(validar_copia "${disco}")" || fallo_restaurar "La copia del disco (${disco}) no es válida: ${motivo}"
 
-  # decidir: imprime restaurar | al-dia | conflicto según la base local actual.
+  # decidir: imprime restaurar | conflicto según la base local actual (la base es lo único que se
+  # considera conflicto; uploads y Caddy los manda la copia del disco, que es la más nueva).
   decidir() {
     local db_local="$1"
-    if [ "${forzar}" -eq 1 ] || [ "${db_local}" = "ninguna" ]; then echo restaurar; return; fi
-    if [ "${db_local}" = "${db_disco}" ]; then echo al-dia; return; fi
+    if [ "${forzar}" -eq 1 ] || [ "${db_local}" = "ninguna" ] || [ "${db_local}" = "${db_disco}" ]; then
+      echo restaurar; return
+    fi
     if [ -n "${db_marca}" ] && [ "${db_local}" = "${db_marca}" ]; then echo restaurar; return; fi
     echo conflicto
   }
 
-  local db_local accion
-  db_local="$(hash_db_local)"
-  [ -n "${db_local}" ] || die "No se pudo calcular el hash de la base local."
-  accion="$(decidir "${db_local}")"
+  local tmp accion comps
+  tmp="$(mktemp -d "${SINCRO_LOCAL}/tmp-XXXXXX")"
+  hashes_locales "${tmp}/local.txt"
+  accion="$(decidir "$(kv "${tmp}/local.txt" db_hash)")"
+  comps="$(diferencias "${tmp}/local.txt" "${m_disco}")"
 
-  if [ "${accion}" = "restaurar" ] && volumenes_en_uso; then
+  if [ "${accion}" = "restaurar" ] && [ -n "${comps}" ] && volumenes_en_uso; then
     if [ "${detener}" -eq 0 ]; then
-      die "La copia del disco es más nueva pero el stack está corriendo; usa 'restaurar --detener' o para el stack."
+      fallo_restaurar "La copia del disco trae cambios (${comps}) pero el stack está corriendo; usa 'restaurar --detener' o para el stack."
     fi
     detener_usuarios_de_volumenes
-    # Con todo parado, volver a mirar la base (pudo cambiar entre el hash en caliente y la parada).
-    db_local="$(hash_db_local)"
-    accion="$(decidir "${db_local}")"
+    # Con todo parado, volver a mirar (la base pudo cambiar entre el hash en caliente y la parada).
+    hashes_locales "${tmp}/local.txt"
+    accion="$(decidir "$(kv "${tmp}/local.txt" db_hash)")"
+    comps="$(diferencias "${tmp}/local.txt" "${m_disco}")"
   fi
 
-  local tmp
-  tmp="$(mktemp -d "${SINCRO_LOCAL}/tmp-XXXXXX")"
-  case "${accion}" in
-    al-dia)
-      # Mismos datos de base (p. ej. solo cambió Caddy en el otro sistema, o ya se restauró a mano).
-      if ! volumenes_en_uso; then
-        log "La base local ya coincide con el disco; se actualizan los volúmenes desde la copia."
-        volcar_a_volumenes "${disco}"
-      else
-        log "La base local ya coincide con la copia del disco."
-      fi
-      cp "${m_disco}" "${MARCA}"
-      rm -f "${CONFLICTO_LOCAL}"
-      ;;
-    conflicto)
-      instantanea_local "${tmp}/snap"
-      registrar_conflicto "${tmp}/snap" "${disco}" \
-        "La base local cambió desde la última sincronización ($(kv "${MARCA}" fecha_utc || true)) y la copia del disco también ($(describir "${m_disco}"))."
-      ;;
-    restaurar)
-      # Copia de seguridad local previa (en .sincro/previas, se conservan 3) y volcado.
-      local previa="(no había base local)"
-      if [ "${db_local}" != "ninguna" ]; then
-        previa="${SINCRO_LOCAL}/previas/$(utc_stamp)"
-        instantanea_local "${previa}"
-        rotar "${SINCRO_LOCAL}/previas" 3
-      fi
-      log "Restaurando la copia del disco ($(describir "${m_disco}"))..."
-      volcar_a_volumenes "${disco}"
-      local db_nueva
-      db_nueva="$(BACKEND_CONTAINER=__ninguno__ hash_db_local)"
-      if [ "${db_nueva}" != "${db_disco}" ] && ! { [ "${db_disco}" = "ninguna" ] && [ -z "${db_nueva}" ]; }; then
-        rm -rf "${tmp}"
-        die "La base restaurada no coincide con la copia (${db_nueva:0:12} != ${db_disco:0:12}). Copia local previa en ${previa}."
-      fi
-      cp "${m_disco}" "${MARCA}"
-      rm -f "${CONFLICTO_LOCAL}"
-      log "Restauración completada (db ${db_disco:0:12}…). Estado local previo en ${previa}."
-      ;;
-  esac
+  if [ "${accion}" = "conflicto" ]; then
+    instantanea_local "${tmp}/snap"
+    registrar_conflicto "${tmp}/snap" "${disco}" \
+      "La base local cambió desde la última sincronización ($(kv "${MARCA}" fecha_utc || true)) y la copia del disco también ($(describir "${m_disco}"))."
+  elif [ -z "${comps}" ]; then
+    log "El estado local ya coincide en todo (base, uploads y Caddy) con la copia del disco ($(describir "${m_disco}"))."
+    cp "${m_disco}" "${MARCA}"
+    rm -f "${CONFLICTO_LOCAL}"
+  else
+    # Copia de seguridad local previa (en .sincro/previas, se conservan 3) y volcado validado.
+    local previa
+    previa="${SINCRO_LOCAL}/previas/$(utc_stamp)"
+    instantanea_local "${previa}"
+    rotar "${SINCRO_LOCAL}/previas" 3
+    log "Restaurando de la copia del disco ($(describir "${m_disco}")): ${comps}..."
+    # shellcheck disable=SC2086
+    volcar_a_volumenes "${disco}" ${comps} \
+      || fallo_restaurar "No se pudo aplicar la copia del disco (${disco}); no se ha cambiado nada. Copia local previa en ${previa}."
+    hashes_locales "${tmp}/despues.txt"
+    local quedan
+    quedan="$(diferencias "${tmp}/despues.txt" "${m_disco}")"
+    if [ -n "${quedan}" ]; then
+      revertir_volcado || fallo_restaurar "Tras restaurar no coincide (${quedan}) y NO se pudo revertir; estado local previo en ${previa}."
+      fallo_restaurar "Tras restaurar, ${quedan} no coincide con la copia; se ha vuelto al estado anterior (también en ${previa})."
+    fi
+    confirmar_volcado || log "AVISO: no se pudieron borrar las carpetas .d2-sincro-previo de los volúmenes."
+    cp "${m_disco}" "${MARCA}"
+    rm -f "${CONFLICTO_LOCAL}"
+    log "Restauración completada y verificada (${comps}; db ${db_disco:0:12}…). Estado local previo en ${previa}."
+  fi
   rm -rf "${tmp}"
 
   if [ "${#DETENIDOS[@]}" -gt 0 ]; then
@@ -496,10 +724,18 @@ cmd_restaurar() {
 # --- levantar ---
 cmd_levantar() {
   cerrojo
-  ( cmd_restaurar --detener ) || log "AVISO: la restauración falló; se levanta el stack con los datos locales."
+  # La restauración corre en su propio proceso (con su set -e intacto y el cerrojo heredado): si
+  # falla, no se levanta nada con datos a medias.
+  local rc=0
+  bash "${BASH_SOURCE[0]}" restaurar --detener || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    die "La restauración falló (código ${rc}): NO se levanta el stack. Revisa ${LOG_FILE}."
+  fi
+  local compose=()
+  read -r -a compose <<< "${D2_COMPOSE:-docker compose}"
   cd "${ROOT_DIR}"
-  log "docker compose up -d $*"
-  docker compose up -d "$@"
+  log "${compose[*]} up -d $*"
+  "${compose[@]}" up -d "$@"
 }
 
 # --- estado ---
