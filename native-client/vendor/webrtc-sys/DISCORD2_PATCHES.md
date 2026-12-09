@@ -60,3 +60,5 @@ from git history.
    first with H.264 encode for every later encoder, writes it to
    `DISCORD2_VAAPI_ADAPTER_SELECTED` for the engine's log, and only then falls back to
    the default adapter.
+9. **H.264 level from the real macroblock rate (2.5.1)** (`render_sequence`). Upstream
+   always signalled level 4.1 (1080p30 at most); 1080p60 now signals 4.2 (MaxMBPS).

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MonitorOff, MonitorUp } from 'lucide-react';
-import type { ScreenShareQuality } from '../utils/voiceConfig.js';
+import { getScreenShareProfile, type ScreenShareQuality } from '../utils/voiceConfig.js';
 
 export interface ScreenShareSettings {
   quality: ScreenShareQuality;
@@ -16,12 +16,19 @@ export const DEFAULT_SCREEN_SHARE_SETTINGS: ScreenShareSettings = {
 
 export const SCREEN_SHARE_SETTINGS_KEY = 'discord2.screenShareSettings';
 
+/** «720p 60fps (6 Mbps)»: the bitrate comes from the profile, so labels never drift. */
+function qualityLabel(value: ScreenShareQuality, suffix = ''): string {
+  const p = getScreenShareProfile(value);
+  const mbps = (p.maxBitrate / 1_000_000).toLocaleString('es', { maximumFractionDigits: 1 });
+  return `${p.height}p ${p.frameRate}fps (${mbps} Mbps)${suffix}`;
+}
+
 export const SCREEN_SHARE_QUALITY_OPTIONS: { value: ScreenShareQuality; label: string }[] = [
-  { value: '720p30', label: '720p 30fps (2.5 Mbps)' },
-  { value: '720p60', label: '720p 60fps (4.5 Mbps) · juegos' },
-  { value: '1080p30', label: '1080p 30fps (4 Mbps)' },
-  { value: '1080p60', label: '1080p 60fps (6 Mbps)' },
-  { value: '1080p60hq', label: '1080p 60fps alta (10 Mbps) · 1 espectador' },
+  { value: '720p30', label: qualityLabel('720p30') },
+  { value: '720p60', label: qualityLabel('720p60', ' · juegos') },
+  { value: '1080p30', label: qualityLabel('1080p30') },
+  { value: '1080p60', label: qualityLabel('1080p60') },
+  { value: '1080p60hq', label: qualityLabel('1080p60hq', ' · alta, 1 espectador') },
 ];
 
 export function loadScreenShareSettings(): ScreenShareSettings {

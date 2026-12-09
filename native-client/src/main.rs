@@ -16,6 +16,7 @@ mod gpu;
 mod ipc;
 mod livekit_client;
 mod mixer;
+mod resolution_adapt;
 mod screen_stats;
 mod system_audio;
 

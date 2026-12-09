@@ -13,6 +13,9 @@ use livekit::prelude::LocalVideoTrack;
 use livekit::webrtc::stats::RtcStats;
 use tracing::{debug, info};
 
+use crate::capture::ResolutionCap;
+use crate::resolution_adapt::ResolutionAdapter;
+
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Cumulative counters of one outbound RTP stream (one simulcast layer).
@@ -147,8 +150,12 @@ pub fn layer_rates(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> Vec<La
         .collect()
 }
 
-/// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted.
-pub async fn run_screen_share_stats(track: LocalVideoTrack) {
+/// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted and, for motion
+/// shares, feeds the bandwidth estimate to the resolution adapter.
+pub async fn run_screen_share_stats(
+    track: LocalVideoTrack,
+    mut adapt: Option<(ResolutionAdapter, ResolutionCap)>,
+) {
     let mut prev: Option<(Snapshot, tokio::time::Instant)> = None;
     let mut ticker = tokio::time::interval(STATS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -189,6 +196,19 @@ pub async fn run_screen_share_stats(track: LocalVideoTrack) {
                     active = l.active,
                     "screen-share sender stats"
                 );
+            }
+            if let Some((adapter, cap)) = adapt.as_mut() {
+                let from = adapter.current_height();
+                if let Some(change) = adapter.on_stats(snap.available_outgoing_bitrate) {
+                    cap.set(change.cap);
+                    info!(
+                        from_height = from,
+                        to_height = change.height,
+                        budget_kbps = change.budget_kbps,
+                        bwe_kbps = format!("{:.0}", snap.available_outgoing_bitrate / 1000.0),
+                        "Screen-share resolution adapted to the available upload"
+                    );
+                }
             }
         }
         prev = Some((snap, now));

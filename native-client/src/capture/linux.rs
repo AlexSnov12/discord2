@@ -347,6 +347,7 @@ struct StreamData {
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     max_w: u32,
     max_h: u32,
+    resolution_cap: super::ResolutionCap,
     min_frame_interval: Duration,
     last_frame: Option<Instant>,
     dropped: u64,
@@ -487,6 +488,7 @@ fn run_pipewire(
         frame_tx,
         max_w: if config.width == 0 { u32::MAX } else { config.width },
         max_h: if config.height == 0 { u32::MAX } else { config.height },
+        resolution_cap: config.resolution_cap.clone(),
         // Allow a little jitter so a 60 Hz compositor isn't decimated to 30 fps.
         min_frame_interval: Duration::from_micros(900_000 / u64::from(fps)),
         last_frame: None,
@@ -730,7 +732,8 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
         return;
     };
 
-    let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, data.max_w, data.max_h);
+    let (cap_w, cap_h) = data.resolution_cap.bounds(data.max_w, data.max_h);
+    let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
     // libyuv needs whole rows (`stride * height`); fall back to the scalar path otherwise.
     let full_rows = offset
         .checked_add(stride * src_h as usize)

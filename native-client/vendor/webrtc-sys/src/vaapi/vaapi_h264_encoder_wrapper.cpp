@@ -1282,7 +1282,17 @@ static int render_sequence(VA264Context* context) {
   VAEncMiscParameterBuffer *misc_param, *misc_param_tmp;
   VAEncMiscParameterRateControl* misc_rate_ctrl;
 
-  context->seq_param.level_idc = 41 /*SH_LEVEL_3*/;
+  // Discord 2: level from the real macroblock rate (Table A-1 MaxMBPS). Upstream
+  // always wrote 4.1, which only covers 1080p30; 1080p60 is level 4.2.
+  {
+    const uint64_t mbs = static_cast<uint64_t>(context->frame_width_mbaligned / 16) *
+                         static_cast<uint64_t>(context->frame_height_mbaligned / 16);
+    const uint64_t mbps =
+        mbs * static_cast<uint64_t>(context->config.frame_rate > 0
+                                        ? context->config.frame_rate
+                                        : 30);
+    context->seq_param.level_idc = mbps <= 245760 ? 41 : (mbps <= 522240 ? 42 : 51);
+  }
   context->seq_param.picture_width_in_mbs = context->frame_width_mbaligned / 16;
   context->seq_param.picture_height_in_mbs =
       context->frame_height_mbaligned / 16;

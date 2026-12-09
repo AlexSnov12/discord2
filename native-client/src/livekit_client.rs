@@ -749,8 +749,17 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
+        // Games/video: drop to 720p/540p when the upload cannot carry the configured
+        // resolution (resolution_adapt.rs). Text/UI keeps its resolution.
+        let adapt = if config.motion {
+            crate::resolution_adapt::ResolutionAdapter::new(config.height, config.fps, config.bitrate_bps)
+                .map(|a| (a, config.resolution_cap.clone()))
+        } else {
+            None
+        };
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
+            adapt,
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------

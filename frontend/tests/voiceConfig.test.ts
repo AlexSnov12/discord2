@@ -116,10 +116,10 @@ describe('voiceConfig', () => {
 
   it('uses game-friendly bitrates and maps game mode / 1080p60 to the motion hint', () => {
     expect(getScreenShareProfile('720p30').maxBitrate).toBe(2_500_000);
-    expect(getScreenShareProfile('1080p30').maxBitrate).toBe(4_000_000);
-    expect(getScreenShareProfile('1080p60').maxBitrate).toBe(6_000_000);
-    expect(getScreenShareProfile('720p60')).toMatchObject({ height: 720, frameRate: 60, maxBitrate: 4_500_000 });
-    expect(getScreenShareProfile('1080p60hq')).toMatchObject({ height: 1080, frameRate: 60, maxBitrate: 10_000_000 });
+    expect(getScreenShareProfile('1080p30').maxBitrate).toBe(5_000_000);
+    expect(getScreenShareProfile('1080p60').maxBitrate).toBe(8_000_000);
+    expect(getScreenShareProfile('720p60')).toMatchObject({ height: 720, frameRate: 60, maxBitrate: 6_000_000 });
+    expect(getScreenShareProfile('1080p60hq')).toMatchObject({ height: 1080, frameRate: 60, maxBitrate: 12_000_000 });
     expect(resolveScreenContentHint(false, '720p60')).toBe('motion');
     expect(resolveScreenContentHint(false, '1080p60hq')).toBe('motion');
     expect(resolveScreenContentHint(false, '720p30')).toBe('detail');

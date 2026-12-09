@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { useState } from 'react';
 import {
   ScreenShareMenu,
+  SCREEN_SHARE_QUALITY_OPTIONS,
   SCREEN_SHARE_SETTINGS_KEY,
   loadScreenShareSettings,
   saveScreenShareSettings,
@@ -93,5 +94,16 @@ describe('ScreenShareMenu', () => {
     expect(summarizeScreenShareSettings(loadScreenShareSettings())).toBe('720p30');
     window.localStorage.setItem(SCREEN_SHARE_SETTINGS_KEY, 'no-json');
     expect(loadScreenShareSettings().quality).toBe('720p30');
+  });
+});
+
+describe('etiquetas de calidad', () => {
+  it('muestran el bitrate real de cada perfil (juegos con más margen)', () => {
+    const labels = Object.fromEntries(SCREEN_SHARE_QUALITY_OPTIONS.map((o) => [o.value, o.label]));
+    expect(labels['720p30']).toBe('720p 30fps (2,5 Mbps)');
+    expect(labels['720p60']).toBe('720p 60fps (6 Mbps) · juegos');
+    expect(labels['1080p30']).toBe('1080p 30fps (5 Mbps)');
+    expect(labels['1080p60']).toBe('1080p 60fps (8 Mbps)');
+    expect(labels['1080p60hq']).toBe('1080p 60fps (12 Mbps) · alta, 1 espectador');
   });
 });

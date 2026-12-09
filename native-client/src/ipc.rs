@@ -173,6 +173,7 @@ impl StartScreenShareParams {
                 .map(|h| h.eq_ignore_ascii_case("motion"))
                 .unwrap_or(d.motion),
             preview_frames: self.preview_frames.unwrap_or(d.preview_frames),
+            resolution_cap: Default::default(),
         };
         (cfg, self.include_system_audio.unwrap_or(false))
     }
@@ -492,6 +493,7 @@ mod tests {
                 show_cursor: false,
                 motion: true,
                 preview_frames: false,
+                resolution_cap: Default::default(),
             }
         );
     }
