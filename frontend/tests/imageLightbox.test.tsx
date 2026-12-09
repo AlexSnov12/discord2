@@ -112,7 +112,7 @@ describe('Chat file attachments', () => {
     expect(screen.queryByLabelText('Carpeta de destino')).not.toBeInTheDocument();
     expect(screen.queryByText(/se guarda de forma permanente/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /enviar mensaje/i }));
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith(1, '', '/api/files/ffff0000'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(1, '', '/api/files/ffff0000', undefined, expect.any(String)));
     expect(upload).toHaveBeenCalledWith(file, { channelId: 1 });
   });
 });

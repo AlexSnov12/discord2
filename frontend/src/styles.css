@@ -391,6 +391,13 @@ h4 {
   color: var(--mx-alarma-texto);
 }
 
+.toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
 .warn-banner {
   background: rgba(240, 180, 90, 0.1);
   color: var(--mx-aviso);

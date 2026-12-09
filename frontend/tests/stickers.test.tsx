@@ -159,7 +159,7 @@ describe('TextChat stickers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stickers' }));
     fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     fireEvent.click((await screen.findAllByRole('button', { name: 'Sticker' }))[0]!);
-    expect(onSend).toHaveBeenCalledWith(5, '', '/api/stickers/aaaaaaaa-0001/image');
+    expect(onSend).toHaveBeenCalledWith(5, '', '/api/stickers/aaaaaaaa-0001/image', undefined, expect.any(String));
     expect(screen.queryByRole('dialog', { name: 'Stickers' })).toBeNull();
   });
 

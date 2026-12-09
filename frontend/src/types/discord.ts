@@ -156,7 +156,7 @@ export interface SpotifyPreview {
 }
 
 export type ClientWsMessage =
-  | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string; replyTo?: number }
+  | { type: 'chat:send'; channelId: number; content: string; attachmentUrl?: string; replyTo?: number; clientId?: string }
   | { type: 'chat:edit'; messageId: number; content: string }
   | { type: 'chat:react'; messageId: number; emoji?: string; stickerId?: string }
   | { type: 'chat:pin'; messageId: number; pinned: boolean }
