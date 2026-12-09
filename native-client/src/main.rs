@@ -10,6 +10,9 @@
 //! [`system_audio::SystemAudioCapture`] during screen share.
 
 mod audio;
+#[cfg(target_os = "linux")]
+mod audio_rt;
+mod audio_stats;
 mod capture;
 mod devices;
 mod gpu;
