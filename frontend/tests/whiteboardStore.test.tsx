@@ -48,7 +48,12 @@ describe('useRoomStore whiteboard channel', () => {
     vi.stubGlobal('WebSocket', MockWebSocket);
 
     render(<Harness />);
-    await waitFor(() => expect(screen.getByTestId('ws')).toHaveTextContent('connected'));
+    // Wait for the socket itself, not only the status text: under load (full suite, publicar.sh)
+    // the assertion could run before the mock socket was registered.
+    await waitFor(() => {
+      expect(sockets.length).toBeGreaterThan(0);
+      expect(screen.getByTestId('ws')).toHaveTextContent('connected');
+    });
     const socket = sockets[sockets.length - 1]!;
 
     act(() => screen.getByRole('button', { name: 'join' }).click());
