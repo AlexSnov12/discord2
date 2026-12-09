@@ -89,6 +89,8 @@ import {
 } from '../utils/listeningPrefs.js';
 import { voicePlayback, type VoiceChannel } from '../utils/voicePlayback.js';
 import { setRemoteSpeaking, useDuckFactor } from '../utils/playlistDucking.js';
+import { publishOverlayTopic } from '../overlay/feed.js';
+import { TOPIC_VOICE, type OverlayVoiceTopic } from '../overlay/topics.js';
 import {
   isViewerParticipant,
   nativeBridge,
@@ -1444,6 +1446,31 @@ export function VoiceStage({
   useEffect(() => {
     if (!compact) setDockPickerOpen(false);
   }, [compact]);
+
+  // Desktop overlay: call roster with who is speaking / muted (no-op without the overlay).
+  const overlayVoice = useMemo<OverlayVoiceTopic>(
+    () => ({
+      channelName: channel.name,
+      participants: participantCards.map((p) => {
+        const avatarUrl = avatarByIdentity.get(p.identity);
+        return {
+          identity: p.identity,
+          name: p.name,
+          ...(avatarUrl ? { avatarUrl } : {}),
+          isLocal: p.isLocal,
+          speaking: speakerIds.has(p.identity) && p.micEnabled,
+          micMuted: !p.micEnabled,
+          deafened: Boolean(p.deafened),
+          sharing: p.screenSharing,
+        };
+      }),
+    }),
+    [channel.name, participantCards, avatarByIdentity, speakerIds],
+  );
+  useEffect(() => {
+    publishOverlayTopic(TOPIC_VOICE, overlayVoice);
+  }, [overlayVoice]);
+  useEffect(() => () => publishOverlayTopic(TOPIC_VOICE, null), []);
 
   const onDeafenedChange = stickers?.onDeafenedChange;
   useEffect(() => {

@@ -22,6 +22,19 @@ const IPC = Object.freeze({
   nativeEvent: 'discord2:native-event',
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
+  // Overlay (docs/overlay.md). Main window ⇄ shell:
+  overlayGetState: 'discord2:overlay-get-state',
+  overlaySetEnabled: 'discord2:overlay-set-enabled',
+  overlaySetDisplay: 'discord2:overlay-set-display',
+  overlaySetHotkeys: 'discord2:overlay-set-hotkeys',
+  overlayRelaunch: 'discord2:overlay-relaunch',
+  // Both windows:
+  overlaySetVisible: 'discord2:overlay-set-visible',
+  overlaySetInteractive: 'discord2:overlay-set-interactive',
+  overlayPost: 'discord2:overlay-post',
+  overlayMessage: 'discord2:overlay-message',
+  overlayState: 'discord2:overlay-state',
+  overlayHotkey: 'discord2:overlay-hotkey',
 });
 
 module.exports = {

@@ -10,7 +10,26 @@ const IPC = Object.freeze({
   nativeEvent: 'discord2:native-event',
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
+  overlayGetState: 'discord2:overlay-get-state',
+  overlaySetEnabled: 'discord2:overlay-set-enabled',
+  overlaySetDisplay: 'discord2:overlay-set-display',
+  overlaySetHotkeys: 'discord2:overlay-set-hotkeys',
+  overlayRelaunch: 'discord2:overlay-relaunch',
+  overlaySetVisible: 'discord2:overlay-set-visible',
+  overlaySetInteractive: 'discord2:overlay-set-interactive',
+  overlayPost: 'discord2:overlay-post',
+  overlayMessage: 'discord2:overlay-message',
+  overlayState: 'discord2:overlay-state',
 });
+// Keep in sync with OVERLAY_API_VERSION in `src/overlayPolicy.js`.
+const OVERLAY_API_VERSION = 1;
+
+function subscribe(channel, callback) {
+  if (typeof callback !== 'function') return () => undefined;
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
 
 contextBridge.exposeInMainWorld(
   'discord2Desktop',
@@ -21,15 +40,29 @@ contextBridge.exposeInMainWorld(
     /** Forwards a JSON-RPC 2.0 request to the native engine; resolves with the raw response. */
     nativeRequest: (request) => ipcRenderer.invoke(IPC.nativeRequest, request),
     /** Subscribes to native media events; returns an unsubscribe function. */
-    onNativeEvent: (callback) => {
-      if (typeof callback !== 'function') return () => undefined;
-      const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on(IPC.nativeEvent, listener);
-      return () => ipcRenderer.removeListener(IPC.nativeEvent, listener);
-    },
+    onNativeEvent: (callback) => subscribe(IPC.nativeEvent, callback),
     /** Goes back to the bundled server picker. */
     openServerSetup: () => ipcRenderer.send(IPC.openServerSetup),
     /** True when the LiveKit RTC port is served on this machine's loopback (local RTC shortcut). */
     probeLocalRtcPort: (port) => ipcRenderer.invoke(IPC.probeLocalRtc, port),
+    /**
+     * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
+     * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.
+     */
+    overlay: Object.freeze({
+      apiVersion: OVERLAY_API_VERSION,
+      getState: () => ipcRenderer.invoke(IPC.overlayGetState),
+      setEnabled: (enabled) => ipcRenderer.invoke(IPC.overlaySetEnabled, enabled === true),
+      setDisplay: (displayId) => ipcRenderer.invoke(IPC.overlaySetDisplay, displayId ?? null),
+      setHotkeys: (hotkeys) => ipcRenderer.invoke(IPC.overlaySetHotkeys, hotkeys),
+      setVisible: (visible) => ipcRenderer.invoke(IPC.overlaySetVisible, visible !== false),
+      setInteractive: (interactive) => ipcRenderer.invoke(IPC.overlaySetInteractive, interactive === true),
+      relaunch: () => ipcRenderer.send(IPC.overlayRelaunch),
+      /** Sends `{ type, ... }` to the overlay page (dropped if it is not open). */
+      post: (message) => ipcRenderer.send(IPC.overlayPost, message),
+      /** Messages from the overlay page. */
+      onMessage: (callback) => subscribe(IPC.overlayMessage, callback),
+      onState: (callback) => subscribe(IPC.overlayState, callback),
+    }),
   }),
 );

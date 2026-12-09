@@ -4088,3 +4088,60 @@ button.chat-image-wrap {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* --- Ajustes › Overlay (solo app de escritorio; docs/overlay.md) ------------------------- */
+.overlay-settings .overlay-restart,
+.overlay-settings .overlay-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.overlay-settings .overlay-actions {
+  justify-content: flex-start;
+}
+
+.overlay-settings .overlay-restart {
+  padding: 0.6rem 0.75rem;
+  background: var(--mx-cinta);
+  border-left: 3px solid var(--mx-aviso);
+}
+
+.overlay-hotkeys,
+.overlay-widgets {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.overlay-hotkey {
+  width: 12rem;
+  min-width: 0;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-sm);
+  text-align: center;
+  cursor: pointer;
+}
+
+.overlay-hotkey.is-error {
+  border-color: var(--mx-alarma);
+}
+
+.overlay-widget-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.75rem;
+  padding: 0 0.75rem 0.6rem;
+  background: var(--mx-cinta);
+}
+
+@media (max-width: 480px) {
+  .overlay-widget-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .overlay-hotkey {
+    width: 9rem;
+  }
+}
