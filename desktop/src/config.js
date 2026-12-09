@@ -20,6 +20,7 @@ const SIDECAR_STABLE_AFTER_MS = 30_000;
 const IPC = Object.freeze({
   nativeRequest: 'discord2:native-request',
   nativeEvent: 'discord2:native-event',
+  captureThumbnails: 'discord2:capture-thumbnails',
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
   localRtcHosts: 'discord2:local-rtc-hosts',

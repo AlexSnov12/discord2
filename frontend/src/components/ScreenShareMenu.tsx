@@ -73,12 +73,14 @@ const FOCUSABLE = 'select, input, button:not([disabled])';
 
 export function ScreenShareMenu({
   sharing,
+  disabled = false,
   settings,
   onChange,
   onStart,
   onStop,
 }: {
   sharing: boolean;
+  disabled?: boolean;
   settings: ScreenShareSettings;
   onChange: (next: ScreenShareSettings) => void;
   onStart: () => void;
@@ -90,10 +92,10 @@ export function ScreenShareMenu({
   const popoverRef = useRef<HTMLDivElement>(null);
   const summary = summarizeScreenShareSettings(settings);
 
-  // Never leave the menu open while sharing: the settings are locked then.
+  // Never leave the menu open while sharing or disabled: the settings are locked then.
   useEffect(() => {
-    if (sharing) setOpen(false);
-  }, [sharing]);
+    if (sharing || disabled) setOpen(false);
+  }, [sharing, disabled]);
 
   useEffect(() => {
     if (!open) return;
@@ -135,15 +137,28 @@ export function ScreenShareMenu({
         ref={triggerRef}
         type="button"
         className={`control-btn ${sharing ? 'active' : ''}`}
+        disabled={disabled}
         aria-haspopup={sharing ? undefined : 'dialog'}
         aria-expanded={sharing ? undefined : open}
-        aria-label={sharing ? 'Dejar de compartir' : `Compartir pantalla ${summary}`}
-        title={sharing ? 'Dejar de compartir' : `Compartir pantalla (${summary})`}
+        aria-label={
+          disabled
+            ? 'Deteniendo transmisión'
+            : sharing
+              ? 'Dejar de compartir'
+              : `Compartir pantalla ${summary}`
+        }
+        title={
+          disabled
+            ? 'Deteniendo la transmisión anterior…'
+            : sharing
+              ? 'Dejar de compartir'
+              : `Compartir pantalla (${summary})`
+        }
         onClick={() => (sharing ? onStop() : setOpen((v) => !v))}
       >
         {sharing ? <MonitorOff size={18} /> : <MonitorUp size={18} />}
-        <span>{sharing ? 'Dejar de compartir' : 'Compartir pantalla'}</span>
-        {!sharing && <small className="screen-share-summary">{summary}</small>}
+        <span>{disabled ? 'Deteniendo…' : sharing ? 'Dejar de compartir' : 'Compartir pantalla'}</span>
+        {!sharing && !disabled && <small className="screen-share-summary">{summary}</small>}
       </button>
       {open && !sharing && (
         <div

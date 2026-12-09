@@ -40,6 +40,16 @@ export interface NativeCaptureSource {
   id: string;
   title: string;
   kind: string;
+  thumbnailUrl?: string;
+}
+
+export interface DesktopCaptureThumbnail {
+  id: string;
+  windowId?: string | null;
+  displayIndex?: number | null;
+  name: string;
+  displayId?: string;
+  thumbnailDataUrl?: string;
 }
 
 export interface NativeScreenShareOptions {
@@ -135,6 +145,7 @@ export interface DesktopShellApi {
   platform?: string;
   nativeRequest?: (request: unknown) => Promise<unknown>;
   onNativeEvent?: (cb: (payload: unknown) => void) => () => void;
+  getCaptureThumbnails?: () => Promise<DesktopCaptureThumbnail[]>;
   openServerSetup?: () => void;
 }
 
@@ -169,6 +180,21 @@ function getDesktopApi(): DesktopShellApi | null {
 /** True when the UI runs inside the Discord 2 desktop app (Electron, or legacy Tauri). */
 export function isDesktopApp(): boolean {
   return getDesktopApi() !== null || getTauriInternals() !== null;
+}
+
+/**
+ * Fetches screen/window thumbnails from the Electron shell (`desktopCapturer`) when
+ * available. Resolves `[]` on older shells or external browsers.
+ */
+export async function getDesktopCaptureThumbnails(): Promise<DesktopCaptureThumbnail[]> {
+  const desktop = getDesktopApi();
+  if (!desktop || typeof desktop.getCaptureThumbnails !== 'function') return [];
+  try {
+    const res = await desktop.getCaptureThumbnails();
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
 }
 
 function getTauriInternals(): TauriInternals | null {

@@ -635,6 +635,22 @@ describe('VoiceStage and useRoomStore integration', () => {
     );
     expect(screen.queryByRole('dialog', { name: /elige qué compartir/i })).not.toBeInTheDocument();
     expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
+
+    // Stopping clears the local broadcast tile immediately while stopScreenShare is still pending.
+    let resolveStop!: () => void;
+    bridgeMocks.stopScreenShare.mockImplementationOnce(
+      () => new Promise<void>((r) => {
+        resolveStop = r;
+      }),
+    );
+    const tile = screen.getByRole('status', { name: /tu transmisión/i });
+    fireEvent.click(within(tile).getByRole('button', { name: /dejar de compartir/i }));
+    expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /deteniendo transmisión/i })).toBeDisabled();
+    act(() => resolveStop());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /compartir pantalla/i })).not.toBeDisabled(),
+    );
   });
 
   it('useRoomStore handles channel:deleted for active voice channel, INVALID_URL, and 4001 WS close', async () => {

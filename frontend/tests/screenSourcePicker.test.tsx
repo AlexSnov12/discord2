@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { ScreenSourcePickerModal, formatSourceTitle } from '../src/components/ScreenSourcePickerModal.js';
+import {
+  ScreenSourcePickerModal,
+  formatSourceTitle,
+  mergeCaptureThumbnails,
+} from '../src/components/ScreenSourcePickerModal.js';
 import type { NativeCaptureSource } from '../src/utils/nativeBridge.js';
 
 const SOURCES: NativeCaptureSource[] = [
@@ -141,5 +145,39 @@ describe('ScreenSourcePickerModal', () => {
     expect(formatSourceTitle({ id: 'display:1', title: '\\\\.\\DISPLAY1', kind: 'display' })).toBe('Pantalla 1');
     expect(formatSourceTitle({ id: 'display:2', title: '\\\\.\\DISPLAY2', kind: 'display' })).toBe('Pantalla 2');
     expect(formatSourceTitle({ id: 'window:1', title: '\\\\.\\DISPLAY1', kind: 'window' })).toBe('\\\\.\\DISPLAY1');
+  });
+
+  it('merges Electron desktopCapturer thumbnails by display index and window HWND and renders them', () => {
+    const merged = mergeCaptureThumbnails(
+      [
+        { id: 'display:65713', title: '\\\\.\\DISPLAY1', kind: 'display' },
+        { id: 'window:854048', title: 'Configuración', kind: 'window' },
+        { id: 'window:3082480', title: 'Configuración', kind: 'window' },
+      ],
+      [
+        { id: 'screen:0:0', displayIndex: 0, name: 'Entire screen', thumbnailDataUrl: 'data:image/jpeg;base64,disp1' },
+        { id: 'window:3082480:0', windowId: 'window:3082480', name: 'Configuración', thumbnailDataUrl: 'data:image/jpeg;base64,win2' },
+      ],
+    );
+    expect(merged[0]!.thumbnailUrl).toBe('data:image/jpeg;base64,disp1');
+    expect(merged[1]!.thumbnailUrl).toBeUndefined();
+    expect(merged[2]!.thumbnailUrl).toBe('data:image/jpeg;base64,win2');
+
+    render(
+      <ScreenSourcePickerModal
+        open
+        sources={merged}
+        loading={false}
+        error={null}
+        qualitySummary="720p30"
+        onRefresh={vi.fn()}
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const imgs = document.body.querySelectorAll('.source-picker-thumb img');
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]).toHaveAttribute('src', 'data:image/jpeg;base64,disp1');
+    expect(imgs[1]).toHaveAttribute('src', 'data:image/jpeg;base64,win2');
   });
 });
