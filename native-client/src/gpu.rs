@@ -24,7 +24,9 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(windows)]
+use tracing::warn;
 
 /// Env var read by `vaapi_display_win32.cpp`: ordered candidate LUIDs.
 pub const ADAPTER_LUIDS_ENV: &str = "DISCORD2_VAAPI_ADAPTER_LUIDS";
