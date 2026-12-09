@@ -1325,7 +1325,11 @@ mod windows_impl {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SystemAudioBackend>>();
         let worker = thread::Builder::new()
             .name("native-sysaudio-wasapi".to_string())
-            .spawn(move || run(mixer, pcm_tx, running, ready_tx))
+            .spawn(move || {
+                // Real-time priority even while the process class is lowered for sharing.
+                crate::gpu::register_audio_thread();
+                run(mixer, pcm_tx, running, ready_tx)
+            })
             .context("Failed to spawn WASAPI loopback thread")?;
         match ready_rx.recv() {
             Ok(Ok(backend)) => Ok((worker, backend)),

@@ -12,7 +12,7 @@
 const { originOf } = require('./policy');
 
 /** Version of the overlay preload API. Bump only on breaking or additive API changes. */
-const OVERLAY_API_VERSION = 1;
+const OVERLAY_API_VERSION = 2;
 const OVERLAY_PATH = '/overlay';
 
 /** Largest relayed message (serialized JSON), so a buggy page cannot flood the IPC. */

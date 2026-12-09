@@ -12,9 +12,11 @@
 mod audio;
 mod capture;
 mod devices;
+mod gpu;
 mod ipc;
 mod livekit_client;
 mod mixer;
+mod resolution_adapt;
 mod screen_stats;
 mod system_audio;
 
@@ -48,6 +50,9 @@ async fn main() -> Result<()> {
     let addr: SocketAddr = raw_addr
         .parse()
         .with_context(|| format!("Invalid NATIVE_CLIENT_ADDR: {raw_addr}"))?;
+
+    // Windows: pick the GPU for the H.264 encoder before any WebRTC factory exists.
+    gpu::configure_encoder_adapter();
 
     let mixer = AudioMixer::new(REMOTE_AUDIO_SAMPLE_RATE, REMOTE_AUDIO_CHANNELS);
     let (client, mut events_rx) = LiveKitClient::new(mixer);

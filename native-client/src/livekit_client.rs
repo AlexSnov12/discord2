@@ -749,8 +749,17 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
+        // Games/video: drop to 720p/540p when the upload cannot carry the configured
+        // resolution (resolution_adapt.rs). Text/UI keeps its resolution.
+        let adapt = if config.motion {
+            crate::resolution_adapt::ResolutionAdapter::new(config.height, config.fps, config.bitrate_bps)
+                .map(|a| (a, config.resolution_cap.clone()))
+        } else {
+            None
+        };
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
+            adapt,
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
@@ -775,6 +784,8 @@ impl LiveKitClient {
             None => None,
         };
 
+        // Capture + encoding must never compete with the game (see `gpu.rs`).
+        crate::gpu::set_sharing_priority(true);
         active.screen_share = Some(ActiveScreenShare {
             capture_session,
             video_pump_task,
@@ -948,6 +959,7 @@ async fn publish_screen_audio(
 }
 
 async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
+    crate::gpu::set_sharing_priority(false);
     share.video_pump_task.abort();
     share.stats_task.abort();
     share.capture_session.stop();
@@ -1089,6 +1101,7 @@ fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
         .unwrap_or(false);
     let chosen = choose_screen_share_encoder(&available, force_software);
     info!(?available, codec = ?chosen.0, backend = ?chosen.1, "Screen-share encoder selected");
+    crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
     chosen
 }
 

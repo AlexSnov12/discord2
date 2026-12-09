@@ -16,12 +16,16 @@ const SCREEN_SHARE_PROFILES: Record<
 > = {
   // Measured with game content: 1.5 Mbps at 720p30 made VP8 drop to ~24 fps.
   '720p30': { width: 1280, height: 720, frameRate: 30, maxBitrate: 2_500_000 },
-  // Games: 60 fps fits in less bandwidth at 720p (1080p60 at 6 Mbps settled around 30 fps).
-  '720p60': { width: 1280, height: 720, frameRate: 60, maxBitrate: 4_500_000 },
-  '1080p30': { width: 1920, height: 1080, frameRate: 30, maxBitrate: 4_000_000 },
-  '1080p60': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 6_000_000 },
-  // Needs ~10 Mbps of server egress per viewer (the VPN tunnel measured ~12 Mbps in total).
-  '1080p60hq': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 10_000_000 },
+  // Games (2.5.1): the desktop engine encodes H.264 Constrained Baseline in hardware, which
+  // needs ~0.07–0.1 bits per pixel to avoid blocks in dark, grainy scenes. A real test at
+  // 1080p60 / 5 Mbps (0.04 bpp) was fluid but full of blocks. 720p60 at 6 Mbps ≈ 0.11 bpp.
+  '720p60': { width: 1280, height: 720, frameRate: 60, maxBitrate: 6_000_000 },
+  '1080p30': { width: 1920, height: 1080, frameRate: 30, maxBitrate: 5_000_000 },
+  // 1080p60 at 8 Mbps ≈ 0.064 bpp. The desktop engine drops to 720p by itself when the
+  // measured upload cannot carry it (native-client `resolution_adapt.rs`).
+  '1080p60': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 8_000_000 },
+  // Needs ~12 Mbps of server egress per viewer (the VPN tunnel measured ~12 Mbps in total).
+  '1080p60hq': { width: 1920, height: 1080, frameRate: 60, maxBitrate: 12_000_000 },
 };
 
 /** `motion` (games/video: keep fps) or `detail` (text/UI: keep sharpness). */

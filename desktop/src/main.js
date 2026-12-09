@@ -18,6 +18,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   desktopCapturer,
   dialog,
@@ -43,6 +44,12 @@ const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
 const {
+  createStorageFlusher,
+  loadDesktopState,
+  pinUserDataPath,
+  saveDesktopState,
+} = require('./persistence');
+const {
   classifyNavigation,
   isPermissionAllowed,
   isSafeExternalUrl,
@@ -56,6 +63,13 @@ const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
 /** Visible name (from the page title); internally the app is still «Discord 2». */
 let visibleName = FALLBACK_APP_NAME;
+/** Updater status for the tray tooltip («Descargando la versión 2.5.1… 42 %»), or null. */
+let updaterStatusText = null;
+
+// userData holds the login (cookies) and the saved server: keep it at the same path across
+// versions, renames and reinstalls (`src/persistence.js`). Must run before anything reads it.
+const USER_DATA = pinUserDataPath(app);
+const desktopState = loadDesktopState(USER_DATA);
 
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
@@ -64,7 +78,7 @@ app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
 // The in-game overlay needs always-on-top + absolute positioning, which Wayland does not offer to
 // Electron: while it is enabled the app runs through XWayland (docs/overlay.md). Chromium only
 // honours `--ozone-platform` from the real command line, so relaunch once with the flag.
-const overlaySettings = loadOverlaySettings(app.getPath('userData'));
+const overlaySettings = loadOverlaySettings(USER_DATA);
 const runningOzone = runningOzoneFor({ platform: process.platform, env: process.env, argv: process.argv });
 const forcedX11 = process.platform === 'linux' && process.argv.includes(X11_FLAG);
 
@@ -107,6 +121,21 @@ let tray = null;
 let quitting = false;
 /** Origin of the Discord 2 server currently loaded in the main window (`https://host[:port]`). */
 let serverOrigin = null;
+/** Flushes cookies + Local Storage to disk soon after they change (set up when ready). */
+let storageFlusher = null;
+
+/** Loads the server picker; it falls back to our copy of the last server (`desktop-state.json`). */
+function loadSetupPage(query = {}) {
+  const q = { ...query };
+  if (desktopState.serverUrl) q.saved = desktopState.serverUrl;
+  return mainWindow.loadFile(SETUP_PAGE, { query: q });
+}
+
+function rememberServer(origin) {
+  if (!origin || desktopState.serverUrl === origin) return;
+  desktopState.serverUrl = origin;
+  saveDesktopState(USER_DATA, desktopState);
+}
 
 function sidecarBinaryPath() {
   if (process.env.DISCORD2_NATIVE_CLIENT) return process.env.DISCORD2_NATIVE_CLIENT;
@@ -123,7 +152,7 @@ function sendToRenderer(channel, payload) {
 }
 
 // Windows has no console for a GUI app: keep the engine's output in
-// %APPDATA%\Discord2\logs\native-client.log (~/.config/Discord2/logs on Linux).
+// %APPDATA%\discord2-desktop\logs\native-client.log (~/.config/discord2-desktop/logs on Linux).
 const nativeLogFile = createRotatingLog({ dir: () => app.getPath('logs') });
 
 const sidecar = new SidecarManager({
@@ -151,7 +180,7 @@ const overlay = new OverlayManager({
   globalShortcut,
   preloadPath: path.join(__dirname, 'overlayPreload.js'),
   settings: overlaySettings,
-  saveSettings: (s) => saveOverlaySettings(app.getPath('userData'), s),
+  saveSettings: (s) => saveOverlaySettings(USER_DATA, s),
   getServerOrigin: () => serverOrigin,
   sendToMain: (channel, payload) => sendToRenderer(channel, payload),
   onStateChange: () => refreshTrayMenu(),
@@ -177,7 +206,32 @@ const updater = createUpdater({
   getMainWindow: () => mainWindow,
   autoUpdater,
   getAppName: () => visibleName,
+  onStatus: (text) => {
+    updaterStatusText = text;
+    refreshTrayTooltip();
+  },
+  onProgress: (value) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (value === null) mainWindow.setProgressBar(-1);
+    else if (value === 'indeterminate') mainWindow.setProgressBar(2, { mode: 'indeterminate' });
+    else mainWindow.setProgressBar(value);
+  },
+  notify: (title, body) => {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title, body, icon: ICON_PATH, silent: true });
+    n.on('click', showMain);
+    n.show();
+  },
+  log: (msg) => {
+    console.warn(msg);
+    nativeLogFile(msg);
+  },
 });
+
+function refreshTrayTooltip() {
+  if (!tray) return;
+  tray.setToolTip(updaterStatusText ? `${visibleName} — ${updaterStatusText}` : visibleName);
+}
 
 // --- Window ---------------------------------------------------------------------------------
 
@@ -199,7 +253,7 @@ function openServerSetup() {
   serverOrigin = null;
   forwarder.close();
   overlay.sync();
-  void mainWindow.loadFile(SETUP_PAGE, { query: { setup: '1' } });
+  void loadSetupPage({ setup: '1' });
   showMain();
 }
 
@@ -243,7 +297,7 @@ function createWindow() {
   // server's brand, live); the tray tooltip and updater dialogs use just the name.
   mainWindow.on('page-title-updated', (_event, title) => {
     visibleName = appNameFromTitle(title);
-    if (tray) tray.setToolTip(visibleName);
+    refreshTrayTooltip();
   });
 
   wc.on('will-navigate', (event, url) => {
@@ -255,7 +309,11 @@ function createWindow() {
   wc.on('did-navigate', (_event, url) => {
     const origin = originOf(url);
     serverOrigin = origin && origin.startsWith('https://') ? origin : null;
-    if (serverOrigin) updater.setServerOrigin(serverOrigin);
+    if (serverOrigin) {
+      updater.setServerOrigin(serverOrigin);
+      rememberServer(serverOrigin);
+      if (storageFlusher) storageFlusher.schedule();
+    }
     overlay.sync();
   });
   wc.setWindowOpenHandler(({ url }) => {
@@ -278,7 +336,7 @@ function createWindow() {
     overlay.dispose();
   });
 
-  void mainWindow.loadFile(SETUP_PAGE);
+  void loadSetupPage();
 }
 
 // --- Permissions ----------------------------------------------------------------------------
@@ -293,6 +351,10 @@ function topLevelUrlOf(webContents) {
 
 function setupPermissions() {
   const ses = session.defaultSession;
+  // A login sets the session cookie: write it to disk soon, not «some time later», so an
+  // installer that kills the app right after does not log the user out.
+  storageFlusher = createStorageFlusher(ses);
+  ses.cookies.on('changed', () => storageFlusher.schedule());
   // The overlay window shares the session (cookies) but never gets media/other permissions.
   ses.setPermissionRequestHandler((webContents, permission, callback) => {
     if (overlay.isOverlayWebContents(webContents)) return callback(false);
@@ -349,7 +411,7 @@ function refreshTrayMenu() {
 function buildTray() {
   // tray.png (24 px) + tray@2x.png (48 px): Electron picks the @2x file on HiDPI.
   tray = new Tray(nativeImage.createFromPath(TRAY_ICON_PATH));
-  tray.setToolTip(visibleName);
+  refreshTrayTooltip();
   refreshTrayMenu();
   tray.on('click', toggleMain);
 }
@@ -386,6 +448,9 @@ function setupOverlayIpc() {
   ipcMain.handle(IPC.overlaySetInteractive, (event, v) =>
     fromEither(event) ? overlay.setInteractive(v === true) : denied(),
   );
+  ipcMain.on(IPC.overlaySetContent, (event, hasContent) => {
+    if (overlay.isOverlaySender(event)) overlay.setContentVisible(hasContent === true);
+  });
   ipcMain.on(IPC.overlayRelaunch, (event) => {
     if (fromMain(event)) overlay.relaunch();
   });
@@ -433,6 +498,7 @@ if (!app.requestSingleInstanceLock()) {
   }
   app.on('before-quit', () => {
     quitting = true;
+    if (storageFlusher) storageFlusher.flushNow();
   });
   app.on('will-quit', () => {
     overlay.dispose();

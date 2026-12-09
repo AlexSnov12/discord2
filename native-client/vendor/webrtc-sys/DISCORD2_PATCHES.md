@@ -51,3 +51,14 @@ software fallback around it (`src/video_encoder_factory.cpp`).
 When upgrading `livekit`/`webrtc-sys`, check whether upstream fixed these, re-vendor,
 and re-apply the diff of `src/vaapi/`, `build.rs` and `src/video_encoder_factory.cpp`
 from git history.
+
+8. **Encoder GPU chosen by the engine (2.5.1)** (`vaapi_display_win32.cpp`). Upstream and
+   patch 6 opened `vaGetDisplayWin32(nullptr)`: the default adapter, i.e. the integrated
+   GPU on a hybrid laptop, which also presents the game. `Open()` now tries the LUIDs in
+   `DISCORD2_VAAPI_ADAPTER_LUIDS` (set by `native-client/src/gpu.rs` from
+   `IDXGIFactory6::EnumAdapterByGpuPreference(HIGH_PERFORMANCE)`) in order, keeps the
+   first with H.264 encode for every later encoder, writes it to
+   `DISCORD2_VAAPI_ADAPTER_SELECTED` for the engine's log, and only then falls back to
+   the default adapter.
+9. **H.264 level from the real macroblock rate (2.5.1)** (`render_sequence`). Upstream
+   always signalled level 4.1 (1080p30 at most); 1080p60 now signals 4.2 (MaxMBPS).

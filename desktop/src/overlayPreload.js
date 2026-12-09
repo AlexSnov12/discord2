@@ -14,9 +14,10 @@ const IPC = Object.freeze({
   overlayMessage: 'discord2:overlay-message',
   overlayState: 'discord2:overlay-state',
   overlayHotkey: 'discord2:overlay-hotkey',
+  overlaySetContent: 'discord2:overlay-set-content',
 });
 // Keep in sync with OVERLAY_API_VERSION in `src/overlayPolicy.js`.
-const OVERLAY_API_VERSION = 1;
+const OVERLAY_API_VERSION = 2;
 
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') return () => undefined;
@@ -40,6 +41,11 @@ contextBridge.exposeInMainWorld(
     /** Messages from the main window. */
     onMessage: (callback) => subscribe(IPC.overlayMessage, callback),
     onState: (callback) => subscribe(IPC.overlayState, callback),
+    /**
+     * API v2: tells the shell whether any widget draws something. With `false` (and outside
+     * edit mode) the shell hides the window, so an idle overlay costs the game nothing.
+     */
+    setContentVisible: (hasContent) => ipcRenderer.send(IPC.overlaySetContent, hasContent === true),
     /** Global shortcut pressed: `'toggle' | 'interact'` (the shell already applied it). */
     onHotkey: (callback) => subscribe(IPC.overlayHotkey, callback),
   }),

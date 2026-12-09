@@ -17,7 +17,8 @@ class VaapiDisplayWin32 {
   VaapiDisplayWin32(const VaapiDisplayWin32&) = delete;
   ~VaapiDisplayWin32() = default;
 
-  // Opens the default adapter and checks that it can encode H.264.
+  // Opens the first candidate adapter (DISCORD2_VAAPI_ADAPTER_LUIDS, else the default)
+  // that can encode H.264.
   bool Open();
 
   // Check if the VAAPI display is open

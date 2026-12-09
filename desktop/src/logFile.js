@@ -8,8 +8,8 @@ const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 /**
  * Append-only log file with one rotated copy. On Windows the app has no console, so the
  * native engine's output (encoder selection, `native capture stats`, `screen-share sender
- * stats`…) would otherwise be lost: it lands in `%APPDATA%\Discord2\logs\native-client.log`
- * (`~/.config/Discord2/logs/` on Linux).
+ * stats`…) would otherwise be lost: it lands in `%APPDATA%\discord2-desktop\logs\native-client.log`
+ * (`~/.config/discord2-desktop/logs/` on Linux).
  *
  * `dir` may be a function so `app.getPath('logs')` is only resolved on the first write.
  * Write errors are swallowed: logging must never break the app.

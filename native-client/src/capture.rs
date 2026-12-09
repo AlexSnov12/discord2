@@ -205,7 +205,39 @@ pub struct CaptureConfig {
     pub motion: bool,
     /// Emit throttled still preview frames (`screen_preview_frame`) for UIs without WebRTC.
     pub preview_frames: bool,
+    /// Live height cap set by the bandwidth adapter (`resolution_adapt.rs`); read per frame.
+    pub resolution_cap: ResolutionCap,
 }
+
+/// Height cap shared between the capture converter and the resolution adapter. `0` = none
+/// (use `CaptureConfig::width/height`). Ignored by `PartialEq` (it is runtime state).
+#[derive(Debug, Clone, Default)]
+pub struct ResolutionCap(Arc<std::sync::atomic::AtomicU32>);
+
+impl ResolutionCap {
+    pub fn set(&self, max_height: u32) {
+        self.0.store(max_height, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Bounding box for the next frame: the configured one, lowered to the cap's height.
+    pub fn bounds(&self, max_w: u32, max_h: u32) -> (u32, u32) {
+        match self.get() {
+            0 => (max_w, max_h),
+            cap => (max_w, max_h.min(cap)),
+        }
+    }
+}
+
+impl PartialEq for ResolutionCap {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for ResolutionCap {}
 
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -213,11 +245,13 @@ impl Default for CaptureConfig {
             fps: 60,
             width: 1920,
             height: 1080,
-            bitrate_bps: 6_000_000,
+            // 1080p60 games need ~8 Mbps with hardware H.264 Baseline (see voiceConfig.ts).
+            bitrate_bps: 8_000_000,
             source_id: None,
             show_cursor: true,
             motion: false,
             preview_frames: true,
+            resolution_cap: ResolutionCap::default(),
         }
     }
 }
@@ -525,7 +559,8 @@ fn run_convert_thread(
         let started = Instant::now();
         let src_w = frame.width as u32;
         let src_h = frame.height as u32;
-        let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, max_w, max_h);
+        let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
+        let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
         if dims != Some((src_w, src_h, dst_w, dst_h)) {
             info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
             dims = Some((src_w, src_h, dst_w, dst_h));
