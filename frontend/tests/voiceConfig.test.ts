@@ -6,6 +6,8 @@ import {
   createVoiceRoomOptions,
   buildScreenShareOptions,
   buildScreenShareAudioPublishOptions,
+  buildScreenShareAudioCapture,
+  supportsRestrictOwnAudio,
   getScreenShareProfile,
   resolveScreenContentHint,
   resolveLiveKitServerUrl,
@@ -37,19 +39,54 @@ describe('voiceConfig', () => {
   });
 
   it('builds screen share options with optional system audio and bandwidth-safe limits', () => {
-    const withAudio = buildScreenShareOptions(true);
-    // System audio is music, not a voice: no browser voice processing, stereo, 48 kHz.
-    expect(withAudio.audio).toEqual({
+    const withAudio = buildScreenShareOptions(true, '720p30', false, true);
+    expect(withAudio.systemAudio).toBe('include');
+    expect(withAudio.resolution).toBeDefined();
+
+    const withoutAudio = buildScreenShareOptions(false);
+    expect(withoutAudio.audio).toBe(false);
+    expect(withoutAudio.systemAudio).toBe('exclude');
+  });
+
+  it('removes our own playback (call voices) from the system audio with restrictOwnAudio when supported', () => {
+    // Music quality: no voice processing at all, stereo, 48 kHz; the page's own audio is excluded.
+    expect(buildScreenShareOptions(true, '720p30', false, true).audio).toEqual({
       echoCancellation: false,
+      restrictOwnAudio: true,
       noiseSuppression: false,
       autoGainControl: false,
       channelCount: 2,
       sampleRate: 48000,
     });
-    expect(withAudio.resolution).toBeDefined();
+  });
 
-    const withoutAudio = buildScreenShareOptions(false);
-    expect(withoutAudio.audio).toBe(false);
+  it('falls back to echo cancellation (never echo) when restrictOwnAudio is missing (Opera, older Chrome)', () => {
+    const audio = buildScreenShareOptions(true, '720p30', false, false).audio;
+    expect(audio).toEqual({
+      echoCancellation: true,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 2,
+      sampleRate: 48000,
+    });
+    expect(audio).not.toHaveProperty('restrictOwnAudio');
+  });
+
+  it('detects restrictOwnAudio from getSupportedConstraints', () => {
+    expect(supportsRestrictOwnAudio({ restrictOwnAudio: true, echoCancellation: true })).toBe(true);
+    expect(supportsRestrictOwnAudio({ echoCancellation: true })).toBe(false);
+    expect(supportsRestrictOwnAudio(undefined)).toBe(false);
+    const original = navigator.mediaDevices;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getSupportedConstraints: () => ({ restrictOwnAudio: true }) },
+    });
+    try {
+      expect(buildScreenShareAudioCapture()).toMatchObject({ restrictOwnAudio: true, echoCancellation: false });
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: original });
+    }
+    expect(buildScreenShareAudioCapture()).toMatchObject({ echoCancellation: true });
   });
 
   it('publishes the stream audio as stereo music without DTX, whatever the mic settings are', () => {

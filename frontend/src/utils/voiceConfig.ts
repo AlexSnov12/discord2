@@ -97,18 +97,40 @@ export function createVoiceRoomOptions(
 }
 
 /**
- * Capture of the shared system/tab audio: music and games, not a voice. The browser's voice
- * processing (echo cancellation, noise suppression, auto gain) must stay off or it chops and
- * pumps the sound, and it stays stereo at 48 kHz. Our RNNoise processor only ever goes on the
- * microphone track.
+ * Capture of the shared system/tab audio: music and games, not a voice. Noise suppression and
+ * auto gain stay off (they chop and pump the sound), and it stays stereo at 48 kHz. Our RNNoise
+ * processor only ever goes on the microphone track.
+ *
+ * Echo: on Windows the shared *system* audio is a loopback of everything the PC plays, call
+ * voices included, so viewers would hear themselves. `restrictOwnAudio` (recent Chrome/Edge)
+ * removes what this page plays from the capture without touching the rest, so echo
+ * cancellation can stay off and keep music quality. Where it is not supported (Opera, older
+ * Chrome) echo cancellation goes back on: a bit less quality, but no echo.
  */
 export const SCREEN_SHARE_AUDIO_CAPTURE = {
-  echoCancellation: false,
   noiseSuppression: false,
   autoGainControl: false,
   channelCount: 2,
   sampleRate: 48000,
 } as const;
+
+type ScreenShareAudioConstraints = MediaTrackConstraints & { restrictOwnAudio?: boolean };
+
+/** Whether the browser can drop its own playback from a display capture (`restrictOwnAudio`). */
+export function supportsRestrictOwnAudio(
+  supported: Record<string, boolean | undefined> | undefined = typeof navigator !== 'undefined'
+    ? (navigator.mediaDevices?.getSupportedConstraints?.() as Record<string, boolean | undefined> | undefined)
+    : undefined,
+): boolean {
+  return supported?.restrictOwnAudio === true;
+}
+
+/** Audio constraints for `getDisplayMedia`, according to what the browser supports. */
+export function buildScreenShareAudioCapture(restrictOwnAudio = supportsRestrictOwnAudio()): ScreenShareAudioConstraints {
+  return restrictOwnAudio
+    ? { ...SCREEN_SHARE_AUDIO_CAPTURE, echoCancellation: false, restrictOwnAudio: true }
+    : { ...SCREEN_SHARE_AUDIO_CAPTURE, echoCancellation: true };
+}
 
 /**
  * Publish options for the screen share (`setScreenShareEnabled`'s third argument). Without them
@@ -134,10 +156,11 @@ export function buildScreenShareOptions(
   includeSystemAudio: boolean,
   screenQuality: ScreenShareQuality = '720p30',
   gameMode = false,
+  restrictOwnAudio = supportsRestrictOwnAudio(),
 ): ScreenShareCaptureOptions {
   const profile = SCREEN_SHARE_PROFILES[screenQuality];
   return {
-    audio: includeSystemAudio ? { ...SCREEN_SHARE_AUDIO_CAPTURE } : false,
+    audio: includeSystemAudio ? (buildScreenShareAudioCapture(restrictOwnAudio) as ScreenShareCaptureOptions['audio']) : false,
     systemAudio: includeSystemAudio ? 'include' : 'exclude',
     selfBrowserSurface: 'exclude',
     contentHint: resolveScreenContentHint(gameMode, screenQuality),

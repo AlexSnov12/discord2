@@ -249,7 +249,8 @@ describe('VoiceStage and useRoomStore integration', () => {
       expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
         true,
         expect.objectContaining({
-          audio: expect.objectContaining({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
+          // jsdom has no restrictOwnAudio: echo cancellation stays on so the call never echoes.
+          audio: expect.objectContaining({ echoCancellation: true, noiseSuppression: false, autoGainControl: false }),
         }),
         expect.objectContaining({ dtx: false, forceStereo: true }),
       );
