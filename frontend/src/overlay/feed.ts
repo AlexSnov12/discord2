@@ -14,7 +14,15 @@ import {
   type OverlayMessage,
 } from './protocol.js';
 
+/**
+ * At most one update per topic every this many ms (the last value always arrives). Speaking
+ * indicators can flip many times a second; each update repaints a window over the game.
+ */
+export const OVERLAY_TOPIC_MIN_INTERVAL_MS = 250;
+
 const snapshots = new Map<string, { json: string; data: unknown }>();
+const lastSentAt = new Map<string, number>();
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let host: OverlayHostApi | null = null;
 let running = false;
 let installed = false;
@@ -69,7 +77,27 @@ export function publishOverlayTopic(topic: string, data: unknown): void {
   if (prev && prev.json === json) return;
   const copy = JSON.parse(json) as unknown;
   snapshots.set(topic, { json, data: copy });
-  post({ type: MSG_FEED, topic, data: copy });
+  if (!host || !running) return;
+  if (pendingTimers.has(topic)) return; // the trailing send will carry the newest value
+  const wait = (lastSentAt.get(topic) ?? -Infinity) + OVERLAY_TOPIC_MIN_INTERVAL_MS - Date.now();
+  if (wait <= 0) {
+    sendTopic(topic);
+    return;
+  }
+  pendingTimers.set(
+    topic,
+    setTimeout(() => {
+      pendingTimers.delete(topic);
+      sendTopic(topic);
+    }, wait),
+  );
+}
+
+function sendTopic(topic: string) {
+  const snap = snapshots.get(topic);
+  if (!snap) return;
+  lastSentAt.set(topic, Date.now());
+  post({ type: MSG_FEED, topic, data: snap.data });
 }
 
 /** One-off event for the overlay (not replayed after a reload). */
@@ -80,6 +108,9 @@ export function emitOverlayEvent(topic: string, data: unknown): void {
 /** Test helper. */
 export function resetOverlayFeedForTests(): void {
   snapshots.clear();
+  lastSentAt.clear();
+  for (const t of pendingTimers.values()) clearTimeout(t);
+  pendingTimers.clear();
   host = null;
   running = false;
   installed = false;

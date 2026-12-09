@@ -35,6 +35,8 @@ const IPC = Object.freeze({
   overlayMessage: 'discord2:overlay-message',
   overlayState: 'discord2:overlay-state',
   overlayHotkey: 'discord2:overlay-hotkey',
+  // Overlay window only (API v2): whether any widget currently draws something.
+  overlaySetContent: 'discord2:overlay-set-content',
 });
 
 module.exports = {

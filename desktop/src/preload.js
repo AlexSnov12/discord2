@@ -22,7 +22,7 @@ const IPC = Object.freeze({
   overlayState: 'discord2:overlay-state',
 });
 // Keep in sync with OVERLAY_API_VERSION in `src/overlayPolicy.js`.
-const OVERLAY_API_VERSION = 1;
+const OVERLAY_API_VERSION = 2;
 
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') return () => undefined;

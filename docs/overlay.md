@@ -20,15 +20,15 @@ ni reinstalar** la app de escritorio, tampoco en Windows (cuyo build es un CI ma
 
 ## Contrato del cascarón: API v1
 
-`OVERLAY_API_VERSION = 1` (en `overlayPolicy.js` y en los dos preloads; un test comprueba que
-coinciden). La web exige como mínimo `OVERLAY_MIN_API` (`frontend/src/overlay/protocol.ts`). Si el
+`OVERLAY_API_VERSION = 2` (en `overlayPolicy.js` y en los dos preloads; un test comprueba que
+coinciden). La v2 (escritorio 2.5.1) solo añade `discord2Overlay.setContentVisible`. La web exige como mínimo `OVERLAY_MIN_API` (`frontend/src/overlay/protocol.ts`). Si el
 cascarón es más antiguo, Ajustes muestra «Actualiza la app de escritorio» y no intenta nada más.
 
 ### `window.discord2Desktop.overlay` (ventana principal, solo en el origen del servidor)
 
 | Miembro | Descripción |
 | --- | --- |
-| `apiVersion` | `1` |
+| `apiVersion` | `2` (desde el escritorio 2.5.1) |
 | `getState()` | `Promise<OverlayShellState>` (ver más abajo) |
 | `setEnabled(bool)` | Activa o desactiva el overlay entero; se guarda en `userData/overlay.json` |
 | `setDisplay(id \| null)` | Pantalla del overlay (`null` = principal) |
@@ -49,6 +49,7 @@ cascarón es más antiguo, Ajustes muestra «Actualiza la app de escritorio» y 
 | `post(msg)` / `onMessage(cb)` | Relé con la ventana principal |
 | `onState(cb)` | Cambios de estado |
 | `onHotkey(cb)` | `'toggle' \| 'interact'`. El cascarón ya aplicó la acción; sirve para que la web reaccione |
+| `setContentVisible(bool)` | API v2 (escritorio 2.5.1). Si algún widget dibuja algo. Con `false` y fuera del modo edición el cascarón oculta la ventana. La web lo comprueba con `typeof` (no existe en la v1) |
 
 ### `OverlayShellState`
 
@@ -105,6 +106,46 @@ Reglas para los widgets:
 Solo hay que tocar el cascarón (y subir `OVERLAY_API_VERSION`) si un widget necesita una
 capacidad nativa nueva, por ejemplo zonas clicables sin el modo edición. La web debe comprobar
 `apiVersion` y degradar si no la tiene.
+
+## Coste en rendimiento (2.5.1)
+
+Una ventana transparente a pantalla completa y siempre encima no es gratis aunque no dibuje nada:
+el compositor (DWM en Windows) tiene que mezclarla con el juego en cada fotograma, y el juego deja
+de poder presentar en *independent flip* (pasa a `Composed: Flip`): más latencia y, con
+sincronización vertical, caídas a la mitad de fps. En la prueba real el juego iba más estable con el
+overlay desactivado. Desde la API v2:
+
+- **La ventana se oculta (no solo se vuelve transparente) cuando ningún widget dibuja nada.** La
+  página observa su propio DOM con un `MutationObserver` (sin temporizadores) y llama a
+  `discord2Overlay.setContentVisible(bool)`; el cascarón muestra la ventana solo si está visible
+  y (hay contenido, o está en modo edición, o la página no lo ha dicho: web antigua). Funciona con
+  cualquier widget sin tocarlo: basta con que devuelva `null` cuando no tiene nada que enseñar.
+- `backgroundThrottling: true` en la ventana del overlay: mientras está oculta, Chromium no pinta y
+  frena sus temporizadores.
+- La ventana principal envía como mucho una actualización por tema cada 250 ms
+  (`OVERLAY_TOPIC_MIN_INTERVAL_MS` en `feed.ts`; el último valor siempre llega): los indicadores de
+  quién habla pueden cambiar muchas veces por segundo y cada cambio repinta una capa sobre el juego.
+- Los widgets no animan en reposo (solo la entrada `ov-pop`) ni tienen temporizadores continuos
+  (solo los de ocultar un aviso).
+- No se desactiva la aceleración por hardware: es global en Electron y empeoraría la ventana
+  principal (vídeo de las transmisiones).
+
+Medición en Linux (Fedora, KWin por XWayland, 12 hilos; CPU de todos los procesos de Electron con
+`app.getAppMetrics()`, media de 20 s, ventana a pantalla completa con el mismo `BrowserWindow`):
+
+| Escenario | CPU total | GPU (proceso) | Página |
+| --- | --- | --- | --- |
+| Oculta (2.5.1, sin widgets visibles) | 0,01 % | 0 % | 0 % |
+| Visible y vacía (2.5.0, sin widgets visibles) | 0,01 % | 0 % | 0 % |
+| Visible, participantes, 10 cambios/s (2.5.0) | 0,21 % | 0,12 % | 0,08 % |
+| Visible, participantes, 4 cambios/s (2.5.1) | 0,10 % | 0,05 % | 0,04 % |
+
+El coste propio del proceso es pequeño y la limitación lo reduce a la mitad. Lo caro en Windows está
+fuera del proceso (DWM y el modo de presentación del juego) y solo se puede medir allí: con PresentMon,
+el `PresentMode` del juego debe ser `Hardware: Independent Flip` mientras el overlay no muestra nada.
+Mientras haya un widget visible (por ejemplo, la lista de participantes durante toda la llamada) el
+juego sigue compuesto: para jugar con el máximo de fps, desactiva ese widget o usa solo los avisos
+(reacciones, «Ahora suena»), que se ocultan solos.
 
 ## Seguridad
 

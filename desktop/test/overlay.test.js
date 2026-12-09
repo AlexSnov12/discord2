@@ -330,6 +330,47 @@ test('interactive and visibility toggles, display choice and hotkeys', async () 
   assert.equal(mgr.settings.hotkeys.toggle, 'F8', 'invalid accelerators are ignored');
 });
 
+test('API v2: an idle overlay hides its window instead of staying transparent on top', async () => {
+  const { mgr, f } = makeManager();
+  mgr.setEnabled(true);
+  await flush();
+  const win = f.windows[0];
+  assert.equal(win.opts.webPreferences.backgroundThrottling, true, 'timers throttled while hidden');
+  assert.equal(win.visible, true, 'a page that never reports content behaves like API v1');
+
+  let shows = 0;
+  const realShow = win.showInactive.bind(win);
+  win.showInactive = () => {
+    shows += 1;
+    realShow();
+  };
+  win.isVisible = () => win.visible;
+
+  mgr.setContentVisible(false);
+  assert.equal(win.visible, false, 'no widget draws anything: hidden');
+  mgr.setContentVisible(true);
+  assert.equal(win.visible, true);
+  mgr.setContentVisible(true);
+  assert.equal(shows, 1, 'repeated reports do not touch the window');
+
+  mgr.setContentVisible(false);
+  mgr.setInteractive(true);
+  assert.equal(win.visible, true, 'edit mode shows the window to place widgets');
+  mgr.setInteractive(false);
+  assert.equal(win.visible, false, 'leaving edit mode with nothing to show hides it again');
+
+  mgr.setContentVisible(true);
+  mgr.setVisible(false);
+  assert.equal(win.visible, false, 'the user toggle still wins');
+  mgr.setVisible(true);
+  assert.equal(win.visible, true);
+
+  // A reload resets to "unknown" (shown) until the page reports again.
+  mgr.setContentVisible(false);
+  win.webContents.emit('did-finish-load');
+  assert.equal(mgr.contentVisible, null);
+});
+
 test('relay only carries sanitized messages, and only to the loaded overlay', async () => {
   const { mgr, f, toMain } = makeManager();
   assert.equal(mgr.relayToOverlay({ type: 'voice' }), false, 'no window yet');

@@ -80,6 +80,11 @@ export interface OverlayClientApi {
   onMessage(cb: (message: OverlayMessage) => void): Unsubscribe;
   onState(cb: (state: OverlayShellState) => void): Unsubscribe;
   onHotkey(cb: (name: OverlayHotkeyName) => void): Unsubscribe;
+  /**
+   * Shell API v2 (desktop 2.5.1): whether any widget draws something. With `false` the shell
+   * hides the window outside edit mode. Missing on older shells (feature-detect).
+   */
+  setContentVisible?(hasContent: boolean): void;
 }
 
 /**

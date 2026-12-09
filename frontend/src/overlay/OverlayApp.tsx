@@ -52,6 +52,39 @@ export function useOverlayFeed(client: OverlayClientApi | null): OverlayFeedStat
   return useMemo(() => ({ topics, onEvent }), [topics, onEvent]);
 }
 
+/** True when some widget draws something (its frame has children besides the edit label). */
+export function stageHasContent(stage: HTMLElement): boolean {
+  for (const frame of stage.querySelectorAll('.ov-widget')) {
+    for (const child of frame.children) {
+      if (!child.classList.contains('ov-edit-label')) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Tells the shell (API v2) whether anything is on screen, so an idle overlay hides its window
+ * instead of staying as a transparent full-screen layer over the game. Event-driven
+ * (MutationObserver): no timers or polling. Works for any widget without changes.
+ */
+function useReportContent(client: OverlayClientApi | null, stage: HTMLElement | null) {
+  useEffect(() => {
+    const report = client?.setContentVisible;
+    if (!client || !stage || typeof report !== 'function') return;
+    let last: boolean | null = null;
+    const check = () => {
+      const has = stageHasContent(stage);
+      if (has === last) return;
+      last = has;
+      report.call(client, has);
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(stage, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [client, stage]);
+}
+
 function useShellState(client: OverlayClientApi | null): OverlayShellState | null {
   const [state, setState] = useState<OverlayShellState | null>(null);
   useEffect(() => {
@@ -134,6 +167,8 @@ export function OverlayApp({ client = getOverlayClient() }: { client?: OverlayCl
   const shell = useShellState(client);
   const prefs = useSyncExternalStore(subscribeOverlayPrefs, getOverlayPrefs, getOverlayPrefs);
   const editing = Boolean(shell?.interactive);
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
+  useReportContent(client, stage);
 
   useEffect(() => {
     document.documentElement.classList.add('overlay-root');
@@ -163,7 +198,7 @@ export function OverlayApp({ client = getOverlayClient() }: { client?: OverlayCl
   }
 
   return (
-    <div className={`overlay-stage${editing ? ' is-editing' : ''}`}>
+    <div ref={setStage} className={`overlay-stage${editing ? ' is-editing' : ''}`}>
       {editing && (
         <div className="ov-edit-banner" role="status">
           <strong>Editando el overlay</strong>

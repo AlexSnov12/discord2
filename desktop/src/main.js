@@ -448,6 +448,9 @@ function setupOverlayIpc() {
   ipcMain.handle(IPC.overlaySetInteractive, (event, v) =>
     fromEither(event) ? overlay.setInteractive(v === true) : denied(),
   );
+  ipcMain.on(IPC.overlaySetContent, (event, hasContent) => {
+    if (overlay.isOverlaySender(event)) overlay.setContentVisible(hasContent === true);
+  });
   ipcMain.on(IPC.overlayRelaunch, (event) => {
     if (fromMain(event)) overlay.relaunch();
   });

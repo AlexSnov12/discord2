@@ -11,6 +11,7 @@ import {
   type OverlayShellState,
 } from '../src/overlay/protocol.js';
 import {
+  OVERLAY_TOPIC_MIN_INTERVAL_MS,
   emitOverlayEvent,
   installOverlayFeed,
   publishOverlayTopic,
@@ -179,6 +180,26 @@ describe('overlay feed (main window)', () => {
     expect(shell.sentToOverlay.at(-1)).toEqual({ type: 'feed', topic: 'voice', data: { a: 2 } });
   });
 
+  it('limits each topic to one update per interval and always delivers the last value', async () => {
+    vi.useFakeTimers();
+    const shell = fakeShell(shellState({ running: true }));
+    installOverlayFeed({ discord2Desktop: { isDesktop: true, overlay: shell.host } });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    publishOverlayTopic('voice', { speaking: 1 });
+    publishOverlayTopic('voice', { speaking: 2 });
+    publishOverlayTopic('voice', { speaking: 3 });
+    publishOverlayTopic('playlist', { id: 'a' });
+    const voice = () => shell.sentToOverlay.filter((m) => m.topic === 'voice').map((m) => m.data);
+    expect(voice()).toEqual([{ speaking: 1 }]);
+    expect(shell.sentToOverlay.some((m) => m.topic === 'playlist')).toBe(true);
+    vi.advanceTimersByTime(OVERLAY_TOPIC_MIN_INTERVAL_MS);
+    expect(voice()).toEqual([{ speaking: 1 }, { speaking: 3 }]);
+    vi.advanceTimersByTime(OVERLAY_TOPIC_MIN_INTERVAL_MS * 4);
+    expect(voice()).toHaveLength(2);
+  });
+
   it('does nothing without a desktop shell', () => {
     installOverlayFeed({});
     expect(() => publishOverlayTopic('voice', null)).not.toThrow();
@@ -263,6 +284,31 @@ describe('overlay page', () => {
 
     act(() => shell.host.post({ type: 'feed', topic: 'voice', data: null }));
     expect(screen.queryByLabelText('Llamada: General')).toBeNull();
+  });
+
+  it('API v2: tells the shell when nothing is on screen so it can hide the window', async () => {
+    const shell = fakeShell();
+    const setContentVisible = vi.fn();
+    const client = { ...shell.client, apiVersion: 2, setContentVisible };
+    render(<OverlayApp client={client} />);
+    expect(setContentVisible).toHaveBeenLastCalledWith(false);
+    const roster = {
+      channelName: 'General',
+      participants: [{ identity: 'user-1', name: 'Ana', isLocal: true, speaking: false, micMuted: false, deafened: false, sharing: false }],
+    };
+    act(() => shell.host.post({ type: 'feed', topic: 'voice', data: roster }));
+    await waitFor(() => expect(setContentVisible).toHaveBeenLastCalledWith(true));
+    const calls = setContentVisible.mock.calls.length;
+    act(() => shell.host.post({ type: 'feed', topic: 'voice', data: { ...roster, channelName: 'Otra' } }));
+    await Promise.resolve();
+    expect(setContentVisible.mock.calls.length).toBe(calls);
+    act(() => shell.host.post({ type: 'feed', topic: 'voice', data: null }));
+    await waitFor(() => expect(setContentVisible).toHaveBeenLastCalledWith(false));
+  });
+
+  it('works with an API v1 shell that cannot hide the window', () => {
+    const shell = fakeShell();
+    expect(() => render(<OverlayApp client={shell.client} />)).not.toThrow();
   });
 
   it('shows stickers sent to my stream for a few seconds', () => {

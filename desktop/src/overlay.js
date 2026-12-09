@@ -71,6 +71,8 @@ class OverlayManager {
     this.window = null;
     this.visible = true;
     this.interactive = false;
+    /** API v2: does any widget draw something? `null` = the page never said (older web). */
+    this.contentVisible = null;
     this.ready = false;
     this.hotkeyErrors = [];
     this.registered = [];
@@ -174,11 +176,29 @@ class OverlayManager {
 
   setInteractive(interactive) {
     this.applyInteractive(interactive === true);
-    if (this.interactive && !this.visible) {
-      this.visible = true;
-      this.applyVisibility();
-    }
+    if (this.interactive && !this.visible) this.visible = true;
+    // Edit mode always shows the window, even with no widget content.
+    this.applyVisibility();
     return this.emitState();
+  }
+
+  /**
+   * From the overlay page (API v2): whether any widget currently draws something. When none
+   * does, the window is hidden (not just transparent): a visible full-screen layered window
+   * keeps the compositor busy over the game and can stop it from using independent flip.
+   */
+  setContentVisible(hasContent) {
+    const next = hasContent === true;
+    if (next === this.contentVisible) return;
+    this.contentVisible = next;
+    this.applyVisibility();
+  }
+
+  /** Whether the window should be on screen right now. */
+  shouldShow() {
+    if (!this.visible) return false;
+    if (this.interactive) return true;
+    return this.contentVisible !== false;
   }
 
   toggleVisible() {
@@ -239,7 +259,8 @@ class OverlayManager {
         webSecurity: true,
         spellcheck: false,
         autoplayPolicy: 'document-user-activation-required',
-        backgroundThrottling: false,
+        // Hidden while idle (setContentVisible): let Chromium throttle its timers then.
+        backgroundThrottling: true,
       },
     });
     this.window = win;
@@ -260,6 +281,8 @@ class OverlayManager {
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-attach-webview', (event) => event.preventDefault());
     wc.on('did-finish-load', () => {
+      // A (re)loaded page reports its content again; until then behave like API v1.
+      this.contentVisible = null;
       this.ready = isOverlayUrl(wc.getURL(), origin());
       if (this.ready) this.sendToOverlay(this.deps.channels.overlayState, this.getState());
     });
@@ -301,6 +324,7 @@ class OverlayManager {
     this.window = null;
     this.ready = false;
     this.interactive = false;
+    this.contentVisible = null;
     if (win && !win.isDestroyed()) win.destroy();
   }
 
@@ -319,7 +343,8 @@ class OverlayManager {
   applyVisibility() {
     const win = this.window;
     if (!win || win.isDestroyed()) return;
-    if (this.visible) {
+    if (this.shouldShow()) {
+      if (typeof win.isVisible === 'function' && win.isVisible()) return;
       win.showInactive();
       win.setAlwaysOnTop(true, 'screen-saver');
     } else {
