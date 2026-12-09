@@ -537,9 +537,9 @@ const AGC_RELEASE_COEFF: f32 = 0.02;
 /// between words keep their gain but long silences don't stay boosted.
 const AGC_SILENCE_DECAY_COEFF: f32 = 0.004;
 /// Hard ceiling of the output (never reached thanks to the soft knee).
-const LIMITER_CEILING: f32 = 0.95;
+pub(crate) const LIMITER_CEILING: f32 = 0.95;
 /// Below this level samples pass untouched; above it they are soft-compressed.
-const LIMITER_KNEE: f32 = 0.80;
+pub(crate) const LIMITER_KNEE: f32 = 0.80;
 
 /// Real-time speech automatic gain control with a soft peak limiter.
 ///
@@ -551,6 +551,12 @@ const LIMITER_KNEE: f32 = 0.80;
 #[derive(Debug, Clone)]
 pub(crate) struct SpeechAgc {
     gain: f32,
+}
+
+impl Default for SpeechAgc {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SpeechAgc {
@@ -614,7 +620,7 @@ impl SpeechAgc {
 /// Identity below [`LIMITER_KNEE`]; above it, smoothly approaches (and never
 /// exceeds) [`LIMITER_CEILING`] with unit slope at the knee.
 #[inline]
-fn soft_limit(x: f32) -> f32 {
+pub(crate) fn soft_limit(x: f32) -> f32 {
     if !x.is_finite() {
         return 0.0;
     }
@@ -1238,7 +1244,12 @@ mod tests {
         };
         let mut out = vec![0.0f32; 960];
         r.render(&mut out);
-        assert!(out.iter().all(|&s| s > 0.99));
+        // Full scale is limited just below the ceiling instead of clipping.
+        assert!(
+            out.iter().all(|&s| s > 0.7 && s <= LIMITER_CEILING + 1e-3),
+            "{:?}",
+            &out[..4]
+        );
     }
 
     #[test]

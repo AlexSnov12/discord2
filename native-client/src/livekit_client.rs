@@ -494,6 +494,16 @@ impl LiveKitClient {
         self.mixer.set_participant_muted(identity, muted);
     }
 
+    /// Master gain of the whole call mix (`1.0` = 100 %, limited so boosts never clip).
+    pub fn set_output_volume(&self, volume: f32) {
+        self.mixer.set_output_volume(volume);
+    }
+
+    /// Per-voice automatic leveling of remote microphones.
+    pub fn set_voice_leveling(&self, enabled: bool) {
+        self.mixer.set_voice_leveling(enabled);
+    }
+
     /// Updates audio settings. Noise suppression toggles live; device or
     /// stereo-mode changes restart the audio pipeline (republishing the mic
     /// track only if its channel layout changed).
