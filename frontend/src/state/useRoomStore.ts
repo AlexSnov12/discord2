@@ -763,6 +763,11 @@ export function useRoomStore() {
     if (sendWs({ type: 'playlist:clear' })) feedback('queueRemove');
   }, [sendWs]);
 
+  /** Mixes the whole queue on the server; the current track stays first and keeps playing. */
+  const shufflePlaylist = useCallback(() => {
+    sendWs({ type: 'playlist:shuffle' });
+  }, [sendWs]);
+
   const subscribeStickerReactions = useCallback((listener: (reaction: StickerReaction) => void) => {
     stickerListenersRef.current.add(listener);
     return () => {
@@ -869,6 +874,7 @@ export function useRoomStore() {
     removePlaylistItem,
     movePlaylistItem,
     clearPlaylist,
+    shufflePlaylist,
     notifyTrackEnded,
     stickerCooldownUntil,
     subscribeStickerReactions,

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildApp } from '../src/index.js';
-import { validateMediaUrl } from '../src/ws/roomHub.js';
+import { shuffleInPlace, validateMediaUrl } from '../src/ws/roomHub.js';
 import type { DB } from '../src/db.js';
 import { saveBufferToFiles } from '../src/routes/files.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
@@ -441,6 +441,55 @@ describe('WebSocket hub', () => {
     );
     expect(titles(added.state)).toEqual(['C', 'A', 'B', 'D']);
     expect(dbOrder()).toEqual(['C', 'A', 'B', 'D']);
+  });
+
+  it('playlist:shuffle mixes the queue keeping the current track first and still playing', async () => {
+    const ana = await connectReady(anaCookie);
+    const names = Array.from({ length: 12 }, (_, i) => `T${i}`);
+    const s = await addTracks(ana, names);
+    // Current = T5, playing at 42 s.
+    await ana.request({ type: 'playlist:control', action: 'select', index: 5 }, (m) => m.type === 'playlist:state');
+    const played = await ana.request({ type: 'playlist:control', action: 'play', positionSec: 42 }, (m) => m.type === 'playlist:state');
+    const before = played.state as QueueState;
+    const shuffled = await ana.request({ type: 'playlist:shuffle' }, (m) => m.type === 'playlist:state');
+    const after = shuffled.state as QueueState;
+    expect(after.queue[0]!.id).toBe(idOf(s, 'T5'));
+    expect(after.currentIndex).toBe(0);
+    expect(after.isPlaying).toBe(true);
+    expect(after.positionSec).toBe(before.positionSec);
+    expect(after.updatedAtMs).toBe(before.updatedAtMs);
+    // Same tracks, nothing lost or duplicated, and the new order is persisted.
+    expect([...titles(after)].sort()).toEqual([...names].sort());
+    expect(dbOrder()).toEqual(titles(after));
+  });
+
+  it('playlist:shuffle is allowed for any member and is a no-op on tiny queues', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const queueLen = (n: number) => (m: Msg) => m.type === 'playlist:state' && (m.state as QueueState).queue.length === n;
+    const one = await addTracks(ana, ['A']);
+    expect(one.queue).toHaveLength(1);
+    // Beto must have seen Ana's broadcast before asking, or a late copy would answer his request.
+    await beto.next(queueLen(1));
+    const r1 = await beto.request({ type: 'playlist:shuffle' }, (m) => m.type === 'error' || m.type === 'playlist:state');
+    expect(r1.type).toBe('playlist:state');
+    expect(titles(r1.state)).toEqual(['A']);
+    expect((r1.state as QueueState).currentIndex).toBe(0);
+    const betoMark = beto.messages.length;
+    const empty = await ana.request({ type: 'playlist:clear' }, queueLen(0));
+    expect(titles(empty.state)).toEqual([]);
+    await beto.next(queueLen(0), betoMark);
+    const r2 = await beto.request({ type: 'playlist:shuffle' }, (m) => m.type === 'error' || m.type === 'playlist:state');
+    expect(r2.type).toBe('playlist:state');
+    expect((r2.state as QueueState).currentIndex).toBe(-1);
+  });
+
+  it('shuffleInPlace keeps every element', () => {
+    const list = [1, 2, 3, 4, 5];
+    let k = 0;
+    const seq = [0.9, 0.1, 0.5, 0.3];
+    shuffleInPlace(list, () => seq[k++ % seq.length]!);
+    expect([...list].sort()).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('playlist:move order survives recreating the hub with the same database', async () => {

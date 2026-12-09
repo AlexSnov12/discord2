@@ -166,6 +166,7 @@ export type ClientWsMessage =
   | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
   | { type: 'playlist:remove'; itemId: string | number }
   | { type: 'playlist:clear' }
+  | { type: 'playlist:shuffle' }
   | { type: 'playlist:ended'; itemId: string | number }
   | { type: 'playlist:move'; itemId: string | number; toIndex: number }
   | {

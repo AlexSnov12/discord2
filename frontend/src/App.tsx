@@ -237,6 +237,7 @@ export function App() {
               onRemove={store.removePlaylistItem}
               onMove={store.movePlaylistItem}
               onClear={store.clearPlaylist}
+              onShuffle={store.shufflePlaylist}
               onEnded={store.notifyTrackEnded}
               joined={store.playlistJoined}
               onJoin={store.joinPlaylist}

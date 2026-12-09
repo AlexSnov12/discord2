@@ -37,6 +37,7 @@ import {
   Minimize2,
   ListOrdered,
   SlidersHorizontal,
+  Shuffle,
 } from 'lucide-react';
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
@@ -76,6 +77,8 @@ interface PlaylistPanelProps {
   /** Mueve una pista de la cola; `toIndex` es el índice final tras moverla. */
   onMove: (itemId: string | number, toIndex: number) => void;
   onClear?: () => void;
+  /** Mezcla toda la cola (la pista actual queda primera y sigue sonando). */
+  onShuffle?: () => void;
   onEnded?: (itemId: string | number) => void;
   /** El usuario participa en la reproducción compartida (solo entonces se crea el reproductor). */
   joined: boolean;
@@ -163,6 +166,7 @@ export function PlaylistPanel({
   onRemove,
   onMove,
   onClear,
+  onShuffle,
   onEnded,
   joined,
   onJoin,
@@ -1167,6 +1171,17 @@ export function PlaylistPanel({
             <span className="queue-header-actions">
               {playlist.queue.length > 0 && (
                 <SaveQueueButton queue={playlist.queue} onSaved={() => setSavedReloadKey((k) => k + 1)} />
+              )}
+              {onShuffle && playlist.queue.length > 1 && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  aria-label="Revolver la cola"
+                  title="Mezclar toda la cola; la canción actual sigue sonando"
+                  onClick={onShuffle}
+                >
+                  <Shuffle size={13} /> Revolver
+                </button>
               )}
               {isAdmin && onClear && playlist.queue.length > 0 && (
                 <button type="button" className="btn-ghost btn-xs" onClick={onClear}>

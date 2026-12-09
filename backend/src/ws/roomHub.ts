@@ -99,6 +99,15 @@ type ErrorCode =
 
 const ERROR_STATUS: Partial<Record<ErrorCode, number>> = { FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, COOLDOWN: 429 };
 
+/** Fisher–Yates: unbiased in-place shuffle. */
+export function shuffleInPlace<T>(list: T[], random: () => number = Math.random): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [list[i], list[j]] = [list[j]!, list[i]!];
+  }
+  return list;
+}
+
 class HubError extends Error {
   constructor(
     readonly code: ErrorCode,
@@ -676,6 +685,24 @@ export function attachWebSocketHub(
         if (currentId !== undefined) {
           playlist.currentIndex = playlist.queue.findIndex((item) => item.id === currentId);
         }
+      }
+      broadcastPlaylist();
+    },
+
+    /**
+     * Mixes the whole queue (tracks from different imported/saved playlists end up interleaved).
+     * The current track moves to the front and keeps playing at the same real position; every
+     * other track goes after it in random order. Like `playlist:move`, any member may do it.
+     */
+    'playlist:shuffle': () => {
+      if (playlist.queue.length >= 2) {
+        const current = playlist.queue[playlist.currentIndex];
+        const rest = playlist.queue.filter((item) => item !== current);
+        shuffleInPlace(rest);
+        playlist.queue = current ? [current, ...rest] : rest;
+        persistOrder(playlist.queue.map((item) => item.id));
+        // Same track, now at index 0; position/isPlaying/updatedAtMs stay untouched.
+        if (current) playlist.currentIndex = 0;
       }
       broadcastPlaylist();
     },
