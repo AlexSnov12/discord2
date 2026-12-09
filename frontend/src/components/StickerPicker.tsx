@@ -425,7 +425,7 @@ export function StickerPicker({
 
   return (
     <div
-      className="sticker-picker"
+      className={`sticker-picker${creating ? " is-creating" : ""}`}
       ref={rootRef}
       role="dialog"
       aria-label="Stickers"

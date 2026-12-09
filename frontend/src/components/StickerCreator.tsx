@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { api } from '../api/client.js';
 import type { StickerInfo } from '../types/discord.js';
-import { DEFAULT_FIT, drawFitted, loadImageFile, renderStickerBlob, type FitOptions, type LoadedImage } from '../utils/stickerImage.js';
+import {
+  ANIMATED_MAX_BYTES,
+  DEFAULT_FIT,
+  STICKER_SIZE,
+  drawFitted,
+  loadImageFile,
+  readAnimatedWebp,
+  renderStickerBlob,
+  type FitOptions,
+  type LoadedImage,
+} from '../utils/stickerImage.js';
 
 export const SOUND_MAX_BYTES = 300 * 1024;
 export const SOUND_MAX_SEC = 10;
@@ -16,6 +26,8 @@ interface StickerCreatorProps {
 /** Create a personal sticker: pick an image, fit it to a square (512x512 WebP), optional sound, name. */
 export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
   const [image, setImage] = useState<LoadedImage | null>(null);
+  /** An animated WebP that already fits: uploaded as-is, without crop controls. */
+  const [animated, setAnimated] = useState<{ file: File; url: string } | null>(null);
   const [fit, setFit] = useState<FitOptions>(DEFAULT_FIT);
   const [sound, setSound] = useState<{ file: File; url: string } | null>(null);
   const [name, setName] = useState('');
@@ -28,6 +40,12 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
       if (image) URL.revokeObjectURL(image.url);
     },
     [image],
+  );
+  useEffect(
+    () => () => {
+      if (animated) URL.revokeObjectURL(animated.url);
+    },
+    [animated],
   );
   useEffect(
     () => () => {
@@ -48,7 +66,19 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
     if (!file) return;
     setError(null);
     try {
+      const anim = await readAnimatedWebp(file);
+      if (anim) {
+        if (anim.width > STICKER_SIZE || anim.height > STICKER_SIZE) {
+          throw new Error(`El sticker animado debe medir como máximo ${STICKER_SIZE}×${STICKER_SIZE}`);
+        }
+        if (file.size > ANIMATED_MAX_BYTES) throw new Error('El sticker animado pesa demasiado (máx. 500 KB)');
+        setImage(null);
+        setAnimated({ file, url: URL.createObjectURL(file) });
+        setName((n) => n || file.name.replace(/\.[^.]+$/, '').slice(0, 40));
+        return;
+      }
       const loaded = await loadImageFile(file);
+      setAnimated(null);
       setImage(loaded);
       setFit(DEFAULT_FIT);
       setName((n) => n || file.name.replace(/\.[^.]+$/, '').slice(0, 40));
@@ -83,12 +113,14 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
   };
 
   const save = async () => {
-    if (!image) return;
+    if (!image && !animated) return;
     setBusy(true);
     setError(null);
     let created: StickerInfo | null = null;
     try {
-      const blob = await renderStickerBlob(image.img, image.width, image.height, fit, 500 * 1024);
+      const blob = animated
+        ? animated.file
+        : await renderStickerBlob(image!.img, image!.width, image!.height, fit, 500 * 1024);
       created = await api.createPersonalSticker(blob, name.trim() || 'Sticker');
       if (sound) {
         const { soundMs } = await api.putStickerSound(created.id, sound.file);
@@ -110,33 +142,11 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
     <div className="sticker-creator" role="group" aria-label="Crear sticker">
       <div className="sticker-creator-row">
         <label className="btn-ghost btn-sm">
-          Elegir imagen (png, jpg, webp, gif)
+          {image || animated ? 'Cambiar imagen' : 'Elegir imagen'}
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => void pickImage(e)} />
         </label>
-      </div>
-      {image && (
-        <>
-          <canvas ref={canvasRef} className="sticker-creator-preview" width={PREVIEW} height={PREVIEW} aria-label="Vista previa" />
-          <div className="sticker-creator-row">
-            <button type="button" className={`btn-ghost btn-sm ${fit.mode === 'cover' ? 'active' : ''}`} aria-pressed={fit.mode === 'cover'} onClick={() => setFit((f) => ({ ...f, mode: 'cover' }))}>
-              Recortar
-            </button>
-            <button type="button" className={`btn-ghost btn-sm ${fit.mode === 'contain' ? 'active' : ''}`} aria-pressed={fit.mode === 'contain'} onClick={() => setFit((f) => ({ ...f, mode: 'contain' }))}>
-              Encajar
-            </button>
-          </div>
-          {fit.mode === 'cover' && (
-            <div className="sticker-creator-sliders">
-              <label>Zoom <input type="range" min={1} max={3} step={0.05} value={fit.zoom} onChange={setNum('zoom')} aria-label="Zoom" /></label>
-              <label>Horizontal <input type="range" min={-1} max={1} step={0.05} value={fit.offsetX} onChange={setNum('offsetX')} aria-label="Posición horizontal" /></label>
-              <label>Vertical <input type="range" min={-1} max={1} step={0.05} value={fit.offsetY} onChange={setNum('offsetY')} aria-label="Posición vertical" /></label>
-            </div>
-          )}
-        </>
-      )}
-      <div className="sticker-creator-row">
         <label className="btn-ghost btn-sm">
-          {sound ? 'Cambiar sonido' : 'Añadir sonido (opcional, mp3/ogg/opus/m4a · ≤10 s · ≤300 KB)'}
+          {sound ? 'Cambiar sonido' : 'Añadir sonido'}
           <input type="file" accept=".mp3,.ogg,.opus,.m4a,audio/*" hidden onChange={pickSound} />
         </label>
         {sound && (
@@ -145,6 +155,37 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
           </button>
         )}
       </div>
+      <p className="sticker-creator-hint">
+        Imagen png, jpg, webp o gif (los WebP animados se guardan animados) · sonido opcional mp3/ogg/opus/m4a, ≤10 s, ≤300 KB
+      </p>
+      {animated && (
+        <div className="sticker-creator-editor">
+          <img src={animated.url} className="sticker-creator-preview" width={PREVIEW} height={PREVIEW} alt="Vista previa" aria-label="Vista previa" />
+          <p className="sticker-creator-hint">Sticker animado: se guarda tal cual, sin recortar.</p>
+        </div>
+      )}
+      {image && (
+        <div className="sticker-creator-editor">
+          <canvas ref={canvasRef} className="sticker-creator-preview" width={PREVIEW} height={PREVIEW} aria-label="Vista previa" />
+          <div className="sticker-creator-controls">
+            <div className="sticker-creator-row">
+              <button type="button" className={`btn-ghost btn-sm ${fit.mode === 'cover' ? 'active' : ''}`} aria-pressed={fit.mode === 'cover'} onClick={() => setFit((f) => ({ ...f, mode: 'cover' }))}>
+                Recortar
+              </button>
+              <button type="button" className={`btn-ghost btn-sm ${fit.mode === 'contain' ? 'active' : ''}`} aria-pressed={fit.mode === 'contain'} onClick={() => setFit((f) => ({ ...f, mode: 'contain' }))}>
+                Encajar
+              </button>
+            </div>
+            {fit.mode === 'cover' && (
+              <div className="sticker-creator-sliders">
+                <label>Zoom <input type="range" min={1} max={3} step={0.05} value={fit.zoom} onChange={setNum('zoom')} aria-label="Zoom" /></label>
+                <label>Horizontal <input type="range" min={-1} max={1} step={0.05} value={fit.offsetX} onChange={setNum('offsetX')} aria-label="Posición horizontal" /></label>
+                <label>Vertical <input type="range" min={-1} max={1} step={0.05} value={fit.offsetY} onChange={setNum('offsetY')} aria-label="Posición vertical" /></label>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       {sound && <audio controls src={sound.url} aria-label="Vista previa del sonido" />}
       <input
         className="sticker-search"
@@ -160,7 +201,7 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
         </div>
       )}
       <div className="sticker-creator-row">
-        <button type="button" className="btn-primary btn-sm" disabled={!image || busy} onClick={() => void save()}>
+        <button type="button" className="btn-primary btn-sm" disabled={(!image && !animated) || busy} onClick={() => void save()}>
           {busy ? 'Guardando…' : 'Guardar sticker'}
         </button>
         <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={onCancel}>
