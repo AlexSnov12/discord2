@@ -108,6 +108,11 @@ export function shuffleInPlace<T>(list: T[], random: () => number = Math.random)
   return list;
 }
 
+/** Client-generated id that lets a retried `chat:send` be recognised instead of duplicated. */
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** How many recent client ids are remembered per user (oldest forgotten first). */
+const CLIENT_ID_MEMORY = 200;
+
 class HubError extends Error {
   constructor(
     readonly code: ErrorCode,
@@ -259,6 +264,8 @@ export function attachWebSocketHub(
 ): RoomHub {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   const clients = new Set<Client>();
+  /** userId → (clientId → message id) of recent chat sends, so a retry is acked, not re-inserted. */
+  const recentClientIds = new Map<number, Map<string, { id: number; channelId: number }>>();
 
   // ---- prepared statements -------------------------------------------------
   const getAvatar = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
@@ -453,11 +460,20 @@ export function attachWebSocketHub(
     ping: (client) => send(client, { type: 'pong', serverNowMs: Date.now() }),
 
     'chat:send': (client, msg) => {
+      // Optional idempotency key: errors echo it and the sender gets it back with its message.
+      const clientId = typeof msg.clientId === 'string' && CLIENT_ID_RE.test(msg.clientId) ? msg.clientId : null;
+      const ack = clientId ? { clientId } : {};
+      const seen = clientId ? recentClientIds.get(client.user.id)?.get(clientId) : undefined;
+      if (clientId && seen) {
+        // Retry of a message already stored (the first ack was lost): confirm, don't duplicate.
+        send(client, { type: 'chat:ack', clientId, messageId: seen.id, channelId: seen.channelId });
+        return;
+      }
       const channelId = msg.channelId;
       const channel = Number.isInteger(channelId)
         ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
         : undefined;
-      if (!channel || channel.type !== 'text') throw new HubError('INVALID_CHANNEL', 'Unknown text channel');
+      if (!channel || channel.type !== 'text') throw new HubError('INVALID_CHANNEL', 'Unknown text channel', ack);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
       const rawAttachment = typeof msg.attachmentUrl === 'string' ? msg.attachmentUrl.trim() : '';
       const attachmentUrl = rawAttachment
@@ -468,16 +484,16 @@ export function attachWebSocketHub(
             : null
         : null;
       if (rawAttachment && !attachmentUrl) {
-        throw new HubError('INVALID_MESSAGE', 'Invalid attachment URL');
+        throw new HubError('INVALID_MESSAGE', 'Invalid attachment URL', ack);
       }
       if ((!content && !attachmentUrl) || content.length > MAX_CHAT_LENGTH) {
-        throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`);
+        throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`, ack);
       }
       let replyTo: number | null = null;
       if (msg.replyTo !== undefined && msg.replyTo !== null) {
         const original = Number.isInteger(msg.replyTo) ? (getMessageMeta.get(msg.replyTo) as MessageMeta | undefined) : undefined;
         if (!original || original.channelId !== channel.id) {
-          throw new HubError('INVALID_MESSAGE', 'The message you are replying to does not exist');
+          throw new HubError('INVALID_MESSAGE', 'The message you are replying to does not exist', ack);
         }
         replyTo = original.id;
       }
@@ -498,7 +514,13 @@ export function attachWebSocketHub(
         reply: getReplyPreview(db, replyTo),
         reactions: [],
       };
-      broadcast({ type: 'chat:message', message });
+      if (clientId) {
+        let mine = recentClientIds.get(client.user.id);
+        if (!mine) recentClientIds.set(client.user.id, (mine = new Map()));
+        mine.set(clientId, { id, channelId: channel.id });
+        if (mine.size > CLIENT_ID_MEMORY) mine.delete(mine.keys().next().value!);
+      }
+      broadcast({ type: 'chat:message', message, ...ack });
     },
 
     'chat:delete': (client, msg) => {

@@ -159,6 +159,30 @@ describe('WebSocket hub', () => {
     expect(row).toEqual({ content: 'hola', channel_id: channelId });
   });
 
+  it('acks chat:send by clientId and never duplicates a retry, even on a new connection', async () => {
+    const channelId = textChannelId();
+    const first = await connectReady(anaCookie);
+    const payload = { type: 'chat:send', channelId, content: 'con adjunto', attachmentUrl: '/api/uploads/abcdef12', clientId: 'retry-abc-123' };
+    const echoed = await first.request(payload, (m) => m.type === 'chat:message');
+    expect(echoed.clientId).toBe('retry-abc-123');
+    // The network drops before the client saw the ack: it reconnects and retries the same send.
+    first.ws.terminate();
+    const again = await connectReady(anaCookie);
+    const mark = again.messages.length;
+    const ack = await again.request(payload, (m) => m.type === 'chat:ack' || m.type === 'chat:message');
+    expect(ack).toMatchObject({ type: 'chat:ack', clientId: 'retry-abc-123', messageId: (echoed.message as { id: number }).id, channelId });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(again.messages.slice(mark).some((m) => m.type === 'chat:message')).toBe(false);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(1);
+
+    // Same id from another user is a different message; errors echo the clientId.
+    const beto = await connectReady(betoCookie);
+    await beto.request({ ...payload, attachmentUrl: undefined }, (m) => m.type === 'chat:message');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(2);
+    const err = await beto.request({ type: 'chat:send', channelId, content: ' ', clientId: 'empty-msg-1' }, (m) => m.type === 'error');
+    expect(err).toMatchObject({ code: 'INVALID_MESSAGE', requestType: 'chat:send', clientId: 'empty-msg-1' });
+  });
+
   it('rejects chat to unknown/voice channels and empty content', async () => {
     const ana = await connectReady(anaCookie);
     const voiceId = (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
