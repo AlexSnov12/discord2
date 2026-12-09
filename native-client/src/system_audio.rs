@@ -15,9 +15,13 @@
 //!   — so the call never reaches the capture. No DSP needed.
 //! * **Older Windows** – classic loopback of the default render endpoint plus
 //!   echo subtraction against the mixer output ([`AudioMixer::output_since`]).
-//! * **Linux** – PipeWire/PulseAudio monitor of the default sink (a `cpal`
-//!   input device whose name contains `monitor`, else `parec` / `pw-record`)
-//!   plus the same echo subtraction.
+//! * **Linux (PipeWire)** – a capture node linked only to the playback streams
+//!   of other applications, excluding the Discord 2 process tree
+//!   ([`crate::system_audio_pipewire`]): the voices never reach the capture,
+//!   no DSP needed. `DISCORD2_SYSTEM_AUDIO=monitor` forces the fallback below.
+//! * **Linux fallback** – PipeWire/PulseAudio monitor of the default sink (a
+//!   `cpal` input device whose name contains `monitor`, else `parec` /
+//!   `pw-record`) plus the same echo subtraction.
 //!
 //! Echo subtraction: the mixer keeps the last second of what it handed to the
 //! output device, indexed by an absolute sample position. A periodic normalized
@@ -64,6 +68,8 @@ pub enum SystemAudioBackend {
     WindowsProcessLoopback,
     /// Windows default-endpoint loopback + echo subtraction.
     WindowsEndpointLoopback,
+    /// Linux PipeWire capture linked to other apps only (no echo by design).
+    LinuxPipeWireApps,
     /// Linux `cpal` monitor device + echo subtraction.
     LinuxCpalMonitor,
     /// Linux `parec`/`pw-record` monitor subprocess + echo subtraction.
@@ -74,7 +80,7 @@ impl SystemAudioBackend {
     /// `true` when Discord 2 voices are removed by subtraction (best effort)
     /// instead of being excluded by the OS.
     pub fn uses_echo_subtraction(self) -> bool {
-        !matches!(self, Self::WindowsProcessLoopback)
+        !matches!(self, Self::WindowsProcessLoopback | Self::LinuxPipeWireApps)
     }
 }
 
@@ -131,7 +137,7 @@ pub const HOST_PID_ENV: &str = "DISCORD2_HOST_PID";
 /// Process whose whole tree is kept out of the Windows process loopback: the desktop app
 /// (Electron main, so its renderers and this engine are excluded too) when it told us its PID,
 /// otherwise this process.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 fn loopback_exclusion_pid(host_pid: Option<&str>, own_pid: u32) -> u32 {
     host_pid
         .and_then(|v| v.trim().parse::<u32>().ok())
@@ -154,14 +160,14 @@ fn platform_start(
 
 /// Converts arbitrary device chunks to 48 kHz stereo and regroups them into
 /// exact 960-sample frames.
-struct FrameAssembler {
+pub(crate) struct FrameAssembler {
     resampler: StreamingResampler,
     resampled: Vec<i16>,
     staged: Vec<i16>,
 }
 
 impl FrameAssembler {
-    fn new(device_rate: u32, device_channels: u16) -> Self {
+    pub(crate) fn new(device_rate: u32, device_channels: u16) -> Self {
         Self {
             resampler: StreamingResampler::new(
                 device_rate,
@@ -174,7 +180,7 @@ impl FrameAssembler {
         }
     }
 
-    fn push(&mut self, data: &[i16], mut emit: impl FnMut(Vec<i16>)) {
+    pub(crate) fn push(&mut self, data: &[i16], mut emit: impl FnMut(Vec<i16>)) {
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
         self.staged.extend_from_slice(&self.resampled);
@@ -197,14 +203,14 @@ impl FrameAssembler {
 }
 
 /// Final per-frame stage: optional echo subtraction, then non-blocking send.
-struct FrameProcessor {
+pub(crate) struct FrameProcessor {
     echo: Option<EchoCanceller>,
     pcm_tx: mpsc::Sender<Vec<i16>>,
     dropped: u64,
 }
 
 impl FrameProcessor {
-    fn new(echo: Option<EchoCanceller>, pcm_tx: mpsc::Sender<Vec<i16>>) -> Self {
+    pub(crate) fn new(echo: Option<EchoCanceller>, pcm_tx: mpsc::Sender<Vec<i16>>) -> Self {
         Self {
             echo,
             pcm_tx,
@@ -213,7 +219,7 @@ impl FrameProcessor {
     }
 
     /// Returns `false` once the receiver is gone (capture should stop).
-    fn process(&mut self, mut frame: Vec<i16>) -> bool {
+    pub(crate) fn process(&mut self, mut frame: Vec<i16>) -> bool {
         if let Some(echo) = self.echo.as_mut() {
             echo.process(&mut frame);
         }
@@ -371,7 +377,7 @@ fn fractional_delay_kernel(frac: f64) -> [f32; NLMS_TAPS] {
 }
 
 /// Removes Discord 2 playback (from the mixer output) out of a monitor capture.
-struct EchoCanceller {
+pub(crate) struct EchoCanceller {
     mixer: Arc<AudioMixer>,
     /// Mixer format → 48 kHz stereo, continuous across pulls.
     ref_resampler: StreamingResampler,
@@ -876,7 +882,7 @@ fn decimate_tail(input: &[f32], factor: usize) -> Vec<f32> {
 /// Sample encodings found in loopback buffers.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PcmEncoding {
+pub(crate) enum PcmEncoding {
     I16,
     I24,
     I32,
@@ -895,7 +901,7 @@ impl PcmEncoding {
 }
 
 /// Decodes little-endian interleaved PCM bytes into `i16` samples, appending to `out`.
-fn decode_pcm_le(bytes: &[u8], encoding: PcmEncoding, out: &mut Vec<i16>) {
+pub(crate) fn decode_pcm_le(bytes: &[u8], encoding: PcmEncoding, out: &mut Vec<i16>) {
     match encoding {
         PcmEncoding::I16 => out.extend(
             bytes
@@ -929,6 +935,29 @@ fn platform_start(
     pcm_tx: mpsc::Sender<Vec<i16>>,
     running: Arc<AtomicBool>,
 ) -> Result<SystemAudioCapture> {
+    let mut errors = Vec::new();
+    if linux_mode_allows_per_app() {
+        let host_pid = loopback_exclusion_pid(std::env::var(HOST_PID_ENV).ok().as_deref(), std::process::id());
+        match crate::system_audio_pipewire::start(&pcm_tx, &running, Some(host_pid)) {
+            Ok(worker) => {
+                return Ok(SystemAudioCapture {
+                    backend: SystemAudioBackend::LinuxPipeWireApps,
+                    running,
+                    worker: Some(worker),
+                    child: None,
+                })
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %format!("{err:#}"),
+                    "Per-app PipeWire capture unavailable; falling back to the sink monitor + echo filter"
+                );
+                errors.push(format!("pipewire: {err:#}"));
+                // The failed attempt may have flipped `running` on a startup timeout.
+                running.store(true, Ordering::Relaxed);
+            }
+        }
+    }
     let cpal_err = match linux::start_cpal_monitor(&mixer, &pcm_tx, &running) {
         Ok(worker) => {
             return Ok(SystemAudioCapture {
@@ -942,7 +971,7 @@ fn platform_start(
     };
     debug!(error = %format!("{cpal_err:#}"), "No cpal monitor device; trying monitor subprocess");
 
-    let mut errors = vec![format!("cpal: {cpal_err:#}")];
+    errors.push(format!("cpal: {cpal_err:#}"));
     for cmd in linux::MONITOR_COMMANDS {
         match linux::start_monitor_process(cmd, &mixer, &pcm_tx, &running) {
             Ok((worker, child)) => {
@@ -960,6 +989,15 @@ fn platform_start(
         "No system audio monitor source available ({})",
         errors.join("; ")
     )
+}
+
+/// `DISCORD2_SYSTEM_AUDIO=monitor` skips the per-app capture (diagnosis / workaround).
+#[cfg(target_os = "linux")]
+pub const SYSTEM_AUDIO_MODE_ENV: &str = "DISCORD2_SYSTEM_AUDIO";
+
+#[cfg(target_os = "linux")]
+fn linux_mode_allows_per_app() -> bool {
+    !std::env::var(SYSTEM_AUDIO_MODE_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("monitor"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1045,7 +1083,8 @@ mod linux {
             .spawn(move || {
                 // Frames from the RT callback are processed here, off the RT thread.
                 let (frame_tx, frame_rx) = sync_channel::<Vec<i16>>(32);
-                let stream = match open_monitor_stream(frame_tx) {
+                let (report_tx, report_rx) = sync_channel::<crate::audio_stats::IoReport>(4);
+                let stream = match open_monitor_stream(frame_tx, report_tx) {
                     Ok(stream) => stream,
                     Err(err) => {
                         let _ = ready_tx.send(Err(err));
@@ -1056,6 +1095,7 @@ mod linux {
 
                 let mut processor = FrameProcessor::new(Some(EchoCanceller::new(mixer)), pcm_tx);
                 while running_t.load(Ordering::Relaxed) {
+                    crate::audio_stats::drain_reports(&report_rx, |_| None);
                     match frame_rx.recv_timeout(Duration::from_millis(50)) {
                         Ok(frame) => {
                             if !processor.process(frame) {
@@ -1086,7 +1126,10 @@ mod linux {
         }
     }
 
-    fn open_monitor_stream(frame_tx: SyncSender<Vec<i16>>) -> Result<cpal::Stream> {
+    fn open_monitor_stream(
+        frame_tx: SyncSender<Vec<i16>>,
+        report_tx: SyncSender<crate::audio_stats::IoReport>,
+    ) -> Result<cpal::Stream> {
         let host = cpal::default_host();
         let device = host
             .input_devices()
@@ -1105,14 +1148,20 @@ mod linux {
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let assembler = FrameAssembler::new(config.sample_rate.0, config.channels);
+        let stats = crate::audio_stats::IoStats::new(
+            "system-audio-monitor",
+            config.sample_rate.0,
+            config.channels,
+            Some(report_tx),
+        );
 
         let stream = match format {
-            SampleFormat::I16 => build::<i16>(&device, &config, assembler, frame_tx),
-            SampleFormat::U16 => build::<u16>(&device, &config, assembler, frame_tx),
-            SampleFormat::I32 => build::<i32>(&device, &config, assembler, frame_tx),
-            SampleFormat::F32 => build::<f32>(&device, &config, assembler, frame_tx),
-            SampleFormat::F64 => build::<f64>(&device, &config, assembler, frame_tx),
-            SampleFormat::U8 => build::<u8>(&device, &config, assembler, frame_tx),
+            SampleFormat::I16 => build::<i16>(&device, &config, assembler, frame_tx, stats),
+            SampleFormat::U16 => build::<u16>(&device, &config, assembler, frame_tx, stats),
+            SampleFormat::I32 => build::<i32>(&device, &config, assembler, frame_tx, stats),
+            SampleFormat::F32 => build::<f32>(&device, &config, assembler, frame_tx, stats),
+            SampleFormat::F64 => build::<f64>(&device, &config, assembler, frame_tx, stats),
+            SampleFormat::U8 => build::<u8>(&device, &config, assembler, frame_tx, stats),
             other => bail!("Unsupported monitor sample format: {other:?}"),
         }
         .with_context(|| format!("Failed to open monitor device '{name}'"))?;
@@ -1131,6 +1180,7 @@ mod linux {
         config: &StreamConfig,
         mut assembler: FrameAssembler,
         frame_tx: SyncSender<Vec<i16>>,
+        mut stats: crate::audio_stats::IoStats,
     ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: SizedSample,
@@ -1140,6 +1190,8 @@ mod linux {
         device.build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
+                crate::gpu::register_audio_thread();
+                stats.on_callback(data.len());
                 converted.clear();
                 converted.extend(data.iter().map(|&s| i16::from_sample_(s)));
                 assembler.push(&converted, |frame| {
@@ -1187,6 +1239,13 @@ mod linux {
                     FrameAssembler::new(SYSTEM_AUDIO_SAMPLE_RATE, SYSTEM_AUDIO_CHANNELS);
                 let mut processor = FrameProcessor::new(Some(EchoCanceller::new(mixer)), pcm_tx);
                 let mut ready = Some(ready_tx);
+                let (report_tx, report_rx) = sync_channel::<crate::audio_stats::IoReport>(4);
+                let mut stats = crate::audio_stats::IoStats::new(
+                    program,
+                    SYSTEM_AUDIO_SAMPLE_RATE,
+                    SYSTEM_AUDIO_CHANNELS,
+                    Some(report_tx),
+                );
 
                 while running_t.load(Ordering::Relaxed) {
                     if let Err(err) = stdout.read_exact(&mut bytes) {
@@ -1206,6 +1265,8 @@ mod linux {
                     }
                     samples.clear();
                     decode_pcm_le(&bytes, PcmEncoding::I16, &mut samples);
+                    stats.on_callback(samples.len());
+                    crate::audio_stats::drain_reports(&report_rx, |_| None);
                     let mut alive = true;
                     assembler.push(&samples, |frame| alive &= processor.process(frame));
                     if !alive {

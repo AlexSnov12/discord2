@@ -23,6 +23,8 @@ mod mixer;
 mod resolution_adapt;
 mod screen_stats;
 mod system_audio;
+#[cfg(target_os = "linux")]
+mod system_audio_pipewire;
 
 use std::net::SocketAddr;
 
