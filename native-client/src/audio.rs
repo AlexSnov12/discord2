@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
+use crate::audio_stats::{IoReport, IoStats};
 use crate::mixer::{AudioMixer, StreamingResampler};
 
 /// Frame size required by `nnnoiseless` (10 ms at 48 kHz, mono).
@@ -278,7 +279,7 @@ impl AudioPipeline {
     /// when the capture format isn't 48 kHz mono (e.g. stereo music mode).
     pub fn set_rnnoise_enabled(&self, enabled: bool) {
         self.rnnoise_enabled.store(enabled, Ordering::Relaxed);
-        debug!(enabled, "Noise suppression state updated");
+        info!(enabled, "Noise suppression state updated");
     }
 
     /// Signals the audio thread to stop and waits for it to exit cleanly.
@@ -310,8 +311,15 @@ fn effective_config(mut config: AudioConfig, settings: &RuntimeAudioSettings) ->
 
 fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Result<()>>) {
     let host = cpal::default_host();
+    info!(
+        host = ?host.id(),
+        rnnoise_enabled = params.settings.rnnoise_enabled,
+        stereo_music_mode = params.settings.stereo_music_mode,
+        "Starting audio streams"
+    );
+    let (report_tx, report_rx) = std::sync::mpsc::sync_channel::<IoReport>(8);
 
-    let input_stream = match open_input_stream(&host, &params) {
+    let input_stream = match open_input_stream(&host, &params, report_tx.clone()) {
         Ok(stream) => stream,
         Err(err) => {
             error!(error = %format!("{err:#}"), "Failed to open audio input");
@@ -321,7 +329,7 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
     };
 
     // Playback failures degrade to capture-only instead of aborting the call.
-    let output_stream = match open_output_stream(&host, &params) {
+    let output_stream = match open_output_stream(&host, &params, report_tx) {
         Ok(stream) => Some(stream),
         Err(err) => {
             warn!(error = %format!("{err:#}"), "Audio output unavailable; continuing capture-only");
@@ -348,6 +356,9 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
 
     while params.running.load(Ordering::Relaxed) {
         thread::sleep(std::time::Duration::from_millis(25));
+        crate::audio_stats::drain_reports(&report_rx, |r| {
+            (r.kind == "output").then(|| params.mixer.take_underruns())
+        });
     }
 
     drop(output_stream);
@@ -529,7 +540,11 @@ fn stream_config(neg: &NegotiatedConfig) -> StreamConfig {
 // Input path
 // ---------------------------------------------------------------------------
 
-fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::Stream> {
+fn open_input_stream(
+    host: &cpal::Host,
+    params: &ThreadParams,
+    report_tx: std::sync::mpsc::SyncSender<IoReport>,
+) -> Result<cpal::Stream> {
     let (requested, _route) = route_device(params.settings.input_device_id.as_deref());
     let devices = host
         .input_devices()
@@ -580,14 +595,15 @@ fn open_input_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::S
         params.mixer.input_controls(),
     );
     let cfg = stream_config(&neg);
+    let stats = IoStats::new("input", neg.sample_rate, neg.channels, Some(report_tx));
 
     let stream = match neg.format {
-        SampleFormat::F32 => build_input::<f32>(&device, &cfg, processor),
-        SampleFormat::I16 => build_input::<i16>(&device, &cfg, processor),
-        SampleFormat::I32 => build_input::<i32>(&device, &cfg, processor),
-        SampleFormat::U16 => build_input::<u16>(&device, &cfg, processor),
-        SampleFormat::F64 => build_input::<f64>(&device, &cfg, processor),
-        SampleFormat::U8 => build_input::<u8>(&device, &cfg, processor),
+        SampleFormat::F32 => build_input::<f32>(&device, &cfg, processor, stats),
+        SampleFormat::I16 => build_input::<i16>(&device, &cfg, processor, stats),
+        SampleFormat::I32 => build_input::<i32>(&device, &cfg, processor, stats),
+        SampleFormat::U16 => build_input::<u16>(&device, &cfg, processor, stats),
+        SampleFormat::F64 => build_input::<f64>(&device, &cfg, processor, stats),
+        SampleFormat::U8 => build_input::<u8>(&device, &cfg, processor, stats),
         other => bail!("Unsupported cpal input sample format: {other:?}"),
     }
     .context("Failed to build cpal input stream")?;
@@ -598,6 +614,7 @@ fn build_input<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     mut processor: CaptureProcessor,
+    mut stats: IoStats,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample,
@@ -607,6 +624,7 @@ where
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             crate::gpu::register_audio_thread();
+            stats.on_callback(data.len());
             processor.process(data)
         },
         |err| error!(error = %err, "cpal input stream error"),
@@ -659,6 +677,17 @@ const AGC_RELEASE_COEFF: f32 = 0.02;
 /// Per-10 ms decay toward unity gain during silence (~2.5 s), so pauses
 /// between words keep their gain but long silences don't stay boosted.
 const AGC_SILENCE_DECAY_COEFF: f32 = 0.004;
+/// Speech must stand this far above the measured background (×3.16 ≈ +10 dB) to be
+/// boosted. Before, anything over the fixed gate counted as speech, so a noisy mic
+/// (the Steam Deck's internal one, or any mic with noise suppression off) sits around
+/// −50 dBFS and its hiss was raised up to +15.5 dB in every pause: low "static".
+const AGC_SPEECH_SNR: f32 = 3.16;
+/// The boost never lifts the background above this level (same as the gate, −55 dBFS).
+const AGC_MAX_BOOSTED_NOISE_RMS: f32 = AGC_NOISE_GATE_RMS;
+/// Background estimate: minimum frame RMS over the last 15 × 10 frames (≈ 1.5 s),
+/// short enough to follow a fan turning on, long enough to span pauses between words.
+const AGC_FLOOR_BLOCK_FRAMES: u32 = 10;
+const AGC_FLOOR_BLOCKS: usize = 15;
 /// Hard ceiling of the output (never reached thanks to the soft knee).
 pub(crate) const LIMITER_CEILING: f32 = 0.95;
 /// Below this level samples pass untouched; above it they are soft-compressed.
@@ -674,6 +703,11 @@ pub(crate) const LIMITER_KNEE: f32 = 0.80;
 #[derive(Debug, Clone)]
 pub(crate) struct SpeechAgc {
     gain: f32,
+    /// Minimum RMS of each finished block (`INFINITY` = not measured yet).
+    floor_blocks: [f32; AGC_FLOOR_BLOCKS],
+    floor_next: usize,
+    block_min: f32,
+    block_frames: u32,
 }
 
 impl Default for SpeechAgc {
@@ -684,7 +718,38 @@ impl Default for SpeechAgc {
 
 impl SpeechAgc {
     pub(crate) fn new() -> Self {
-        Self { gain: 1.0 }
+        Self {
+            gain: 1.0,
+            floor_blocks: [f32::INFINITY; AGC_FLOOR_BLOCKS],
+            floor_next: 0,
+            block_min: f32::INFINITY,
+            block_frames: 0,
+        }
+    }
+
+    /// Tracks the background level (windowed minimum of frame RMS) and returns it.
+    fn update_noise_floor(&mut self, rms: f32) -> f32 {
+        if rms.is_finite() {
+            self.block_min = self.block_min.min(rms);
+        }
+        self.block_frames += 1;
+        let floor = self
+            .floor_blocks
+            .iter()
+            .copied()
+            .fold(self.block_min, f32::min);
+        if self.block_frames >= AGC_FLOOR_BLOCK_FRAMES {
+            self.floor_blocks[self.floor_next] = self.block_min;
+            self.floor_next = (self.floor_next + 1) % AGC_FLOOR_BLOCKS;
+            self.block_min = f32::INFINITY;
+            self.block_frames = 0;
+        }
+        floor
+    }
+
+    #[cfg(test)]
+    pub(crate) fn noise_floor(&self) -> f32 {
+        self.floor_blocks.iter().copied().fold(self.block_min, f32::min)
     }
 
     #[cfg(test)]
@@ -708,11 +773,16 @@ impl SpeechAgc {
         }
         let rms = (sum_sq / frame.len() as f64).sqrt() as f32;
 
+        let floor = self.update_noise_floor(rms);
+        // Highest gain that keeps the background under the gate.
+        let max_gain = (AGC_MAX_BOOSTED_NOISE_RMS / floor.max(1e-6)).clamp(1.0, AGC_MAX_GAIN);
+        let speech = rms.is_finite() && rms >= AGC_NOISE_GATE_RMS && rms >= floor * AGC_SPEECH_SNR;
+
         let prev = if self.gain.is_finite() { self.gain } else { 1.0 };
-        let mut next = if !rms.is_finite() || rms < AGC_NOISE_GATE_RMS {
-            prev + (1.0 - prev) * AGC_SILENCE_DECAY_COEFF
+        let mut next = if !speech {
+            (prev + (1.0 - prev) * AGC_SILENCE_DECAY_COEFF).min(max_gain)
         } else {
-            let desired = (AGC_TARGET_RMS / rms).clamp(AGC_MIN_GAIN, AGC_MAX_GAIN);
+            let desired = (AGC_TARGET_RMS / rms).clamp(AGC_MIN_GAIN, max_gain);
             let coeff = if desired < prev {
                 AGC_ATTACK_COEFF
             } else {
@@ -915,7 +985,11 @@ impl CaptureProcessor {
 // Output path
 // ---------------------------------------------------------------------------
 
-fn open_output_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::Stream> {
+fn open_output_stream(
+    host: &cpal::Host,
+    params: &ThreadParams,
+    report_tx: std::sync::mpsc::SyncSender<IoReport>,
+) -> Result<cpal::Stream> {
     let (requested, _route) = route_device(params.settings.output_device_id.as_deref());
     let devices = host
         .output_devices()
@@ -960,14 +1034,15 @@ fn open_output_stream(host: &cpal::Host, params: &ThreadParams) -> Result<cpal::
         scratch: Vec::new(),
     };
     let cfg = stream_config(&neg);
+    let stats = IoStats::new("output", neg.sample_rate, neg.channels, Some(report_tx));
 
     let stream = match neg.format {
-        SampleFormat::F32 => build_output::<f32>(&device, &cfg, renderer),
-        SampleFormat::I16 => build_output::<i16>(&device, &cfg, renderer),
-        SampleFormat::I32 => build_output::<i32>(&device, &cfg, renderer),
-        SampleFormat::U16 => build_output::<u16>(&device, &cfg, renderer),
-        SampleFormat::F64 => build_output::<f64>(&device, &cfg, renderer),
-        SampleFormat::U8 => build_output::<u8>(&device, &cfg, renderer),
+        SampleFormat::F32 => build_output::<f32>(&device, &cfg, renderer, stats),
+        SampleFormat::I16 => build_output::<i16>(&device, &cfg, renderer, stats),
+        SampleFormat::I32 => build_output::<i32>(&device, &cfg, renderer, stats),
+        SampleFormat::U16 => build_output::<u16>(&device, &cfg, renderer, stats),
+        SampleFormat::F64 => build_output::<f64>(&device, &cfg, renderer, stats),
+        SampleFormat::U8 => build_output::<u8>(&device, &cfg, renderer, stats),
         other => bail!("Unsupported cpal output sample format: {other:?}"),
     }
     .context("Failed to build cpal output stream")?;
@@ -978,6 +1053,7 @@ fn build_output<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     mut renderer: PlaybackRenderer,
+    mut stats: IoStats,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample + FromSample<i16>,
@@ -986,6 +1062,7 @@ where
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             crate::gpu::register_audio_thread();
+            stats.on_callback(data.len());
             renderer.render(data)
         },
         |err| error!(error = %err, "cpal output stream error"),
@@ -1064,14 +1141,35 @@ mod tests {
 
     const LIMIT_I16: i16 = (LIMITER_CEILING * 32768.0) as i16 + 1;
 
+    /// Speech-like test signal: 400 ms of tone, 100 ms pause (real speech has gaps, which
+    /// is how the AGC tells it apart from steady background noise).
+    fn speech_frame(amplitude: f32, n: usize) -> Vec<i16> {
+        if n % 50 < 40 {
+            sine_frame(amplitude, n * RNNOISE_FRAME_SIZE)
+        } else {
+            vec![0; RNNOISE_FRAME_SIZE]
+        }
+    }
+
+    /// Deterministic white noise at roughly `rms` (0..1).
+    fn noise_frame(rms: f32, seed: &mut u32) -> Vec<i16> {
+        (0..RNNOISE_FRAME_SIZE)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let u = (*seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0; // uniform ±1, rms 0.577
+                (u / 0.577 * rms * 32768.0) as i16
+            })
+            .collect()
+    }
+
     #[test]
     fn agc_boosts_quiet_speech_toward_target() {
         let mut agc = SpeechAgc::new();
-        // 2 s of quiet speech-level tone (~-37 dBFS RMS).
-        for n in 0..199 {
-            agc.process(&mut sine_frame(0.02, n * RNNOISE_FRAME_SIZE));
+        // 2 s of quiet speech-level tone (~-37 dBFS RMS) with pauses.
+        for n in 0..200 {
+            agc.process(&mut speech_frame(0.02, n));
         }
-        let mut last = sine_frame(0.02, 199 * RNNOISE_FRAME_SIZE);
+        let mut last = speech_frame(0.02, 200);
         agc.process(&mut last);
         let in_rms = rms(&sine_frame(0.02, 0));
         let out_rms = rms(&last);
@@ -1104,7 +1202,7 @@ mod tests {
     fn agc_never_clips_after_boost_when_speech_gets_loud() {
         let mut agc = SpeechAgc::new();
         for n in 0..200 {
-            let mut f = sine_frame(0.02, n * RNNOISE_FRAME_SIZE);
+            let mut f = speech_frame(0.02, n);
             agc.process(&mut f);
         }
         assert!(agc.gain() > 5.0);
@@ -1128,7 +1226,7 @@ mod tests {
 
         // Boost, then silence: the gain must move back toward unity.
         for n in 0..200 {
-            let mut f = sine_frame(0.02, n * RNNOISE_FRAME_SIZE);
+            let mut f = speech_frame(0.02, n);
             agc.process(&mut f);
         }
         let boosted = agc.gain();
@@ -1137,6 +1235,51 @@ mod tests {
         }
         assert!(agc.gain() < boosted && agc.gain() >= 1.0, "{boosted} -> {}", agc.gain());
         assert!(agc.gain() < 1.0 + (boosted - 1.0) * 0.2);
+    }
+
+    /// A hissy mic (−48 dBFS of noise, above the fixed gate) with speech on top: the
+    /// hiss between words must not be amplified, and the speech gets no boost that would
+    /// lift that hiss above the gate.
+    #[test]
+    fn agc_never_amplifies_the_background_of_a_noisy_mic() {
+        let mut agc = SpeechAgc::new();
+        let mut seed = 7u32;
+        let noise_rms = 0.004;
+        for n in 0..600 {
+            let mut f = noise_frame(noise_rms, &mut seed);
+            if n % 50 < 30 {
+                // Speech burst on top of the hiss.
+                for (s, t) in f.iter_mut().zip(sine_frame(0.08, n * RNNOISE_FRAME_SIZE)) {
+                    *s = s.saturating_add(t);
+                }
+            }
+            let input_rms = rms(&f);
+            agc.process(&mut f);
+            if n > 200 && n % 50 >= 35 {
+                // Pause: only hiss.
+                assert!(rms(&f) <= input_rms * 1.05, "frame {n}: hiss boosted {} -> {}", input_rms, rms(&f));
+            }
+        }
+        let floor = agc.noise_floor();
+        assert!(floor > 0.002 && floor < 0.006, "floor {floor}");
+        assert!(agc.gain() <= 1.0 + 1e-3, "gain {}", agc.gain());
+    }
+
+    /// Same speech on a clean mic (noise suppression on) is still boosted.
+    #[test]
+    fn agc_still_boosts_speech_over_a_quiet_background() {
+        let mut agc = SpeechAgc::new();
+        let mut seed = 11u32;
+        for n in 0..300 {
+            let mut f = noise_frame(0.0001, &mut seed);
+            if n % 50 < 40 {
+                for (s, t) in f.iter_mut().zip(sine_frame(0.02, n * RNNOISE_FRAME_SIZE)) {
+                    *s = s.saturating_add(t);
+                }
+            }
+            agc.process(&mut f);
+        }
+        assert!(agc.gain() > 4.0, "gain {}", agc.gain());
     }
 
     #[test]
@@ -1171,8 +1314,8 @@ mod tests {
                 Arc::new(InputControls::default()),
             );
         assert!(p.agc.is_some());
-        for n in 0..200 {
-            p.process_i16(&sine_frame(0.02, n * RNNOISE_FRAME_SIZE));
+        for n in 0..201 {
+            p.process_i16(&speech_frame(0.02, n));
         }
         let frames = drain(&mut rx);
         let last = frames.last().expect("frames");

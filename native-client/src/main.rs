@@ -10,6 +10,9 @@
 //! [`system_audio::SystemAudioCapture`] during screen share.
 
 mod audio;
+#[cfg(target_os = "linux")]
+mod audio_rt;
+mod audio_stats;
 mod capture;
 mod devices;
 mod gpu;
@@ -20,6 +23,8 @@ mod mixer;
 mod resolution_adapt;
 mod screen_stats;
 mod system_audio;
+#[cfg(target_os = "linux")]
+mod system_audio_pipewire;
 
 use std::net::SocketAddr;
 

@@ -337,6 +337,8 @@ pub fn set_sharing_priority(sharing: bool) {
 /// Registers the calling audio thread with MMCSS ("Pro Audio") once. Called from the cpal
 /// callbacks, so voice keeps a real-time priority even while the process class is lowered.
 pub fn register_audio_thread() {
+    #[cfg(target_os = "linux")]
+    crate::audio_rt::promote_current_thread();
     #[cfg(windows)]
     {
         use std::cell::Cell;

@@ -35,6 +35,19 @@ const OUTPUT_LIMIT_RELEASE_S: f64 = 0.15;
 /// joins the voices: mastered music or games peak near full scale and would otherwise
 /// drive the output limiter, which turns *everything* down — voices included.
 const STREAM_LIMIT_LEVEL: f32 = 0.5;
+/// Playback cushion rebuilt after a participant runs dry: the output callback asks for
+/// whole device periods (25 ms on cpal/ALSA, often more under load) while remote audio
+/// arrives in 10 ms frames. Playing a half-filled request and padding the rest with
+/// silence used to cut every voice into tiny gaps (crackle, "estática"), and the buffer
+/// never grew a margin. Now a dry participant pauses (with a short fade) until this much
+/// audio is queued again: the typical request plus [`PREBUFFER_MARGIN_MS`].
+const PREBUFFER_MARGIN_MS: f64 = 20.0;
+const PREBUFFER_MIN_MS: f64 = 30.0;
+const PREBUFFER_MAX_MS: f64 = 150.0;
+/// Fade applied at the edges of a gap so it never clicks.
+const GAP_FADE_MS: usize = 2;
+/// Smoothing of the typical output request size.
+const REQUEST_EMA_ALPHA: f64 = 0.2;
 
 #[derive(Debug, Clone, Copy)]
 struct ParticipantSettings {
@@ -51,11 +64,27 @@ impl Default for ParticipantSettings {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ParticipantState {
     buffer: VecDeque<i16>,
     /// Per-voice leveling ("igualar volumen de voces"), used only when enabled.
     leveler: SpeechAgc,
+    /// `false` after running dry: waits for the prebuffer before playing again.
+    playing: bool,
+    /// Fade the first samples in (set when playback resumes after a gap).
+    fade_in: bool,
+}
+
+impl Default for ParticipantState {
+    fn default() -> Self {
+        Self {
+            buffer: VecDeque::new(),
+            leveler: SpeechAgc::default(),
+            // A new track starts right away; the cushion is rebuilt only after a gap.
+            playing: true,
+            fade_in: false,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +114,10 @@ struct MixerState {
     stream_reduction: f32,
     /// Stream audio volume per *identity* (applies to every `identity#sid` key).
     stream_volumes: HashMap<String, f32>,
+    /// Typical output request in internal frames (sizes the prebuffer).
+    request_ema_frames: f64,
+    /// Times a playing participant ran dry since the last [`AudioMixer::take_underruns`].
+    underruns: u64,
 }
 
 /// Mixes remote participants' audio for local playback.
@@ -312,16 +345,40 @@ impl AudioMixer {
         let mut has_stream = false;
         let voice_volume = self.voice_volume();
 
+        let per_ms = self.sample_rate as f64 / 1000.0;
+        if state.request_ema_frames <= 0.0 {
+            state.request_ema_frames = 10.0 * per_ms;
+        }
+        state.request_ema_frames += (in_frames as f64 - state.request_ema_frames) * REQUEST_EMA_ALPHA;
+        let prebuffer_frames = prebuffer_frames(state.request_ema_frames, per_ms);
+        let fade_frames = (GAP_FADE_MS as f64 * per_ms).round().max(1.0) as usize;
+
         let MixerState {
             participants,
             settings,
             accum,
             stream_accum,
             stream_volumes,
+            underruns,
             ..
         } = &mut *state;
         for (key, participant) in participants.iter_mut() {
-            let n = in_len.min(participant.buffer.len());
+            let avail_frames = participant.buffer.len() / ch;
+            if !participant.playing {
+                if avail_frames < prebuffer_frames.max(1) {
+                    continue;
+                }
+                participant.playing = true;
+                participant.fade_in = true;
+            }
+            let n_frames = in_frames.min(avail_frames);
+            let starving = n_frames < in_frames;
+            if starving {
+                participant.playing = false;
+                *underruns += 1;
+            }
+            let fade_in = std::mem::take(&mut participant.fade_in);
+            let n = n_frames * ch;
             if n == 0 {
                 continue;
             }
@@ -344,11 +401,18 @@ impl AudioMixer {
             };
             if gain > 0.0 {
                 let unity = (gain - 1.0).abs() < f32::EPSILON;
-                for (acc, s) in target.iter_mut().zip(participant.buffer.drain(..n)) {
-                    *acc += if unity {
+                let fade_out_from = if starving {
+                    n_frames.saturating_sub(fade_frames)
+                } else {
+                    usize::MAX
+                };
+                for (i, (acc, s)) in target.iter_mut().zip(participant.buffer.drain(..n)).enumerate() {
+                    let f = i / ch;
+                    let env = gap_envelope(f, n_frames, fade_frames, fade_in, fade_out_from);
+                    *acc += if unity && env == 1.0 {
                         s as i32
                     } else {
-                        (s as f32 * gain).round() as i32
+                        (s as f32 * gain * env).round() as i32
                     };
                 }
             } else {
@@ -427,6 +491,12 @@ impl AudioMixer {
         out[used..].fill(0);
     }
 
+    /// Returns (and resets) how many times a playing participant ran dry: each one is a
+    /// short gap heard locally (network jitter, or the output asking for more than arrived).
+    pub fn take_underruns(&self) -> u64 {
+        std::mem::take(&mut self.lock().underruns)
+    }
+
     /// Returns the last `len` interleaved samples sent to the output (internal
     /// format), left-padded with zeros when less history is available.
     #[cfg(test)]
@@ -457,6 +527,26 @@ impl AudioMixer {
         let skip = ((start - oldest) as usize) * ch;
         (start, state.recent.iter().skip(skip).copied().collect())
     }
+}
+
+/// Frames to queue before a participant resumes after running dry.
+fn prebuffer_frames(request_ema_frames: f64, per_ms: f64) -> usize {
+    let ms = (request_ema_frames / per_ms + PREBUFFER_MARGIN_MS).clamp(PREBUFFER_MIN_MS, PREBUFFER_MAX_MS);
+    (ms * per_ms).round() as usize
+}
+
+/// Gain envelope at frame `f` of a block of `n_frames`: linear fade-in over the first
+/// `fade` frames after a gap, fade-out over the last ones before a gap.
+#[inline]
+fn gap_envelope(f: usize, n_frames: usize, fade: usize, fade_in: bool, fade_out_from: usize) -> f32 {
+    let mut env = 1.0f32;
+    if fade_in && f < fade {
+        env *= (f + 1) as f32 / (fade + 1) as f32;
+    }
+    if f >= fade_out_from {
+        env *= (n_frames - f) as f32 / (fade + 1) as f32;
+    }
+    env
 }
 
 /// One block of a peak limiter: returns `(previous_gain, next_gain)`. The gain drops
@@ -789,8 +879,11 @@ mod tests {
         let quiet: Vec<i16> = (0..480)
             .map(|i| ((i as f32 * 0.2).sin() * 1500.0) as i16)
             .collect();
-        for _ in 0..200 {
-            mixer.push_remote_samples("mic", &quiet, 48_000, 1);
+        // Speech with pauses (the leveler ignores steady background).
+        let pause = vec![0i16; 480];
+        for i in 0..201 {
+            let frame = if i % 50 < 40 { &quiet } else { &pause };
+            mixer.push_remote_samples("mic", frame, 48_000, 1);
             mixer.mix_into(&mut out, 48_000, 1);
         }
         let peak_mic = out.iter().map(|s| s.unsigned_abs()).max().unwrap();
@@ -885,8 +978,57 @@ mod tests {
         mixer.push_remote_samples("a", &vec![500; 24_000], 24_000, 1);
         let mut out = vec![0i16; 48_000 * 2];
         mixer.mix_into(&mut out, 48_000, 2);
-        let non_zero = out.iter().filter(|&&s| s == 500).count();
-        assert_eq!(non_zero, 48 * 2 * MAX_BUFFER_MS);
+        // 200 ms played; the last 2 ms fade out because the participant runs dry.
+        let full = out.iter().filter(|&&s| s == 500).count();
+        assert_eq!(full, 48 * 2 * (MAX_BUFFER_MS - GAP_FADE_MS));
+        let played = out.iter().filter(|&&s| s != 0).count();
+        assert_eq!(played, 48 * 2 * MAX_BUFFER_MS);
+        assert_eq!(mixer.take_underruns(), 1);
+    }
+
+    /// 10 ms network frames against 25 ms output periods (cpal/ALSA default): after the
+    /// first gap the cushion absorbs the mismatch, so the voice plays without holes.
+    #[test]
+    fn prebuffer_absorbs_period_mismatch_without_repeated_gaps() {
+        let mixer = AudioMixer::new(48_000, 1);
+        let mut out = vec![0i16; 1200];
+        let mut gaps_second_half = 0;
+        for t in 0..4000u32 {
+            if t % 10 == 0 {
+                mixer.push_remote_samples("ana", &[3000; 480], 48_000, 1);
+            }
+            if t % 25 == 0 {
+                mixer.mix_into(&mut out, 48_000, 1);
+                if t >= 2000 {
+                    gaps_second_half += out.iter().filter(|&&s| s < 3000).count();
+                }
+            }
+        }
+        assert_eq!(gaps_second_half, 0, "steady state must have no holes");
+        assert!(mixer.take_underruns() <= 2);
+    }
+
+    /// A gap fades out and the resumed audio fades in, instead of a hard step.
+    #[test]
+    fn gaps_fade_instead_of_clicking() {
+        let mixer = AudioMixer::new(48_000, 1);
+        let mut out = vec![0i16; 960];
+        mixer.push_remote_samples("ana", &[10_000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert_eq!(out[0], 10_000, "a new track starts at once");
+        assert!(out[479] < 200, "fades out before the gap: {}", out[479]);
+        assert!(out[480..].iter().all(|&s| s == 0));
+
+        // Not enough queued yet: stays silent while rebuilding the cushion.
+        mixer.push_remote_samples("ana", &[10_000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 0));
+        for _ in 0..6 {
+            mixer.push_remote_samples("ana", &[10_000; 480], 48_000, 1);
+        }
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out[0] < 200, "fades in after the gap: {}", out[0]);
+        assert_eq!(out[959], 10_000);
     }
 
     #[test]
