@@ -74,6 +74,11 @@ test('sidecarEnv clears LD_LIBRARY_PATH only inside an AppImage', () => {
   assert.equal(sidecarEnv({ LD_LIBRARY_PATH: '/opt/lib' }).LD_LIBRARY_PATH, '/opt/lib');
 });
 
+test('sidecarEnv tells the engine which process tree to keep out of the shared system audio', () => {
+  assert.equal(sidecarEnv({}, 4321).DISCORD2_HOST_PID, '4321');
+  assert.equal(sidecarEnv({}).DISCORD2_HOST_PID, String(process.pid));
+});
+
 test('reuses an engine that already owns the IPC port', async () => {
   const h = harness({ portInUse: true });
   assert.equal(await h.mgr.start(), 'reused');

@@ -8,9 +8,11 @@
 //!
 //! * **Windows 10 20348+** – WASAPI *process loopback* activated through
 //!   `ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK)` with
-//!   `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` on our own PID: the OS
-//!   mixes every process *except* this one, so remote voices never reach the
-//!   capture. No DSP needed.
+//!   `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` on the Discord 2
+//!   desktop app's PID (`DISCORD2_HOST_PID`, set by Electron when it spawns
+//!   us; our own PID when run standalone): the OS mixes every process *except*
+//!   that tree — Electron, its renderers (playlist, app sounds) and this engine
+//!   — so the call never reaches the capture. No DSP needed.
 //! * **Older Windows** – classic loopback of the default render endpoint plus
 //!   echo subtraction against the mixer output ([`AudioMixer::output_since`]).
 //! * **Linux** – PipeWire/PulseAudio monitor of the default sink (a `cpal`
@@ -121,6 +123,20 @@ impl Drop for SystemAudioCapture {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Environment variable with the PID of the Discord 2 desktop app that spawned the engine.
+pub const HOST_PID_ENV: &str = "DISCORD2_HOST_PID";
+
+/// Process whose whole tree is kept out of the Windows process loopback: the desktop app
+/// (Electron main, so its renderers and this engine are excluded too) when it told us its PID,
+/// otherwise this process.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn loopback_exclusion_pid(host_pid: Option<&str>, own_pid: u32) -> u32 {
+    host_pid
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&pid| pid != 0)
+        .unwrap_or(own_pid)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -1363,7 +1379,24 @@ mod windows_impl {
         }
         let _com = ComGuard;
 
-        let session = match open_process_loopback() {
+        let own_pid = unsafe { GetCurrentProcessId() };
+        let exclude_pid =
+            super::loopback_exclusion_pid(std::env::var(super::HOST_PID_ENV).ok().as_deref(), own_pid);
+        let process_loopback = open_process_loopback(exclude_pid).or_else(|err| {
+            if exclude_pid == own_pid {
+                return Err(err);
+            }
+            warn!(
+                error = %format!("{err:#}"),
+                exclude_pid,
+                "Process loopback excluding the desktop app failed; excluding only the engine"
+            );
+            open_process_loopback(own_pid)
+        });
+        if process_loopback.is_ok() {
+            info!(exclude_pid, own_pid, "System audio: process loopback excluding the Discord 2 process tree");
+        }
+        let session = match process_loopback {
             Ok(session) => Ok(session),
             Err(err) => {
                 warn!(
@@ -1508,12 +1541,12 @@ mod windows_impl {
 
     impl IAgileObject_Impl for ActivationHandler_Impl {}
 
-    fn open_process_loopback() -> Result<LoopbackSession> {
+    fn open_process_loopback(exclude_pid: u32) -> Result<LoopbackSession> {
         let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                    TargetProcessId: unsafe { GetCurrentProcessId() },
+                    TargetProcessId: exclude_pid,
                     ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
                 },
             },
@@ -1683,6 +1716,16 @@ mod windows_impl {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loopback_excludes_the_desktop_app_tree_when_known() {
+        use super::loopback_exclusion_pid;
+        assert_eq!(loopback_exclusion_pid(Some("4321"), 99), 4321);
+        assert_eq!(loopback_exclusion_pid(Some(" 4321\n"), 99), 4321);
+        assert_eq!(loopback_exclusion_pid(None, 99), 99);
+        assert_eq!(loopback_exclusion_pid(Some("0"), 99), 99);
+        assert_eq!(loopback_exclusion_pid(Some("abc"), 99), 99);
+    }
+
     use super::*;
 
     /// Deterministic pseudo-random noise (speech-like broadband reference).

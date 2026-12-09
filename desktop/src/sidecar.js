@@ -40,10 +40,14 @@ function isNativePortInUse({ host = NATIVE_IPC_HOST, port = NATIVE_IPC_PORT, tim
 /**
  * Environment for the engine. Inside an AppImage, an inherited `LD_LIBRARY_PATH` can force host
  * PipeWire plugins to load bundled libdbus/libsystemd and SIGSEGV on Fedora/Arch hosts.
+ * `DISCORD2_HOST_PID` is this Electron process: on Windows the engine excludes its whole process
+ * tree (renderers with the playlist and app sounds, and the engine itself) from the shared
+ * system audio, so the call never echoes into the stream.
  */
-function sidecarEnv(env = process.env) {
+function sidecarEnv(env = process.env, hostPid = process.pid) {
   const out = { ...env };
   if (out.APPIMAGE) delete out.LD_LIBRARY_PATH;
+  out.DISCORD2_HOST_PID = String(hostPid);
   return out;
 }
 
