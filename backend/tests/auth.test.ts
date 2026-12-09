@@ -2,19 +2,32 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { DB } from '../src/db.js';
 import { hashPassword, verifyPassword, signToken, verifyToken } from '../src/auth.js';
-import { buildAuthOnlyApp, register, sessionCookie, testConfig } from './helpers.js';
+import { INVITE, buildAuthOnlyApp, register, sessionCookie, testConfig } from './helpers.js';
+import { buildApp } from '../src/index.js';
+import WebSocket from 'ws';
 
 const userCount = (db: DB) => (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
 
 describe('password hashing & tokens', () => {
-  it('hashes with scrypt and verifies correctly', () => {
-    const hash = hashPassword('s3cret-pass');
+  it('hashes with scrypt and verifies correctly', async () => {
+    const hash = await hashPassword('s3cret-pass');
     expect(hash).toMatch(/^scrypt\$/);
     expect(hash).not.toContain('s3cret-pass');
-    expect(verifyPassword('s3cret-pass', hash)).toBe(true);
-    expect(verifyPassword('wrong-pass', hash)).toBe(false);
-    expect(verifyPassword('s3cret-pass', 'garbage')).toBe(false);
-    expect(hashPassword('same')).not.toBe(hashPassword('same'));
+    expect(await verifyPassword('s3cret-pass', hash)).toBe(true);
+    expect(await verifyPassword('wrong-pass', hash)).toBe(false);
+    expect(await verifyPassword('s3cret-pass', 'garbage')).toBe(false);
+    expect(await hashPassword('same')).not.toBe(await hashPassword('same'));
+  });
+
+  it('hashes asynchronously: the event loop keeps running during scrypt', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    try {
+      await Promise.all([hashPassword('a-password'), hashPassword('b-password'), hashPassword('c-password')]);
+    } finally {
+      clearInterval(timer);
+    }
+    expect(ticks).toBeGreaterThan(0);
   });
 
   it('signs and verifies JWTs, rejecting tampering, wrong secret and expiry', () => {
@@ -22,7 +35,8 @@ describe('password hashing & tokens', () => {
     const user = { id: 7, username: 'ana', role: 'admin' as const };
     const token = signToken(user, secret);
     expect(token.split('.')).toHaveLength(3);
-    expect(verifyToken(token, secret)).toEqual(user);
+    expect(verifyToken(token, secret)).toEqual({ ...user, sessionId: null });
+    expect(verifyToken(signToken(user, secret, 60, 'sesion-1'), secret)).toEqual({ ...user, sessionId: 'sesion-1' });
     expect(verifyToken(token, 'y'.repeat(32))).toBeNull();
 
     const [h, p, s] = token.split('.');
@@ -81,12 +95,24 @@ describe('auth routes', () => {
     expect(row.password_hash).not.toContain('contraseña-larga');
   });
 
-  it('grants admin to ADMIN_USERNAME even if not first', async () => {
+  it('registers ADMIN_USERNAME as a member once an admin exists', async () => {
+    await app.close();
+    ({ app, db } = await buildAuthOnlyApp(testConfig({ adminUsername: 'Jefe' })));
+    expect((await register(app, 'ana')).json()).toMatchObject({ user: { role: 'admin' } });
+    const res = await register(app, 'jefe');
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ user: { username: 'jefe', role: 'member' } });
+  });
+
+  it('grants admin to ADMIN_USERNAME during the initial setup (no admin yet)', async () => {
     await app.close();
     ({ app, db } = await buildAuthOnlyApp(testConfig({ adminUsername: 'Jefe' })));
     await register(app, 'ana');
+    // e.g. an old database whose only admin was demoted or deleted
+    db.prepare("UPDATE users SET role = 'member'").run();
     const res = await register(app, 'jefe');
     expect(res.json()).toMatchObject({ user: { role: 'admin' } });
+    expect((await register(app, 'otro')).json()).toMatchObject({ user: { role: 'member' } });
   });
 
   it('rejects duplicate usernames (case-insensitive) with 409', async () => {
@@ -249,5 +275,154 @@ describe('auth routes', () => {
     });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ inviteCode: 'codigo-secreto' });
+  });
+});
+
+describe('login sessions (revocable tokens)', () => {
+  let app: FastifyInstance;
+  let db: DB;
+
+  beforeEach(async () => {
+    ({ app, db } = await buildAuthOnlyApp());
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const me = (headers: Record<string, string>) => app.inject({ method: 'GET', url: '/api/auth/me', headers });
+  const login = (username: string, password = 'contraseña-larga', ip = '10.0.0.1') =>
+    app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password }, remoteAddress: ip });
+
+  it('logout revokes the token: the same cookie and Bearer token stop working', async () => {
+    const res = await register(app, 'ana');
+    const cookie = sessionCookie(res);
+    const token = (res.json() as { token: string }).token;
+    expect((await me({ cookie })).statusCode).toBe(200);
+    expect((await me({ authorization: `Bearer ${token}` })).statusCode).toBe(200);
+
+    const out = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+    expect(out.statusCode).toBe(200);
+    expect((await me({ cookie })).statusCode).toBe(401);
+    expect((await me({ authorization: `Bearer ${token}` })).statusCode).toBe(401);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get() as { n: number }).n).toBe(0);
+  });
+
+  it('logging out one session leaves the user\'s other sessions open', async () => {
+    const first = sessionCookie(await register(app, 'ana'));
+    const second = sessionCookie(await login('ana'));
+    await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: first } });
+    expect((await me({ cookie: first })).statusCode).toBe(401);
+    expect((await me({ cookie: second })).statusCode).toBe(200);
+  });
+
+  it('refuses tokens without a session id and tokens whose session expired', async () => {
+    const res = await register(app, 'ana');
+    const user = (res.json() as { user: { id: number; username: string; role: 'admin' } }).user;
+    const legacy = signToken(user, testConfig().jwtSecret, 3600);
+    expect((await me({ authorization: `Bearer ${legacy}` })).statusCode).toBe(401);
+
+    db.prepare('UPDATE auth_sessions SET expires_at = ?').run(Date.now() - 1);
+    expect((await me({ cookie: sessionCookie(res) })).statusCode).toBe(401);
+  });
+
+  it('a profile update keeps the same session (logout still revokes it)', async () => {
+    const cookie = sessionCookie(await register(app, 'ana'));
+    const upd = await app.inject({ method: 'PATCH', url: '/api/auth/profile', headers: { cookie }, payload: { username: 'ana2' } });
+    expect(upd.statusCode).toBe(200);
+    const renewed = sessionCookie(upd);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get() as { n: number }).n).toBe(1);
+    await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: renewed } });
+    expect((await me({ cookie })).statusCode).toBe(401);
+    expect((await me({ cookie: renewed })).statusCode).toBe(401);
+  });
+
+  it('logout without a valid session still succeeds and clears the cookie', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: 'd2_session=basura' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.cookies.find((c) => c.name === 'd2_session')?.value).toBe('');
+  });
+});
+
+describe('login rate limits', () => {
+  let app: FastifyInstance;
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const login = (username: string, password: string, ip: string) =>
+    app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password }, remoteAddress: ip });
+
+  it('blocks a username after too many failures, from any IP, and a success resets it', async () => {
+    ({ app } = await buildAuthOnlyApp(testConfig({ loginMaxFailuresPerUser: 3, loginMaxFailuresPerIp: 100 })));
+    await register(app, 'ana');
+    expect((await login('ana', 'mala-1', '10.0.0.1')).statusCode).toBe(401);
+    expect((await login('ana', 'contraseña-larga', '10.0.0.1')).statusCode).toBe(200); // resets
+    for (let i = 0; i < 3; i++) expect((await login('ana', `mala-${i}`, `10.0.0.${i + 2}`)).statusCode).toBe(401);
+    const blocked = await login('ANA', 'contraseña-larga', '10.9.9.9');
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    // other users are not affected
+    await register(app, 'beto');
+    expect((await login('beto', 'contraseña-larga', '10.9.9.9')).statusCode).toBe(200);
+  });
+
+  it('blocks an IP after too many failures (unknown users and wrong invite codes count)', async () => {
+    ({ app } = await buildAuthOnlyApp(testConfig({ loginMaxFailuresPerIp: 3, loginMaxFailuresPerUser: 100 })));
+    expect((await login('nadie', 'x', '10.0.0.7')).statusCode).toBe(401);
+    expect((await login('otro', 'x', '10.0.0.7')).statusCode).toBe(401);
+    const badInvite = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'nuevo', password: 'contraseña-larga', inviteCode: 'mal' },
+      remoteAddress: '10.0.0.7',
+    });
+    expect(badInvite.statusCode).toBe(403);
+    expect((await login('nadie', 'x', '10.0.0.7')).statusCode).toBe(429);
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'nuevo', password: 'contraseña-larga', inviteCode: INVITE },
+      remoteAddress: '10.0.0.7',
+    });
+    expect(reg.statusCode).toBe(429);
+    expect((await login('nadie', 'x', '10.0.0.8')).statusCode).toBe(401);
+  });
+});
+
+describe('logout closes the session\'s WebSockets', () => {
+  it('closes sockets of the revoked session with 4002 and keeps other sessions connected', async () => {
+    const app = buildApp(testConfig(), ':memory:');
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as { port: number };
+    const open = (cookie: string) =>
+      new Promise<{ ws: WebSocket; closed: Promise<number> }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+        const closed = new Promise<number>((r) => ws.once('close', (code) => r(code)));
+        ws.once('message', () => resolve({ ws, closed })); // hello
+        ws.once('error', reject);
+      });
+    try {
+      const reg = await register(app, 'ana');
+      const cookieA = sessionCookie(reg);
+      const cookieB = sessionCookie(
+        await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'ana', password: 'contraseña-larga' } }),
+      );
+      const a1 = await open(cookieA);
+      const a2 = await open(cookieA);
+      const b = await open(cookieB);
+
+      await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie: cookieA } });
+      expect(await a1.closed).toBe(4002);
+      expect(await a2.closed).toBe(4002);
+      expect(b.ws.readyState).toBe(WebSocket.OPEN);
+
+      // The revoked token cannot open a new socket either.
+      const again = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: cookieA } });
+      expect(await new Promise<number>((r) => again.once('close', (code) => r(code)))).toBe(4001);
+      b.ws.terminate();
+    } finally {
+      await app.close();
+    }
   });
 });

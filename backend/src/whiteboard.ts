@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from '
 import { join, resolve } from 'node:path';
 import type { AppConfig } from './config.js';
 import type { DB } from './db.js';
-import { resolveFilesDir } from './routes/files.js';
+import { isInside, resolveFilesDir } from './routes/files.js';
 
 /**
  * Shared whiteboard ("Pizarrón"): an authoritative store of Excalidraw elements.
@@ -272,7 +272,7 @@ export class Whiteboard {
     try {
       const root = realpathSync(resolveFilesDir(this.config));
       const real = realpathSync(resolve(root, row.p));
-      if (!real.startsWith(root + '/')) return null;
+      if (!isInside(root, real)) return null;
       return { path: real, mime: row.mime };
     } catch {
       return null;

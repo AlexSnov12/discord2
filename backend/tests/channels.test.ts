@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import { TokenVerifier } from 'livekit-server-sdk';
 import type { DB } from '../src/db.js';
+import { NekoLogins } from '../src/neko.js';
 import { buildRestApp, register, registerAndGetCookie, sessionCookie, testConfig } from './helpers.js';
 
 describe('channel & media routes', () => {
@@ -196,10 +197,11 @@ describe('channel & media routes', () => {
     ).toBe(404);
   });
 
-  it('provisions a Neko member with name and absolute avatar and returns auto-login credentials', async () => {
+  /** Fake Neko API: records calls, keeps each member's current password. */
+  const startFakeNeko = async () => {
     const calls: { method: string; url: string; auth?: string; body: Record<string, unknown> }[] = [];
-    const members = new Set<string>();
-    const fake = createServer((req, res) => {
+    const passwords = new Map<string, string>();
+    const server = createServer((req, res) => {
       let raw = '';
       req.on('data', (c) => (raw += c));
       req.on('end', () => {
@@ -207,43 +209,75 @@ describe('channel & media routes', () => {
         calls.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, body });
         res.setHeader('content-type', 'application/json');
         if (req.url === '/api/login') return void res.end(JSON.stringify({ token: 'tok' }));
-        const id = req.url!.split('/')[3];
+        const [, , , id, sub] = req.url!.split('/');
         if (req.method === 'GET') {
-          if (!members.has(id!)) return void res.writeHead(404).end('{}');
+          if (!passwords.has(id!)) return void res.writeHead(404).end('{}');
           return void res.end('{}');
         }
-        if (req.url === '/api/members') members.add(body.username as string);
+        if (req.url === '/api/members') passwords.set(body.username as string, body.password as string);
+        if (sub === 'password') passwords.set(id!, body.password as string);
         res.writeHead(req.url === '/api/members' ? 200 : 204).end('{}');
       });
     });
-    await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
-    const port = (fake.address() as { port: number }).port;
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    return { calls, passwords, url: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(r)) };
+  };
+
+  it('provisions a Neko member with name and absolute avatar and a fresh one-time password per request', async () => {
+    const neko = await startFakeNeko();
     try {
       await app.close();
-      ({ app, db } = await buildRestApp(testConfig({ nekoInternalUrl: `http://127.0.0.1:${port}`, allowedOrigins: ['https://d2.example:4443'] })));
+      ({ app, db } = await buildRestApp(testConfig({ nekoInternalUrl: neko.url, allowedOrigins: ['https://d2.example:4443'] })));
+      await register(app, 'jefe'); // first user = admin; member9 is a plain member
       const cookie = sessionCookie(await register(app, 'member9'));
       const userId = (db.prepare("SELECT id FROM users WHERE username='member9'").get() as { id: number }).id;
       db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run('data:image/png;base64,iVBORw0KGgo=', userId);
 
       const first = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } });
-      const cfg = first.json() as { login: { usr: string; pwd: string }; path: string };
+      expect(first.headers['cache-control']).toBe('no-store');
+      const cfg = first.json() as { login: { usr: string; pwd: string; expiresInSec: number }; path: string };
       expect(cfg.path).toBe('/neko/');
       expect(cfg.login.usr).toBe(`u${userId}`);
-      expect(cfg.login.pwd).toMatch(/^[a-f0-9]{32}$/);
+      expect(cfg.login.pwd).toMatch(/^[A-Za-z0-9_-]{32}$/);
+      expect(cfg.login.expiresInSec).toBe(60);
       expect(first.json()).not.toHaveProperty('password');
-      const create = calls.find((c) => c.method === 'POST' && c.url === '/api/members')!;
+      const create = neko.calls.find((c) => c.method === 'POST' && c.url === '/api/members')!;
       expect(create.auth).toBe('Bearer tok');
       expect(create.body).toMatchObject({ username: cfg.login.usr, password: cfg.login.pwd });
+      expect(create.body.profile).toMatchObject({ is_admin: false });
       expect((create.body.profile as { avatar: string; name: string }).avatar).toMatch(
         new RegExp(`^https://d2\\.example:4443/api/users/${userId}/avatar\\?v=[a-f0-9]{10}$`),
       );
 
-      // Second call updates the existing member instead of creating it again, same credentials.
-      const second = await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } });
-      expect(second.json().login).toEqual(cfg.login);
-      expect(calls.filter((c) => c.method === 'POST' && c.url === `/api/members/u${userId}`)).toHaveLength(1);
+      // Second call updates the member and rotates the password: the first one no longer works.
+      const second = (await app.inject({ method: 'GET', url: '/api/media/neko-config', headers: { cookie } })).json() as {
+        login: { usr: string; pwd: string };
+      };
+      expect(second.login.usr).toBe(cfg.login.usr);
+      expect(second.login.pwd).not.toBe(cfg.login.pwd);
+      expect(neko.passwords.get(cfg.login.usr)).toBe(second.login.pwd);
+      expect(neko.calls.filter((c) => c.method === 'POST' && c.url === `/api/members/u${userId}`)).toHaveLength(1);
+      expect(neko.calls.filter((c) => c.url === `/api/members/u${userId}/password`)).toHaveLength(1);
     } finally {
-      await new Promise((r) => fake.close(r));
+      await neko.close();
+    }
+  });
+
+  it('expires the Neko auto-login password after nekoLoginTtlSec', async () => {
+    const neko = await startFakeNeko();
+    const logins = new NekoLogins(testConfig({ nekoInternalUrl: neko.url, nekoLoginTtlSec: 0.05 }));
+    try {
+      const login = await logins.issue({ id: 5, username: 'ana', isAdmin: true, avatarUrl: null }, null);
+      expect(login).toMatchObject({ usr: 'u5' });
+      expect(neko.passwords.get('u5')).toBe(login!.pwd);
+      const adminCreate = neko.calls.find((c) => c.url === '/api/members')!;
+      expect(adminCreate.body.profile).toMatchObject({ is_admin: true });
+      await vi.waitFor(() => expect(neko.passwords.get('u5')).not.toBe(login!.pwd), { timeout: 2000 });
+      expect(neko.passwords.get('u5')).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    } finally {
+      logins.close();
+      await neko.close();
     }
   });
 

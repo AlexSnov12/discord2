@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 const MAX_URL_LENGTH = 2048;
@@ -52,7 +53,21 @@ function isPrivateIPv6(ip: string): boolean {
   const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mapped) return isPrivateIPv4(mapped[1]!);
   if (lower.startsWith('::ffff:')) return true; // hex-form mapped address; be conservative
+  if (lower.startsWith('64:ff9b:') || lower.startsWith('2002:') || lower.startsWith('2001:db8:')) return true; // NAT64, 6to4, docs
+  if (/^::[0-9a-f.:]*$/.test(lower)) return true; // IPv4-compatible (deprecated) addresses
   return /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower) || lower.startsWith('ff');
+}
+
+function normalizedHost(url: URL): string {
+  return url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+}
+
+/** True for an IP address that is not loopback/private/link-local/CGNAT/multicast/reserved. */
+export function isPublicIp(ip: string): boolean {
+  const version = isIP(ip);
+  if (version === 4) return !isPrivateIPv4(ip);
+  if (version === 6) return !isPrivateIPv6(ip);
+  return false;
 }
 
 /**
@@ -60,17 +75,62 @@ function isPrivateIPv6(ip: string): boolean {
  * loopback/private/link-local IP literals, `localhost` and single-label
  * hostnames such as Docker service names (`backend`, `gluetun`, `livekit`).
  *
- * Note: this does not protect against DNS names that resolve to private IPs.
+ * This only looks at the URL text; `isSafeServerFetchUrl` also resolves the name.
  */
 export function isPublicFetchUrl(url: URL): boolean {
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  const host = normalizedHost(url);
   const ipVersion = isIP(host);
-  if (ipVersion === 4) return !isPrivateIPv4(host);
-  if (ipVersion === 6) return !isPrivateIPv6(host);
+  if (ipVersion !== 0) return isPublicIp(host);
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     return false;
   }
   return host.includes('.');
+}
+
+/**
+ * Media sites whose DNS is run by the site itself (no user can point a subdomain at a private
+ * address), so their links skip the DNS check. Everything else is resolved first.
+ */
+const TRUSTED_MEDIA_DOMAINS = [
+  'youtube.com',
+  'youtu.be',
+  'soundcloud.com',
+  'twitch.tv',
+  'tiktok.com',
+  'vimeo.com',
+  'dailymotion.com',
+  'bandcamp.com',
+];
+
+function isTrustedMediaHost(host: string): boolean {
+  return TRUSTED_MEDIA_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+/** DNS used by `isSafeServerFetchUrl` (an object so tests can replace `lookup`). */
+export const dnsResolver = {
+  async lookup(host: string): Promise<string[]> {
+    const records = await lookup(host, { all: true, verbatim: true });
+    return records.map((r) => r.address);
+  },
+};
+
+/**
+ * Check for URLs handed to a server-side fetcher (yt-dlp): `isPublicFetchUrl`, and the host
+ * name must resolve only to public addresses (a name that resolves to 10.x, 127.x, the
+ * Docker network… is refused, as is one that does not resolve). Pair it with yt-dlp's
+ * `--use-extractors default,-generic` (see `ytdlp.ts`) so redirects to arbitrary pages are
+ * not followed either.
+ */
+export async function isSafeServerFetchUrl(url: URL): Promise<boolean> {
+  if (!isPublicFetchUrl(url)) return false;
+  const host = normalizedHost(url);
+  if (isIP(host) !== 0 || isTrustedMediaHost(host)) return true;
+  try {
+    const addresses = await dnsResolver.lookup(host);
+    return addresses.length > 0 && addresses.every(isPublicIp);
+  } catch {
+    return false;
+  }
 }
 
 const TIKTOK_HOSTS = ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'];

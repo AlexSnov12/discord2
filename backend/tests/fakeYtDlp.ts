@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 export interface FakeYtDlp {
   dir: string;
@@ -25,10 +25,12 @@ export function createFakeYtDlp(): FakeYtDlp {
   const bin = join(dir, 'yt-dlp');
   const jsonFile = join(dir, 'out.json');
   const callsFile = join(dir, 'calls.log');
+  // Paths inside the bash script always use forward slashes (Git Bash/MSYS accept `C:/...` too).
+  const sh = (p: string) => p.split(sep).join('/');
   writeFileSync(
     bin,
     `#!/bin/bash
-echo "$*" >> "${callsFile}"
+echo "$*" >> "${sh(callsFile)}"
 last="\${@: -1}"
 case "$last" in *fail*) exit 1;; esac
 out=""; json=0
@@ -41,9 +43,9 @@ while [ $# -gt 0 ]; do
 done
 if [ $json = 1 ]; then
   q=$(printf '%s' "\${last#*:}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')
-  if [ -f "${dir}/q/$q.json" ]; then cat "${dir}/q/$q.json"; exit 0; fi
-  [ -f "${jsonFile}" ] || exit 1
-  cat "${jsonFile}"; exit 0
+  if [ -f "${sh(dir)}/q/$q.json" ]; then cat "${sh(dir)}/q/$q.json"; exit 0; fi
+  [ -f "${sh(jsonFile)}" ] || exit 1
+  cat "${sh(jsonFile)}"; exit 0
 fi
 if [ -n "$out" ]; then
   printf '0123456789abcdefghij' > "\${out//%(ext)s/mp4}"

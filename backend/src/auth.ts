@@ -1,7 +1,8 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { AppConfig } from './config.js';
 import type { DB } from './db.js';
+import { createLimiter } from './limiter.js';
 
 export type Role = 'admin' | 'member';
 
@@ -16,13 +17,15 @@ export interface AuthUser {
 declare module 'fastify' {
   interface FastifyRequest {
     user: AuthUser | null;
+    /** Id of the login session (`auth_sessions.id`) the request was authenticated with. */
+    sessionId: string | null;
   }
 }
 
 export const SESSION_COOKIE = 'd2_session';
 
 // ---------------------------------------------------------------------------
-// Passwords (scrypt)
+// Passwords (scrypt, asynchronous)
 // ---------------------------------------------------------------------------
 
 const SCRYPT_N = 16384;
@@ -30,14 +33,31 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const KEY_LEN = 64;
 
+/**
+ * scrypt runs on libuv's thread pool (4 threads by default), shared with file I/O and DNS.
+ * At most this many hashes run at once so a burst of logins can neither block the event loop
+ * (the old scryptSync did) nor starve the rest of the pool.
+ */
+export const PASSWORD_HASH_CONCURRENCY = 2;
+const hashLimiter = createLimiter(PASSWORD_HASH_CONCURRENCY);
+
+function scryptAsync(password: string, salt: Buffer, keyLen: number, opts: ScryptOptions): Promise<Buffer> {
+  return hashLimiter.run(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        scrypt(password.normalize('NFKC'), salt, keyLen, opts, (err, key) => (err ? reject(err) : resolve(key)));
+      }),
+  );
+}
+
 /** Hash format: `scrypt$N$r$p$<salt b64>$<hash b64>` */
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const hash = scryptSync(password.normalize('NFKC'), salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  const hash = await scryptAsync(password, salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
   return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64')}$${hash.toString('base64')}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const parts = stored.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
   const [, nStr, rStr, pStr, saltB64, hashB64] = parts as [string, string, string, string, string, string];
@@ -48,7 +68,7 @@ export function verifyPassword(password: string, stored: string): boolean {
   const expected = Buffer.from(hashB64, 'base64');
   if (expected.length === 0) return false;
   try {
-    const actual = scryptSync(password.normalize('NFKC'), Buffer.from(saltB64, 'base64'), expected.length, {
+    const actual = await scryptAsync(password, Buffer.from(saltB64, 'base64'), expected.length, {
       N,
       r,
       p,
@@ -60,10 +80,11 @@ export function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
-/** Pre-computed hash used to equalize login timing for unknown usernames. */
-const DUMMY_HASH = hashPassword(randomBytes(16).toString('hex'));
-export function burnPasswordCheck(password: string): void {
-  verifyPassword(password, DUMMY_HASH);
+/** Hash used to equalize login timing for unknown usernames (same cost, same queue). */
+let dummyHash: Promise<string> | null = null;
+export async function burnPasswordCheck(password: string): Promise<void> {
+  dummyHash ??= hashPassword(randomBytes(16).toString('hex'));
+  await verifyPassword(password, await dummyHash);
 }
 
 /** Constant-time string comparison (hashes both sides so lengths match). */
@@ -83,16 +104,33 @@ function hmac(data: string, secret: string): Buffer {
   return createHmac('sha256', secret).update(data).digest();
 }
 
-export function signToken(payload: AuthUser, secret: string, ttlSec = 60 * 60 * 24 * 30): string {
+/** Verified token claims; `sessionId` is null for tokens issued before sessions existed. */
+export interface TokenClaims extends AuthUser {
+  sessionId: string | null;
+}
+
+export function signToken(
+  payload: AuthUser,
+  secret: string,
+  ttlSec = 60 * 60 * 24 * 30,
+  sessionId: string | null = null,
+): string {
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
-    JSON.stringify({ sub: payload.id, username: payload.username, role: payload.role, iat: now, exp: now + ttlSec }),
+    JSON.stringify({
+      sub: payload.id,
+      username: payload.username,
+      role: payload.role,
+      ...(sessionId ? { sid: sessionId } : {}),
+      iat: now,
+      exp: now + ttlSec,
+    }),
   ).toString('base64url');
   const signingInput = `${JWT_HEADER}.${body}`;
   return `${signingInput}.${hmac(signingInput, secret).toString('base64url')}`;
 }
 
-export function verifyToken(token: string, secret: string): AuthUser | null {
+export function verifyToken(token: string, secret: string): TokenClaims | null {
   if (typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -106,10 +144,47 @@ export function verifyToken(token: string, secret: string): AuthUser | null {
     if (typeof claims.exp !== 'number' || claims.exp <= Math.floor(Date.now() / 1000)) return null;
     if (typeof claims.sub !== 'number' || typeof claims.username !== 'string') return null;
     if (claims.role !== 'admin' && claims.role !== 'member') return null;
-    return { id: claims.sub, username: claims.username, role: claims.role };
+    const sessionId = typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
+    return { id: claims.sub, username: claims.username, role: claims.role, sessionId };
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Login sessions (revocable): every token carries `sid`, which must exist in auth_sessions
+// ---------------------------------------------------------------------------
+
+/** Creates a login session for `userId` and returns its id (goes into the token as `sid`). */
+export function createSession(db: DB, userId: number, ttlSec: number): string {
+  const id = randomBytes(18).toString('base64url');
+  const now = Date.now();
+  db.prepare('INSERT INTO auth_sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    id,
+    userId,
+    now,
+    now + ttlSec * 1000,
+  );
+  return id;
+}
+
+/** Ends a session: tokens carrying this `sid` stop working. Returns true if it existed. */
+export function revokeSession(db: DB, sessionId: string): boolean {
+  return db.prepare('DELETE FROM auth_sessions WHERE id = ?').run(sessionId).changes > 0;
+}
+
+/** Moves a session's expiry forward (used when a new token is issued for it). */
+export function extendSession(db: DB, sessionId: string, ttlSec: number): void {
+  db.prepare('UPDATE auth_sessions SET expires_at = ? WHERE id = ?').run(Date.now() + ttlSec * 1000, sessionId);
+}
+
+/** True while the session exists and has not expired. */
+export function isSessionActive(db: DB, sessionId: string): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM auth_sessions WHERE id = ? AND expires_at > ?').get(sessionId, Date.now()));
+}
+
+export function pruneExpiredSessions(db: DB): void {
+  db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(Date.now());
 }
 
 // ---------------------------------------------------------------------------
@@ -124,27 +199,43 @@ export function extractToken(cookies: Record<string, string | undefined> | undef
   return null;
 }
 
+export interface ResolvedSession {
+  user: AuthUser;
+  sessionId: string;
+}
+
 /**
- * Verifies a token and re-reads the user from the DB so deleted users are
- * rejected and role changes take effect immediately.
+ * Verifies a token, checks that its login session is still open (not logged out, not expired)
+ * and re-reads the user from the DB so deleted users are rejected and role changes take effect
+ * immediately. Tokens without a session id (issued before 2.6.0) are refused: they could never
+ * be revoked, so their owners sign in once more.
  */
-export function resolveUser(token: string | null, db: DB, config: AppConfig): AuthUser | null {
+export function resolveSession(token: string | null, db: DB, config: AppConfig): ResolvedSession | null {
   if (!token) return null;
   const claims = verifyToken(token, config.jwtSecret);
-  if (!claims) return null;
+  if (!claims?.sessionId) return null;
   const row = db
-    .prepare('SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role FROM users WHERE id = ?')
-    .get(claims.id) as AuthUser | undefined;
-  return row ?? null;
+    .prepare(
+      `SELECT u.id, u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl, u.role
+         FROM auth_sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?`,
+    )
+    .get(claims.sessionId, claims.id, Date.now()) as AuthUser | undefined;
+  return row ? { user: row, sessionId: claims.sessionId } : null;
+}
+
+export function resolveUser(token: string | null, db: DB, config: AppConfig): AuthUser | null {
+  return resolveSession(token, db, config)?.user ?? null;
 }
 
 export function requireAuth(db: DB, config: AppConfig): preHandlerAsyncHookHandler {
   return async function (request: FastifyRequest, reply: FastifyReply) {
-    const user = resolveUser(extractToken(request.cookies, request.headers.authorization), db, config);
-    if (!user) {
+    const session = resolveSession(extractToken(request.cookies, request.headers.authorization), db, config);
+    if (!session) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
-    request.user = user;
+    request.user = session.user;
+    request.sessionId = session.sessionId;
   };
 }
 

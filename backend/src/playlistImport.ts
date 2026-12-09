@@ -1,6 +1,6 @@
 import type { AppConfig } from './config.js';
 import { extractYouTubePlaylistId, validateMediaUrl } from './urls.js';
-import { runYtDlp } from './ytdlp.js';
+import { NO_GENERIC_EXTRACTOR, runYtDlp } from './ytdlp.js';
 
 export const MAX_IMPORT_TRACKS = 1000;
 const IMPORT_TIMEOUT_MS = 60_000;
@@ -96,6 +96,7 @@ export async function importYouTubePlaylist(
       '--flat-playlist',
       '--dump-single-json',
       '--no-warnings',
+      ...NO_GENERIC_EXTRACTOR,
       '--playlist-end',
       String(MAX_IMPORT_TRACKS),
       '--',

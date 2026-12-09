@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/index.js';
-import { sanitizeDiskName } from '../src/routes/files.js';
+import { isInside, sanitizeDiskName } from '../src/routes/files.js';
 import { loadConfig } from '../src/config.js';
 import { register, sessionCookie, testConfig } from './helpers.js';
 
@@ -274,5 +274,20 @@ describe('Video streaming with Range', () => {
     const res = await app.inject({ method: 'GET', url: `/api/files/${id}/stream`, headers: { cookie, range } });
     expect(res.statusCode).toBe(416);
     expect(res.headers['content-range']).toBe('bytes */100');
+  });
+});
+
+describe('isInside', () => {
+  it('accepts the root and its children, with POSIX and Windows separators', () => {
+    expect(isInside('/data/files', '/data/files', '/')).toBe(true);
+    expect(isInside('/data/files', '/data/files/a/b.png', '/')).toBe(true);
+    expect(isInside('/data/files/', '/data/files/a.png', '/')).toBe(true);
+    expect(isInside('/data/files', '/data/files-other/a.png', '/')).toBe(false);
+    expect(isInside('/data/files', '/data/a.png', '/')).toBe(false);
+
+    expect(isInside('C:\\data\\files', 'C:\\data\\files\\.whiteboard\\x.png', '\\')).toBe(true);
+    expect(isInside('C:\\data\\files', 'C:\\data\\files-other\\x.png', '\\')).toBe(false);
+    // The old `root + '/'` check refused every file on Windows:
+    expect('C:\\data\\files\\x.png'.startsWith('C:\\data\\files' + '/')).toBe(false);
   });
 });
