@@ -16,7 +16,7 @@
 //! - [`CaptureCounters`] / [`CaptureReport`]: periodic `native capture stats` log line.
 //! - [`monotonic_timestamp_us`]: wall-clock-anchored but monotonic capture timestamps.
 
-// Only the scap backend (Windows/macOS) uses this outside tests.
+// Linux (PipeWire) uses the pacer and the counters; the mailbox is only for scap.
 #![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -286,6 +286,24 @@ mod tests {
         assert!((570..=610).contains(&n), "admitted {n} of 1440 at 144 Hz for 60 fps");
         let n = admitted_over(30, 60.0, 0, 10);
         assert!((295..=305).contains(&n), "admitted {n} of 600 at 60 Hz for 30 fps");
+    }
+
+    /// A source between 1x and 2x the target (a game at 40–55 fps shared at 30, or a 90 Hz
+    /// Steam Deck OLED shared at 60) must reach the target. The Linux capture used a plain
+    /// "minimum interval since the last kept frame" up to 2.6.1, which keeps every other
+    /// frame there: 50 fps -> 25, 90 Hz -> 45.
+    #[test]
+    fn pacer_reaches_the_target_from_sources_below_twice_its_rate() {
+        for (source_hz, fps) in [(40.0, 30), (45.0, 30), (50.0, 30), (55.0, 30), (90.0, 60)] {
+            let n = admitted_over(fps, source_hz, 0, 10);
+            let want = fps * 10;
+            assert!(
+                n + 5 >= want && n <= want + 5,
+                "admitted {n} frames in 10 s from {source_hz} Hz for {fps} fps"
+            );
+            let jittery = admitted_over(fps, source_hz, 2_000, 10);
+            assert!(jittery + 10 >= want, "jittery {source_hz} Hz for {fps} fps: {jittery}");
+        }
     }
 
     #[test]

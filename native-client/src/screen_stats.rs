@@ -5,18 +5,45 @@
 //! average QP, and why WebRTC is limiting quality (`bandwidth`, `cpu`, ...). Comparing
 //! capture fps with encoded fps shows frames dropped before the encoder; comparing
 //! target and actual bitrate shows the encoder over- or undershooting.
+//!
+//! Every line also says which encoder we asked for (`codec`, `backend`, `hardware`), and
+//! there is always a line per interval: when WebRTC reports no outbound video layer yet
+//! (libwebrtc only creates `outbound-rtp` stats once the encoder has sent packets) the line
+//! says `layers=0`, and failed or stuck `get_stats` calls are logged as warnings instead of
+//! being silent (2.6.1 on a Steam Deck logged capture lines but no sender stats at all).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use livekit::prelude::LocalVideoTrack;
 use livekit::webrtc::stats::RtcStats;
-use tracing::{debug, info};
+use tracing::{info, warn};
 
 use crate::capture::ResolutionCap;
 use crate::resolution_adapt::ResolutionAdapter;
 
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A `get_stats` call that takes longer than this is abandoned and logged.
+const GET_STATS_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// The encoder the engine asked WebRTC for (`Screen-share encoder selected`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderChoice {
+    /// `H264`, `VP8`, ...
+    pub codec: String,
+    /// `Vaapi`, `Nvenc`, `Auto` (software VP8), ...
+    pub backend: String,
+    /// GPU encoder (VAAPI / NVENC) rather than libvpx/OpenH264 on the CPU.
+    pub hardware: bool,
+}
+
+/// Failed or timed-out `get_stats` calls are logged on the 1st, 2nd, 3rd and then every
+/// 12th occurrence (about once a minute), so a permanent failure stays visible without
+/// flooding the log.
+pub fn should_log_failure(count: u32) -> bool {
+    count <= 3 || count % 12 == 0
+}
 
 /// Cumulative counters of one outbound RTP stream (one simulcast layer).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -150,21 +177,56 @@ pub fn layer_rates(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> Vec<La
         .collect()
 }
 
+/// Frames the capturer handed to WebRTC per second between two snapshots.
+pub fn capture_fps(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> f64 {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 0.0 {
+        return 0.0;
+    }
+    cur.source_frames.saturating_sub(prev.source_frames) as f64 / secs
+}
+
 /// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted and, for motion
 /// shares, feeds the bandwidth estimate to the resolution adapter.
 pub async fn run_screen_share_stats(
     track: LocalVideoTrack,
     mut adapt: Option<(ResolutionAdapter, ResolutionCap)>,
+    encoder: EncoderChoice,
 ) {
+    info!(
+        codec = %encoder.codec,
+        backend = %encoder.backend,
+        hardware = encoder.hardware,
+        interval_s = STATS_INTERVAL.as_secs(),
+        "screen-share sender stats started"
+    );
     let mut prev: Option<(Snapshot, tokio::time::Instant)> = None;
+    let mut failures: u32 = 0;
     let mut ticker = tokio::time::interval(STATS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        let stats = match track.get_stats().await {
-            Ok(s) => s,
-            Err(err) => {
-                debug!(error = %err, "screen-share get_stats failed");
+        let stats = match tokio::time::timeout(GET_STATS_TIMEOUT, track.get_stats()).await {
+            Ok(Ok(s)) => {
+                failures = 0;
+                s
+            }
+            Ok(Err(err)) => {
+                failures = failures.saturating_add(1);
+                if should_log_failure(failures) {
+                    warn!(error = %err, failures, "screen-share get_stats failed; no sender stats this interval");
+                }
+                continue;
+            }
+            Err(_) => {
+                failures = failures.saturating_add(1);
+                if should_log_failure(failures) {
+                    warn!(
+                        timeout_s = GET_STATS_TIMEOUT.as_secs(),
+                        failures,
+                        "screen-share get_stats did not answer; no sender stats this interval"
+                    );
+                }
                 continue;
             }
         };
@@ -172,9 +234,26 @@ pub async fn run_screen_share_stats(
         let snap = snapshot_from_stats(&stats);
         if let Some((prev_snap, prev_at)) = &prev {
             let elapsed = now - *prev_at;
-            let capture_fps = snap.source_frames.saturating_sub(prev_snap.source_frames) as f64
-                / elapsed.as_secs_f64();
-            for l in layer_rates(prev_snap, &snap, elapsed) {
+            let capture_fps = capture_fps(prev_snap, &snap, elapsed);
+            let rates = layer_rates(prev_snap, &snap, elapsed);
+            if rates.is_empty() {
+                // No outbound video layer to compare: the encoder has not sent anything yet
+                // (or a layer just appeared). Still say what reaches WebRTC.
+                info!(
+                    target: "discord2_native_client::screen_stats",
+                    rid = "-",
+                    layers = snap.layers.len(),
+                    capture_fps = format!("{capture_fps:.1}"),
+                    bwe_kbps = format!("{:.0}", snap.available_outgoing_bitrate / 1000.0),
+                    rtt_ms = format!("{:.0}", snap.rtt_ms),
+                    stats_entries = stats.len(),
+                    codec = %encoder.codec,
+                    backend = %encoder.backend,
+                    hardware = encoder.hardware,
+                    "screen-share sender stats (no outbound video layer yet: nothing encoded/sent)"
+                );
+            }
+            for l in rates {
                 info!(
                     target: "discord2_native_client::screen_stats",
                     rid = %l.rid,
@@ -193,6 +272,9 @@ pub async fn run_screen_share_stats(
                     plis = l.plis,
                     limited_by = %l.quality_limitation,
                     encoder = %l.encoder,
+                    codec = %encoder.codec,
+                    backend = %encoder.backend,
+                    hardware = encoder.hardware,
                     active = l.active,
                     "screen-share sender stats"
                 );
@@ -286,5 +368,22 @@ mod tests {
         assert_eq!(r.encoded_fps, 0.0);
         assert_eq!(r.kbps, 0.0);
         assert_eq!(r.avg_qp, None);
+    }
+
+    #[test]
+    fn capture_fps_works_without_any_layer() {
+        let prev = Snapshot { source_frames: 100, ..Default::default() };
+        let cur = Snapshot { source_frames: 225, ..Default::default() };
+        let secs = Duration::from_secs(5);
+        assert!((capture_fps(&prev, &cur, secs) - 25.0).abs() < 1e-9);
+        assert!(layer_rates(&prev, &cur, secs).is_empty(), "the stats loop must log a layers=0 line");
+        assert_eq!(capture_fps(&cur, &prev, secs), 0.0);
+        assert_eq!(capture_fps(&prev, &cur, Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn get_stats_failures_are_logged_but_rate_limited() {
+        let logged: Vec<u32> = (1..=48).filter(|n| should_log_failure(*n)).collect();
+        assert_eq!(logged, vec![1, 2, 3, 12, 24, 36, 48]);
     }
 }
