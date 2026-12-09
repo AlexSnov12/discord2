@@ -64,6 +64,7 @@ import {
   buildScreenShareAudioPublishOptions,
   describeScreenShareError,
   isScreenShareCancel,
+  screenShareBrowserHint,
   screenShareAudioAttempts,
   startScreenShareWithFallback,
   createVoiceRoomOptions,
@@ -1344,7 +1345,7 @@ export function VoiceStage({
       );
       if (result.audioLost) {
         setErrorMsg(
-          `Compartiendo solo vídeo: no se pudo capturar el audio (${result.failures[result.failures.length - 1] ?? 'error desconocido'}).`,
+          `Compartiendo solo vídeo: no se pudo capturar el audio (${result.failures[result.failures.length - 1] ?? 'error desconocido'}).${screenShareBrowserHint()}`,
         );
       }
     } catch (err) {
@@ -1352,7 +1353,7 @@ export function VoiceStage({
         setErrorMsg('Se canceló la compartición de pantalla.');
       } else {
         console.error('[screen-share] falló', err);
-        setErrorMsg(`La compartición de pantalla falló: ${describeScreenShareError(err)}`);
+        setErrorMsg(`La compartición de pantalla falló: ${describeScreenShareError(err)}.${screenShareBrowserHint()}`);
       }
     }
     syncRoomSnapshot(room);

@@ -12,6 +12,8 @@ import {
   isScreenShareCancel,
   screenShareAudioAttempts,
   startScreenShareWithFallback,
+  detectOperaBrowser,
+  screenShareBrowserHint,
   supportsRestrictOwnAudio,
   getScreenShareProfile,
   resolveScreenContentHint,
@@ -243,6 +245,33 @@ describe('cadena de reintentos al compartir pantalla', () => {
     });
     expect(start).toHaveBeenCalledTimes(1);
     expect(describeScreenShareError(named('PublishTrackError', 'publishing rejected'))).toBe('PublishTrackError publishing rejected');
+    errSpy.mockRestore();
+  });
+});
+
+describe('Opera GX al compartir pantalla', () => {
+  const GX_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 OPR/122.0.0.0';
+
+  it('detecta Opera GX por Client Hints y Opera por el user agent', () => {
+    expect(detectOperaBrowser({ userAgent: GX_UA, userAgentData: { brands: [{ brand: 'Opera GX' }, { brand: 'Chromium' }] } })).toBe('Opera GX');
+    expect(detectOperaBrowser({ userAgent: GX_UA })).toBe('Opera');
+    expect(detectOperaBrowser({ userAgent: 'Mozilla/5.0 Chrome/138.0.0.0 Safari/537.36 Edg/138.0' })).toBeNull();
+    expect(screenShareBrowserHint('Opera GX')).toMatch(/Opera GX.*Chrome o Edge/);
+    expect(screenShareBrowserHint(null)).toBe('');
+  });
+
+  it('sin restrictOwnAudio (Opera GX) la cadena empieza por la cancelación de eco y llega a solo vídeo', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const attempts = screenShareAudioAttempts(true, false);
+    expect(attempts[0]).toMatchObject({ echoCancellation: true, channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 } });
+    const tried: unknown[] = [];
+    const result = await startScreenShareWithFallback(attempts, async (audio) => {
+      tried.push(audio);
+      if (audio) throw Object.assign(new Error('Could not start audio source'), { name: 'NotReadableError' });
+    });
+    expect(tried).toEqual([attempts[0], true, false]);
+    expect(result.audioLost).toBe(true);
     errSpy.mockRestore();
   });
 });

@@ -236,6 +236,29 @@ export function describeScreenShareError(err: unknown): string {
     .trim() || 'error desconocido';
 }
 
+type BrandInfo = { brand: string };
+
+/** "Opera GX", "Opera" or null, from Client Hints brands or the user agent (`OPR/`). */
+export function detectOperaBrowser(
+  nav: { userAgent?: string; userAgentData?: { brands?: readonly BrandInfo[] } } | undefined = typeof navigator !==
+  'undefined'
+    ? (navigator as unknown as { userAgent?: string; userAgentData?: { brands?: readonly BrandInfo[] } })
+    : undefined,
+): 'Opera GX' | 'Opera' | null {
+  const brands = nav?.userAgentData?.brands?.map((b) => b.brand) ?? [];
+  const ua = nav?.userAgent ?? '';
+  if (brands.includes('Opera GX') || /\bOPRGX\b|Opera GX|\(Edition GX/i.test(ua)) return 'Opera GX';
+  if (brands.includes('Opera') || /\bOPR\//.test(ua)) return 'Opera';
+  return null;
+}
+
+/** Extra advice for a failed or audio-less screen share in Opera / Opera GX. */
+export function screenShareBrowserHint(opera = detectOperaBrowser()): string {
+  return opera
+    ? ` En ${opera} el audio del sistema puede fallar (o GX Control puede interferir): para compartirlo con la mejor calidad usa Chrome o Edge.`
+    : '';
+}
+
 export interface ScreenShareAttemptResult {
   /** Audio request that worked. */
   audio: ScreenShareAudioRequest;
