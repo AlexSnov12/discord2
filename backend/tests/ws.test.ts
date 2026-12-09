@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildApp } from '../src/index.js';
@@ -1084,5 +1084,157 @@ describe('chat menu actions (edit, react, reply, pin)', () => {
     expect((migrated.prepare('SELECT content FROM messages').get() as { content: string }).content).toBe('viejo');
     migrated.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('playlist background title resolution', () => {
+  const dirs: string[] = [];
+  const apps: FastifyInstance[] = [];
+  const clients: TestClient[] = [];
+
+  function createFakeTitleYtDlp() {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-title-ytdlp-'));
+    dirs.push(dir);
+    const bin = join(dir, 'yt-dlp');
+    const callsFile = join(dir, 'calls.log');
+    writeFileSync(
+      bin,
+      `#!/bin/bash
+echo "$*" >> "${callsFile}"
+last="\${@: -1}"
+case "$last" in
+  *fail*) exit 1;;
+  *v=one*) sleep 0.05; echo "Primera canción"; exit 0;;
+  *v=two*) echo "Segunda canción"; exit 0;;
+  *v=boot*) echo "Título al arrancar"; exit 0;;
+  *) exit 1;;
+esac
+`,
+    );
+    chmodSync(bin, 0o755);
+    return { dir, bin, callsFile };
+  }
+
+  afterEach(async () => {
+    for (const c of clients.splice(0)) c.ws.terminate();
+    for (const a of apps.splice(0)) await a.close();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it('resolves playlist:addMany URLs without titles sequentially and updates queue + SQLite', async () => {
+    const fake = createFakeTitleYtDlp();
+    const app = buildApp(testConfig({ ytDlpPath: fake.bin, ytSearchGapMs: 0 }), ':memory:');
+    apps.push(app);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const cookie = await registerAndGetCookie(app, 'ana');
+    const c = new TestClient(`ws://127.0.0.1:${port}/ws`, { cookie });
+    clients.push(c);
+    await c.opened;
+    await c.next((m) => m.type === 'hello');
+    await c.next((m) => m.type === 'playlist:state');
+
+    await c.request(
+      {
+        type: 'playlist:addMany',
+        items: [
+          { url: 'https://www.youtube.com/watch?v=one' },
+          { url: 'https://www.youtube.com/watch?v=two' },
+          { url: 'https://example.com/archivo_local.mp3' },
+        ],
+      },
+      (m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 3,
+    );
+
+    const resolved = await c.next(
+      (m) =>
+        m.type === 'playlist:state' &&
+        (m.state as { queue: { title: string }[] }).queue.length === 3 &&
+        (m.state as { queue: { title: string }[] }).queue.every((q) => !q.title.startsWith('http')),
+    );
+    const titles = (resolved.state as { queue: { title: string }[] }).queue.map((q) => q.title);
+    expect(titles).toEqual(['Primera canción', 'Segunda canción', 'archivo local']);
+
+    const db = (app as unknown as { db: DB }).db;
+    const rows = db.prepare('SELECT title FROM playlist_items ORDER BY id').all() as Array<{ title: string }>;
+    expect(rows.map((r) => r.title)).toEqual(['Primera canción', 'Segunda canción', 'archivo local']);
+
+    const calls = readFileSync(fake.callsFile, 'utf8').trim().split('\n');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain('v=one');
+    expect(calls[1]).toContain('v=two');
+  });
+
+  it('fills placeholder URL titles already present in playlist_items on startup', async () => {
+    const fake = createFakeTitleYtDlp();
+    const dir = mkdtempSync(join(tmpdir(), 'd2-boot-title-'));
+    dirs.push(dir);
+    const dbFile = join(dir, 'boot.db');
+
+    const { createDatabase } = await import('../src/db.js');
+    const seedDb = createDatabase(dbFile);
+    const url = 'https://www.youtube.com/watch?v=boot';
+    seedDb
+      .prepare('INSERT INTO playlist_items (url, title, added_by, position, created_at) VALUES (?, ?, NULL, 0, ?)')
+      .run(url, url, Date.now());
+    seedDb.close();
+
+    const app = buildApp(testConfig({ ytDlpPath: fake.bin, ytSearchGapMs: 0 }), dbFile);
+    apps.push(app);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const cookie = await registerAndGetCookie(app, 'ana');
+    const c = new TestClient(`ws://127.0.0.1:${port}/ws`, { cookie });
+    clients.push(c);
+    await c.opened;
+    await c.next((m) => m.type === 'hello');
+
+    const updated = await c.next(
+      (m) =>
+        m.type === 'playlist:state' &&
+        (m.state as { queue: { title: string }[] }).queue[0]?.title === 'Título al arrancar',
+    );
+    expect((updated.state as { queue: { title: string }[] }).queue[0]?.title).toBe('Título al arrancar');
+
+    const db = (app as unknown as { db: DB }).db;
+    const row = db.prepare('SELECT title FROM playlist_items').get() as { title: string };
+    expect(row.title).toBe('Título al arrancar');
+  });
+
+  it('does not retry in an infinite loop when yt-dlp fails (returns null)', async () => {
+    const fake = createFakeTitleYtDlp();
+    const app = buildApp(testConfig({ ytDlpPath: fake.bin, ytSearchGapMs: 0 }), ':memory:');
+    apps.push(app);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app.server.address() as { port: number }).port;
+    const cookie = await registerAndGetCookie(app, 'ana');
+    const c = new TestClient(`ws://127.0.0.1:${port}/ws`, { cookie });
+    clients.push(c);
+    await c.opened;
+    await c.next((m) => m.type === 'hello');
+    await c.next((m) => m.type === 'playlist:state');
+
+    await c.request(
+      { type: 'playlist:add', url: 'https://www.youtube.com/watch?v=fail1' },
+      (m) => m.type === 'playlist:state',
+    );
+    await c.request(
+      { type: 'playlist:add', url: 'https://www.youtube.com/watch?v=two' },
+      (m) => m.type === 'playlist:state' && (m.state as { queue: unknown[] }).queue.length === 2,
+    );
+
+    const settled = await c.next(
+      (m) =>
+        m.type === 'playlist:state' &&
+        (m.state as { queue: { title: string }[] }).queue[1]?.title === 'Segunda canción',
+    );
+    expect((settled.state as { queue: { title: string }[] }).queue[0]?.title).toBe(
+      'https://www.youtube.com/watch?v=fail1',
+    );
+
+    await new Promise((r) => setTimeout(r, 50));
+    const calls = readFileSync(fake.callsFile, 'utf8').trim().split('\n');
+    expect(calls.filter((line) => line.includes('v=fail1'))).toHaveLength(1);
+    expect(calls.filter((line) => line.includes('v=two'))).toHaveLength(1);
   });
 });

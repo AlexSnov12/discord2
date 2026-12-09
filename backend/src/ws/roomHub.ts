@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { fetchMediaTitle } from '../mediaTitle.js';
+import { fetchMediaTitle, fileTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
@@ -152,6 +152,101 @@ function isFiniteNonNegative(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
 
+interface TitleQueue {
+  kick(): void;
+  close(): void;
+}
+
+/**
+ * Resolves missing playlist item titles sequentially (concurrency 1) in the
+ * background, spacing out real yt-dlp calls with `config.ytSearchGapMs`.
+ */
+function createPlaylistTitleQueue(
+  playlist: PlaylistState,
+  config: AppConfig,
+  persistTitle: (id: number, title: string) => void,
+  onUpdated: () => void,
+): TitleQueue {
+  const attemptedIds = new Set<number>();
+  let closed = false;
+  let running: Promise<void> | null = null;
+  let gapTimer: ReturnType<typeof setTimeout> | null = null;
+  let wakeGap: (() => void) | null = null;
+
+  const isPlaceholder = (item: PlaylistItem) => item.title === item.url.slice(0, MAX_TITLE_LENGTH);
+  const nextPending = () => playlist.queue.find((item) => !attemptedIds.has(item.id) && isPlaceholder(item));
+
+  const waitGap = (ms: number) =>
+    new Promise<void>((resolve) => {
+      wakeGap = () => {
+        gapTimer = null;
+        wakeGap = null;
+        resolve();
+      };
+      gapTimer = setTimeout(wakeGap, ms);
+      gapTimer.unref?.();
+    });
+
+  async function loop(): Promise<void> {
+    while (!closed) {
+      const item = nextPending();
+      if (!item) return;
+      attemptedIds.add(item.id);
+
+      const url = validateMediaUrl(item.url);
+      if (!url) continue;
+
+      const placeholder = item.url.slice(0, MAX_TITLE_LENGTH);
+      const usedYtDlp = fileTitle(url) === null;
+      let found: string | null = null;
+      try {
+        found = await fetchMediaTitle(config, url);
+      } catch {
+        found = null;
+      }
+      if (closed) return;
+
+      const nextTitle = found?.trim().slice(0, MAX_TITLE_LENGTH);
+      if (nextTitle) {
+        const current = playlist.queue.find((q) => q.id === item.id);
+        if (current && current.title === placeholder) {
+          current.title = nextTitle;
+          try {
+            persistTitle(item.id, nextTitle);
+          } catch {
+            return; // database closed (shutting down)
+          }
+          onUpdated();
+        }
+      }
+
+      if (usedYtDlp && config.ytSearchGapMs > 0 && !closed && nextPending()) {
+        await waitGap(config.ytSearchGapMs);
+      }
+    }
+  }
+
+  const kick = () => {
+    if (closed || running) return;
+    running = loop()
+      .catch(() => undefined)
+      .finally(() => {
+        running = null;
+        if (!closed && nextPending()) kick();
+      });
+  };
+
+  const close = () => {
+    closed = true;
+    if (gapTimer) {
+      clearTimeout(gapTimer);
+      wakeGap?.();
+    }
+  };
+
+  return { kick, close };
+}
+
 /**
  * Real-time hub on `/ws`: presence, text chat broadcast and an authoritative,
  * latency-compensated playlist state machine shared by every client.
@@ -287,6 +382,16 @@ export function attachWebSocketHub(
 
   const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
   const broadcastPlaylist = () => broadcast(playlistMessage());
+  const titleQueue = createPlaylistTitleQueue(
+    playlist,
+    config,
+    (id, title) => {
+      updateItemTitle.run(title, id);
+    },
+    broadcastPlaylist,
+  );
+  wss.on('close', () => titleQueue.close());
+  queueMicrotask(() => titleQueue.kick());
 
   const getPresence = (): PresenceUser[] => {
     const byUser = new Map<number, PresenceUser>();
@@ -596,20 +701,7 @@ export function attachWebSocketHub(
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
       // Pasted link without a title: look it up in the background and rename the item.
-      if (!rawTitle) {
-        void fetchMediaTitle(config, url).then((found) => {
-          if (!found) return;
-          const item = playlist.queue.find((q) => q.id === id);
-          if (!item || item.title !== title) return; // removed or already renamed
-          item.title = found.slice(0, MAX_TITLE_LENGTH);
-          try {
-            updateItemTitle.run(item.title, id);
-          } catch {
-            return; // database closed (shutting down)
-          }
-          broadcastPlaylist();
-        }).catch(() => undefined);
-      }
+      if (!rawTitle) titleQueue.kick();
     },
 
     /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */
@@ -641,6 +733,7 @@ export function attachWebSocketHub(
       if (msg.play === true) setPlayback({ currentIndex: firstIndex, isPlaying: true, positionSec: 0 });
       else if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
+      titleQueue.kick();
     },
 
     'playlist:remove': (client, msg) => {
@@ -958,6 +1051,7 @@ export function attachWebSocketHub(
     getPlaylistState: () => playlist,
     getPresence,
     close: async () => {
+      titleQueue.close();
       clearInterval(heartbeat);
       server.server.off('upgrade', onUpgrade);
       for (const c of clients) c.ws.close(1001, 'Server shutting down');
