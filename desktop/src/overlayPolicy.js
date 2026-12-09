@@ -1,0 +1,228 @@
+'use strict';
+
+/**
+ * Pure rules for the in-game overlay window (no Electron imports, unit-tested with `node --test`).
+ *
+ * The desktop shell only provides an empty, transparent, click-through window that loads
+ * `<server>/overlay`; every widget lives in the web app served by the server. Keep this file
+ * (and the preload API) generic: new widgets must never need a new shell build.
+ * Contract: `docs/overlay.md`.
+ */
+
+const { originOf } = require('./policy');
+
+/** Version of the overlay preload API. Bump only on breaking or additive API changes. */
+const OVERLAY_API_VERSION = 1;
+const OVERLAY_PATH = '/overlay';
+
+/** Largest relayed message (serialized JSON), so a buggy page cannot flood the IPC. */
+const MAX_RELAY_BYTES = 64 * 1024;
+
+const DEFAULT_HOTKEYS = Object.freeze({
+  toggle: 'Alt+Shift+O',
+  interact: 'Alt+Shift+I',
+});
+
+const DEFAULT_OVERLAY_SETTINGS = Object.freeze({
+  enabled: false,
+  /** Electron display id (number) or null for the primary display. */
+  displayId: null,
+  hotkeys: DEFAULT_HOTKEYS,
+});
+
+function overlayUrlFor(serverOrigin) {
+  if (!serverOrigin || !String(serverOrigin).startsWith('https://')) return null;
+  return `${serverOrigin}${OVERLAY_PATH}`;
+}
+
+/** True when `url` is the overlay page of the trusted HTTPS server (query/hash allowed). */
+function isOverlayUrl(url, serverOrigin) {
+  if (!serverOrigin || !String(serverOrigin).startsWith('https://')) return false;
+  if (originOf(url) !== serverOrigin) return false;
+  try {
+    return new URL(String(url)).pathname === OVERLAY_PATH;
+  } catch {
+    return false;
+  }
+}
+
+const MODIFIERS = new Set([
+  'Command', 'Cmd', 'Control', 'Ctrl', 'CommandOrControl', 'CmdOrCtrl', 'Alt', 'Option',
+  'AltGr', 'Shift', 'Super', 'Meta',
+]);
+const KEY_RE = /^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|[`~!@#$%^&*()\-_=+[\]{}\\|;:'",.<>/?]|Plus|Space|Tab|Backspace|Delete|Insert|Return|Enter|Up|Down|Left|Right|Home|End|PageUp|PageDown|Escape|Esc|num[0-9]|numadd|numsub|nummult|numdiv|numdec)$/;
+
+/**
+ * Normalizes an Electron accelerator. A global shortcut needs at least one modifier (so it
+ * cannot swallow a plain key in games) unless it is a function key. Returns `null` if invalid;
+ * an empty string means "no shortcut".
+ */
+function normalizeAccelerator(value) {
+  if (value === '' || value === null) return '';
+  if (typeof value !== 'string' || value.length > 64) return null;
+  const parts = value.split('+').map((p) => p.trim());
+  if (parts.some((p) => p === '')) return null;
+  const key = parts.pop();
+  const normalizedKey = key.length === 1 ? key.toUpperCase() : key;
+  if (!KEY_RE.test(normalizedKey)) return null;
+  if (!parts.every((p) => MODIFIERS.has(p))) return null;
+  if (new Set(parts).size !== parts.length) return null;
+  if (parts.length === 0 && !/^F\d+$/.test(normalizedKey)) return null;
+  return [...parts, normalizedKey].join('+');
+}
+
+/** Parses the persisted `overlay.json`, falling back to defaults field by field. */
+function parseOverlaySettings(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const hotkeys = obj.hotkeys && typeof obj.hotkeys === 'object' ? obj.hotkeys : {};
+  const hk = (name) => {
+    const v = normalizeAccelerator(hotkeys[name]);
+    return v === null ? DEFAULT_HOTKEYS[name] : v;
+  };
+  return {
+    enabled: obj.enabled === true,
+    displayId: Number.isSafeInteger(obj.displayId) ? obj.displayId : null,
+    hotkeys: { toggle: hk('toggle'), interact: hk('interact') },
+  };
+}
+
+/**
+ * Desktop session kind on Linux: `gamescope` (Steam Deck game mode), `wayland`, `x11` or
+ * `null` (unknown / not Linux).
+ */
+function detectLinuxSession(env = {}, platform = 'linux') {
+  if (platform !== 'linux') return null;
+  if (env.GAMESCOPE_WAYLAND_DISPLAY) return 'gamescope';
+  if (String(env.XDG_CURRENT_DESKTOP || '').toLowerCase() === 'gamescope') return 'gamescope';
+  if (env.XDG_SESSION_TYPE === 'wayland' || env.WAYLAND_DISPLAY) return 'wayland';
+  if (env.XDG_SESSION_TYPE === 'x11' || env.DISPLAY) return 'x11';
+  return null;
+}
+
+function isKdeSession(env = {}) {
+  return /kde|plasma/i.test(`${env.XDG_CURRENT_DESKTOP || ''}:${env.KDE_FULL_SESSION || ''}:${env.DESKTOP_SESSION || ''}`);
+}
+
+/**
+ * Wayland has no protocol for always-on-top / free positioning that Electron supports, so on
+ * Linux the overlay runs the whole app through XWayland (`--ozone-platform=x11`) while it is
+ * enabled. Takes effect at the next launch.
+ */
+function shouldForceX11({ platform, env, settings }) {
+  if (platform !== 'linux' || !settings || settings.enabled !== true) return false;
+  if (env && env.DISCORD2_OVERLAY_NO_X11 === '1') return false;
+  const sessionKind = detectLinuxSession(env, platform);
+  return sessionKind === 'wayland' || sessionKind === 'gamescope';
+}
+
+/**
+ * Extra X11 properties for the overlay window (applied with `xprop` before it is mapped):
+ *  * KDE/KWin: window type OSD → `OnScreenDisplayLayer`, above the active fullscreen window
+ *    (a plain «keep above» window sits *below* a focused fullscreen game in KWin).
+ *  * gamescope (Steam Deck game mode): `GAMESCOPE_EXTERNAL_OVERLAY`, as MangoHud's mangoapp.
+ * Returns argument lists for `xprop -id <xid> …`.
+ */
+function x11OverlayProps({ kde, gamescope }) {
+  const props = [];
+  if (kde) {
+    props.push([
+      '-f', '_NET_WM_WINDOW_TYPE', '32a',
+      '-set', '_NET_WM_WINDOW_TYPE', '_KDE_NET_WM_WINDOW_TYPE_ON_SCREEN_DISPLAY,_NET_WM_WINDOW_TYPE_NOTIFICATION',
+    ]);
+  }
+  if (gamescope) {
+    props.push(['-f', 'GAMESCOPE_EXTERNAL_OVERLAY', '32c', '-set', 'GAMESCOPE_EXTERNAL_OVERLAY', '1']);
+  }
+  return props;
+}
+
+/** X11 window id from `BrowserWindow.getNativeWindowHandle()` (XID, little-endian). */
+function xidFromHandle(buf) {
+  if (!buf || typeof buf.length !== 'number' || buf.length < 4) return null;
+  const id = buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * What the overlay can do here, for the web settings page.
+ * `overFullscreen`: 'yes' | 'borderless' (only windowed / borderless fullscreen) | 'maybe' | 'no'.
+ */
+function overlayCapabilities({ platform, env, ozone, xprop }) {
+  if (platform === 'win32') {
+    return { supported: true, overFullscreen: 'borderless', clickThrough: true, needsRestart: false, notes: [] };
+  }
+  if (platform === 'darwin') {
+    return { supported: true, overFullscreen: 'borderless', clickThrough: true, needsRestart: false, notes: [] };
+  }
+  if (platform !== 'linux') {
+    return { supported: false, overFullscreen: 'no', clickThrough: false, needsRestart: false, notes: [] };
+  }
+  const sessionKind = detectLinuxSession(env, platform);
+  const notes = [];
+  if (ozone === 'wayland') {
+    return {
+      supported: false,
+      overFullscreen: 'no',
+      clickThrough: false,
+      needsRestart: true,
+      session: sessionKind,
+      notes: ['wayland-needs-xwayland'],
+    };
+  }
+  const kde = isKdeSession(env);
+  if (!xprop && (kde || sessionKind === 'gamescope')) notes.push('xprop-missing');
+  let overFullscreen = 'maybe';
+  if (sessionKind === 'gamescope') overFullscreen = xprop ? 'maybe' : 'no';
+  else if (kde && xprop) overFullscreen = 'yes';
+  if (sessionKind === 'gamescope') notes.push('gamescope-experimental');
+  return { supported: true, overFullscreen, clickThrough: true, needsRestart: false, session: sessionKind, kde, notes };
+}
+
+/**
+ * Validates a message relayed between the main window and the overlay. It must be a plain JSON
+ * object with a short string `type`; returns a fresh deep copy or `null`.
+ */
+function sanitizeRelayMessage(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
+  if (typeof msg.type !== 'string' || msg.type.length === 0 || msg.type.length > 64) return null;
+  let json;
+  try {
+    json = JSON.stringify(msg);
+  } catch {
+    return null;
+  }
+  if (typeof json !== 'string' || Buffer.byteLength(json, 'utf8') > MAX_RELAY_BYTES) return null;
+  return JSON.parse(json);
+}
+
+/** Minimal, serializable display description for the web. */
+function describeDisplay(display, primaryId) {
+  const b = display.bounds || { x: 0, y: 0, width: 0, height: 0 };
+  return {
+    id: display.id,
+    label: display.label || `${b.width}×${b.height}`,
+    primary: display.id === primaryId,
+    bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
+    scaleFactor: display.scaleFactor || 1,
+  };
+}
+
+module.exports = {
+  OVERLAY_API_VERSION,
+  OVERLAY_PATH,
+  MAX_RELAY_BYTES,
+  DEFAULT_HOTKEYS,
+  DEFAULT_OVERLAY_SETTINGS,
+  overlayUrlFor,
+  isOverlayUrl,
+  normalizeAccelerator,
+  parseOverlaySettings,
+  detectLinuxSession,
+  isKdeSession,
+  shouldForceX11,
+  x11OverlayProps,
+  xidFromHandle,
+  overlayCapabilities,
+  sanitizeRelayMessage,
+  describeDisplay,
+};

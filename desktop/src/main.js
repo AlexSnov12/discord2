@@ -22,10 +22,14 @@ const {
   desktopCapturer,
   dialog,
   ipcMain,
+  globalShortcut,
   nativeImage,
+  screen,
   session,
   shell,
 } = require('electron');
+const { execFile } = require('node:child_process');
+const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 
 const { IPC, SIDECAR_NAME } = require('./config');
@@ -34,6 +38,9 @@ const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber } = require('./localRtc');
 const { createUpdater } = require('./updater');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
+const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
+const { shouldForceX11, detectLinuxSession } = require('./overlayPolicy');
+const { isOverlayUrl } = require('./overlayPolicy');
 const {
   classifyNavigation,
   isPermissionAllowed,
@@ -53,6 +60,31 @@ let visibleName = FALLBACK_APP_NAME;
 // Native Wayland when available (falls back to X11), with client-side decorations.
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
+// The in-game overlay needs always-on-top + absolute positioning, which Wayland does not offer to
+// Electron: while it is enabled the app runs through XWayland (docs/overlay.md).
+const overlaySettings = loadOverlaySettings(app.getPath('userData'));
+const forcedX11 = shouldForceX11({ platform: process.platform, env: process.env, settings: overlaySettings });
+if (forcedX11) app.commandLine.appendSwitch('ozone-platform', 'x11');
+/** Display server the app runs on (Linux only). */
+const runningOzone =
+  process.platform !== 'linux'
+    ? null
+    : forcedX11 || detectLinuxSession(process.env) !== 'wayland'
+      ? 'x11'
+      : 'wayland';
+
+function hasExecutable(name) {
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    try {
+      fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+      return true;
+    } catch {
+      // keep looking
+    }
+  }
+  return false;
+}
 
 let mainWindow = null;
 let tray = null;
@@ -87,6 +119,34 @@ const forwarder = new NativeForwarder({
   onEvent: (payload) => sendToRenderer(IPC.nativeEvent, payload),
 });
 
+const overlay = new OverlayManager({
+  BrowserWindow,
+  get screen() {
+    return app.isReady() ? screen : null;
+  },
+  globalShortcut,
+  preloadPath: path.join(__dirname, 'overlayPreload.js'),
+  settings: overlaySettings,
+  saveSettings: (s) => saveOverlaySettings(app.getPath('userData'), s),
+  getServerOrigin: () => serverOrigin,
+  sendToMain: (channel, payload) => sendToRenderer(channel, payload),
+  onStateChange: () => refreshTrayMenu(),
+  platform: process.platform,
+  env: process.env,
+  ozone: runningOzone,
+  forcedX11,
+  xprop: process.platform === 'linux' && hasExecutable('xprop'),
+  execFile: (file, args) =>
+    new Promise((resolve, reject) => {
+      execFile(file, args, { timeout: 3000 }, (err) => (err ? reject(err) : resolve()));
+    }),
+  relaunch: () => {
+    app.relaunch();
+    app.quit();
+  },
+  channels: IPC,
+});
+
 const updater = createUpdater({
   app,
   dialog,
@@ -114,6 +174,7 @@ function openServerSetup() {
   if (!mainWindow) return;
   serverOrigin = null;
   forwarder.close();
+  overlay.sync();
   void mainWindow.loadFile(SETUP_PAGE, { query: { setup: '1' } });
   showMain();
 }
@@ -171,6 +232,7 @@ function createWindow() {
     const origin = originOf(url);
     serverOrigin = origin && origin.startsWith('https://') ? origin : null;
     if (serverOrigin) updater.setServerOrigin(serverOrigin);
+    overlay.sync();
   });
   wc.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) void shell.openExternal(url);
@@ -188,6 +250,8 @@ function createWindow() {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // The overlay must never keep the app alive on its own.
+    overlay.dispose();
   });
 
   void mainWindow.loadFile(SETUP_PAGE);
@@ -205,10 +269,13 @@ function topLevelUrlOf(webContents) {
 
 function setupPermissions() {
   const ses = session.defaultSession;
+  // The overlay window shares the session (cookies) but never gets media/other permissions.
   ses.setPermissionRequestHandler((webContents, permission, callback) => {
+    if (overlay.isOverlayWebContents(webContents)) return callback(false);
     callback(isPermissionAllowed({ permission, topLevelUrl: topLevelUrlOf(webContents), serverOrigin }));
   });
   ses.setPermissionCheckHandler((webContents, permission) =>
+    !overlay.isOverlayWebContents(webContents) &&
     isPermissionAllowed({ permission, topLevelUrl: topLevelUrlOf(webContents), serverOrigin }),
   );
   // Browser-mode screen share fallback (used only if the native engine is unavailable).
@@ -216,7 +283,7 @@ function setupPermissions() {
   ses.setDisplayMediaRequestHandler(
     (request, callback) => {
       const topLevelUrl = request.frame ? request.frame.top?.url ?? request.frame.url : '';
-      if (!isTrustedServerUrl(topLevelUrl, serverOrigin)) {
+      if (!isTrustedServerUrl(topLevelUrl, serverOrigin) || isOverlayUrl(topLevelUrl, serverOrigin)) {
         callback({});
         return;
       }
@@ -231,21 +298,35 @@ function setupPermissions() {
 
 // --- Tray -----------------------------------------------------------------------------------
 
+function trayTemplate() {
+  const items = [
+    { label: 'Mostrar', click: showMain },
+    { label: 'Ocultar', click: () => mainWindow && mainWindow.hide() },
+    { label: 'Recargar página', click: () => mainWindow && mainWindow.webContents.reload() },
+    { label: 'Cambiar servidor…', click: openServerSetup },
+    { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
+  ];
+  const state = overlay.getState();
+  if (state.running) {
+    items.push(
+      { type: 'separator' },
+      { label: 'Mostrar overlay', type: 'checkbox', checked: state.visible, click: () => overlay.toggleVisible() },
+      { label: 'Editar overlay', type: 'checkbox', checked: state.interactive, click: () => overlay.toggleInteractive() },
+    );
+  }
+  items.push({ type: 'separator' }, { label: 'Salir', click: () => app.quit() });
+  return items;
+}
+
+function refreshTrayMenu() {
+  if (tray) tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()));
+}
+
 function buildTray() {
   // tray.png (24 px) + tray@2x.png (48 px): Electron picks the @2x file on HiDPI.
   tray = new Tray(nativeImage.createFromPath(TRAY_ICON_PATH));
   tray.setToolTip(visibleName);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Mostrar', click: showMain },
-      { label: 'Ocultar', click: () => mainWindow && mainWindow.hide() },
-      { label: 'Recargar página', click: () => mainWindow && mainWindow.webContents.reload() },
-      { label: 'Cambiar servidor…', click: openServerSetup },
-      { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
-      { type: 'separator' },
-      { label: 'Salir', click: () => app.quit() },
-    ]),
-  );
+  refreshTrayMenu();
   tray.on('click', toggleMain);
 }
 
@@ -259,11 +340,45 @@ function setupIpc() {
   ipcMain.on(IPC.openServerSetup, (event) => {
     if (isTrustedSender(event)) openServerSetup();
   });
+  setupOverlayIpc();
   const isLocalRtcPort = createLocalRtcProber();
   ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {
     if (!isTrustedSender(event)) return false;
     return isLocalRtcPort(port);
   });
+}
+
+function setupOverlayIpc() {
+  const fromMain = (event) => isTrustedSender(event);
+  const fromEither = (event) => isTrustedSender(event) || overlay.isOverlaySender(event);
+  const denied = () => {
+    throw new Error('Origen no autorizado para el overlay');
+  };
+  ipcMain.handle(IPC.overlayGetState, (event) => (fromEither(event) ? overlay.getState() : denied()));
+  ipcMain.handle(IPC.overlaySetEnabled, (event, v) => (fromMain(event) ? overlay.setEnabled(v === true) : denied()));
+  ipcMain.handle(IPC.overlaySetDisplay, (event, id) => (fromMain(event) ? overlay.setDisplay(id) : denied()));
+  ipcMain.handle(IPC.overlaySetHotkeys, (event, hk) => (fromMain(event) ? overlay.setHotkeys(hk) : denied()));
+  ipcMain.handle(IPC.overlaySetVisible, (event, v) => (fromEither(event) ? overlay.setVisible(v !== false) : denied()));
+  ipcMain.handle(IPC.overlaySetInteractive, (event, v) =>
+    fromEither(event) ? overlay.setInteractive(v === true) : denied(),
+  );
+  ipcMain.on(IPC.overlayRelaunch, (event) => {
+    if (fromMain(event)) overlay.relaunch();
+  });
+  ipcMain.on(IPC.overlayPost, (event, msg) => {
+    if (isTrustedSender(event)) overlay.relayToOverlay(msg);
+    else if (overlay.isOverlaySender(event)) overlay.relayToMain(msg);
+  });
+}
+
+function watchDisplays() {
+  const replace = () => overlay.placeWindow();
+  screen.on('display-added', () => overlay.emitState());
+  screen.on('display-removed', () => {
+    replace();
+    overlay.emitState();
+  });
+  screen.on('display-metrics-changed', replace);
 }
 
 // --- App lifecycle --------------------------------------------------------------------------
@@ -280,6 +395,7 @@ if (!app.requestSingleInstanceLock()) {
     setupIpc();
     updater.init();
     createWindow();
+    watchDisplays();
     try {
       buildTray();
     } catch (err) {
@@ -295,6 +411,8 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
   });
   app.on('will-quit', () => {
+    overlay.dispose();
+    globalShortcut.unregisterAll();
     forwarder.close();
     sidecar.stop();
   });
