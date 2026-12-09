@@ -103,9 +103,11 @@ import { publishOverlayTopic } from '../overlay/feed.js';
 import { TOPIC_VOICE, type OverlayVoiceTopic } from '../overlay/topics.js';
 import {
   getDesktopCaptureThumbnails,
+  isCaptureSourceGone,
   isViewerParticipant,
   nativeBridge,
   parseNativeParticipants,
+  toNativeAudioSettings,
   type NativeBridgeEvent,
   type NativeCaptureSource,
   type NativeParticipant,
@@ -684,6 +686,8 @@ export function VoiceStage({
   // Volumes are slider positions (1 = 100 %, up to 200 %) remembered per person in this browser.
   const listening = useListeningPrefs();
   const volumes = listening.participants;
+  const micGainPosRef = useRef(listening.micGain);
+  micGainPosRef.current = listening.micGain;
   const streamVolumes = listening.streams;
   const masterGain = sliderToGain(listening.voiceMaster);
   // Stream (screen share) audio: own volume per person (default −6 dB), its own general
@@ -869,6 +873,14 @@ export function VoiceStage({
         case 'connection_state_changed': {
           const state = String(data.state ?? '').toLowerCase();
           if (nativeJoined && (state.includes('disconnect') || state.includes('fail'))) {
+            // Kicked, room closed or connection lost: the engine already released the mic and
+            // any capture; reset what this UI shows for them so a re-join starts clean.
+            nativeJoined = false;
+            setScreenSharing(false);
+            setActiveShare(null);
+            setNativePreviewUrl(null);
+            setSourcePickerOpen(false);
+            setNativeParticipants([]);
             setConnState(ConnectionState.Disconnected);
             setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
           }
@@ -878,6 +890,11 @@ export function VoiceStage({
           if (typeof data.message === 'string' && /system audio/i.test(data.message)) {
             // Screen share continues video-only.
             setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+          }
+          if (typeof data.message === 'string' && /screen capture ended/i.test(data.message)) {
+            // The engine stopped the share itself (screen_share_state_changed follows).
+            setErrorMsg('Se dejó de compartir: la ventana o pantalla compartida ya no está disponible.');
+            break;
           }
           setErrorMsg(
             typeof data.message === 'string' && data.message
@@ -964,6 +981,15 @@ export function VoiceStage({
             nativeModeRef.current = true;
             setNativeMode(true);
             unsubscribeBridge = nativeBridge.onEvent(handleBridgeEvent);
+            // The engine publishes the microphone inside join_room: hand it the saved device,
+            // filters and input gain first so the right mic goes out from the first packet.
+            await nativeBridge
+              .setAudioSettings(toNativeAudioSettings(audioSettingsRef.current))
+              .catch(() => undefined);
+            await nativeBridge
+              .setInputGain(sliderToGain(micGainPosRef.current))
+              .catch(() => undefined);
+            if (cancelled) return;
             try {
               await nativeBridge.joinRoom(serverUrl, res.token);
             } catch (joinErr) {
@@ -1073,8 +1099,9 @@ export function VoiceStage({
     if (!nativeMode) voicePlayback.setOutputDevice(audioSettings.outputDeviceId);
   }, [nativeMode, audioSettings.outputDeviceId]);
 
-  // Native engine: master volume, leveling and the remembered per-person volumes. Re-sent when
-  // the roster changes because the mixer forgets a person's settings when they leave.
+  // Native engine: master volume, leveling and the remembered per-person volume and local mute.
+  // The mixer keeps them across a person's track changes; they are re-sent when the roster
+  // changes anyway (engine restarted, first track of someone new).
   const nativeVolumeRoster = useMemo(
     () =>
       nativeMode
@@ -1127,12 +1154,18 @@ export function VoiceStage({
   }, [nativeMode, connState, listening.levelVoices]);
   const volumesRef = useRef(volumes);
   volumesRef.current = volumes;
+  const mutedUsersRef = useRef(mutedUsers);
+  mutedUsersRef.current = mutedUsers;
   useEffect(() => {
     if (!nativeMode || connState !== ConnectionState.Connected || !nativeVolumeRoster) return;
     for (const identity of nativeVolumeRoster.split('\n')) {
       const pos = volumesRef.current[identity];
-      if (pos === undefined) continue;
-      void nativeBridge.setParticipantVolume(identity, sliderToGain(pos)).catch(() => undefined);
+      if (pos !== undefined) {
+        void nativeBridge.setParticipantVolume(identity, sliderToGain(pos)).catch(() => undefined);
+      }
+      if (mutedUsersRef.current[identity]) {
+        void nativeBridge.setParticipantMuted(identity, true).catch(() => undefined);
+      }
     }
   }, [nativeMode, connState, nativeVolumeRoster]);
 
@@ -1177,12 +1210,7 @@ export function VoiceStage({
 
     if (nativeMode) {
       void nativeBridge
-        .setAudioSettings({
-          input_device_id: audioSettings.inputDeviceId || undefined,
-          output_device_id: audioSettings.outputDeviceId || undefined,
-          rnnoise_enabled: audioSettings.rnnoiseEnabled,
-          stereo_music_mode: audioSettings.stereoMusicMode,
-        })
+        .setAudioSettings(toNativeAudioSettings(audioSettings))
         .catch(() => undefined);
       return;
     }
@@ -1306,9 +1334,19 @@ export function VoiceStage({
         preview_frames: !viewerConnected,
       });
       setScreenSharing(true);
+      setSourcePickerOpen(false);
     } catch (err) {
       setActiveShare(null);
       const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      if (source && isCaptureSourceGone(msg)) {
+        // The window was closed (or the screen unplugged) after the list was loaded: keep the
+        // picker open with a fresh list so another source can be chosen.
+        setStartingNativeShare(false);
+        await loadCaptureSources();
+        setSourcesError(`«${source.title}» ya no está disponible (¿se cerró?). Elige otra pantalla o ventana.`);
+        return;
+      }
+      setSourcePickerOpen(false);
       setErrorMsg(
         msg
           ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
@@ -1316,7 +1354,6 @@ export function VoiceStage({
       );
     } finally {
       setStartingNativeShare(false);
-      setSourcePickerOpen(false);
     }
   };
 

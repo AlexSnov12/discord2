@@ -54,7 +54,6 @@ impl Default for ParticipantSettings {
 #[derive(Debug, Default)]
 struct ParticipantState {
     buffer: VecDeque<i16>,
-    settings: ParticipantSettings,
     /// Per-voice leveling ("igualar volumen de voces"), used only when enabled.
     leveler: SpeechAgc,
 }
@@ -62,6 +61,10 @@ struct ParticipantState {
 #[derive(Debug, Default)]
 struct MixerState {
     participants: HashMap<String, ParticipantState>,
+    /// Local volume / mute per mixer key. Kept apart from `participants` so it
+    /// survives the track being removed (unpublish, reconnect, leave/rejoin) and
+    /// applies again to the next track of that person.
+    settings: HashMap<String, ParticipantSettings>,
     /// Reusable i32 accumulator (internal format).
     accum: Vec<i32>,
     /// Reusable clamped mix (internal format).
@@ -195,7 +198,7 @@ impl AudioMixer {
         }
     }
 
-    /// Forgets a participant's buffered audio and settings.
+    /// Forgets a participant's buffered audio (their local volume and mute stay).
     pub fn remove_participant(&self, participant_id: &str) {
         self.lock().participants.remove(participant_id);
     }
@@ -252,10 +255,9 @@ impl AudioMixer {
             1.0
         };
         self.lock()
-            .participants
+            .settings
             .entry(participant_id.to_string())
             .or_default()
-            .settings
             .volume = volume;
     }
 
@@ -276,10 +278,9 @@ impl AudioMixer {
     /// Locally mutes/unmutes a single participant.
     pub fn set_participant_muted(&self, participant_id: &str, muted: bool) {
         self.lock()
-            .participants
+            .settings
             .entry(participant_id.to_string())
             .or_default()
-            .settings
             .muted = muted;
     }
 
@@ -313,6 +314,7 @@ impl AudioMixer {
 
         let MixerState {
             participants,
+            settings,
             accum,
             stream_accum,
             stream_volumes,
@@ -326,12 +328,13 @@ impl AudioMixer {
             // Voices and stream audio are summed apart: streams get their own volume
             // (by identity) and their own limiter below.
             let stream_identity = key.split_once('#').map(|(identity, _)| identity);
-            let gain = if deafened || participant.settings.muted {
+            let local = settings.get(key).copied().unwrap_or_default();
+            let gain = if deafened || local.muted {
                 0.0
             } else if let Some(identity) = stream_identity {
                 stream_volumes.get(identity).copied().unwrap_or(1.0)
             } else {
-                participant.settings.volume * voice_volume
+                local.volume * voice_volume
             };
             let target = if stream_identity.is_some() {
                 has_stream = true;
@@ -668,6 +671,29 @@ mod tests {
         mixer.push_remote_samples("bob", &[-30_000; 480], 48_000, 1);
         mixer.mix_into(&mut out, 48_000, 1);
         assert!(out.iter().all(|&s| s < -20_000 && s >= -CEILING));
+    }
+
+    #[test]
+    fn local_volume_and_mute_survive_track_removal() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.set_participant_volume("bob", 0.5);
+        mixer.set_participant_muted("alice", true);
+        mixer.push_remote_samples("alice", &[1000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[2000; 480], 48_000, 1);
+        // Both unpublish (or reconnect): their tracks are removed…
+        mixer.remove_participant("alice");
+        mixer.remove_participant("bob");
+        // …and the next tracks keep the local mute and volume.
+        mixer.push_remote_samples("alice", &[1000; 480], 48_000, 1);
+        mixer.push_remote_samples("bob", &[2000; 480], 48_000, 1);
+        let mut out = vec![0i16; 480];
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 1000), "alice muted, bob at 50 %: {:?}", &out[..4]);
+
+        mixer.set_participant_muted("alice", false);
+        mixer.push_remote_samples("alice", &[1000; 480], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        assert!(out.iter().all(|&s| s == 1000), "unmuted alice at 100 %");
     }
 
     #[test]
