@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { AudioPresets, Track } from 'livekit-client';
 import {
   applyScreenShareJitterBuffer,
@@ -7,6 +7,13 @@ import {
   buildScreenShareOptions,
   buildScreenShareAudioPublishOptions,
   buildScreenShareAudioCapture,
+  buildScreenShareOptionsWithAudio,
+  describeScreenShareError,
+  isScreenShareCancel,
+  screenShareAudioAttempts,
+  startScreenShareWithFallback,
+  detectOperaBrowser,
+  screenShareBrowserHint,
   supportsRestrictOwnAudio,
   getScreenShareProfile,
   resolveScreenContentHint,
@@ -55,8 +62,8 @@ describe('voiceConfig', () => {
       restrictOwnAudio: true,
       noiseSuppression: false,
       autoGainControl: false,
-      channelCount: 2,
-      sampleRate: 48000,
+      channelCount: { ideal: 2 },
+      sampleRate: { ideal: 48000 },
     });
   });
 
@@ -66,8 +73,8 @@ describe('voiceConfig', () => {
       echoCancellation: true,
       noiseSuppression: false,
       autoGainControl: false,
-      channelCount: 2,
-      sampleRate: 48000,
+      channelCount: { ideal: 2 },
+      sampleRate: { ideal: 48000 },
     });
     expect(audio).not.toHaveProperty('restrictOwnAudio');
   });
@@ -153,5 +160,118 @@ describe('voiceConfig', () => {
     // Browsers without jitterBufferTarget, or no receiver yet: no-op.
     expect(applyScreenShareJitterBuffer(Track.Source.ScreenShare, {})).toBe(false);
     expect(applyScreenShareJitterBuffer(Track.Source.ScreenShare, undefined)).toBe(false);
+  });
+});
+
+describe('cadena de reintentos al compartir pantalla', () => {
+  const named = (name: string, message = '', extra: Record<string, unknown> = {}) =>
+    Object.assign(new Error(message), { name, ...extra });
+
+  it('no pone restricciones de audio exactas (todas son preferencias)', () => {
+    const audio = buildScreenShareAudioCapture(true) as Record<string, unknown>;
+    expect(audio.channelCount).toEqual({ ideal: 2 });
+    expect(audio.sampleRate).toEqual({ ideal: 48000 });
+    for (const value of Object.values(audio)) {
+      if (value && typeof value === 'object') {
+        expect(value).not.toHaveProperty('exact');
+        expect(value).not.toHaveProperty('min');
+      }
+    }
+  });
+
+  it('ordena los intentos: restrictOwnAudio → cancelación de eco → audio: true → solo vídeo', () => {
+    const withRestrict = screenShareAudioAttempts(true, true);
+    expect(withRestrict).toHaveLength(4);
+    expect(withRestrict[0]).toMatchObject({ restrictOwnAudio: true, echoCancellation: false });
+    expect(withRestrict[1]).toMatchObject({ echoCancellation: true });
+    expect(withRestrict[1]).not.toHaveProperty('restrictOwnAudio');
+    expect(withRestrict.slice(2)).toEqual([true, false]);
+    expect(screenShareAudioAttempts(true, false)).toHaveLength(3);
+    expect(screenShareAudioAttempts(false, true)).toEqual([false]);
+    expect(buildScreenShareOptionsWithAudio(false).systemAudio).toBe('exclude');
+    expect(buildScreenShareOptionsWithAudio(true).systemAudio).toBe('include');
+  });
+
+  it('reintenta con audio más simple ante errores de captura y acaba en solo vídeo', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const tried: unknown[] = [];
+    const errors = [
+      named('OverconstrainedError', '', { constraint: 'channelCount' }),
+      new TypeError('bad constraint'),
+      named('NotReadableError', 'Could not start audio source'),
+    ];
+    const result = await startScreenShareWithFallback(screenShareAudioAttempts(true, true), async (audio) => {
+      tried.push(audio);
+      const err = errors.shift();
+      if (err) throw err;
+    });
+    expect(tried).toHaveLength(4);
+    expect(result.audio).toBe(false);
+    expect(result.audioLost).toBe(true);
+    expect(result.failures).toEqual([
+      'OverconstrainedError channelCount',
+      'TypeError bad constraint',
+      'NotReadableError Could not start audio source',
+    ]);
+    expect(errSpy).toHaveBeenCalledTimes(3);
+    errSpy.mockRestore();
+  });
+
+  it('se queda en el primer intento que funciona', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const start = vi.fn().mockRejectedValueOnce(named('NotSupportedError', 'restrictOwnAudio')).mockResolvedValue(undefined);
+    const result = await startScreenShareWithFallback(screenShareAudioAttempts(true, true), start);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(result.audio).toMatchObject({ echoCancellation: true });
+    expect(result.audioLost).toBe(false);
+    errSpy.mockRestore();
+  });
+
+  it('una cancelación del usuario no se reintenta y se distingue de un fallo', async () => {
+    for (const name of ['NotAllowedError', 'AbortError']) {
+      const start = vi.fn().mockRejectedValue(named(name, 'Permission denied'));
+      await expect(startScreenShareWithFallback(screenShareAudioAttempts(true, true), start)).rejects.toMatchObject({ name });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(isScreenShareCancel(named(name))).toBe(true);
+    }
+    expect(isScreenShareCancel(new TypeError('x'))).toBe(false);
+  });
+
+  it('un error que no es de captura no se reintenta', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const start = vi.fn().mockRejectedValue(named('PublishTrackError', 'publishing rejected'));
+    await expect(startScreenShareWithFallback(screenShareAudioAttempts(true, true), start)).rejects.toMatchObject({
+      name: 'PublishTrackError',
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(describeScreenShareError(named('PublishTrackError', 'publishing rejected'))).toBe('PublishTrackError publishing rejected');
+    errSpy.mockRestore();
+  });
+});
+
+describe('Opera GX al compartir pantalla', () => {
+  const GX_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 OPR/122.0.0.0';
+
+  it('detecta Opera GX por Client Hints y Opera por el user agent', () => {
+    expect(detectOperaBrowser({ userAgent: GX_UA, userAgentData: { brands: [{ brand: 'Opera GX' }, { brand: 'Chromium' }] } })).toBe('Opera GX');
+    expect(detectOperaBrowser({ userAgent: GX_UA })).toBe('Opera');
+    expect(detectOperaBrowser({ userAgent: 'Mozilla/5.0 Chrome/138.0.0.0 Safari/537.36 Edg/138.0' })).toBeNull();
+    expect(screenShareBrowserHint('Opera GX')).toMatch(/Opera GX.*Chrome o Edge/);
+    expect(screenShareBrowserHint(null)).toBe('');
+  });
+
+  it('sin restrictOwnAudio (Opera GX) la cadena empieza por la cancelación de eco y llega a solo vídeo', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const attempts = screenShareAudioAttempts(true, false);
+    expect(attempts[0]).toMatchObject({ echoCancellation: true, channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 } });
+    const tried: unknown[] = [];
+    const result = await startScreenShareWithFallback(attempts, async (audio) => {
+      tried.push(audio);
+      if (audio) throw Object.assign(new Error('Could not start audio source'), { name: 'NotReadableError' });
+    });
+    expect(tried).toEqual([attempts[0], true, false]);
+    expect(result.audioLost).toBe(true);
+    errSpy.mockRestore();
   });
 });

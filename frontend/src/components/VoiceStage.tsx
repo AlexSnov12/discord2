@@ -60,8 +60,13 @@ import {
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
-  buildScreenShareOptions,
+  buildScreenShareOptionsWithAudio,
   buildScreenShareAudioPublishOptions,
+  describeScreenShareError,
+  isScreenShareCancel,
+  screenShareBrowserHint,
+  screenShareAudioAttempts,
+  startScreenShareWithFallback,
   createVoiceRoomOptions,
   getScreenShareProfile,
   resolveLiveKitServerUrl,
@@ -1316,16 +1321,42 @@ export function VoiceStage({
     }
     const room = roomRef.current;
     if (!room) return;
-    try {
-      await room.localParticipant.setScreenShareEnabled(
-        !screenSharing,
-        buildScreenShareOptions(shareSystemAudio, screenQuality, gameMode),
-        buildScreenShareAudioPublishOptions(),
-      );
+    if (screenSharing) {
+      try {
+        await room.localParticipant.setScreenShareEnabled(false);
+      } catch (err) {
+        console.error('[screen-share] no se pudo dejar de compartir', err);
+        setErrorMsg(`No se pudo dejar de compartir pantalla: ${describeScreenShareError(err)}`);
+      }
       syncRoomSnapshot(room);
-    } catch {
-      setErrorMsg('Se canceló o falló la compartición de pantalla.');
+      return;
     }
+    try {
+      // Best audio first; a browser that rejects a constraint gets a simpler request.
+      const result = await startScreenShareWithFallback(
+        screenShareAudioAttempts(shareSystemAudio),
+        async (audio) => {
+          await room.localParticipant.setScreenShareEnabled(
+            true,
+            buildScreenShareOptionsWithAudio(audio, screenQuality, gameMode),
+            buildScreenShareAudioPublishOptions(),
+          );
+        },
+      );
+      if (result.audioLost) {
+        setErrorMsg(
+          `Compartiendo solo vídeo: no se pudo capturar el audio (${result.failures[result.failures.length - 1] ?? 'error desconocido'}).${screenShareBrowserHint()}`,
+        );
+      }
+    } catch (err) {
+      if (isScreenShareCancel(err)) {
+        setErrorMsg('Se canceló la compartición de pantalla.');
+      } else {
+        console.error('[screen-share] falló', err);
+        setErrorMsg(`La compartición de pantalla falló: ${describeScreenShareError(err)}.${screenShareBrowserHint()}`);
+      }
+    }
+    syncRoomSnapshot(room);
   };
 
   const setUserVolume = (identity: string, vol: number) => {

@@ -110,8 +110,9 @@ export function createVoiceRoomOptions(
 export const SCREEN_SHARE_AUDIO_CAPTURE = {
   noiseSuppression: false,
   autoGainControl: false,
-  channelCount: 2,
-  sampleRate: 48000,
+  // Preferences only (`ideal`): a capture that cannot honour them must still start.
+  channelCount: { ideal: 2 },
+  sampleRate: { ideal: 48000 },
 } as const;
 
 type ScreenShareAudioConstraints = MediaTrackConstraints & { restrictOwnAudio?: boolean };
@@ -152,16 +153,31 @@ export function buildScreenShareAudioPublishOptions(): TrackPublishOptions {
   };
 }
 
+export type ScreenShareAudioRequest = ScreenShareCaptureOptions['audio'];
+
 export function buildScreenShareOptions(
   includeSystemAudio: boolean,
   screenQuality: ScreenShareQuality = '720p30',
   gameMode = false,
   restrictOwnAudio = supportsRestrictOwnAudio(),
 ): ScreenShareCaptureOptions {
+  return buildScreenShareOptionsWithAudio(
+    includeSystemAudio ? (buildScreenShareAudioCapture(restrictOwnAudio) as ScreenShareAudioRequest) : false,
+    screenQuality,
+    gameMode,
+  );
+}
+
+/** Screen share capture options with an explicit audio request (see the fallback chain). */
+export function buildScreenShareOptionsWithAudio(
+  audio: ScreenShareAudioRequest,
+  screenQuality: ScreenShareQuality = '720p30',
+  gameMode = false,
+): ScreenShareCaptureOptions {
   const profile = SCREEN_SHARE_PROFILES[screenQuality];
   return {
-    audio: includeSystemAudio ? (buildScreenShareAudioCapture(restrictOwnAudio) as ScreenShareCaptureOptions['audio']) : false,
-    systemAudio: includeSystemAudio ? 'include' : 'exclude',
+    audio,
+    systemAudio: audio ? 'include' : 'exclude',
     selfBrowserSurface: 'exclude',
     contentHint: resolveScreenContentHint(gameMode, screenQuality),
     resolution: {
@@ -170,6 +186,110 @@ export function buildScreenShareOptions(
       frameRate: profile.frameRate,
     },
   };
+}
+
+/**
+ * Audio requests tried in order when sharing the screen, best quality first. A browser that
+ * rejects a constraint (Opera, older or newer Chrome/Edge with `restrictOwnAudio`) gets the
+ * next one; the last step shares video only.
+ */
+export function screenShareAudioAttempts(
+  includeSystemAudio: boolean,
+  restrictOwnAudio = supportsRestrictOwnAudio(),
+): ScreenShareAudioRequest[] {
+  if (!includeSystemAudio) return [false];
+  const echoSafe = buildScreenShareAudioCapture(false) as ScreenShareAudioRequest;
+  return restrictOwnAudio
+    ? [buildScreenShareAudioCapture(true) as ScreenShareAudioRequest, echoSafe, true, false]
+    : [echoSafe, true, false];
+}
+
+const errorName = (err: unknown): string =>
+  err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
+
+/** The user closed the picker or denied permission: never retry, it is not a failure. */
+export function isScreenShareCancel(err: unknown): boolean {
+  return errorName(err) === 'NotAllowedError' || errorName(err) === 'AbortError';
+}
+
+const RETRYABLE_CAPTURE_ERRORS = new Set([
+  'TypeError',
+  'OverconstrainedError',
+  'NotSupportedError',
+  'NotReadableError',
+  'NotFoundError',
+]);
+
+/** Capture errors that a simpler audio request may avoid. */
+export function isRetryableScreenShareError(err: unknown): boolean {
+  return err instanceof TypeError || RETRYABLE_CAPTURE_ERRORS.has(errorName(err));
+}
+
+/** "OverconstrainedError channelCount: …" — real name, constraint and message of an error. */
+export function describeScreenShareError(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (!err || typeof err !== 'object') return String(err ?? 'error desconocido');
+  const e = err as { name?: unknown; message?: unknown; constraint?: unknown };
+  return [e.name, e.constraint, e.message]
+    .filter((part) => typeof part === 'string' && part.length > 0)
+    .join(' ')
+    .trim() || 'error desconocido';
+}
+
+type BrandInfo = { brand: string };
+
+/** "Opera GX", "Opera" or null, from Client Hints brands or the user agent (`OPR/`). */
+export function detectOperaBrowser(
+  nav: { userAgent?: string; userAgentData?: { brands?: readonly BrandInfo[] } } | undefined = typeof navigator !==
+  'undefined'
+    ? (navigator as unknown as { userAgent?: string; userAgentData?: { brands?: readonly BrandInfo[] } })
+    : undefined,
+): 'Opera GX' | 'Opera' | null {
+  const brands = nav?.userAgentData?.brands?.map((b) => b.brand) ?? [];
+  const ua = nav?.userAgent ?? '';
+  if (brands.includes('Opera GX') || /\bOPRGX\b|Opera GX|\(Edition GX/i.test(ua)) return 'Opera GX';
+  if (brands.includes('Opera') || /\bOPR\//.test(ua)) return 'Opera';
+  return null;
+}
+
+/** Extra advice for a failed or audio-less screen share in Opera / Opera GX. */
+export function screenShareBrowserHint(opera = detectOperaBrowser()): string {
+  return opera
+    ? ` En ${opera} el audio del sistema puede fallar (o GX Control puede interferir): para compartirlo con la mejor calidad usa Chrome o Edge.`
+    : '';
+}
+
+export interface ScreenShareAttemptResult {
+  /** Audio request that worked. */
+  audio: ScreenShareAudioRequest;
+  /** Audio was wanted but only video could be shared. */
+  audioLost: boolean;
+  /** Errors of the attempts that failed before, already described. */
+  failures: string[];
+}
+
+/**
+ * Runs `start` with each audio request until one works. Stops at once on a cancel (rethrown)
+ * or on an error a simpler request cannot fix (rethrown). Each failure goes to console.error.
+ */
+export async function startScreenShareWithFallback(
+  attempts: readonly ScreenShareAudioRequest[],
+  start: (audio: ScreenShareAudioRequest) => Promise<void>,
+): Promise<ScreenShareAttemptResult> {
+  const failures: string[] = [];
+  for (let i = 0; i < attempts.length; i++) {
+    const audio = attempts[i]!;
+    try {
+      await start(audio);
+      return { audio, audioLost: Boolean(attempts[0]) && !audio, failures };
+    } catch (err) {
+      if (isScreenShareCancel(err)) throw err;
+      failures.push(describeScreenShareError(err));
+      console.error(`[screen-share] intento ${i + 1}/${attempts.length} falló`, { audio, error: err });
+      if (!isRetryableScreenShareError(err) || i === attempts.length - 1) throw err;
+    }
+  }
+  throw new Error('No screen share attempts');
 }
 
 export function resolveLiveKitServerUrl(
