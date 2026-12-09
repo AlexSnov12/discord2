@@ -35,6 +35,7 @@ use tracing::{error, warn};
 
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod pacing;
 
 /// Prefix used for display (monitor) source identifiers, e.g. `display:1`.
 const DISPLAY_PREFIX: &str = "display";
@@ -347,6 +348,22 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "unknown panic".to_string())
 }
 
+/// A BGRA frame handed over by `scap`, stamped when the drain thread received it.
+#[cfg(not(target_os = "linux"))]
+struct PendingBgraFrame {
+    frame: scap::frame::BGRAFrame,
+    received: std::time::Instant,
+}
+
+/// Windows / macOS capture through `scap`.
+///
+/// `scap` queues every OS frame in an unbounded channel and (on Windows) ignores
+/// `Options::fps`, so a converter slower than the compositor used to build an ever-growing
+/// backlog: seconds of delay and frames played back stretched ("slow motion"). This thread
+/// now only drains that channel as fast as it fills, paces frames to the requested fps and
+/// parks the newest one in a one-element [`pacing::LatestSlot`]; a separate converter
+/// thread takes whatever is newest, so a slow conversion drops stale frames instead of
+/// queueing them. Every [`pacing::CAPTURE_STATS_INTERVAL`] it logs `native capture stats`.
 #[cfg(not(target_os = "linux"))]
 fn run_capture_thread(
     config: CaptureConfig,
@@ -355,8 +372,12 @@ fn run_capture_thread(
     running: Arc<AtomicBool>,
     ready_tx: &std::sync::mpsc::Sender<Result<()>>,
 ) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Instant;
+
+    let fps = config.fps.max(1);
     let options = Options {
-        fps: config.fps.max(1),
+        fps,
         show_cursor: config.show_cursor,
         show_highlight: false,
         target,
@@ -366,77 +387,53 @@ fn run_capture_thread(
 
     let mut capturer =
         Capturer::build(options).map_err(|e| anyhow!("Failed to build scap Capturer: {e:?}"))?;
+
+    let slot: Arc<pacing::LatestSlot<PendingBgraFrame>> = Arc::new(pacing::LatestSlot::new());
+    let counters = Arc::new(pacing::CaptureCounters::default());
+    let converter = {
+        let slot = Arc::clone(&slot);
+        let counters = Arc::clone(&counters);
+        let running = Arc::clone(&running);
+        let config = config.clone();
+        thread::Builder::new()
+            .name("native-screen-convert".to_string())
+            .spawn(move || run_convert_thread(config, slot, counters, frame_tx, running))
+            .context("Failed to spawn screen conversion thread")?
+    };
+
     capturer.start_capture();
     info!(
-        fps = config.fps,
+        fps,
         max_width = config.width,
         max_height = config.height,
         source_id = ?config.source_id,
-        "Native screen capture started"
+        "Native screen capture started (scap; drain + latest-frame converter, no backlog)"
     );
 
     let _ = ready_tx.send(Ok(()));
 
-    let max_w = if config.width == 0 {
-        u32::MAX
-    } else {
-        config.width
-    };
-    let max_h = if config.height == 0 {
-        u32::MAX
-    } else {
-        config.height
-    };
-
-    while running.load(Ordering::Relaxed) {
+    let mut pacer = pacing::FramePacer::new(fps);
+    while running.load(Relaxed) && !slot.is_closed() {
         match capturer.get_next_frame() {
             Ok(Frame::BGRA(frame)) => {
+                let received = Instant::now();
                 if frame.width <= 0 || frame.height <= 0 || frame.data.is_empty() {
                     continue;
                 }
-                // Skip conversion work entirely if the consumer is saturated.
-                if frame_tx.capacity() == 0 {
-                    warn!("Video capture channel full; dropping frame to avoid latency buildup");
+                counters.delivered.fetch_add(1, Relaxed);
+                if !pacer.admit(received) {
+                    counters.paced_out.fetch_add(1, Relaxed);
                     continue;
                 }
-
-                let src_w = frame.width as u32;
-                let src_h = frame.height as u32;
-                let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, max_w, max_h);
-                let (y, u, v) = bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h);
-
-                let timestamp_us = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_micros() as u64)
-                    .unwrap_or(0);
-
-                let video_frame = CapturedI420Frame {
-                    width: dst_w,
-                    height: dst_h,
-                    y,
-                    u,
-                    v,
-                    timestamp_us,
-                };
-
-                match frame_tx.try_send(video_frame) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        warn!(
-                            "Video capture channel full; dropping frame to avoid latency buildup"
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        info!("Video frame consumer dropped; stopping capture");
-                        break;
-                    }
+                if slot.put(PendingBgraFrame { frame, received }) {
+                    counters.stale_dropped.fetch_add(1, Relaxed);
                 }
             }
             Ok(_) => {
                 // Ignore non-BGRA frame variants (not requested).
             }
             Err(err) => {
-                if running.load(Ordering::Relaxed) {
+                if running.load(Relaxed) {
                     warn!(error = ?err, "Error reading next captured frame");
                 }
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -444,9 +441,144 @@ fn run_capture_thread(
         }
     }
 
+    slot.close();
+    let _ = converter.join();
     capturer.stop_capture();
     info!("Native screen capture stopped");
     Ok(())
+}
+
+/// Converter half of [`run_capture_thread`]: newest BGRA frame -> I420 (libyuv, scalar
+/// fallback) -> video pump, plus the periodic `native capture stats` log line.
+#[cfg(not(target_os = "linux"))]
+fn run_convert_thread(
+    config: CaptureConfig,
+    slot: Arc<pacing::LatestSlot<PendingBgraFrame>>,
+    counters: Arc<pacing::CaptureCounters>,
+    frame_tx: mpsc::Sender<CapturedI420Frame>,
+    running: Arc<AtomicBool>,
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+
+    let max_w = if config.width == 0 { u32::MAX } else { config.width };
+    let max_h = if config.height == 0 { u32::MAX } else { config.height };
+    let mut repeats = FrameRepeatDetector::default();
+    let mut last_report = Instant::now();
+    let mut dims: Option<(u32, u32, u32, u32)> = None;
+
+    loop {
+        if last_report.elapsed() >= pacing::CAPTURE_STATS_INTERVAL {
+            let report = counters.take_report(last_report.elapsed());
+            let (frames, same, back) = repeats.take();
+            let (src_w, src_h, dst_w, dst_h) = dims.unwrap_or_default();
+            let line = format!(
+                "source_fps={:.1} sent_fps={:.1} target_fps={} paced_out={} stale_dropped={} \
+                 channel_full={} convert_ms_avg={:.1} convert_ms_max={:.1} latency_ms_avg={:.1} \
+                 latency_ms_max={:.1} scalar_conversions={} src={}x{} dst={}x{} static={}/{} \
+                 back={}",
+                report.source_fps,
+                report.sent_fps,
+                config.fps,
+                report.paced_out,
+                report.stale_dropped,
+                report.channel_full,
+                report.convert_ms_avg,
+                report.convert_ms_max,
+                report.latency_ms_avg,
+                report.latency_ms_max,
+                report.scalar_conversions,
+                src_w,
+                src_h,
+                dst_w,
+                dst_h,
+                same,
+                frames,
+                back,
+            );
+            if report.converter_overloaded {
+                warn!(
+                    stats = %line,
+                    "native capture stats: conversion cannot keep up; dropping stale frames \
+                     (no backlog). Lower the resolution/fps of the share"
+                );
+            } else {
+                info!(stats = %line, "native capture stats");
+            }
+            last_report = Instant::now();
+        }
+
+        let Some(PendingBgraFrame { frame, received }) = slot.take(Duration::from_millis(100))
+        else {
+            if slot.is_closed() || !running.load(Relaxed) {
+                break;
+            }
+            continue;
+        };
+
+        // Skip conversion work entirely if the consumer is saturated.
+        if frame_tx.capacity() == 0 {
+            counters.channel_full.fetch_add(1, Relaxed);
+            continue;
+        }
+
+        let started = Instant::now();
+        let src_w = frame.width as u32;
+        let src_h = frame.height as u32;
+        let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, max_w, max_h);
+        if dims != Some((src_w, src_h, dst_w, dst_h)) {
+            info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
+            dims = Some((src_w, src_h, dst_w, dst_h));
+        }
+        // Rows may be padded (uncropped WGC buffers): derive the stride from the length.
+        let stride = frame.data.len() / src_h as usize;
+        let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
+            &frame.data,
+            src_w,
+            src_h,
+            stride,
+            PixelLayout::BGRX,
+            dst_w,
+            dst_h,
+        ) {
+            Some(planes) => (planes, false),
+            None => (
+                bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h),
+                true,
+            ),
+        };
+        drop(frame);
+        let (y, u, v) = planes;
+        repeats.push(FrameRepeatDetector::fingerprint(&y));
+        let converted = Instant::now();
+
+        let video_frame = CapturedI420Frame {
+            width: dst_w,
+            height: dst_h,
+            y,
+            u,
+            v,
+            // Capture time (when scap handed the frame over), on a monotonic clock.
+            timestamp_us: pacing::monotonic_timestamp_us(received),
+        };
+
+        match frame_tx.try_send(video_frame) {
+            Ok(()) => counters.record_sent(
+                converted - started,
+                converted.saturating_duration_since(received),
+                scalar,
+            ),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                counters.channel_full.fetch_add(1, Relaxed);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                info!("Video frame consumer dropped; stopping capture");
+                // Also stops the drain loop at its next frame.
+                slot.close();
+                break;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

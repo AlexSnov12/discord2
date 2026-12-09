@@ -67,3 +67,56 @@ La red varía mucho entre ventanas (pérdidas en ráfagas en el túnel), así qu
 
 - **720p60** es el perfil más fluido a través de la VPN (~56 fps, pocos congelones).
 - 1080p60 alta solo compensa si la subida del túnel aguanta ~10 Mbps por espectador más la publicación.
+
+## Windows: «cámara lenta» y cómo diagnosticarla (v2.5.0)
+
+### Causa en el motor nativo (corregida en 2.5.0)
+
+`scap` 0.0.8 mete **cada** fotograma de Windows Graphics Capture en un canal `std::sync::mpsc`
+**sin límite** y en Windows ignora `Options::fps` (WGC entrega a la frecuencia del monitor, p. ej.
+144 Hz). El motor convertía BGRA → I420 con la ruta **escalar** (la SIMD de libyuv solo se usaba en
+Linux), que se queda en ~33 fps a 1440p → 1080p y gasta un núcleo. Si la conversión va más lenta que WGC,
+la cola crece sin parar: el vídeo llega cada vez más tarde, la memoria sube y, como la marca de tiempo
+se ponía al *sacar* el fotograma de la cola, los fotogramas se reproducen estirados («cámara lenta»).
+
+Desde 2.5.0 (`native-client/src/capture.rs`, `capture/pacing.rs`):
+- Un hilo solo vacía la cola de `scap`, aplica el ritmo de los fps pedidos (`FramePacer`) y deja el
+  fotograma **más reciente** en una ranura de un elemento (`LatestSlot`); si el conversor no da abasto,
+  se descarta el viejo en vez de encolarlo. No hay acumulación posible.
+- Otro hilo convierte con **libyuv** (SIMD, igual que Linux; la escalar queda de reserva).
+- Marca de tiempo = momento en que `scap` entregó el fotograma, con reloj monotónico.
+
+El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
+`screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
+
+### Prueba del 2026-12-09 (logs de LiveKit)
+
+La sesión que se vio en cámara lenta (00:25–02:26Z, H.264 una sola capa a 2,5 Mbps) **no era el motor
+nativo**: `clientInfo` era el SDK **JS 2.26.2 en el navegador Opera** (perfil web de
+`frontend/src/utils/voiceConfig.ts`: H.264, sin simulcast). Los Sender Reports llegaban 4,5–8,5 s tarde
+tanto en el vídeo como en el **audio** (`rtt` 5–11 s): la cola estaba en la red de subida del emisor
+(RTCP también retrasado, así que no era el codificador). El motor nativo (SDK Rust 0.7.53, «HP Pavilion
+Power Laptop 15-cb0xx») solo publicó de 02:27 a 02:31Z, y en **VP8 por software** (no encontró
+codificador H.264 por GPU), primero 1080p y luego 720p.
+
+### Qué mirar en la próxima prueba en Windows
+
+Fichero: `%APPDATA%\Discord2\logs\native-client.log` (rota a `native-client.log.1` a los 5 MB;
+en Linux `~/.config/Discord2/logs/`). Cada línea lleva la hora en UTC.
+
+1. `Screen-share encoder selected` → `available=[...]`, `codec`, `backend`. `Vaapi` = GPU (vaon12/D3D12);
+   `VP8`/`Auto` = software (más CPU; se limita a 1080p30 con `DISCORD2_SOFTWARE_SHARE_MAX`).
+   `Software VP8 screen share: limiting resolution/fps for CPU` confirma la caída a software.
+2. `native capture stats` (cada 5 s):
+   - `source_fps`: fotogramas que entrega WGC; `sent_fps`: los que llegan al codificador; `target_fps`.
+   - `paced_out`: descartados por llegar más rápido que los fps pedidos (normal con monitores > 60 Hz).
+   - `stale_dropped` / `channel_full`: descartados porque el conversor o el codificador no daban abasto.
+     Si pasan del 10 % sale como `WARN ... conversion cannot keep up`: bajar resolución o fps.
+   - `convert_ms_avg/max`: coste de la conversión (libyuv: pocos ms; `scalar_conversions` > 0 = ruta lenta).
+   - `latency_ms_avg/max`: de la entrega de WGC al codificador. Debe quedarse en decenas de ms.
+   - `src`/`dst`: tamaño capturado y enviado.
+3. `screen-share sender stats` (cada 5 s, por capa): `encoded_fps`, `kbps` frente a `target_kbps`,
+   `bwe_kbps` (estimación de subida), `rtt_ms`, `limited_by` (`bandwidth`/`cpu`), `encoder`. Un `rtt_ms`
+   de segundos con `bwe_kbps` bajo indica cola en la red (como en la prueba del navegador), no en el motor.
+4. En el servidor, `docker logs discord2-livekit | grep "clock skew"` y `clientInfo` del participante
+   (`sdk: RUST` = motor nativo; `sdk: JS` = navegador o la propia interfaz).
