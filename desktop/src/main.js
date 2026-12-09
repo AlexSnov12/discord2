@@ -18,6 +18,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   desktopCapturer,
   dialog,
@@ -56,6 +57,8 @@ const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
 /** Visible name (from the page title); internally the app is still «Discord 2». */
 let visibleName = FALLBACK_APP_NAME;
+/** Updater status for the tray tooltip («Descargando la versión 2.5.1… 42 %»), or null. */
+let updaterStatusText = null;
 
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
@@ -177,7 +180,32 @@ const updater = createUpdater({
   getMainWindow: () => mainWindow,
   autoUpdater,
   getAppName: () => visibleName,
+  onStatus: (text) => {
+    updaterStatusText = text;
+    refreshTrayTooltip();
+  },
+  onProgress: (value) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (value === null) mainWindow.setProgressBar(-1);
+    else if (value === 'indeterminate') mainWindow.setProgressBar(2, { mode: 'indeterminate' });
+    else mainWindow.setProgressBar(value);
+  },
+  notify: (title, body) => {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title, body, icon: ICON_PATH, silent: true });
+    n.on('click', showMain);
+    n.show();
+  },
+  log: (msg) => {
+    console.warn(msg);
+    nativeLogFile(msg);
+  },
 });
+
+function refreshTrayTooltip() {
+  if (!tray) return;
+  tray.setToolTip(updaterStatusText ? `${visibleName} — ${updaterStatusText}` : visibleName);
+}
 
 // --- Window ---------------------------------------------------------------------------------
 
@@ -243,7 +271,7 @@ function createWindow() {
   // server's brand, live); the tray tooltip and updater dialogs use just the name.
   mainWindow.on('page-title-updated', (_event, title) => {
     visibleName = appNameFromTitle(title);
-    if (tray) tray.setToolTip(visibleName);
+    refreshTrayTooltip();
   });
 
   wc.on('will-navigate', (event, url) => {
@@ -349,7 +377,7 @@ function refreshTrayMenu() {
 function buildTray() {
   // tray.png (24 px) + tray@2x.png (48 px): Electron picks the @2x file on HiDPI.
   tray = new Tray(nativeImage.createFromPath(TRAY_ICON_PATH));
-  tray.setToolTip(visibleName);
+  refreshTrayTooltip();
   refreshTrayMenu();
   tray.on('click', toggleMain);
 }
