@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <limits>
 #include <string>
 
@@ -236,6 +237,35 @@ int32_t VAAPIH264EncoderWrapper::Encode(
   if (output.empty()) {
     RTC_LOG(LS_ERROR) << "Failed to encode frame.";
     return WEBRTC_VIDEO_CODEC_ERROR;
+  }
+
+  // Discord 2: vaon12 writes SPS/PPS only before the first IDR; without them in
+  // later key frames LiveKit never locks a subscriber onto the layer (black video).
+  ::livekit_ffi::h264_ps::EnsureParameterSets(output, parameter_sets_, send_key_frame);
+
+  // Discord 2 (diagnostics): DISCORD2_VAAPI_NAL_LOG=1 prints the NAL unit types of
+  // every key frame and of the first frames to stderr (the sidecar log).
+  {
+    static const bool nal_log = std::getenv("DISCORD2_VAAPI_NAL_LOG") != nullptr;
+    static int logged = 0;
+    if (nal_log && (send_key_frame || logged < 6)) {
+      logged++;
+      std::string types;
+      for (size_t i = 0; i + 3 < output.size(); i++) {
+        if (output[i] == 0 && output[i + 1] == 0 &&
+            (output[i + 2] == 1 || (output[i + 2] == 0 && output[i + 3] == 1))) {
+          size_t h = output[i + 2] == 1 ? i + 3 : i + 4;
+          if (h < output.size()) {
+            types += std::to_string(output[h] & 0x1F) + " ";
+          }
+          i = h;
+        }
+      }
+      fprintf(stderr, "VAAPI_NAL %dx%d key=%d bytes=%zu nals=[%s]\n",
+              configuration_.width, configuration_.height, send_key_frame ? 1 : 0,
+              output.size(), types.c_str());
+      fflush(stderr);
+    }
   }
 
   encoded_image_.SetEncodedData(

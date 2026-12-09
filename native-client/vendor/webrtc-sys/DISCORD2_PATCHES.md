@@ -62,3 +62,14 @@ from git history.
    the default adapter.
 9. **H.264 level from the real macroblock rate (2.5.1)** (`render_sequence`). Upstream
    always signalled level 4.1 (1080p30 at most); 1080p60 now signals 4.2 (MaxMBPS).
+10. **SPS/PPS in every key frame (2.5.2)** (`h264_parameter_sets.h`, `h264_encoder_impl.cpp`).
+    vaon12 (D3D12) writes SPS/PPS only before the first IDR of a session; IDRs forced by a
+    PLI come out as a bare IDR slice (`nals=[5]`). LiveKit only treats an H.264 packet as a
+    key frame when it carries an SPS, so a subscriber that joined after the first frame
+    never got its layer locked: black video, "sending PLI for layer lock" every 200 ms and
+    a storm of ever larger key frames. Before 2.5.2 the picture usually showed up when the
+    resolution adapter restarted the encoder (new SPS). The encoder now keeps the last
+    SPS/PPS the driver emitted and puts them in front of any key frame that lacks them.
+    Standalone test: `src/vaapi/h264_parameter_sets_test.cpp` (not part of the cargo build;
+    build line in the file). `DISCORD2_VAAPI_NAL_LOG=1` prints the NAL types of key frames
+    to the sidecar log.

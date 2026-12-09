@@ -10,6 +10,7 @@ const IPC = Object.freeze({
   nativeEvent: 'discord2:native-event',
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
+  localRtcHosts: 'discord2:local-rtc-hosts',
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',
   overlaySetDisplay: 'discord2:overlay-set-display',
@@ -45,6 +46,11 @@ contextBridge.exposeInMainWorld(
     openServerSetup: () => ipcRenderer.send(IPC.openServerSetup),
     /** True when the LiveKit RTC port is served on this machine's loopback (local RTC shortcut). */
     probeLocalRtcPort: (port) => ipcRenderer.invoke(IPC.probeLocalRtc, port),
+    /**
+     * Hosts for the local RTC candidates (`127.0.0.1` and this PC's address on the route to
+     * `serverIp`) when the LiveKit RTC port is served on this machine, otherwise null.
+     */
+    localRtcHosts: (port, serverIp) => ipcRenderer.invoke(IPC.localRtcHosts, port, serverIp),
     /**
      * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
      * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.

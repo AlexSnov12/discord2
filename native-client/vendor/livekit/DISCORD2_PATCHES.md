@@ -17,5 +17,10 @@ directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
    sees two pairs of equal priority, and pion switches to a nominated pair whose priority is
    `>=` the selected one once its check succeeds; the VPN check always completes last, so the
    server ended up sending over the VPN even though the client sent over loopback.
+   - besides `127.0.0.1`, the PC's own IPv4 on the route to the server gets the same candidates
+     (Windows refuses to send from a socket bound to the LAN IP to 127.0.0.1; it may send to its
+     own IP, where the Windows stack publishes the port: `docker-compose.windows.yml`);
+   - `a=candidate` lines are stripped from the offers/answers we send (renegotiation offers
+     carry the candidates gathered so far).
    Requires the gluetun DNAT rules from `infra/gluetun/local-rtc-rules.sh`.
    `DISCORD2_LOCAL_RTC=0` disables it. See `docs/propuesta-publicar-local.md`.

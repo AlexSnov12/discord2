@@ -1275,21 +1275,30 @@ impl SessionInner {
         rx_state.set(&packet.participant_sid, Some(packet.sequence));
     }
 
-    /// Discord 2 patch: decides whether LiveKit is on this PC from a server UDP candidate port and
-    /// sends any held client candidates when it is not.
-    async fn local_rtc_decide(&self, port: u16) -> bool {
-        let (local, release) = self.local_rtc.decide(port);
+    /// Discord 2 patch: decides whether LiveKit is on this PC from a server UDP candidate (address,
+    /// port) and sends any held client candidates when it is not.
+    async fn local_rtc_decide(&self, server_ip: Option<std::net::IpAddr>, port: u16) -> bool {
+        let (local, release) = self.local_rtc.decide(server_ip, port);
         for (candidate, target) in release {
             send_local_candidate(&self.signal_client, candidate, target).await;
         }
         local
     }
 
+    /// Discord 2 patch: what we send to the server; without our candidates when it is on this PC.
+    fn local_rtc_outgoing_sdp(&self, sdp: String) -> String {
+        if self.local_rtc.is_local() {
+            super::local_rtc::strip_all_candidates(&sdp)
+        } else {
+            sdp
+        }
+    }
+
     /// Discord 2 patch: strips the server's UDP candidates from a remote SDP when LiveKit is on this
     /// PC; returns the SDP and, if stripped, the port and mid to attach the loopback candidates to.
     async fn local_rtc_filter_sdp(&self, sdp: &str) -> (String, Option<(u16, String)>) {
-        if let Some(port) = super::local_rtc::sdp_server_udp_port(sdp) {
-            if self.local_rtc_decide(port).await {
+        if let Some((server_ip, port)) = super::local_rtc::sdp_server_udp_candidate(sdp) {
+            if self.local_rtc_decide(server_ip, port).await {
                 let mid = super::local_rtc::first_mid(sdp).unwrap_or_else(|| "0".to_string());
                 return (super::local_rtc::strip_server_udp_candidates(sdp), Some((port, mid)));
             }
@@ -1327,7 +1336,7 @@ impl SessionInner {
                     SessionDescription::parse(&answer_sdp, answer.r#type.parse().unwrap()).unwrap(); // Unwrap is ok, the server shouldn't give us an invalid sdp
                 self.publisher_pc.set_remote_description(answer).await?;
                 if let Some((port, mid)) = loopback {
-                    add_loopback_candidates(&self.publisher_pc, port, &mid, 0, proto::SignalTarget::Publisher)
+                    add_loopback_candidates(&self.publisher_pc, &self.local_rtc.hosts(), port, &mid, 0, proto::SignalTarget::Publisher)
                         .await;
                 }
 
@@ -1360,13 +1369,13 @@ impl SessionInner {
                 let subscriber = self.subscriber_pc.as_ref().unwrap();
                 let answer = subscriber.create_anwser(offer_sdp, AnswerOptions::default()).await?;
                 if let Some((port, mid)) = loopback {
-                    add_loopback_candidates(subscriber, port, &mid, 0, proto::SignalTarget::Subscriber).await;
+                    add_loopback_candidates(subscriber, &self.local_rtc.hosts(), port, &mid, 0, proto::SignalTarget::Subscriber).await;
                 }
 
                 self.signal_client
                     .send(proto::signal_request::Message::Answer(proto::SessionDescription {
                         r#type: "answer".to_string(),
-                        sdp: answer.to_string(),
+                        sdp: self.local_rtc_outgoing_sdp(answer.to_string()),
                         id: 0,
                         mid_to_track_id: Default::default(),
                     }))
@@ -1391,10 +1400,12 @@ impl SessionInner {
                 };
 
                 // Discord 2 patch: loopback shortcut when the server runs on this PC (local_rtc.rs).
-                if let Some(port) = super::local_rtc::server_udp_port(&ice_candidate.candidate()) {
-                    if self.local_rtc_decide(port).await {
+                if let Some((server_ip, port)) =
+                    super::local_rtc::server_udp_candidate(&ice_candidate.candidate()) {
+                    if self.local_rtc_decide(server_ip, port).await {
                         let (mid, index) = (ice_candidate.sdp_mid(), ice_candidate.sdp_mline_index());
-                        add_loopback_candidates(transport, port, &mid, index, target).await;
+                        let hosts = self.local_rtc.hosts();
+                        add_loopback_candidates(transport, &hosts, port, &mid, index, target).await;
                         return Ok(());
                     }
                 }
@@ -1587,7 +1598,7 @@ impl SessionInner {
                 self.signal_client
                     .send(proto::signal_request::Message::Offer(proto::SessionDescription {
                         r#type: "offer".to_string(),
-                        sdp: offer.to_string(),
+                        sdp: self.local_rtc_outgoing_sdp(offer.to_string()),
                         id: 0,
                         mid_to_track_id: Default::default(),
                     }))
@@ -2560,15 +2571,16 @@ async fn send_local_candidate(
         .await;
 }
 
-/// Discord 2 patch: adds the `127.0.0.1:<port>` candidates to a transport.
+/// Discord 2 patch: adds the local `<host>:<port>` candidates to a transport.
 async fn add_loopback_candidates(
     transport: &PeerTransport,
+    hosts: &[std::net::Ipv4Addr],
     port: u16,
     mid: &str,
     index: i32,
     target: proto::SignalTarget,
 ) {
-    for candidate in super::local_rtc::loopback_candidates(port, mid, index) {
+    for candidate in super::local_rtc::loopback_candidates(port, hosts, mid, index) {
         let line = candidate.candidate();
         match transport.add_ice_candidate(candidate).await {
             Ok(()) => log::info!("local RTC shortcut: added {line:?} ({target:?})"),

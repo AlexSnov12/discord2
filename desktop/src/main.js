@@ -37,7 +37,7 @@ const { IPC, SIDECAR_NAME } = require('./config');
 const { SidecarManager } = require('./sidecar');
 const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
-const { createLocalRtcProber } = require('./localRtc');
+const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
 const { createUpdater } = require('./updater');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
@@ -431,6 +431,11 @@ function setupIpc() {
   ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {
     if (!isTrustedSender(event)) return false;
     return isLocalRtcPort(port);
+  });
+  const localRtcHosts = createLocalRtcHostsResolver({ isLocalRtcPort });
+  ipcMain.handle(IPC.localRtcHosts, async (event, port, serverIp) => {
+    if (!isTrustedSender(event)) return null;
+    return localRtcHosts(port, serverIp);
   });
 }
 

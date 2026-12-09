@@ -3,6 +3,20 @@
 # Así iniciar.sh, rearmar.sh, apagar.sh y estado.sh funcionan sin cambios.
 # Ver docs/migracion-windows.md.
 services:
+  gluetun:
+    # Atajo local (docs/propuesta-publicar-local.md): en Windows el puerto RTC de LiveKit se publica en
+    # todas las interfaces del host, no solo en 127.0.0.1. Windows usa el modelo de host estricto: un
+    # socket ligado a la IP de la LAN (como los que abre WebRTC, uno por interfaz) no puede enviar a
+    # 127.0.0.1 (WSAEADDRNOTAVAIL), así que el candidato loopback nunca se comprobaba y la app de este
+    # PC acababa saliendo por internet + AirVPN. Con el puerto también en la IP de la LAN, el cliente
+    # usa el candidato <IP de la LAN>:<puerto> desde su propio socket. Desde internet no cambia nada
+    # (sigue entrando por tun0); queda accesible desde la red de casa, igual que HTTPS y Neko.
+    ports: !override
+      - "${AIRVPN_PORT_HTTPS}:${AIRVPN_PORT_HTTPS}/tcp"
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/udp"
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/tcp"
   neko:
     # Docker Desktop no expone /dev/dri (VA-API): Neko codifica por CPU.
     devices: !reset []
