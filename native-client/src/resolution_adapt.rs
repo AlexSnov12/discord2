@@ -9,7 +9,10 @@
 //! `min(bandwidth estimate − other tracks, configured max)` — with what each step of the
 //! ladder (configured height → 720p → 540p) needs, with hysteresis:
 //!
-//! * down when the budget stays below [`BPP_DOWN`] for [`DOWN_AFTER`] intervals (10 s);
+//! * down when the budget stays below [`BPP_DOWN`] for [`DOWN_AFTER`] intervals (10 s), but
+//!   never during the first [`WARMUP`] intervals (20 s): the bandwidth estimate starts low
+//!   (start bitrate ~1 Mbps) and needs that long to ramp up, so judging it then dropped a good
+//!   connection to 540p at every start;
 //! * up when it stays above [`BPP_UP`] (or ~the configured max) for [`UP_AFTER`] intervals
 //!   (15 s), never sooner than [`MIN_HOLD`] intervals after the last change.
 //!
@@ -26,6 +29,8 @@ pub const RESERVED_BPS: f64 = 700_000.0;
 pub const DOWN_AFTER: u32 = 2;
 pub const UP_AFTER: u32 = 3;
 pub const MIN_HOLD: u32 = 6;
+/// Intervals after the share starts during which the resolution is never lowered.
+pub const WARMUP: u32 = 4;
 /// Lowest step: below this the share keeps 540p and lets the bitrate fall.
 const LADDER: [u32; 2] = [720, 540];
 
@@ -39,6 +44,8 @@ pub struct ResolutionAdapter {
     below: u32,
     above: u32,
     since_change: u32,
+    /// Stats intervals seen since the share started.
+    intervals: u32,
 }
 
 /// What [`ResolutionAdapter::on_stats`] decided.
@@ -77,6 +84,7 @@ impl ResolutionAdapter {
             below: 0,
             above: 0,
             since_change: MIN_HOLD,
+            intervals: 0,
         })
     }
 
@@ -101,6 +109,7 @@ impl ResolutionAdapter {
     /// Feeds one stats interval. `bwe_bps` = publisher bandwidth estimate (0 = unknown).
     pub fn on_stats(&mut self, bwe_bps: f64) -> Option<Change> {
         self.since_change = self.since_change.saturating_add(1);
+        self.intervals = self.intervals.saturating_add(1);
         if !(bwe_bps.is_finite() && bwe_bps > 0.0) {
             return None;
         }
@@ -108,6 +117,12 @@ impl ResolutionAdapter {
         let height = self.current_height();
 
         if self.current + 1 < self.steps.len() && budget < self.down_threshold(height) {
+            if self.intervals <= WARMUP {
+                // Still ramping up: do not count it.
+                self.below = 0;
+                self.above = 0;
+                return None;
+            }
             self.below += 1;
             self.above = 0;
             if self.below >= DOWN_AFTER {
@@ -146,6 +161,41 @@ impl ResolutionAdapter {
 mod tests {
     use super::*;
 
+    /// An adapter past the start-up warm-up (fed with unknown estimates, which change nothing).
+    fn warmed(height: u32, fps: u32, max_bps: u64) -> ResolutionAdapter {
+        let mut a = ResolutionAdapter::new(height, fps, max_bps).unwrap();
+        for _ in 0..WARMUP {
+            assert_eq!(a.on_stats(0.0), None);
+        }
+        a
+    }
+
+    #[test]
+    fn does_not_go_down_while_the_estimate_ramps_up() {
+        // Real start: the estimate climbs from ~1 Mbps for ~20 s, then is fine.
+        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        for bwe in [800_000.0, 1_500_000.0, 3_000_000.0, 5_000_000.0] {
+            assert_eq!(a.on_stats(bwe), None);
+        }
+        assert_eq!(a.current_height(), 1080);
+        for _ in 0..10 {
+            assert_eq!(a.on_stats(9_000_000.0), None);
+        }
+        assert_eq!(a.current_height(), 1080);
+    }
+
+    #[test]
+    fn still_goes_down_after_the_warm_up_if_the_upload_stays_low() {
+        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        let mut changes = Vec::new();
+        for i in 0..(WARMUP + DOWN_AFTER) {
+            if let Some(c) = a.on_stats(3_000_000.0) {
+                changes.push((i, c.height));
+            }
+        }
+        assert_eq!(changes, [(WARMUP + DOWN_AFTER - 1, 720)]);
+    }
+
     #[test]
     fn ladder_starts_at_the_configured_height() {
         assert_eq!(ResolutionAdapter::new(1080, 60, 8_000_000).unwrap().steps, [1080, 720, 540]);
@@ -163,7 +213,7 @@ mod tests {
 
     #[test]
     fn drops_to_720p_after_two_low_intervals_and_comes_back_with_hysteresis() {
-        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        let mut a = warmed(1080, 60, 8_000_000);
         // The test case: ~5 Mbps of upload for the whole share.
         assert_eq!(a.on_stats(5_000_000.0), None);
         let change = a.on_stats(5_000_000.0).expect("drops after 10 s");
@@ -182,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_short_dip_does_not_change_anything() {
-        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        let mut a = warmed(1080, 60, 8_000_000);
         assert_eq!(a.on_stats(3_000_000.0), None);
         assert_eq!(a.on_stats(9_000_000.0), None);
         assert_eq!(a.on_stats(3_000_000.0), None);
@@ -191,7 +241,7 @@ mod tests {
 
     #[test]
     fn very_low_bandwidth_goes_down_to_540p_and_no_further() {
-        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        let mut a = warmed(1080, 60, 8_000_000);
         let mut heights = Vec::new();
         for _ in 0..10 {
             if let Some(c) = a.on_stats(1_500_000.0) {
@@ -203,7 +253,7 @@ mod tests {
 
     #[test]
     fn going_up_waits_for_the_minimum_hold() {
-        let mut a = ResolutionAdapter::new(1080, 60, 8_000_000).unwrap();
+        let mut a = warmed(1080, 60, 8_000_000);
         a.on_stats(2_000_000.0);
         assert!(a.on_stats(2_000_000.0).is_some());
         // Immediately plenty of bandwidth: the 3 "above" intervals are not enough, it also
@@ -223,7 +273,7 @@ mod tests {
     fn configured_max_below_the_comfortable_rate_still_allows_full_resolution() {
         // 1080p60 at a user-chosen 6 Mbps: never "comfortable" (8 Mbps), but with the whole
         // 6 Mbps available it must not stay at 720p forever.
-        let mut a = ResolutionAdapter::new(1080, 60, 6_000_000).unwrap();
+        let mut a = warmed(1080, 60, 6_000_000);
         a.on_stats(2_000_000.0);
         a.on_stats(2_000_000.0);
         assert_eq!(a.current_height(), 720);
