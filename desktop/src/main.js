@@ -29,7 +29,7 @@ const {
   session,
   shell,
 } = require('electron');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 
@@ -89,9 +89,20 @@ function relaunchApp(settings = overlay ? overlay.settings : overlaySettings) {
     process.argv.slice(1),
     shouldForceX11({ platform: process.platform, env: process.env, settings }),
   );
-  // Inside an AppImage the binary lives in a mount that disappears on exit: relaunch the image.
-  const options = process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args } : { args };
-  app.relaunch(options);
+  if (process.env.APPIMAGE) {
+    // Inside an AppImage, Electron's relauncher helper runs from the /tmp/.mount_* squashfs,
+    // which the AppImage runtime unmounts as soon as this process exits: the helper dies and
+    // nothing comes back. Hand off to a detached shell outside the mount instead; it waits for
+    // this process to be gone (so the single-instance lock is free) and starts the image again.
+    const child = spawn(
+      '/bin/sh',
+      ['-c', 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$APPIMAGE" "$@"', String(process.pid), ...args],
+      { detached: true, stdio: 'ignore', env: process.env },
+    );
+    child.unref();
+    return;
+  }
+  app.relaunch({ args });
 }
 
 if (
