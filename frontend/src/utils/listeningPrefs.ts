@@ -8,8 +8,12 @@ import { clampSlider, VOICE_SLIDER_MAX } from './volumeCurve.js';
  * Changes apply at once (no save button), like the effects volume.
  */
 export interface ListeningPrefs {
-  /** General volume of the call (voices and stream audio), 0..2. */
+  /** General volume of the voices, 0..2 (each person also has their own). */
   voiceMaster: number;
+  /** General volume of stream (screen share) audio, 0..2 (each stream also has its own). */
+  streamMaster: number;
+  /** Your own microphone input gain, 0..2 (what the others hear, not what you hear). */
+  micGain: number;
   /** Evens out loud and quiet voices with a gentle per-voice compressor. */
   levelVoices: boolean;
   /** Lowers the playlist and stream (screen share) audio while someone else is talking. */
@@ -34,6 +38,8 @@ export const DEFAULT_STREAM_VOLUME = 0.85;
 
 export const DEFAULT_LISTENING_PREFS: ListeningPrefs = {
   voiceMaster: 1,
+  streamMaster: 1,
+  micGain: 1,
   levelVoices: false,
   duckMedia: false,
   playlistVolume: 0.85,
@@ -57,6 +63,8 @@ export function normalizeListeningPrefs(raw: unknown): ListeningPrefs {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
     voiceMaster: clampSlider(obj.voiceMaster, VOICE_SLIDER_MAX, DEFAULT_LISTENING_PREFS.voiceMaster),
+    streamMaster: clampSlider(obj.streamMaster, VOICE_SLIDER_MAX, DEFAULT_LISTENING_PREFS.streamMaster),
+    micGain: clampSlider(obj.micGain, VOICE_SLIDER_MAX, DEFAULT_LISTENING_PREFS.micGain),
     levelVoices: obj.levelVoices === true,
     duckMedia: obj.duckMedia === true,
     playlistVolume: clampSlider(obj.playlistVolume, 1, DEFAULT_LISTENING_PREFS.playlistVolume),

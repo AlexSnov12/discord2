@@ -1,33 +1,18 @@
-import { VolumeSlider } from './ui/VolumeSlider.js';
+import { AudioMixerPanel } from './AudioMixerPanel.js';
 import { updateListeningPrefs, useListeningPrefs } from '../utils/listeningPrefs.js';
 import { DUCK_DB } from '../utils/playlistDucking.js';
-import { isBoosted, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
 
 /**
- * "Escucha" block of Settings › Audio: call master volume (up to 200 %), voice leveling and
- * playlist ducking. Applies at once, independent of the "Aplicar audio" button.
+ * "Mezcla" block of Settings › Audio: one fader per source (voices, streams, playlist, effects,
+ * stickers) and your microphone's gain and level, plus voice leveling and ducking. Applies at
+ * once, independent of the "Aplicar audio" button.
  */
 export function ListeningSettingsPanel() {
   const prefs = useListeningPrefs();
-  const boosted = isBoosted(prefs.voiceMaster);
 
   return (
-    <fieldset className="listening-settings" aria-label="Escucha">
-      <div className="field-label">
-        <span>Volumen general de la llamada</span>
-        <VolumeSlider
-          label="Volumen general de la llamada"
-          value={prefs.voiceMaster}
-          max={VOICE_SLIDER_MAX}
-          showValue
-          onChange={(voiceMaster) => updateListeningPrefs({ voiceMaster })}
-        />
-        <p className={`listening-settings-hint${boosted ? ' is-boosted' : ''}`}>
-          {boosted
-            ? 'Por encima del 100 % se amplifica: un limitador evita que sature, pero puede sonar más comprimido.'
-            : 'Voces y audio de las transmisiones. Cada persona y cada transmisión tienen además su propio volumen (hasta 200 %). Se aplica al momento.'}
-        </p>
-      </div>
+    <fieldset className="listening-settings" aria-label="Mezcla de audio">
+      <AudioMixerPanel />
 
       <label className="settings-toggle-row">
         <div>

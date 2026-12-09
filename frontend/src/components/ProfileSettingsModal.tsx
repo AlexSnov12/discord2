@@ -5,16 +5,18 @@ import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
 import { ListeningSettingsPanel } from './ListeningSettingsPanel.js';
-import { nativeBridge, type NativeAudioDevice } from '../utils/nativeBridge.js';
+import {
+  cleanBrowserDevices,
+  nativeDeviceOptions,
+  resolveSavedDevice,
+  type DeviceOption,
+} from '../utils/audioDevices.js';
+import { nativeBridge } from '../utils/nativeBridge.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 
-interface DeviceOption {
-  id: string;
-  label: string;
-}
 
 interface ProfileSettingsModalProps {
   user: User;
@@ -93,18 +95,22 @@ export function ProfileSettingsModal({
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
       const devices = await navigator.mediaDevices.enumerateDevices();
       if (cancelled) return;
-      const toOption = (fallback: string) => (d: MediaDeviceInfo, i: number) => ({
-        id: d.deviceId,
-        label: d.label || `${fallback} ${i + 1}`,
-      });
-      setAudioInputs(devices.filter((d) => d.kind === 'audioinput').map(toOption('Micrófono')));
-      setAudioOutputs(devices.filter((d) => d.kind === 'audiooutput').map(toOption('Salida')));
+      applyLists(
+        cleanBrowserDevices(devices, 'audioinput', 'Micrófono'),
+        cleanBrowserDevices(devices, 'audiooutput', 'Salida'),
+      );
     };
 
-    const toNativeOption = (d: NativeAudioDevice) => ({
-      id: d.id,
-      label: d.is_default ? `${d.name} (predeterminado)` : d.name,
-    });
+    // A saved device that no longer exists shows (and is applied) as the system default.
+    const applyLists = (inputs: DeviceOption[], outputs: DeviceOption[]) => {
+      setAudioInputs(inputs);
+      setAudioOutputs(outputs);
+      setDraftAudio((prev) => ({
+        ...prev,
+        inputDeviceId: resolveSavedDevice(prev.inputDeviceId, inputs),
+        outputDeviceId: resolveSavedDevice(prev.outputDeviceId, outputs),
+      }));
+    };
 
     void (async () => {
       try {
@@ -114,8 +120,7 @@ export function ProfileSettingsModal({
           const devices = await nativeBridge.listDevices();
           if (cancelled) return;
           setNativeAudio(true);
-          setAudioInputs(devices.inputs.map(toNativeOption));
-          setAudioOutputs(devices.outputs.map(toNativeOption));
+          applyLists(nativeDeviceOptions(devices.inputs), nativeDeviceOptions(devices.outputs));
           return;
         }
       } catch {

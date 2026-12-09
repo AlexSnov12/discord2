@@ -50,7 +50,9 @@ const bridgeMocks = vi.hoisted(() => ({
   setMicMuted: vi.fn(),
   setDeafened: vi.fn(),
   setParticipantVolume: vi.fn(),
-  setOutputVolume: vi.fn(),
+  setVoiceVolume: vi.fn(),
+  setInputGain: vi.fn(),
+  getInputLevel: vi.fn(),
   setStreamVolume: vi.fn(),
   setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
@@ -83,7 +85,9 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.setMicMuted.mockResolvedValue({ ok: true });
   bridgeMocks.setDeafened.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantVolume.mockResolvedValue({ ok: true });
-  bridgeMocks.setOutputVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setVoiceVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setInputGain.mockResolvedValue({ ok: true });
+  bridgeMocks.getInputLevel.mockResolvedValue(0);
   bridgeMocks.setStreamVolume.mockResolvedValue({ ok: true });
   bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
@@ -352,7 +356,8 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() =>
       expect(bridgeMocks.setStreamVolume).toHaveBeenCalledWith('user-2', sliderToGain(DEFAULT_STREAM_VOLUME)),
     );
-    expect(bridgeMocks.setOutputVolume).toHaveBeenCalledWith(1);
+    expect(bridgeMocks.setVoiceVolume).toHaveBeenCalledWith(1);
+    expect(bridgeMocks.setInputGain).toHaveBeenCalledWith(1);
 
     // Audio settings are forwarded to the native engine
     await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalled());

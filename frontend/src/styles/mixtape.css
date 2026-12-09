@@ -979,6 +979,96 @@ input[type='checkbox']:not(.ui-switch) {
   justify-content: space-between;
   gap: var(--mx-space-2);
 }
+/* --- Mezclador de audio (AudioMixerPanel: Ajustes › Audio y botón «Mezcla» de la llamada) --- */
+.audio-mixer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-3);
+  min-width: 0;
+}
+.audio-mixer-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+  min-width: 0;
+}
+.audio-mixer-mic {
+  padding-top: var(--mx-space-2);
+  border-top: 1px solid var(--mx-linea);
+}
+.audio-mixer.is-compact .audio-mixer-group {
+  gap: 0.35rem;
+}
+.mixer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.mixer-row input[type='range'] {
+  width: 100%;
+  min-width: 0;
+}
+.mixer-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+  font-size: var(--mx-text-sm);
+  color: var(--mx-cartel);
+}
+.mixer-row-value {
+  font-family: var(--mx-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-tiza);
+}
+.mixer-row-value.is-boosted {
+  color: var(--mx-aviso);
+}
+.mixer-row-hint {
+  margin: 0;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+.mic-meter {
+  position: relative;
+  height: 8px;
+  background: var(--mx-cinta-alta);
+  border: 1px solid var(--mx-tinta);
+  overflow: hidden;
+}
+.mic-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--mx-en-linea);
+  transition: width var(--mx-fast) linear;
+}
+.mic-meter.is-hot .mic-meter-fill {
+  background: var(--mx-aviso);
+}
+.mixer-anchor {
+  position: relative;
+}
+.mixer-popover {
+  position: absolute;
+  bottom: calc(100% + 0.6rem);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(300px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 8rem);
+  overflow-y: auto;
+  padding: 0.9rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-meter-fill {
+    transition: none;
+  }
+}
+
 /* --- Ajustes › Audio › Escucha (utils/listeningPrefs.ts) --- */
 .listening-settings {
   display: flex;

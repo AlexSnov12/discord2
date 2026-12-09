@@ -130,13 +130,26 @@ describe('VolumeSlider y Ajustes › Escucha', () => {
     expect(screen.getByText('175%')).toHaveClass('is-boosted');
   });
 
-  it('el panel cambia volumen general, igualar voces y ducking al momento', () => {
+  it('el panel separa voces, transmisiones y micro, más igualar voces y ducking', () => {
     render(<ListeningSettingsPanel />);
-    const master = screen.getByRole('slider', { name: 'Volumen general de la llamada' });
-    expect(master).toHaveAttribute('max', '2');
-    fireEvent.change(master, { target: { value: '1.5' } });
+    const voices = screen.getByRole('slider', { name: 'Voces' });
+    expect(voices).toHaveAttribute('max', '2');
+    fireEvent.change(voices, { target: { value: '1.5' } });
     expect(getListeningPrefs().voiceMaster).toBe(1.5);
-    expect(screen.getByText(/Por encima del 100 % se amplifica/)).toBeInTheDocument();
+
+    const streams = screen.getByRole('slider', { name: 'Transmisiones' });
+    expect(streams).toHaveAttribute('max', '2');
+    fireEvent.change(streams, { target: { value: '0.6' } });
+    expect(getListeningPrefs().streamMaster).toBe(0.6);
+
+    const mic = screen.getByRole('slider', { name: /Tu micrófono/ });
+    fireEvent.change(mic, { target: { value: '1.4' } });
+    expect(getListeningPrefs().micGain).toBe(1.4);
+
+    expect(screen.getByRole('slider', { name: 'Playlist' })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'Efectos de la app' })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'Stickers y reacciones' })).toBeInTheDocument();
+    expect(screen.getByText(/El medidor se activa cuando estás en una llamada/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('switch', { name: /Igualar volumen de voces/ }));
     expect(getListeningPrefs().levelVoices).toBe(true);
