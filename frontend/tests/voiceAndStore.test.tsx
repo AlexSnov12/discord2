@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { api } from '../src/api/client.js';
 import { VoiceStage } from '../src/components/VoiceStage.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
+import { DEFAULT_AUDIO_SETTINGS } from '../src/utils/audioSettings.js';
 
 const mockRoomConnect = vi.fn().mockResolvedValue(undefined);
 const mockRoomDisconnect = vi.fn().mockResolvedValue(undefined);
@@ -690,6 +691,140 @@ describe('VoiceStage and useRoomStore integration', () => {
     act(() => resolveStop());
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /compartir pantalla/i })).not.toBeDisabled(),
+    );
+  });
+
+  it('VoiceStage hands the saved microphone to the native engine before join_room and resets it with ""', async () => {
+    resetBridgeMocks(true);
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+    // Mic A is the system default; mic B is the saved choice.
+    const saved = { ...DEFAULT_AUDIO_SETTINGS, inputDeviceId: 'Mic B' };
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const { rerender } = render(
+      <VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} audioSettings={saved} />,
+    );
+    await waitFor(() => expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1));
+
+    expect(bridgeMocks.setAudioSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ input_device_id: 'Mic B', output_device_id: '' }),
+    );
+    expect(bridgeMocks.setInputGain).toHaveBeenCalled();
+    const firstSettings = bridgeMocks.setAudioSettings.mock.invocationCallOrder[0]!;
+    const firstGain = bridgeMocks.setInputGain.mock.invocationCallOrder[0]!;
+    const join = bridgeMocks.joinRoom.mock.invocationCallOrder[0]!;
+    expect(firstSettings).toBeLessThan(join);
+    expect(firstGain).toBeLessThan(join);
+
+    // Back to «Predeterminado» (mic A): the engine gets an explicit empty id, never an omitted
+    // field (which it reads as "keep mic B").
+    bridgeMocks.setAudioSettings.mockClear();
+    rerender(
+      <VoiceStage
+        channel={channel}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+        audioSettings={{ ...saved, inputDeviceId: '' }}
+      />,
+    );
+    await waitFor(() =>
+      expect(bridgeMocks.setAudioSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ input_device_id: '' }),
+      ),
+    );
+  });
+
+  it('VoiceStage resets the share and roster when the native engine is kicked, and can join again', async () => {
+    resetBridgeMocks(true);
+    let bridgeHandler: ((ev: { event: string; data?: Record<string, unknown> }) => void) | null =
+      null;
+    bridgeMocks.onEvent.mockImplementation((cb: typeof bridgeHandler) => {
+      bridgeHandler = cb;
+      return () => undefined;
+    });
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const { unmount } = render(
+      <VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
+
+    // Kicked while sharing: the engine releases mic + capture and reports the disconnect.
+    act(() => {
+      bridgeHandler!({ event: 'connection_state_changed', data: { state: 'disconnected', room: 'sala' } });
+    });
+    expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument();
+    expect(screen.getByText('Desconectado')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/se desconectó/i);
+
+    // Entering again joins a fresh native session.
+    unmount();
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    await waitFor(() => expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(2));
+  });
+
+  it('VoiceStage keeps the source picker open with a fresh list when the chosen window was closed', async () => {
+    resetBridgeMocks(true);
+    bridgeMocks.listCaptureSources
+      .mockResolvedValueOnce([
+        { id: 'display:1', title: 'Monitor 1', kind: 'display' },
+        { id: 'window:4242', title: 'Juego X', kind: 'window' },
+      ])
+      .mockResolvedValue([{ id: 'display:1', title: 'Monitor 1', kind: 'display' }]);
+    bridgeMocks.startScreenShare.mockRejectedValueOnce(
+      new Error('Failed to start native screen capture: Capture source "window:4242" not found (it may have been closed or disconnected)'),
+    );
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    const picker = await screen.findByRole('dialog', { name: /elige qué compartir/i });
+    fireEvent.click(within(picker).getByRole('radio', { name: /juego x/i }));
+    fireEvent.click(within(picker).getByRole('button', { name: /^compartir$/i }));
+
+    await waitFor(() => expect(bridgeMocks.listCaptureSources).toHaveBeenCalledTimes(2));
+    const still = screen.getByRole('dialog', { name: /elige qué compartir/i });
+    expect(within(still).getByRole('alert')).toHaveTextContent(/juego x.*ya no está disponible/i);
+    expect(within(still).queryByRole('radio', { name: /juego x/i })).not.toBeInTheDocument();
+    expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument();
+
+    // Another source can be chosen right away.
+    fireEvent.click(within(still).getByRole('button', { name: /^compartir$/i }));
+    await waitFor(() =>
+      expect(bridgeMocks.startScreenShare).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source_id: 'display:1' }),
+      ),
     );
   });
 

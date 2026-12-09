@@ -73,6 +73,30 @@ export interface NativeAudioSettings {
   stereo_music_mode?: boolean;
 }
 
+/** `start_screen_share` failed because the chosen window/screen no longer exists. */
+export function isCaptureSourceGone(message: string): boolean {
+  return /not found|no longer|closed|disconnected/i.test(message);
+}
+
+/**
+ * Full native audio settings from the saved preferences. Device ids are always sent: an empty
+ * string means "system default" to the engine, while an omitted field means "keep the current
+ * device" (which used to leave the previous microphone active after choosing «Predeterminado»).
+ */
+export function toNativeAudioSettings(settings: {
+  inputDeviceId: string;
+  outputDeviceId: string;
+  rnnoiseEnabled: boolean;
+  stereoMusicMode: boolean;
+}): Required<NativeAudioSettings> {
+  return {
+    input_device_id: settings.inputDeviceId || '',
+    output_device_id: settings.outputDeviceId || '',
+    rnnoise_enabled: settings.rnnoiseEnabled,
+    stereo_music_mode: settings.stereoMusicMode,
+  };
+}
+
 /** Room participant as reported by the native engine (`ParticipantInfo`). */
 export interface NativeParticipant {
   identity: string;
