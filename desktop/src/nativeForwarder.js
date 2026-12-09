@@ -6,6 +6,7 @@ const {
   REQUEST_TIMEOUT_MS,
   SCREEN_SHARE_REQUEST_TIMEOUT_MS,
 } = require('./config');
+const { SUBPROTOCOL, authenticateSocket } = require('./ipcAuth');
 
 function requestTimeoutFor(method) {
   return method === 'start_screen_share' ? SCREEN_SHARE_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
@@ -33,10 +34,20 @@ function isValidRequest(request) {
  *    using the caller's original id (ids are rewritten internally so callers never clash).
  *  - `onEvent(params)` receives the `params` of `media_event` notifications, and
  *    `{ event: 'bridge_disconnected' }` when an established link drops.
+ *  - Every connection first runs the launch-time challenge/response (`ipcAuth.js`): nothing is
+ *    sent to a process on the port that cannot prove it is the engine we started.
  */
 class NativeForwarder {
-  constructor({ url = NATIVE_IPC_URL, WebSocketImpl = globalThis.WebSocket, onEvent = () => undefined } = {}) {
+  constructor({
+    url = NATIVE_IPC_URL,
+    WebSocketImpl = globalThis.WebSocket,
+    onEvent = () => undefined,
+    secret,
+    authTimeoutMs,
+  } = {}) {
     this.url = url;
+    this.secret = secret;
+    this.authTimeoutMs = authTimeoutMs;
     this.WebSocketImpl = WebSocketImpl;
     this.onEvent = onEvent;
     this.socket = null;
@@ -69,20 +80,26 @@ class NativeForwarder {
         reject(new Error(message));
       };
       try {
-        sock = new this.WebSocketImpl(this.url);
+        sock = new this.WebSocketImpl(this.url, SUBPROTOCOL);
       } catch (err) {
         fail(`No se pudo conectar con el cliente nativo: ${err && err.message ? err.message : err}`);
         return;
       }
       sock.onopen = () => {
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        this.socket = sock;
-        sock.onmessage = (ev) => this.handleMessage(ev.data);
-        sock.onclose = () => this.handleClose(sock);
-        sock.onerror = () => undefined;
-        resolve(sock);
+        authenticateSocket(sock, this.secret, this.authTimeoutMs ? { timeoutMs: this.authTimeoutMs } : undefined).then(
+          () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            this.socket = sock;
+            sock.onmessage = (ev) => this.handleMessage(ev.data);
+            sock.onclose = () => this.handleClose(sock);
+            sock.onerror = () => undefined;
+            resolve(sock);
+          },
+          (err) => fail(err && err.message ? err.message : 'El servicio del puerto nativo no es el motor de esta app'),
+        );
       };
       sock.onerror = () => fail('No se pudo conectar con el cliente nativo');
       sock.onclose = () => fail('No se pudo conectar con el cliente nativo');

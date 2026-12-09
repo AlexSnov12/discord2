@@ -48,6 +48,10 @@ function sidecarEnv(env = process.env, hostPid = process.pid) {
   const out = { ...env };
   if (out.APPIMAGE) delete out.LD_LIBRARY_PATH;
   out.DISCORD2_HOST_PID = String(hostPid);
+  // The IPC secret goes on stdin (`DISCORD2_IPC_SECRET_STDIN=1`), never in argv or the env.
+  delete out.DISCORD2_IPC_SECRET;
+  delete out.DISCORD2_IPC_INSECURE;
+  out.DISCORD2_IPC_SECRET_STDIN = '1';
   return out;
 }
 
@@ -62,6 +66,9 @@ class SidecarManager {
     isPortInUse = isNativePortInUse,
     log = (msg) => console.error(msg),
     onGiveUp = () => undefined,
+    onForeignEngine = () => undefined,
+    probeEngine = async () => 'foreign',
+    secret,
     env = sidecarEnv(),
     setTimer = setTimeout,
     clearTimer = clearTimeout,
@@ -72,6 +79,9 @@ class SidecarManager {
     this.isPortInUse = isPortInUse;
     this.log = log;
     this.onGiveUp = onGiveUp;
+    this.onForeignEngine = onForeignEngine;
+    this.probeEngine = probeEngine;
+    this.secret = secret;
     this.env = env;
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
@@ -82,12 +92,26 @@ class SidecarManager {
     this.restartTimer = null;
   }
 
-  /** @returns {Promise<'spawned' | 'reused' | 'failed'>} */
+  /** @returns {Promise<'spawned' | 'reused' | 'foreign' | 'failed'>} */
   async start() {
-    // An engine started by hand (or by a previous instance) already owns the port: reuse it.
     if (await this.isPortInUse()) {
-      this.log(`[desktop] ${NATIVE_IPC_HOST}:${NATIVE_IPC_PORT} already in use; reusing the running native client`);
-      return 'reused';
+      // Only an engine that proves it knows this launch's secret is reused (in development: one
+      // started by hand with the same DISCORD2_IPC_SECRET). Anything else — another program, an
+      // old engine, an impostor — is never talked to: we cannot start ours on a busy port, so the
+      // user is told and the app stays on browser WebRTC.
+      const verdict = await this.probeEngine();
+      if (verdict === 'ours') {
+        this.log(`[desktop] ${NATIVE_IPC_HOST}:${NATIVE_IPC_PORT} already served by our native client; reusing it`);
+        return 'reused';
+      }
+      if (verdict === 'foreign') {
+        this.log(
+          `[desktop] ${NATIVE_IPC_HOST}:${NATIVE_IPC_PORT} is taken by a process that is not this app's native client; not using it`,
+        );
+        this.onForeignEngine();
+        return 'foreign';
+      }
+      // 'unreachable': the port freed up meanwhile; start ours.
     }
     return this.spawnOnce() ? 'spawned' : 'failed';
   }
@@ -96,12 +120,19 @@ class SidecarManager {
     if (this.quitting) return false;
     let child;
     try {
-      child = this.spawn(this.binaryPath, [], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = this.spawn(this.binaryPath, [], { env: this.env, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       this.log(`[desktop] failed to spawn ${SIDECAR_NAME}: ${err && err.message ? err.message : err}`);
       return false;
     }
     this.child = child;
+    if (child.stdin) {
+      // First line of stdin = the IPC secret (`native-client/src/ipc_auth.rs`). The pipe then
+      // stays open: when this process dies the engine sees EOF and exits, so an orphan engine
+      // never keeps the port (where it could no longer be told apart from an impostor).
+      child.stdin.on?.('error', () => undefined);
+      child.stdin.write(`${this.secret || ''}\n`);
+    }
     const startedAt = this.now();
     let spawnFailed = false;
 

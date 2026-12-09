@@ -33,8 +33,9 @@ const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 
-const { IPC, SIDECAR_NAME } = require('./config');
+const { IPC, NATIVE_IPC_PORT, NATIVE_IPC_URL, SIDECAR_NAME } = require('./config');
 const { SidecarManager } = require('./sidecar');
+const { probeEngine, resolveSecret } = require('./ipcAuth');
 const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
@@ -167,8 +168,33 @@ function sendToRenderer(channel, payload) {
 // %APPDATA%\discord2-desktop\logs\native-client.log (~/.config/discord2-desktop/logs on Linux).
 const nativeLogFile = createRotatingLog({ dir: () => app.getPath('logs') });
 
+// Launch secret shared with the engine (on its stdin) for the IPC challenge/response
+// (`src/ipcAuth.js`). Lives only in this process's memory.
+const nativeSecret = resolveSecret({ isPackaged: app.isPackaged });
+let foreignEngineWarned = false;
+
+function warnForeignEngine() {
+  const message = `Otro programa está usando el puerto ${NATIVE_IPC_PORT}, que necesita el motor de audio y pantalla de la app.`;
+  sendToRenderer(IPC.nativeEvent, { event: 'error', data: { message } });
+  if (foreignEngineWarned || !app.isReady()) return;
+  foreignEngineWarned = true;
+  const opts = {
+    type: 'warning',
+    buttons: ['Aceptar'],
+    title: 'Motor nativo no disponible',
+    message,
+    detail:
+      'Por seguridad la app no se conecta a él. La voz y la pantalla compartida usarán el modo del navegador. ' +
+      'Cierra ese programa (o reinicia el equipo) y vuelve a abrir la app para recuperar el motor nativo.',
+  };
+  void (mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, opts) : dialog.showMessageBox(opts));
+}
+
 const sidecar = new SidecarManager({
   binaryPath: sidecarBinaryPath(),
+  secret: nativeSecret,
+  probeEngine: () => probeEngine({ url: NATIVE_IPC_URL, secret: nativeSecret }),
+  onForeignEngine: warnForeignEngine,
   log: (msg) => {
     console.error(msg);
     nativeLogFile(msg);
@@ -181,6 +207,7 @@ const sidecar = new SidecarManager({
 });
 
 const forwarder = new NativeForwarder({
+  secret: nativeSecret,
   onEvent: (payload) => sendToRenderer(IPC.nativeEvent, payload),
 });
 

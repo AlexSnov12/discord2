@@ -14,6 +14,7 @@ mod capture;
 mod devices;
 mod gpu;
 mod ipc;
+mod ipc_auth;
 mod livekit_client;
 mod mixer;
 mod resolution_adapt;
@@ -27,6 +28,7 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::ipc::{serve_ipc, DEFAULT_IPC_ADDR};
+use crate::ipc_auth::IpcAuth;
 use crate::livekit_client::{
     LiveKitClient, MediaEvent, REMOTE_AUDIO_CHANNELS, REMOTE_AUDIO_SAMPLE_RATE,
 };
@@ -44,6 +46,27 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| EnvFilter::new("discord2_native_client=info,livekit=warn")),
         )
         .init();
+
+    // Before anything else reads stdin or spawns threads: the shell writes the secret there.
+    let (auth, parent_pipe) = IpcAuth::from_process()?;
+    let (parent_gone_tx, parent_gone_rx) = tokio::sync::oneshot::channel::<()>();
+    if parent_pipe {
+        // The shell keeps our stdin open while it lives: EOF = it crashed or quit without
+        // stopping us. Exit instead of keeping the IPC port busy for the next launch.
+        std::thread::spawn(move || {
+            ipc_auth::wait_for_parent_exit();
+            let _ = parent_gone_tx.send(());
+        });
+    } else {
+        drop(parent_gone_tx);
+    }
+    let parent_gone = async move {
+        if parent_pipe {
+            let _ = parent_gone_rx.await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
 
     let raw_addr =
         std::env::var("NATIVE_CLIENT_ADDR").unwrap_or_else(|_| DEFAULT_IPC_ADDR.to_string());
@@ -74,11 +97,15 @@ async fn main() -> Result<()> {
     info!(%addr, "Starting discord2-native-client");
 
     tokio::select! {
-        res = serve_ipc(addr, client) => {
+        res = serve_ipc(addr, client, auth) => {
             res?;
         }
         _ = tokio::signal::ctrl_c() => {
             info!("Shutdown signal received; leaving active LiveKit room");
+            let _ = shutdown_client.leave_room().await;
+        }
+        _ = parent_gone => {
+            info!("Desktop shell is gone (stdin closed); leaving active LiveKit room and exiting");
             let _ = shutdown_client.leave_room().await;
         }
     }
