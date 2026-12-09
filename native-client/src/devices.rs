@@ -16,6 +16,9 @@
 //! "Predeterminado del sistema" is the empty id handled by the UI, so the
 //! generic `default`/`pipewire`/`pulse` PCMs are never listed.
 
+// Linux-only helpers stay compiled everywhere (their tests are platform-independent).
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use serde_json::Value;
 
 use crate::audio::AudioDeviceInfo;
