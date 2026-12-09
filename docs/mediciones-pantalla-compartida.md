@@ -291,3 +291,102 @@ con la pantalla en grande. 10 minutos.
    - `Screen-share resolution adapted to the available upload`: la adaptación de resolución del motor.
 4. Repetir 5 minutos con el espectador en la misma red que el servidor: si ahí no hay caídas, se
    confirma que es el tramo del túnel.
+
+## Steam Deck: ~25 fps y sin `screen-share sender stats` (2.6.1, 2026-12-09)
+
+Emisor: Steam Deck (LiveKit `deviceModel: "Jupiter"`, SDK Rust 0.7.53) con la AppImage 2.6.1.
+El log tenía `screen capture frame content ... frames=125-130` cada 5 s (≈25 fps llegando al
+codificador, `same=0`: imágenes distintas) y **ninguna** línea `screen-share sender stats`.
+
+### Los ~25 fps: el ritmo de fotogramas de Linux (corregido)
+
+La captura de Linux (`capture/linux.rs`) descartaba un fotograma si no habían pasado
+`0,9 / fps` segundos desde el último **aceptado**. Con una fuente entre 1× y 2× el objetivo eso
+se queda con uno de cada dos:
+
+| Fuente (juego / pantalla) | Objetivo | Antes | Ahora (`FramePacer`) |
+|---|---|---|---|
+| 40 fps | 30 | 20 | 30 |
+| 50 fps | 30 | **25** | 30 |
+| 55 fps | 30 | 27,5 | 30 |
+| 90 Hz (Deck OLED) | 60 | 45 | 60 |
+| 60 Hz con ±3 ms de variación | 60 | ~46 | 60 |
+
+En un PC con el escritorio a 60 Hz fijos y objetivo 60 no se nota (Fedora: ~57 fps). En la Deck
+KWin solo entrega un fotograma cuando la pantalla cambia, o sea al ritmo del juego (30–60 fps,
+irregular), así que un perfil de 30 fps (720p30, el de por defecto, o 1080p30) daba ~20–27 fps.
+Ahora Linux usa el mismo `FramePacer` que Windows (`capture/pacing.rs`, calendario en vez de
+intervalo mínimo), con tests para estos casos.
+
+Además se pide `maxFramerate <= fps` en el formato de PipeWire (con un segundo formato sin él de
+reserva): KWin y Mutter dejan de componer y copiar a memoria fotogramas que luego tiramos. A
+30 fps son la mitad de lecturas de GPU, que en la Deck comparte con el juego.
+
+### Sin `screen-share sender stats`
+
+`screen_stats.rs` no dependía del codificador (VAAPI, NVENC o VP8 por software) ni de ningún
+flag: la tarea arranca siempre tras publicar. Pero callaba en tres casos:
+
+1. `get_stats` fallaba: se registraba con `debug!`, invisible con el nivel `info`.
+2. `get_stats` no contestaba nunca: la tarea se quedaba esperando sin escribir nada.
+3. WebRTC no devolvía ninguna capa `outbound-rtp` de vídeo (libwebrtc solo la crea cuando el
+   codificador ya ha enviado paquetes): sin capas no había línea.
+
+En la versión siguiente a 2.6.1: aviso (`WARN`) en 1 y 2 (con 4 s de tiempo máximo, limitado a ~1 por minuto),
+línea `screen-share sender stats (no outbound video layer yet...)` con `layers=0` y
+`capture_fps` en 3, una línea `screen-share sender stats started` al empezar, y en cada línea
+`codec`, `backend` y `hardware=true/false` (lo que pidió el motor; `encoder` sigue siendo lo que
+dice WebRTC, p. ej. `libvpx` o el de VAAPI).
+
+Qué codificador debería usar la Deck: la AppImage **no empaqueta libva**; el motor abre la del
+sistema (`libva.so.2`, `libva-drm.so.2`) y `/dev/dri/renderD128`, y solo da VAAPI por bueno si
+el controlador (radeonsi en la APU Van Gogh) ofrece codificación H.264 (`VAEntrypointEncSlice`).
+Si no, VP8 por software limitado a 1080p30 (`DISCORD2_SOFTWARE_SHARE_MAX`). Sin el log no se
+puede saber cuál usó.
+
+### Interfaz
+
+En una Steam Deck (o con una pantalla de menos de 1080p de alto) el menú de compartir propone
+720p30 (60 fps a elegir) con un aviso breve; si no hay nada guardado lo preselecciona, y si el
+usuario ya eligió 1080p lo respeta y ofrece «Usar 720p 30fps». La Deck se detecta por DMI
+(`/sys/class/dmi/id`, `desktop/src/deviceInfo.js`).
+
+### Qué pedir en la Deck para confirmarlo (con una versión posterior a 2.6.1)
+
+En Modo Escritorio, abrir Konsole. Compartir pantalla con el juego abierto ~1 minuto y luego:
+
+```bash
+grep -E "Host device|Screen-cast session environment|Screen-cast video format negotiated|Screen-share encoder selected|Software VP8|Published native screen-share|sender stats|get_stats|native capture stats|channel full" ~/.config/discord2-desktop/logs/native-client.log | tail -n 120
+```
+
+```bash
+cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name; echo "$XDG_CURRENT_DESKTOP $XDG_SESSION_TYPE"; ls /usr/lib/dri/ | grep -i drv_video
+```
+
+Qué mirar:
+
+- `Host device`: `steam_deck=lcd|oled`, `render_nodes`, `appimage=true`.
+- `Screen-cast session environment`: `desktop=KDE`, `session_type=wayland|x11`, `gamescope`.
+- `Screen-cast video format negotiated`: `framerate`/`max_framerate` (`0/1` = variable) y tamaño.
+- `Screen-share encoder selected`: `available=[...Vaapi...]`, `codec=H264`, `hardware=true`. Si
+  dice `VP8`/`hardware=false`, no hay H.264 por VAAPI (mirar que exista `radeonsi_drv_video.so`).
+- `native capture stats`: `source_fps` (lo que da PipeWire) frente a `sent_fps` (lo que llega al
+  codificador), `paced_out` (descartes por ritmo, normales), `channel_full` (el codificador no da
+  abasto), `unreadable`, `buffer=MemFd|DmaBuf`, `convert_ms_avg`.
+  - `source_fps` ≈ 25 → la limita KWin o el juego (probar con el juego a 60 fps, o 30 fps fijos).
+  - `source_fps` alto y `channel_full` alto → el codificador; probar 720p.
+- `screen-share sender stats`: `encoded_fps`, `kbps`/`target_kbps`, `limited_by=cpu|bandwidth`.
+  Con `layers=0` todo el rato, el codificador no está enviando nada.
+
+Para comparar con VP8 por software o ver más detalle, lanzar la AppImage desde Konsole:
+
+```bash
+DISCORD2_VIDEO_ENCODER=software ~/Applications/Discord2-*.AppImage
+```
+
+```bash
+RUST_LOG=discord2_native_client=debug,livekit=info ~/Applications/Discord2-*.AppImage
+```
+
+(La ruta de la AppImage puede variar; en Modo Juego no hay portal de captura de KDE, así que la
+captura se prueba en Modo Escritorio.)

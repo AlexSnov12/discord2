@@ -42,6 +42,7 @@ const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRt
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
+const { getDeviceInfo } = require('./deviceInfo');
 const {
   LOAD_TIMEOUT_MS,
   describeLoadError,
@@ -561,6 +562,7 @@ function setupIpc() {
   ipcMain.on(IPC.openServerSetup, (event) => {
     if (isTrustedSender(event)) openServerSetup();
   });
+  ipcMain.handle(IPC.deviceInfo, (event) => (isTrustedSender(event) ? getDeviceInfo() : null));
   setupOverlayIpc();
   const isLocalRtcPort = createLocalRtcProber();
   ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {

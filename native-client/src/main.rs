@@ -76,6 +76,7 @@ async fn main() -> Result<()> {
 
     // Windows: pick the GPU for the H.264 encoder before any WebRTC factory exists.
     gpu::configure_encoder_adapter();
+    gpu::log_host_device();
 
     let mixer = AudioMixer::new(REMOTE_AUDIO_SAMPLE_RATE, REMOTE_AUDIO_CHANNELS);
     let (client, mut events_rx) = LiveKitClient::new(mixer);

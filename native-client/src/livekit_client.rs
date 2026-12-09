@@ -827,6 +827,7 @@ impl LiveKitClient {
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
             adapt,
+            encoder_choice(encoder),
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
@@ -1161,6 +1162,23 @@ fn choose_screen_share_encoder(
     (VideoCodec::VP8, VideoEncoderBackend::Auto)
 }
 
+/// GPU encoders (VAAPI on Linux / vaon12 on Windows, NVENC); anything else runs on the CPU.
+fn is_hardware_backend(backend: VideoEncoderBackend) -> bool {
+    matches!(
+        backend,
+        VideoEncoderBackend::Vaapi | VideoEncoderBackend::Nvenc | VideoEncoderBackend::Hardware
+    )
+}
+
+/// What `screen_stats` prints on every line about the encoder we asked for.
+fn encoder_choice((codec, backend): (VideoCodec, VideoEncoderBackend)) -> crate::screen_stats::EncoderChoice {
+    crate::screen_stats::EncoderChoice {
+        codec: format!("{codec:?}"),
+        backend: format!("{backend:?}"),
+        hardware: is_hardware_backend(backend),
+    }
+}
+
 fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
     let available: Vec<VideoEncoderBackend> =
         VideoEncoderBackend::list_available().into_iter().collect();
@@ -1168,7 +1186,14 @@ fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
         .map(|v| v.eq_ignore_ascii_case("software"))
         .unwrap_or(false);
     let chosen = choose_screen_share_encoder(&available, force_software);
-    info!(?available, codec = ?chosen.0, backend = ?chosen.1, "Screen-share encoder selected");
+    info!(
+        ?available,
+        codec = ?chosen.0,
+        backend = ?chosen.1,
+        hardware = is_hardware_backend(chosen.1),
+        force_software,
+        "Screen-share encoder selected"
+    );
     crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
     chosen
 }
@@ -1764,6 +1789,17 @@ mod tests {
         assert_eq!(encodings[1].rid, "q");
         assert_eq!(encodings[1].scale_resolution_down_by, Some(3.0));
         assert_eq!(encodings[1].max_framerate, Some(30.0));
+    }
+
+    #[test]
+    fn sender_stats_say_whether_the_encoder_is_hardware() {
+        use VideoEncoderBackend::*;
+        let vaapi = encoder_choice((VideoCodec::H264, Vaapi));
+        assert_eq!((vaapi.codec.as_str(), vaapi.backend.as_str(), vaapi.hardware), ("H264", "Vaapi", true));
+        assert!(encoder_choice((VideoCodec::H264, Nvenc)).hardware);
+        let vp8 = encoder_choice((VideoCodec::VP8, Auto));
+        assert_eq!((vp8.codec.as_str(), vp8.backend.as_str(), vp8.hardware), ("VP8", "Auto", false));
+        assert!(!encoder_choice((VideoCodec::VP8, Software)).hardware);
     }
 
     #[test]

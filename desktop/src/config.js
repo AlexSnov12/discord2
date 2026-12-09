@@ -24,6 +24,7 @@ const IPC = Object.freeze({
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
   localRtcHosts: 'discord2:local-rtc-hosts',
+  deviceInfo: 'discord2:device-info',
   // Overlay (docs/overlay.md). Main window ⇄ shell:
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',

@@ -230,6 +230,55 @@ pub fn configure_encoder_adapter() {
     }
 }
 
+/// Steam Deck model from the DMI strings (`/sys/class/dmi/id`): `Valve` + `Jupiter` (LCD)
+/// or `Galileo` (OLED). Same rule as the desktop shell (`desktop/src/deviceInfo.js`).
+pub fn steam_deck_model(vendor: &str, product: &str) -> Option<&'static str> {
+    if !vendor.trim().eq_ignore_ascii_case("valve") {
+        return None;
+    }
+    match product.trim().to_ascii_lowercase().as_str() {
+        "jupiter" => Some("lcd"),
+        "galileo" => Some("oled"),
+        _ => None,
+    }
+}
+
+/// Linux: logs the machine (DMI), the VA-API overrides and the DRM render nodes once at
+/// startup, so a log from another machine (e.g. a Steam Deck) says what it ran on. The VA
+/// driver itself comes from the system: the AppImage does not bundle libva.
+pub fn log_host_device() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dmi = |name: &str| {
+        std::fs::read_to_string(format!("/sys/class/dmi/id/{name}"))
+            .map(|s| s.trim().chars().take(128).collect::<String>())
+            .unwrap_or_default()
+    };
+    let vendor = dmi("sys_vendor");
+    let product = dmi("product_name");
+    let mut render_nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|dir| {
+            dir.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("renderD"))
+                .collect()
+        })
+        .unwrap_or_default();
+    render_nodes.sort();
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    info!(
+        vendor = %vendor,
+        product = %product,
+        steam_deck = steam_deck_model(&vendor, &product).unwrap_or("no"),
+        render_nodes = ?render_nodes,
+        libva_driver_name = %env("LIBVA_DRIVER_NAME"),
+        libva_drivers_path = %env("LIBVA_DRIVERS_PATH"),
+        appimage = std::env::var_os("APPIMAGE").is_some(),
+        "Host device"
+    );
+}
+
 /// Logs which adapter vaon12 actually opened (after `list_available()` probed it).
 pub fn log_selected_encoder_adapter(backend: &str) {
     if !cfg!(windows) {
@@ -388,5 +437,14 @@ mod tests {
         assert!(lower_priority_while_sharing(Some("below_normal")));
         assert!(!lower_priority_while_sharing(Some("normal")));
         assert!(!lower_priority_while_sharing(Some(" OFF ")));
+    }
+
+    #[test]
+    fn steam_deck_is_recognised_from_dmi() {
+        assert_eq!(steam_deck_model("Valve\n", "Jupiter\n"), Some("lcd"));
+        assert_eq!(steam_deck_model("Valve", "Galileo"), Some("oled"));
+        assert_eq!(steam_deck_model("Valve", "Index"), None);
+        assert_eq!(steam_deck_model("LENOVO", "Jupiter"), None);
+        assert_eq!(steam_deck_model("", ""), None);
     }
 }

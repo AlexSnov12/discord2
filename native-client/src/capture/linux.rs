@@ -8,7 +8,9 @@
 //!    to the default daemon socket yields "target not found").
 //! 2. PipeWire: `Context::connect_fd(fd)` → input `Stream` connected to the
 //!    portal node id, negotiating packed RGB formats with SHM buffers.
-//! 3. Each buffer is scaled + converted to I420 and sent on the frame channel.
+//! 3. Each buffer is paced to the requested fps ([`FramePacer`]), scaled + converted to
+//!    I420 and sent on the frame channel. Every 5 s a `native capture stats` line (same
+//!    fields as Windows) says what PipeWire delivered and what reached the encoder.
 //!
 //! Every failure (portal missing, user cancelled, PipeWire error) is returned
 //! as `Err`, never a panic, so a broken/cancelled screen share can never take
@@ -34,6 +36,7 @@ use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
 use pipewire as pw;
 use pw::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
+use pw::spa::buffer::DataType;
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::param::ParamType;
 use pw::spa::pod::Pod;
@@ -42,6 +45,7 @@ use pw::stream::{StreamFlags, StreamRef, StreamState};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use super::pacing::{CaptureCounters, FramePacer, CAPTURE_STATS_INTERVAL};
 use super::{
     fit_target_dimensions, packed_rgb_to_i420_scaled, packed_rgb_to_i420_scaled_simd, CaptureConfig,
     CapturedI420Frame, PixelLayout,
@@ -96,6 +100,7 @@ pub(super) fn run_capture_thread(
 ) -> Result<()> {
     let deadline = Instant::now() + PORTAL_TOTAL_TIMEOUT;
     let portal = Portal::connect()?;
+    log_session_environment(portal.get_u32_property("version"));
     let session = portal.create_session(deadline)?;
     // From here on the session must be closed whatever happens.
     let result = (|| {
@@ -107,6 +112,20 @@ pub(super) fn run_capture_thread(
     })();
     portal.close_session(&session);
     result
+}
+
+/// Which compositor answers the portal: KDE/GNOME desktop vs. gamescope (Steam Deck
+/// Game Mode), Wayland vs. X11. The negotiated fps and buffer type depend on it.
+fn log_session_environment(portal_version: Option<u32>) {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    info!(
+        desktop = %var("XDG_CURRENT_DESKTOP"),
+        session_type = %var("XDG_SESSION_TYPE"),
+        gamescope = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some(),
+        steam_deck_env = %var("SteamDeck"),
+        portal_version = portal_version.unwrap_or(0),
+        "Screen-cast session environment"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -348,12 +367,26 @@ struct StreamData {
     max_w: u32,
     max_h: u32,
     resolution_cap: super::ResolutionCap,
-    min_frame_interval: Duration,
-    last_frame: Option<Instant>,
-    dropped: u64,
+    /// Requested fps (for the stats line).
+    target_fps: u32,
+    /// Admits frames at the requested fps. A plain "minimum interval since the last kept
+    /// frame" (up to 2.6.1) keeps only every other frame of any source between 1x and
+    /// 2x the target: a game at 50 fps shared at 30 gave 25 fps, 60 fps on a 90 Hz Steam
+    /// Deck OLED gave 45. The pacer keeps a schedule instead, so it reaches the target.
+    pacer: FramePacer,
+    counters: CaptureCounters,
+    /// Buffers PipeWire handed over that we could not read (DMA-BUF not mapped, corrupted
+    /// or empty chunks, too short).
+    unreadable: u64,
+    /// Memory type of the last buffer (`MemFd` = shared memory, `DmaBuf` = GPU memory).
+    buffer_type: Option<DataType>,
+    /// Negotiated `framerate` and `maxFramerate` (num, denom); `0/1` = variable.
+    framerate: (u32, u32),
+    max_framerate: (u32, u32),
+    dims: Option<(u32, u32, u32, u32)>,
+    stats_at: Instant,
     consumer_gone: Rc<Cell<bool>>,
     repeats: crate::capture::FrameRepeatDetector,
-    repeats_logged_at: Instant,
 }
 
 fn layout_for(format: VideoFormat) -> Option<PixelLayout> {
@@ -489,12 +522,16 @@ fn run_pipewire(
         max_w: if config.width == 0 { u32::MAX } else { config.width },
         max_h: if config.height == 0 { u32::MAX } else { config.height },
         resolution_cap: config.resolution_cap.clone(),
-        // Allow a little jitter so a 60 Hz compositor isn't decimated to 30 fps.
-        min_frame_interval: Duration::from_micros(900_000 / u64::from(fps)),
-        last_frame: None,
-        dropped: 0,
+        target_fps: fps,
+        pacer: FramePacer::new(fps),
+        counters: CaptureCounters::default(),
+        unreadable: 0,
+        buffer_type: None,
+        framerate: (0, 1),
+        max_framerate: (0, 1),
+        dims: None,
+        stats_at: Instant::now(),
         repeats: Default::default(),
-        repeats_logged_at: Instant::now(),
         consumer_gone: Rc::clone(&consumer_gone),
     };
 
@@ -537,9 +574,16 @@ fn run_pipewire(
             .map_err(|e| anyhow!("PipeWire stream listener registration failed: {e}"))?
     };
 
-    let format_pod = build_enum_format_pod(fps)?;
-    let mut params = [Pod::from_bytes(&format_pod)
-        .ok_or_else(|| anyhow!("Failed to build PipeWire format parameters"))?];
+    // Preferred: also cap `maxFramerate` at the requested fps, so the compositor (KWin,
+    // Mutter) renders and copies only the frames we keep; at 30 fps that halves its GPU
+    // readbacks, which on a Steam Deck share the APU with the game. Fallback without it, in
+    // case a producer rejects the range.
+    let capped_pod = build_enum_format_pod(fps, true)?;
+    let open_pod = build_enum_format_pod(fps, false)?;
+    fn pod(bytes: &[u8]) -> Result<&Pod> {
+        Pod::from_bytes(bytes).ok_or_else(|| anyhow!("Failed to build PipeWire format parameters"))
+    }
+    let mut params = [pod(&capped_pod)?, pod(&open_pod)?];
 
     stream
         .connect(
@@ -597,8 +641,11 @@ fn run_pipewire(
     Ok(())
 }
 
-fn build_enum_format_pod(fps: u32) -> Result<Vec<u8>> {
-    let obj = pw::spa::pod::object!(
+/// `EnumFormat` for packed RGB at the requested fps. With `cap_max_framerate` it also asks
+/// for `maxFramerate <= fps` (KWin and Mutter throttle their screencast to it).
+fn build_enum_format_pod(fps: u32, cap_max_framerate: bool) -> Result<Vec<u8>> {
+    let fps = fps.max(1);
+    let mut obj = pw::spa::pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         pw::spa::pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
@@ -639,6 +686,17 @@ fn build_enum_format_pod(fps: u32) -> Result<Vec<u8>> {
             pw::spa::utils::Fraction { num: 1000, denom: 1 }
         ),
     );
+    if cap_max_framerate {
+        obj.properties.push(pw::spa::pod::property!(
+            FormatProperties::VideoMaxFramerate,
+            Choice,
+            Range,
+            Fraction,
+            pw::spa::utils::Fraction { num: fps, denom: 1 },
+            pw::spa::utils::Fraction { num: 1, denom: 1 },
+            pw::spa::utils::Fraction { num: fps, denom: 1 }
+        ));
+    }
     let bytes = pw::spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
         &pw::spa::pod::Value::Object(obj),
@@ -667,12 +725,19 @@ fn on_param_changed(data: &mut StreamData, id: u32, param: Option<&Pod>) {
         return;
     }
     let size = info.size();
+    let fr = info.framerate();
+    let max_fr = info.max_framerate();
+    data.framerate = (fr.num, fr.denom);
+    data.max_framerate = (max_fr.num, max_fr.denom);
     match layout_for(info.format()) {
         Some(layout) => {
             info!(
                 format = ?info.format(),
                 width = size.width,
                 height = size.height,
+                framerate = %format!("{}/{}", fr.num, fr.denom),
+                max_framerate = %format!("{}/{}", max_fr.num, max_fr.denom),
+                requested_fps = data.target_fps,
                 "Screen-cast video format negotiated"
             );
             data.format = Some((layout, size.width, size.height));
@@ -693,30 +758,36 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     }
 
     let now = Instant::now();
-    if let Some(last) = data.last_frame {
-        if now.duration_since(last) < data.min_frame_interval {
-            return;
-        }
+    if now.duration_since(data.stats_at) >= CAPTURE_STATS_INTERVAL {
+        log_capture_stats(data, now);
+    }
+    data.counters.delivered.fetch_add(1, Ordering::Relaxed);
+    if !data.pacer.admit(now) {
+        data.counters.paced_out.fetch_add(1, Ordering::Relaxed);
+        return;
     }
     if data.frame_tx.is_closed() {
         data.consumer_gone.set(true);
         return;
     }
     if data.frame_tx.capacity() == 0 {
-        data.dropped += 1;
-        if data.dropped % 120 == 1 {
-            warn!(dropped = data.dropped, "Video capture channel full; dropping frames to avoid latency buildup");
+        let full = data.counters.channel_full.fetch_add(1, Ordering::Relaxed) + 1;
+        if full % 120 == 1 {
+            warn!(dropped = full, "Video capture channel full; dropping frames to avoid latency buildup");
         }
         return;
     }
 
     let datas = buffer.datas_mut();
     let Some(plane) = datas.first_mut() else { return };
+    data.buffer_type = Some(plane.type_());
     if plane.as_raw().chunk.is_null() {
+        data.unreadable += 1;
         return;
     }
     let chunk = plane.chunk();
     if chunk.flags().contains(pw::spa::buffer::ChunkFlags::CORRUPTED) || chunk.size() == 0 {
+        data.unreadable += 1;
         return;
     }
     let offset = chunk.offset() as usize;
@@ -726,32 +797,31 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
         _ => row_bytes,
     };
     // DMA-BUF buffers are not mapped (we don't advertise modifiers), so `data()` is None.
-    let Some(bytes) = plane.data() else { return };
+    let Some(bytes) = plane.data() else {
+        data.unreadable += 1;
+        return;
+    };
     let needed = stride * (src_h as usize - 1) + row_bytes;
     let Some(pixels) = offset.checked_add(needed).and_then(|end| bytes.get(offset..end)) else {
+        data.unreadable += 1;
         return;
     };
 
     let (cap_w, cap_h) = data.resolution_cap.bounds(data.max_w, data.max_h);
     let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+    data.dims = Some((src_w, src_h, dst_w, dst_h));
     // libyuv needs whole rows (`stride * height`); fall back to the scalar path otherwise.
     let full_rows = offset
         .checked_add(stride * src_h as usize)
         .and_then(|end| bytes.get(offset..end));
-    let (y, u, v) = full_rows
-        .and_then(|px| {
-            packed_rgb_to_i420_scaled_simd(px, src_w, src_h, stride, layout, dst_w, dst_h)
-        })
-        .unwrap_or_else(|| {
-            packed_rgb_to_i420_scaled(pixels, src_w, src_h, stride, layout, dst_w, dst_h)
-        });
-    data.last_frame = Some(now);
+    let simd = full_rows
+        .and_then(|px| packed_rgb_to_i420_scaled_simd(px, src_w, src_h, stride, layout, dst_w, dst_h));
+    let scalar = simd.is_none();
+    let (y, u, v) = simd.unwrap_or_else(|| {
+        packed_rgb_to_i420_scaled(pixels, src_w, src_h, stride, layout, dst_w, dst_h)
+    });
+    let converted = Instant::now();
     data.repeats.push(crate::capture::FrameRepeatDetector::fingerprint(&y));
-    if now.duration_since(data.repeats_logged_at) >= Duration::from_secs(5) {
-        let (frames, same, back) = data.repeats.take();
-        info!(frames, same, back, "screen capture frame content (back = stale A-B-A frames)");
-        data.repeats_logged_at = now;
-    }
 
     let timestamp_us = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -766,10 +836,68 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
         timestamp_us,
     };
     match data.frame_tx.try_send(frame) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(_)) => data.dropped += 1,
+        Ok(()) => {
+            let convert = converted - now;
+            data.counters.record_sent(convert, convert, scalar);
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            data.counters.channel_full.fetch_add(1, Ordering::Relaxed);
+        }
         Err(mpsc::error::TrySendError::Closed(_)) => data.consumer_gone.set(true),
     }
+}
+
+/// The `native capture stats` line (same fields as Windows' `capture.rs`, plus what PipeWire
+/// negotiated and the buffer memory type). `source_fps` = frames PipeWire delivered,
+/// `sent_fps` = frames handed to the encoder.
+fn log_capture_stats(data: &mut StreamData, now: Instant) {
+    let report = data.counters.take_report(now.duration_since(data.stats_at));
+    let (frames, same, back) = data.repeats.take();
+    let (src_w, src_h, dst_w, dst_h) = data.dims.unwrap_or_default();
+    let buffer = match data.buffer_type {
+        Some(DataType::MemFd) => "MemFd",
+        Some(DataType::MemPtr) => "MemPtr",
+        Some(DataType::DmaBuf) => "DmaBuf",
+        Some(_) => "other",
+        None => "none",
+    };
+    let line = format!(
+        "source_fps={:.1} sent_fps={:.1} target_fps={} paced_out={} channel_full={} \
+         unreadable={} convert_ms_avg={:.1} convert_ms_max={:.1} scalar_conversions={} \
+         src={}x{} dst={}x{} static={}/{} back={} buffer={} framerate={}/{} max_framerate={}/{}",
+        report.source_fps,
+        report.sent_fps,
+        data.target_fps,
+        report.paced_out,
+        report.channel_full,
+        data.unreadable,
+        report.convert_ms_avg,
+        report.convert_ms_max,
+        report.scalar_conversions,
+        src_w,
+        src_h,
+        dst_w,
+        dst_h,
+        same,
+        frames,
+        back,
+        buffer,
+        data.framerate.0,
+        data.framerate.1,
+        data.max_framerate.0,
+        data.max_framerate.1,
+    );
+    if report.converter_overloaded {
+        warn!(
+            stats = %line,
+            "native capture stats: the encoder cannot keep up; dropping frames (no backlog). \
+             Lower the resolution/fps of the share"
+        );
+    } else {
+        info!(stats = %line, "native capture stats");
+    }
+    data.unreadable = 0;
+    data.stats_at = now;
 }
 
 #[cfg(test)]
@@ -818,7 +946,35 @@ mod tests {
 
     #[test]
     fn enum_format_pod_serializes() {
-        let bytes = build_enum_format_pod(60).expect("pod");
-        assert!(Pod::from_bytes(&bytes).is_some());
+        for cap in [true, false] {
+            let bytes = build_enum_format_pod(60, cap).expect("pod");
+            assert!(Pod::from_bytes(&bytes).is_some());
+        }
+    }
+
+    fn max_framerate_of(bytes: &[u8]) -> Option<pw::spa::pod::Value> {
+        use pw::spa::pod::{deserialize::PodDeserializer, Value};
+        let (_, value) = PodDeserializer::deserialize_any_from(bytes).expect("deserialize");
+        let Value::Object(obj) = value else { panic!("not an object") };
+        obj.properties
+            .into_iter()
+            .find(|p| p.key == FormatProperties::VideoMaxFramerate.as_raw())
+            .map(|p| p.value)
+    }
+
+    #[test]
+    fn preferred_format_caps_max_framerate_at_the_requested_fps() {
+        use pw::spa::pod::{ChoiceValue, Value};
+        use pw::spa::utils::ChoiceEnum;
+        let capped = build_enum_format_pod(30, true).unwrap();
+        let Some(Value::Choice(ChoiceValue::Fraction(choice))) = max_framerate_of(&capped) else {
+            panic!("maxFramerate missing from the preferred format");
+        };
+        let ChoiceEnum::Range { default, min, max } = choice.1 else { panic!("not a range") };
+        assert_eq!((default.num, default.denom), (30, 1));
+        assert_eq!((min.num, min.denom), (1, 1));
+        assert_eq!((max.num, max.denom), (30, 1));
+        // The fallback leaves it to the compositor.
+        assert!(max_framerate_of(&build_enum_format_pod(30, false).unwrap()).is_none());
     }
 }
