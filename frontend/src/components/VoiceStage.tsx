@@ -71,6 +71,15 @@ import { playVoiceCue } from '../utils/soundEffects.js';
 import { feedback } from '../utils/feedback.js';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../utils/audioSettings.js';
 import { createRnnoiseTrackProcessor } from '../utils/rnnoiseProcessor.js';
+import { VolumeSlider } from './ui/VolumeSlider.js';
+import { sliderToGain, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
+import {
+  setParticipantVolumePref,
+  setStreamVolumePref,
+  useListeningPrefs,
+} from '../utils/listeningPrefs.js';
+import { voicePlayback, type VoiceChannel } from '../utils/voicePlayback.js';
+import { setRemoteSpeaking } from '../utils/playlistDucking.js';
 import {
   isViewerParticipant,
   nativeBridge,
@@ -402,20 +411,16 @@ export function TrackVideoTile({
                 >
                   {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
+                <VolumeSlider
                   value={isMuted ? 0 : volume}
-                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  max={VOICE_SLIDER_MAX}
+                  onChange={onVolumeChange}
                   className="tile-volume-slider"
-                  aria-label={
+                  label={
                     isScreen
                       ? `Volumen de la transmisión de ${entry.participantName}`
                       : `Volumen de ${entry.participantName}`
                   }
-                  title={`Volumen: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
                 />
               </>
             )}
@@ -490,26 +495,51 @@ export function TrackVideoTile({
 
 function RemoteAudioRenderer({
   entry,
-  volume,
+  gain,
+  masterGain,
+  leveling,
   deafened,
   autoMuted = false,
   outputDeviceId,
 }: {
   entry: TrackEntry;
-  volume: number;
+  /** Linear gain of this person/stream (`sliderToGain` of the slider), may exceed 1. */
+  gain: number;
+  /** Linear gain of the whole call (applied on the shared bus, or folded in on fallback). */
+  masterGain: number;
+  /** Per-voice leveling (only microphones; stream audio is left alone). */
+  leveling: boolean;
   deafened: boolean;
-  /** Silencio automático (otra transmisión en pantalla completa); no altera `volume`. */
+  /** Silencio automático (otra transmisión en pantalla completa); no altera `gain`. */
   autoMuted?: boolean;
   outputDeviceId: string;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const channelRef = useRef<VoiceChannel | null>(null);
+  const effectiveGain = deafened || autoMuted ? 0 : Math.max(0, gain);
+  const gainRef = useRef(effectiveGain);
+  gainRef.current = effectiveGain;
+  const levelingRef = useRef(leveling);
+  levelingRef.current = leveling;
 
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     entry.track.attach(el);
+    // Web Audio path (gain above 100 % + limiter). The element keeps consuming the stream,
+    // muted, because Chrome needs that to feed remote WebRTC audio into Web Audio.
+    const mst = entry.track.mediaStreamTrack;
+    const channel = mst
+      ? voicePlayback.attach(mst, { gain: gainRef.current, leveling: levelingRef.current })
+      : null;
+    channelRef.current = channel;
+    if (channel) {
+      el.muted = true;
+    }
 
     return () => {
+      channel?.dispose();
+      channelRef.current = null;
       entry.track.detach(el);
     };
   }, [entry.track]);
@@ -517,13 +547,24 @@ function RemoteAudioRenderer({
   useEffect(() => {
     const el = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     if (!el) return;
-    const clamped = Math.min(1, Math.max(0, volume));
+    const channel = channelRef.current;
+    if (channel) {
+      channel.setGain(effectiveGain);
+      el.muted = true;
+      return;
+    }
+    // Fallback without Web Audio: the element caps at 100 %. Muting leaves `volume` alone.
+    const clamped = Math.min(1, Math.max(0, gain * masterGain));
     el.muted = deafened || autoMuted || clamped === 0;
     el.volume = clamped;
     if (outputDeviceId && typeof el.setSinkId === 'function') {
       void el.setSinkId(outputDeviceId).catch(() => undefined);
     }
-  }, [volume, deafened, autoMuted, outputDeviceId]);
+  }, [effectiveGain, gain, deafened, autoMuted, masterGain, outputDeviceId, entry.track]);
+
+  useEffect(() => {
+    channelRef.current?.setLeveling(leveling);
+  }, [leveling, entry.track]);
 
   return <audio ref={audioRef} autoPlay playsInline />;
 }
@@ -591,9 +632,12 @@ export function VoiceStage({
   const [audioTracks, setAudioTracks] = useState<TrackEntry[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<RemoteStreamMeta[]>([]);
   const [speakerIds, setSpeakerIds] = useState<Set<string>>(new Set());
-  const [volumes, setVolumes] = useState<Record<string, number>>({});
+  // Volumes are slider positions (1 = 100 %, up to 200 %) remembered per person in this browser.
+  const listening = useListeningPrefs();
+  const volumes = listening.participants;
+  const streamVolumes = listening.streams;
+  const masterGain = sliderToGain(listening.voiceMaster);
   const [mutedUsers, setMutedUsers] = useState<Record<string, boolean>>({});
-  const [streamVolumes, setStreamVolumes] = useState<Record<string, number>>({});
   const [mutedStreams, setMutedStreams] = useState<Record<string, boolean>>({});
   const [pinnedTrackKey, setPinnedTrackKey] = useState<string | null>(null);
   const [hiddenTrackKeys, setHiddenTrackKeys] = useState<Record<string, boolean>>({});
@@ -967,6 +1011,63 @@ export function VoiceStage({
     };
   }, [channel.id, syncRoomSnapshot]);
 
+  // Browser playback: call master volume and output device of the shared Web Audio bus.
+  useEffect(() => {
+    voicePlayback.setMasterGain(masterGain);
+  }, [masterGain]);
+  useEffect(() => {
+    if (!nativeMode) voicePlayback.setOutputDevice(audioSettings.outputDeviceId);
+  }, [nativeMode, audioSettings.outputDeviceId]);
+
+  // Native engine: master volume, leveling and the remembered per-person volumes. Re-sent when
+  // the roster changes because the mixer forgets a person's settings when they leave.
+  const nativeVolumeRoster = useMemo(
+    () =>
+      nativeMode
+        ? Array.from(
+            new Set([
+              ...participants.filter((p) => !p.isLocal).map((p) => p.identity),
+              ...nativeParticipants.filter((p) => !p.is_local).map((p) => p.identity),
+            ]),
+          )
+            .filter((id) => id !== selfIdentity)
+            .sort()
+            .join('\n')
+        : '',
+    [nativeMode, participants, nativeParticipants, selfIdentity],
+  );
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected) return;
+    void nativeBridge.setOutputVolume(masterGain).catch(() => undefined);
+  }, [nativeMode, connState, masterGain]);
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected) return;
+    void nativeBridge.setVoiceLeveling(listening.levelVoices).catch(() => undefined);
+  }, [nativeMode, connState, listening.levelVoices]);
+  const volumesRef = useRef(volumes);
+  volumesRef.current = volumes;
+  useEffect(() => {
+    if (!nativeMode || connState !== ConnectionState.Connected || !nativeVolumeRoster) return;
+    for (const identity of nativeVolumeRoster.split('\n')) {
+      const pos = volumesRef.current[identity];
+      if (pos === undefined) continue;
+      void nativeBridge.setParticipantVolume(identity, sliderToGain(pos)).catch(() => undefined);
+    }
+  }, [nativeMode, connState, nativeVolumeRoster]);
+
+  // Playlist ducking: is someone other than me talking?
+  useEffect(() => {
+    const room = roomRef.current;
+    const ownIds = new Set<string>();
+    if (selfIdentity) ownIds.add(selfIdentity);
+    if (room?.localParticipant?.identity) {
+      ownIds.add(room.localParticipant.identity);
+      ownIds.add(stripViewerSuffix(room.localParticipant.identity));
+    }
+    setRemoteSpeaking(Array.from(speakerIds).some((id) => !ownIds.has(id)));
+  }, [speakerIds, selfIdentity]);
+  useEffect(() => () => setRemoteSpeaking(false), []);
+
   // Apply live audio settings changes (mic, output device, filters, RNNoise) while in call
   useEffect(() => {
     const room = roomRef.current;
@@ -1149,9 +1250,9 @@ export function VoiceStage({
   };
 
   const setUserVolume = (identity: string, vol: number) => {
-    setVolumes((prev) => ({ ...prev, [identity]: vol }));
+    setParticipantVolumePref(identity, vol);
     if (nativeModeRef.current) {
-      void nativeBridge.setParticipantVolume(identity, vol).catch(() => undefined);
+      void nativeBridge.setParticipantVolume(identity, sliderToGain(vol)).catch(() => undefined);
     }
     if (vol > 0 && mutedUsers[identity]) {
       setMutedUsers((prev) => ({ ...prev, [identity]: false }));
@@ -1170,7 +1271,7 @@ export function VoiceStage({
   };
 
   const setStreamVolume = (identity: string, vol: number) => {
-    setStreamVolumes((prev) => ({ ...prev, [identity]: vol }));
+    setStreamVolumePref(identity, vol);
     if (vol > 0 && mutedStreams[identity]) {
       setMutedStreams((prev) => ({ ...prev, [identity]: false }));
     }
@@ -1383,6 +1484,7 @@ export function VoiceStage({
           const vol = isScreenAudio
             ? (streamVolumes[entry.participantIdentity] ?? 1)
             : (volumes[entry.participantIdentity] ?? 1);
+          const gain = sliderToGain(vol);
           const muted = isScreenAudio
             ? Boolean(mutedStreams[entry.participantIdentity])
             : Boolean(mutedUsers[entry.participantIdentity]);
@@ -1390,7 +1492,9 @@ export function VoiceStage({
             <RemoteAudioRenderer
               key={entry.key}
               entry={entry}
-              volume={vol}
+              gain={gain}
+              masterGain={masterGain}
+              leveling={!isScreenAudio && listening.levelVoices}
               deafened={deafened || muted}
               autoMuted={isStreamAutoMuted(entry.source, entry.participantIdentity, fullscreenAudioIdentity)}
               outputDeviceId={audioSettings.outputDeviceId}

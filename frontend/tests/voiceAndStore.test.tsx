@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { sliderToGain } from '../src/utils/volumeCurve.js';
+import { getListeningPrefs } from '../src/utils/listeningPrefs.js';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { api } from '../src/api/client.js';
 import { VoiceStage } from '../src/components/VoiceStage.js';
@@ -48,6 +50,8 @@ const bridgeMocks = vi.hoisted(() => ({
   setMicMuted: vi.fn(),
   setDeafened: vi.fn(),
   setParticipantVolume: vi.fn(),
+  setOutputVolume: vi.fn(),
+  setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
   startScreenShare: vi.fn(),
   stopScreenShare: vi.fn(),
@@ -78,6 +82,8 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.setMicMuted.mockResolvedValue({ ok: true });
   bridgeMocks.setDeafened.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setOutputVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
   bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });
   bridgeMocks.stopScreenShare.mockResolvedValue({ ok: true });
@@ -221,10 +227,13 @@ describe('VoiceStage and useRoomStore integration', () => {
       }),
     });
 
-    // Per-participant volume slider capped safely at 100%
+    // Per-participant volume slider goes up to 200 % (boost zone, real gain + limiter)
     fireEvent.click((await screen.findAllByRole('button', { name: /^Opciones de/ }))[0]);
     const slider = await screen.findByRole('slider');
-    expect(slider).toHaveAttribute('max', '1');
+    expect(slider).toHaveAttribute('max', '2');
+    fireEvent.change(slider, { target: { value: '1.5' } });
+    expect(slider).toHaveAttribute('aria-valuetext', '150% (amplificado)');
+    expect(getListeningPrefs().participants).toEqual({ marta: 1.5 });
 
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
     // Opening the menu does not request the screen yet; only confirming does.
@@ -331,7 +340,7 @@ describe('VoiceStage and useRoomStore integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Opciones de/ }));
     fireEvent.change(screen.getByRole('slider'), { target: { value: '0.5' } });
-    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.5);
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', sliderToGain(0.5));
     fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));
     expect(bridgeMocks.setParticipantMuted).toHaveBeenCalledWith('user-2', true);
 
@@ -416,7 +425,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     // Per-user volume / mute go to the native mixer.
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
     fireEvent.change(screen.getByLabelText('Volumen de Marta'), { target: { value: '0.3' } });
-    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', 0.3);
+    expect(bridgeMocks.setParticipantVolume).toHaveBeenCalledWith('user-2', sliderToGain(0.3));
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Marta' }));
     fireEvent.click(screen.getByRole('button', { name: 'Opciones de Leo' }));
     fireEvent.click(screen.getByRole('button', { name: /Silenciar localmente/ }));

@@ -247,6 +247,71 @@ input[type='range']:disabled {
   cursor: not-allowed;
 }
 
+/* Volumen con zona amplificada (> 100 %): la parte final de la pista va en color de aviso,
+   con una muesca en el 100 %. `--boost-start` lo pone VolumeSlider (50 % si el máximo es 200 %). */
+input[type='range'].volume-slider.has-boost::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(
+      to right,
+      var(--mx-cinta-alta) 0 calc(var(--boost-start, 50%) - 1px),
+      var(--mx-tiza) calc(var(--boost-start, 50%) - 1px) calc(var(--boost-start, 50%) + 1px),
+      var(--mx-aviso-suave) calc(var(--boost-start, 50%) + 1px)
+    );
+}
+
+input[type='range'].volume-slider.has-boost::-moz-range-track {
+  background:
+    linear-gradient(
+      to right,
+      var(--mx-cinta-alta) 0 calc(var(--boost-start, 50%) - 1px),
+      var(--mx-tiza) calc(var(--boost-start, 50%) - 1px) calc(var(--boost-start, 50%) + 1px),
+      var(--mx-aviso-suave) calc(var(--boost-start, 50%) + 1px)
+    );
+}
+
+input[type='range'].volume-slider.is-boosted {
+  --range-fill: var(--mx-aviso);
+}
+
+input[type='range'].volume-slider.is-boosted::-webkit-slider-thumb {
+  background: var(--mx-aviso);
+}
+
+input[type='range'].volume-slider.is-boosted::-moz-range-thumb {
+  background: var(--mx-aviso);
+}
+
+.volume-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.volume-slider-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.volume-slider-value {
+  min-width: 3.2rem;
+  text-align: right;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-cartel);
+}
+
+.volume-slider-value.is-boosted,
+.participant-menu-volume-head .is-boosted {
+  color: var(--mx-aviso);
+}
+
+.participant-menu-volume-hint {
+  color: var(--mx-aviso);
+  font-size: var(--mx-text-xs);
+}
+
 /* Casillas que siguen siendo casillas (listas de opciones): mismo lenguaje. */
 input[type='checkbox']:not(.ui-switch) {
   width: 18px;
@@ -914,9 +979,25 @@ input[type='checkbox']:not(.ui-switch) {
   justify-content: space-between;
   gap: var(--mx-space-2);
 }
-.sound-volume-value {
-  font-family: var(--mx-font-mono);
-  color: var(--mx-tiza);
+/* --- Ajustes › Audio › Escucha (utils/listeningPrefs.ts) --- */
+.listening-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--mx-space-2) 0;
+  border: 0;
+  border-top: 1px solid var(--mx-linea);
+  border-bottom: 1px solid var(--mx-linea);
+}
+.listening-settings-hint {
+  margin: 0;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+.listening-settings-hint.is-boosted {
+  color: var(--mx-aviso);
 }
 .sound-categories {
   display: flex;

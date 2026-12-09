@@ -11,6 +11,8 @@
  * (icon, toast, badge). See docs/DISENO.md.
  */
 
+import { gainToSlider, sliderToGain } from './volumeCurve.js';
+
 export type FeedbackCategory = 'voice' | 'messages' | 'playlist' | 'whiteboard' | 'system';
 
 export type FeedbackCue =
@@ -113,7 +115,7 @@ export function cueCategory(cue: FeedbackCue): FeedbackCategory {
 // ---------------------------------------------------------------------------
 
 export interface FeedbackPrefs {
-  /** 0..1 master volume of the effects (independent from voices and sticker sounds). */
+  /** 0..1 slider position of the effects volume on the perceptual curve (`utils/volumeCurve.ts`). */
   volume: number;
   categories: Record<FeedbackCategory, boolean>;
   /** Silences everything except the incoming call and your own errors. */
@@ -125,13 +127,15 @@ export interface FeedbackPrefs {
 export const FEEDBACK_CATEGORIES: FeedbackCategory[] = ['voice', 'messages', 'playlist', 'whiteboard', 'system'];
 
 export const DEFAULT_FEEDBACK_PREFS: FeedbackPrefs = {
-  volume: 0.7,
+  volume: 0.9,
   categories: { voice: true, messages: true, playlist: true, whiteboard: true, system: true },
   doNotDisturb: false,
   buttonClicks: false,
 };
 
 const PREFS_KEY = 'discord2.feedbackSounds';
+/** Marks prefs whose volume is already a curve position (older ones stored a linear gain). */
+const VOLUME_SCALE = 'perceptual';
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 
@@ -150,7 +154,14 @@ function normalizePrefs(raw: unknown): FeedbackPrefs {
 
 export function loadFeedbackPrefs(): FeedbackPrefs {
   try {
-    return normalizePrefs(JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null'));
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Record<string, unknown> | null;
+    // Migration: before the perceptual curve the volume was the linear gain itself; keep the
+    // same loudness by moving the slider to the position that gives that gain.
+    if (raw && typeof raw === 'object' && raw.volumeScale !== VOLUME_SCALE && typeof raw.volume === 'number' &&
+        Number.isFinite(raw.volume)) {
+      raw.volume = gainToSlider(clamp01(raw.volume));
+    }
+    return normalizePrefs(raw);
   } catch {
     return normalizePrefs(null);
   }
@@ -166,7 +177,7 @@ export function getFeedbackPrefs(): FeedbackPrefs {
 export function setFeedbackPrefs(next: FeedbackPrefs): void {
   prefs = normalizePrefs(next);
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs, volumeScale: VOLUME_SCALE }));
   } catch {
     /* storage unavailable */
   }
@@ -261,8 +272,8 @@ let master: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
 let unlockInstalled = false;
 
-/** Master level for a 0..1 user volume (cue gains are tuned for ~1.0 at the default 70%). */
-const masterLevel = (volume: number) => volume * 1.4;
+/** Master level for the slider position (cue gains were tuned for ~1.0 at a 0.7 linear gain). */
+const masterLevel = (volume: number) => sliderToGain(volume) * 1.4;
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;

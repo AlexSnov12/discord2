@@ -1,3 +1,8 @@
+import { VOICE_MAX_GAIN } from './volumeCurve.js';
+
+const clampGain = (v: number) =>
+  Number.isFinite(v) ? Math.min(VOICE_MAX_GAIN, Math.max(0, v)) : 1;
+
 /**
  * Transparent bridge between the React UI and the local `discord2-native-client`
  * media engine.
@@ -337,11 +342,22 @@ export class NativeBridgeClient {
     return this.request('set_deafened', { deafened });
   }
 
+  /** Linear gain for one person (1 = unity, up to {@link VOICE_MAX_GAIN} for the boost zone). */
   setParticipantVolume(identity: string, volume: number): Promise<unknown> {
     return this.request('set_participant_volume', {
       identity,
-      volume: Math.min(1, Math.max(0, volume)),
+      volume: clampGain(volume),
     });
+  }
+
+  /** Linear gain applied to the whole call mix before the limiter (engines ≥ the volume update). */
+  setOutputVolume(volume: number): Promise<unknown> {
+    return this.request('set_output_volume', { volume: clampGain(volume) });
+  }
+
+  /** Per-voice automatic leveling ("igualar volumen de voces"). */
+  setVoiceLeveling(enabled: boolean): Promise<unknown> {
+    return this.request('set_voice_leveling', { enabled });
   }
 
   setParticipantMuted(identity: string, muted: boolean): Promise<unknown> {

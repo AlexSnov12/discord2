@@ -4,6 +4,7 @@ import { Camera, Check, Copy, Link2, Mic, Radio, Trash2, User as UserIcon, Volum
 import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
+import { ListeningSettingsPanel } from './ListeningSettingsPanel.js';
 import { nativeBridge, type NativeAudioDevice } from '../utils/nativeBridge.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
@@ -399,6 +400,8 @@ export function ProfileSettingsModal({
                 ))}
               </select>
             </label>
+
+            <ListeningSettingsPanel />
 
             <label className="settings-toggle-row">
               <div>

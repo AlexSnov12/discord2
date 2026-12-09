@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { sliderToGain } from '../src/utils/volumeCurve.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StickerReactionLayer, StickerSoundControl } from '../src/components/StickerReactionLayer.js';
 import { StickerPicker } from '../src/components/StickerPicker.js';
@@ -60,7 +61,7 @@ describe('sticker sounds', () => {
     expect(STICKER_SOUND_BASE_GAIN).toBeLessThan(0.5);
     setStickerSoundPrefs({ muted: false, volume: 0.5 });
     expect(await playStickerSound('aaaaaaaa-0001', 2)).toBe(true);
-    expect(gains[1]!.gain.value).toBeCloseTo(STICKER_SOUND_BASE_GAIN * 0.5);
+    expect(gains[1]!.gain.value).toBeCloseTo(STICKER_SOUND_BASE_GAIN * sliderToGain(0.5));
     expect(ctxCount).toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/stickers/aaaaaaaa-0001/sound');
@@ -89,7 +90,7 @@ describe('sticker sounds', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Silenciar sonidos de stickers' }));
     expect(getStickerSoundPrefs().muted).toBe(true);
     expect(JSON.parse(localStorage.getItem('discord2.stickerSound')!)).toMatchObject({ muted: true });
-    fireEvent.change(screen.getByRole('slider', { name: 'Volumen de sonidos de stickers' }), { target: { value: '40' } });
+    fireEvent.change(screen.getByRole('slider', { name: 'Volumen de sonidos de stickers' }), { target: { value: '0.4' } });
     expect(getStickerSoundPrefs()).toEqual({ muted: false, volume: 0.4 });
   });
 

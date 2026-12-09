@@ -150,7 +150,7 @@ describe('preferencias de sonido', () => {
 describe('pestaña Sonidos', () => {
   it('cambia volumen, categorías y No molestar al momento', () => {
     render(<SoundSettingsPanel />);
-    fireEvent.change(screen.getByLabelText('Volumen de efectos'), { target: { value: '35' } });
+    fireEvent.change(screen.getByLabelText('Volumen de efectos'), { target: { value: '0.35' } });
     expect(getFeedbackPrefs().volume).toBeCloseTo(0.35);
     expect(screen.getByText('35%')).toBeInTheDocument();
 

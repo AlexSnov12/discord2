@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Play } from 'lucide-react';
+import { VolumeSlider } from './ui/VolumeSlider.js';
 import {
   feedback,
   getFeedbackPrefs,
@@ -20,7 +21,6 @@ const CATEGORY_ROWS: Array<{ id: FeedbackCategory; title: string; hint: string; 
 /** "Sonidos" tab of the settings: applies at once (no save button), like the sticker volume. */
 export function SoundSettingsPanel() {
   const prefs = useSyncExternalStore(subscribeFeedbackPrefs, getFeedbackPrefs, getFeedbackPrefs);
-  const percent = Math.round(prefs.volume * 100);
 
   return (
     <div className="modal-form sound-settings">
@@ -30,18 +30,12 @@ export function SoundSettingsPanel() {
       </p>
 
       <div className="field-label sound-volume">
-        <span>
-          Volumen de efectos <output className="sound-volume-value" aria-hidden="true">{percent}%</output>
-        </span>
-        <input
-          type="range"
-          min={0}
-          max={100}
-          step={5}
-          value={percent}
-          aria-label="Volumen de efectos"
-          aria-valuetext={`${percent}%`}
-          onChange={(e) => setFeedbackPrefs({ ...prefs, volume: Number(e.target.value) / 100 })}
+        <span>Volumen de efectos</span>
+        <VolumeSlider
+          label="Volumen de efectos"
+          value={prefs.volume}
+          showValue
+          onChange={(volume) => setFeedbackPrefs({ ...prefs, volume })}
         />
       </div>
 

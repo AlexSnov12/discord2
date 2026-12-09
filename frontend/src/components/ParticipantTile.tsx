@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { VolumeSlider } from './ui/VolumeSlider.js';
+import { isBoosted, sliderPercent, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
 import { HeadphoneOff, MicOff, MoreHorizontal, Radio, Volume2, VolumeX } from 'lucide-react';
 import { Avatar } from './Avatar.js';
 
@@ -181,17 +183,19 @@ export function ParticipantTile({
               <label className="participant-menu-volume">
                 <span className="participant-menu-volume-head">
                   <span>Volumen</span>
-                  <span>{Math.round(effectiveVol * 100)}%</span>
+                  <span className={isBoosted(effectiveVol) ? 'is-boosted' : undefined}>
+                    {sliderPercent(effectiveVol)}%
+                  </span>
                 </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
+                <VolumeSlider
                   value={effectiveVol}
-                  onChange={(e) => onVolumeChange?.(Number(e.target.value))}
-                  aria-label={`Volumen de ${participant.name}`}
+                  max={VOICE_SLIDER_MAX}
+                  onChange={(v) => onVolumeChange?.(v)}
+                  label={`Volumen de ${participant.name}`}
                 />
+                {isBoosted(effectiveVol) && (
+                  <small className="participant-menu-volume-hint">Amplificado: puede distorsionar</small>
+                )}
               </label>
             </div>
           )}
