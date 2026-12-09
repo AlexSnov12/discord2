@@ -21,6 +21,7 @@ import { nativeBridge } from './utils/nativeBridge.js';
 import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { EmptyState } from './components/ui/EmptyState.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
+import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
 
 export function App() {
   const store = useRoomStore();
@@ -82,6 +83,13 @@ export function App() {
   useEffect(() => {
     setViewingTextChannel(viewingTextChannelId);
   }, [viewingTextChannelId, setViewingTextChannel]);
+
+  // Desktop overlay: playlist toast and stickers sent to my own screen share.
+  useOverlayAppFeed({
+    userId: signedInUserId,
+    playlist: store.playlist,
+    subscribeStickerReactions: store.subscribeStickerReactions,
+  });
 
   const totalUnread = Object.values(store.unreadByChannel).reduce((a, b) => a + b, 0);
   useEffect(() => {

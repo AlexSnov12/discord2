@@ -1,0 +1,269 @@
+/* In-game overlay page (/overlay). Transparent window over games: no idle animation, small
+   hard-shadow cards (Mixtape), nothing that needs focus outside edit mode. */
+
+html.overlay-root,
+html.overlay-root body,
+html.overlay-root #root {
+  background: transparent;
+  overflow: hidden;
+  height: 100%;
+  margin: 0;
+}
+
+html.overlay-root body {
+  user-select: none;
+}
+
+.overlay-stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-family: var(--mx-font-ui);
+  color: var(--mx-tiza);
+}
+
+.overlay-stage.is-editing {
+  pointer-events: auto;
+  /* Tenue velo para ver que el overlay está tomando el ratón. */
+  background: color-mix(in srgb, var(--mx-asfalto) 35%, transparent);
+}
+
+.overlay-browser-fallback {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: var(--mx-asfalto);
+}
+
+.ov-widget {
+  position: absolute;
+  max-width: 40vw;
+  font-size: calc(var(--mx-text-sm) * var(--ov-scale, 1));
+}
+
+.ov-widget.is-editing {
+  cursor: grab;
+  outline: 2px dashed var(--mx-acido);
+  outline-offset: 4px;
+  touch-action: none;
+}
+
+.ov-widget.is-editing:active {
+  cursor: grabbing;
+}
+
+.ov-edit-label {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  margin-bottom: 8px;
+  padding: 2px 6px;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-xs);
+  background: var(--mx-acido);
+  color: var(--mx-sobre-acido);
+  white-space: nowrap;
+}
+
+.ov-edit-banner {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--mx-cinta);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+  font-size: var(--mx-text-sm);
+}
+
+.ov-edit-banner strong {
+  font-family: var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+/* --- card ----------------------------------------------------------------------------- */
+
+.ov-card {
+  background: color-mix(in srgb, var(--mx-cinta) 92%, transparent);
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+  box-shadow: var(--mx-shadow-sm);
+  padding: calc(8px * var(--ov-scale, 1)) calc(10px * var(--ov-scale, 1));
+}
+
+.ov-card-title {
+  display: block;
+  font-family: var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  font-size: max(var(--mx-text-xs), 0.9em);
+  color: var(--mx-cartel);
+  margin-bottom: 4px;
+}
+
+.ov-placeholder {
+  color: var(--mx-polvo);
+  font-size: var(--mx-text-sm);
+  min-width: 180px;
+  text-align: center;
+}
+
+/* --- participants --------------------------------------------------------------------- */
+
+.ov-participants {
+  min-width: 180px;
+}
+
+.ov-participants ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.ov-participants li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 2px 6px;
+  border-left: 3px solid transparent;
+  min-width: 0;
+}
+
+/* Quién habla: barra ácida + nombre en tiza (no depende solo del color). */
+.ov-participants li.is-speaking {
+  border-left-color: var(--mx-acido);
+  background: var(--mx-acido-suave);
+}
+
+.ov-participants li.is-speaking .ov-name {
+  color: var(--mx-tiza);
+  font-weight: 600;
+}
+
+.ov-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--mx-cartel);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-icons {
+  display: inline-flex;
+  gap: 4px;
+  color: var(--mx-cartel);
+}
+
+.ov-icons .ov-off {
+  color: var(--mx-alarma-texto);
+}
+
+.ov-more {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+
+/* --- reactions ------------------------------------------------------------------------ */
+
+.ov-reactions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ov-reaction {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  animation: ov-pop var(--mx-base) ease-out;
+}
+
+.ov-reaction img {
+  width: calc(96px * var(--ov-scale, 1));
+  height: calc(96px * var(--ov-scale, 1));
+  object-fit: contain;
+}
+
+.ov-reaction-name {
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-xs);
+  background: var(--mx-directo);
+  color: var(--mx-sobre-directo);
+  padding: 1px 6px;
+  border: var(--mx-border);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- now playing ---------------------------------------------------------------------- */
+
+.ov-now-playing {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 220px;
+  max-width: 360px;
+  border-left: 4px solid var(--mx-acido);
+  animation: ov-pop var(--mx-base) ease-out;
+}
+
+.ov-np-icon {
+  flex: none;
+  color: var(--mx-acido);
+  margin-top: 2px;
+}
+
+.ov-np-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ov-np-text strong,
+.ov-np-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-np-text small {
+  color: var(--mx-polvo);
+  font-size: var(--mx-text-xs);
+}
+
+@keyframes ov-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* tokens.css ya anula animaciones con movimiento reducido; esto lo deja explícito aquí. */
+@media (prefers-reduced-motion: reduce) {
+  .ov-reaction,
+  .ov-now-playing {
+    animation: none;
+  }
+}

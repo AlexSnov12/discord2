@@ -1,6 +1,6 @@
 import { Avatar } from './Avatar.js';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Copy, Link2, Mic, Radio, Trash2, User as UserIcon, Volume2, X } from 'lucide-react';
+import { Camera, Check, Copy, Layers, Link2, Mic, Radio, Trash2, User as UserIcon, Volume2, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { User } from '../types/discord.js';
 import type { AudioSettings } from '../utils/audioSettings.js';
@@ -16,6 +16,7 @@ import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
+import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
 
 
 interface ProfileSettingsModalProps {
@@ -55,7 +56,8 @@ export function ProfileSettingsModal({
   onSave,
   onClose,
 }: ProfileSettingsModalProps) {
-  const [tab, setTab] = useState<'profile' | 'audio' | 'sounds' | 'server'>('profile');
+  const [tab, setTab] = useState<'profile' | 'audio' | 'sounds' | 'overlay' | 'server'>('profile');
+  const showOverlayTab = hasOverlayTab();
   const { dialogRef, initialFocusRef } = useModalDialog(true, onClose);
 
   const [displayName, setDisplayName] = useState(user.displayName ?? '');
@@ -248,6 +250,18 @@ export function ProfileSettingsModal({
             <Volume2 size={14} />
             Sonidos
           </button>
+          {showOverlayTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'overlay'}
+              className={`settings-tab ${tab === 'overlay' ? 'active' : ''}`}
+              onClick={() => setTab('overlay')}
+            >
+              <Layers size={14} />
+              Overlay
+            </button>
+          )}
           {user.role === 'admin' && (
             <button
               type="button"
@@ -362,6 +376,8 @@ export function ProfileSettingsModal({
           </form>
         ) : tab === 'sounds' ? (
           <SoundSettingsPanel />
+        ) : tab === 'overlay' && showOverlayTab ? (
+          <OverlaySettingsPanel />
         ) : tab === 'server' && user.role === 'admin' ? (
           <BrandSettingsPanel />
         ) : (
