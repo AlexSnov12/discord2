@@ -14,7 +14,6 @@ const path = require('node:path');
 const {
   OVERLAY_API_VERSION,
   describeDisplay,
-  isKdeSession,
   detectLinuxSession,
   isOverlayUrl,
   normalizeAccelerator,
@@ -23,7 +22,7 @@ const {
   parseOverlaySettings,
   sanitizeRelayMessage,
   x11OverlayProps,
-  xidFromHandle,
+  xidFromMediaSourceId,
 } = require('./overlayPolicy');
 
 const SETTINGS_FILE = 'overlay.json';
@@ -231,7 +230,7 @@ class OverlayManager {
       focusable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
-      title: 'Overlay',
+      title: 'discord2-overlay',
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,
@@ -245,6 +244,7 @@ class OverlayManager {
     });
     this.window = win;
     this.ready = false;
+    win.on('page-title-updated', (event) => event.preventDefault());
     win.setAlwaysOnTop(true, 'screen-saver');
     if (typeof win.setVisibleOnAllWorkspaces === 'function') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -282,12 +282,9 @@ class OverlayManager {
   async applyX11Props(win) {
     const { platform, env, ozone, xprop, execFile } = this.deps;
     if (platform !== 'linux' || ozone !== 'x11' || !xprop || !execFile) return;
-    const props = x11OverlayProps({
-      kde: isKdeSession(env),
-      gamescope: detectLinuxSession(env, platform) === 'gamescope',
-    });
+    const props = x11OverlayProps({ gamescope: detectLinuxSession(env, platform) === 'gamescope' });
     if (props.length === 0) return;
-    const xid = xidFromHandle(win.getNativeWindowHandle());
+    const xid = xidFromMediaSourceId(win.getMediaSourceId());
     if (xid === null) return;
     for (const args of props) {
       try {
@@ -334,8 +331,16 @@ class OverlayManager {
     this.interactive = interactive;
     const win = this.window;
     if (!win || win.isDestroyed()) return;
-    if (interactive) win.setIgnoreMouseEvents(false);
-    else win.setIgnoreMouseEvents(true, { forward: true });
+    // Only edit mode may take the keyboard focus (Esc); otherwise the game keeps it. On X11 the
+    // window is override-redirect and never gets the keyboard: the mouse and hotkey still work.
+    if (interactive) {
+      win.setIgnoreMouseEvents(false);
+      if (typeof win.setFocusable === 'function') win.setFocusable(true);
+      if (this.visible && typeof win.focus === 'function') win.focus();
+    } else {
+      win.setIgnoreMouseEvents(true, { forward: true });
+      if (typeof win.setFocusable === 'function') win.setFocusable(false);
+    }
   }
 
   registerHotkeys() {

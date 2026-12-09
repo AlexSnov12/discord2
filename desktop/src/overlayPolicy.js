@@ -103,44 +103,57 @@ function isKdeSession(env = {}) {
   return /kde|plasma/i.test(`${env.XDG_CURRENT_DESKTOP || ''}:${env.KDE_FULL_SESSION || ''}:${env.DESKTOP_SESSION || ''}`);
 }
 
+const X11_FLAG = '--ozone-platform=x11';
+
+/**
+ * Display server Chromium is really using on Linux. With the default `auto` hint it picks
+ * Wayland whenever `WAYLAND_DISPLAY` is set; `--ozone-platform=x11` on the *command line*
+ * forces XWayland (appending the switch from JS is too late: Chromium ignores it).
+ */
+function runningOzoneFor({ platform, env = {}, argv = [] }) {
+  if (platform !== 'linux') return null;
+  if (argv.some((a) => a === X11_FLAG || a === '--ozone-platform=X11')) return 'x11';
+  if (argv.some((a) => a === '--ozone-platform=wayland')) return 'wayland';
+  return env.WAYLAND_DISPLAY ? 'wayland' : 'x11';
+}
+
 /**
  * Wayland has no protocol for always-on-top / free positioning that Electron supports, so on
- * Linux the overlay runs the whole app through XWayland (`--ozone-platform=x11`) while it is
- * enabled. Takes effect at the next launch.
+ * Linux the overlay runs the whole app through XWayland while it is enabled.
  */
 function shouldForceX11({ platform, env, settings }) {
   if (platform !== 'linux' || !settings || settings.enabled !== true) return false;
   if (env && env.DISCORD2_OVERLAY_NO_X11 === '1') return false;
-  const sessionKind = detectLinuxSession(env, platform);
-  return sessionKind === 'wayland' || sessionKind === 'gamescope';
+  return Boolean(env && env.WAYLAND_DISPLAY);
+}
+
+/** Arguments for a relaunch with (or without) the XWayland flag; other args are kept. */
+function argsWithOzone(args, x11) {
+  const rest = args.filter((a) => !/^--ozone-platform=/i.test(a));
+  return x11 ? [...rest, X11_FLAG] : rest;
 }
 
 /**
- * Extra X11 properties for the overlay window (applied with `xprop` before it is mapped):
- *  * KDE/KWin: window type OSD → `OnScreenDisplayLayer`, above the active fullscreen window
- *    (a plain «keep above» window sits *below* a focused fullscreen game in KWin).
- *  * gamescope (Steam Deck game mode): `GAMESCOPE_EXTERNAL_OVERLAY`, as MangoHud's mangoapp.
+ * Extra X11 properties for the overlay window, applied with `xprop` before it is mapped.
+ *
+ * On X11/XWayland Electron creates a `focusable: false` window as *override-redirect*: the
+ * window manager does not manage it and KWin (KDE, Steam Deck desktop mode) stacks it above
+ * every managed window, the active fullscreen game included — no window-type tricks needed.
+ * gamescope (Steam Deck game mode) only composites the focused app plus windows that carry
+ * `GAMESCOPE_EXTERNAL_OVERLAY` (what MangoHud's mangoapp uses).
  * Returns argument lists for `xprop -id <xid> …`.
  */
-function x11OverlayProps({ kde, gamescope }) {
-  const props = [];
-  if (kde) {
-    props.push([
-      '-f', '_NET_WM_WINDOW_TYPE', '32a',
-      '-set', '_NET_WM_WINDOW_TYPE', '_KDE_NET_WM_WINDOW_TYPE_ON_SCREEN_DISPLAY,_NET_WM_WINDOW_TYPE_NOTIFICATION',
-    ]);
-  }
-  if (gamescope) {
-    props.push(['-f', 'GAMESCOPE_EXTERNAL_OVERLAY', '32c', '-set', 'GAMESCOPE_EXTERNAL_OVERLAY', '1']);
-  }
-  return props;
+function x11OverlayProps({ gamescope }) {
+  if (!gamescope) return [];
+  return [['-f', 'GAMESCOPE_EXTERNAL_OVERLAY', '32c', '-set', 'GAMESCOPE_EXTERNAL_OVERLAY', '1']];
 }
 
-/** X11 window id from `BrowserWindow.getNativeWindowHandle()` (XID, little-endian). */
-function xidFromHandle(buf) {
-  if (!buf || typeof buf.length !== 'number' || buf.length < 4) return null;
-  const id = buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
+/** X11 window id from `BrowserWindow.getMediaSourceId()` (`window:<xid>:<n>`). */
+function xidFromMediaSourceId(id) {
+  const m = /^window:(\d+):/.exec(String(id || ''));
+  if (!m) return null;
+  const xid = Number(m[1]);
+  return Number.isSafeInteger(xid) && xid > 0 ? xid : null;
 }
 
 /**
@@ -170,11 +183,12 @@ function overlayCapabilities({ platform, env, ozone, xprop }) {
     };
   }
   const kde = isKdeSession(env);
-  if (!xprop && (kde || sessionKind === 'gamescope')) notes.push('xprop-missing');
-  let overFullscreen = 'maybe';
-  if (sessionKind === 'gamescope') overFullscreen = xprop ? 'maybe' : 'no';
-  else if (kde && xprop) overFullscreen = 'yes';
-  if (sessionKind === 'gamescope') notes.push('gamescope-experimental');
+  const gamescope = sessionKind === 'gamescope';
+  if (gamescope) notes.push('gamescope-experimental');
+  if (gamescope && !xprop) notes.push('xprop-missing');
+  // Override-redirect windows sit above fullscreen ones in KWin; other X11 WMs may differ.
+  let overFullscreen = kde ? 'yes' : 'maybe';
+  if (gamescope) overFullscreen = xprop ? 'maybe' : 'no';
   return { supported: true, overFullscreen, clickThrough: true, needsRestart: false, session: sessionKind, kde, notes };
 }
 
@@ -219,9 +233,12 @@ module.exports = {
   parseOverlaySettings,
   detectLinuxSession,
   isKdeSession,
+  runningOzoneFor,
   shouldForceX11,
+  argsWithOzone,
+  X11_FLAG,
   x11OverlayProps,
-  xidFromHandle,
+  xidFromMediaSourceId,
   overlayCapabilities,
   sanitizeRelayMessage,
   describeDisplay,

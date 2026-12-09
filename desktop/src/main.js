@@ -39,7 +39,7 @@ const { createLocalRtcProber } = require('./localRtc');
 const { createUpdater } = require('./updater');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
-const { shouldForceX11, detectLinuxSession } = require('./overlayPolicy');
+const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
 const {
   classifyNavigation,
@@ -61,17 +61,32 @@ let visibleName = FALLBACK_APP_NAME;
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
 // The in-game overlay needs always-on-top + absolute positioning, which Wayland does not offer to
-// Electron: while it is enabled the app runs through XWayland (docs/overlay.md).
+// Electron: while it is enabled the app runs through XWayland (docs/overlay.md). Chromium only
+// honours `--ozone-platform` from the real command line, so relaunch once with the flag.
 const overlaySettings = loadOverlaySettings(app.getPath('userData'));
-const forcedX11 = shouldForceX11({ platform: process.platform, env: process.env, settings: overlaySettings });
-if (forcedX11) app.commandLine.appendSwitch('ozone-platform', 'x11');
-/** Display server the app runs on (Linux only). */
-const runningOzone =
-  process.platform !== 'linux'
-    ? null
-    : forcedX11 || detectLinuxSession(process.env) !== 'wayland'
-      ? 'x11'
-      : 'wayland';
+const runningOzone = runningOzoneFor({ platform: process.platform, env: process.env, argv: process.argv });
+const forcedX11 = process.platform === 'linux' && process.argv.includes(X11_FLAG);
+
+/** Restarts the app; on Linux with or without the XWayland flag per the overlay setting. */
+function relaunchApp(settings = overlay ? overlay.settings : overlaySettings) {
+  const args = argsWithOzone(
+    process.argv.slice(1),
+    shouldForceX11({ platform: process.platform, env: process.env, settings }),
+  );
+  // Inside an AppImage the binary lives in a mount that disappears on exit: relaunch the image.
+  const options = process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args } : { args };
+  app.relaunch(options);
+}
+
+if (
+  runningOzone === 'wayland' &&
+  shouldForceX11({ platform: process.platform, env: process.env, settings: overlaySettings }) &&
+  process.env.DISCORD2_OVERLAY_RELAUNCHED !== '1'
+) {
+  process.env.DISCORD2_OVERLAY_RELAUNCHED = '1'; // inherited by the relaunch: never loop
+  relaunchApp(overlaySettings);
+  app.exit(0);
+}
 
 function hasExecutable(name) {
   for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
@@ -141,7 +156,7 @@ const overlay = new OverlayManager({
       execFile(file, args, { timeout: 3000 }, (err) => (err ? reject(err) : resolve()));
     }),
   relaunch: () => {
-    app.relaunch();
+    relaunchApp();
     app.quit();
   },
   channels: IPC,

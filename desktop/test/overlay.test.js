@@ -59,34 +59,33 @@ test('linux session detection and XWayland switch', () => {
   assert.equal(policy.detectLinuxSession({ GAMESCOPE_WAYLAND_DISPLAY: 'gamescope-0' }), 'gamescope');
   assert.equal(policy.detectLinuxSession({ DISPLAY: ':0' }, 'win32'), null);
 
+  assert.equal(policy.runningOzoneFor({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-1' }, argv: [] }), 'wayland');
+  assert.equal(policy.runningOzoneFor({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-1' }, argv: ['--ozone-platform=x11'] }), 'x11');
+  assert.equal(policy.runningOzoneFor({ platform: 'linux', env: { DISPLAY: ':0' }, argv: [] }), 'x11');
+  assert.equal(policy.runningOzoneFor({ platform: 'win32', env: {}, argv: [] }), null);
+  assert.deepEqual(policy.argsWithOzone(['.', '--no-sandbox'], true), ['.', '--no-sandbox', '--ozone-platform=x11']);
+  assert.deepEqual(policy.argsWithOzone(['.', '--ozone-platform=x11'], true), ['.', '--ozone-platform=x11']);
+  assert.deepEqual(policy.argsWithOzone(['.', '--ozone-platform=x11'], false), ['.']);
+
   const enabled = { enabled: true };
-  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland' }, settings: enabled }), true);
-  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { XDG_SESSION_TYPE: 'x11' }, settings: enabled }), false);
-  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland' }, settings: { enabled: false } }), false);
+  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-1' }, settings: enabled }), true);
+  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { DISPLAY: ':0' }, settings: enabled }), false);
+  assert.equal(policy.shouldForceX11({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-1' }, settings: { enabled: false } }), false);
   assert.equal(policy.shouldForceX11({ platform: 'win32', env: {}, settings: enabled }), false);
   assert.equal(
-    policy.shouldForceX11({ platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland', DISCORD2_OVERLAY_NO_X11: '1' }, settings: enabled }),
+    policy.shouldForceX11({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-1', DISCORD2_OVERLAY_NO_X11: '1' }, settings: enabled }),
     false,
   );
 });
 
-test('KDE gets the OSD window type, gamescope the external-overlay atom', () => {
+test('only gamescope needs an extra X11 atom; xid comes from the media source id', () => {
   assert.equal(policy.isKdeSession({ XDG_CURRENT_DESKTOP: 'KDE' }), true);
   assert.equal(policy.isKdeSession({ XDG_CURRENT_DESKTOP: 'GNOME' }), false);
-  const kde = policy.x11OverlayProps({ kde: true, gamescope: false });
-  assert.equal(kde.length, 1);
-  assert.match(kde[0].join(' '), /_KDE_NET_WM_WINDOW_TYPE_ON_SCREEN_DISPLAY/);
-  const gs = policy.x11OverlayProps({ kde: false, gamescope: true });
-  assert.deepEqual(gs[0].slice(-2), ['GAMESCOPE_EXTERNAL_OVERLAY', '1']);
-  assert.deepEqual(policy.x11OverlayProps({ kde: false, gamescope: false }), []);
-});
-
-test('xid is read from the native handle', () => {
-  const b = Buffer.alloc(8);
-  b.writeBigUInt64LE(0x3a00007n);
-  assert.equal(policy.xidFromHandle(b), 0x3a00007);
-  assert.equal(policy.xidFromHandle(Buffer.alloc(8)), null);
-  assert.equal(policy.xidFromHandle(null), null);
+  assert.deepEqual(policy.x11OverlayProps({ gamescope: false }), []);
+  assert.deepEqual(policy.x11OverlayProps({ gamescope: true })[0].slice(-2), ['GAMESCOPE_EXTERNAL_OVERLAY', '1']);
+  assert.equal(policy.xidFromMediaSourceId('window:29360131:1'), 29360131);
+  assert.equal(policy.xidFromMediaSourceId('screen:0:0'), null);
+  assert.equal(policy.xidFromMediaSourceId(undefined), null);
 });
 
 test('capabilities per platform', () => {
@@ -103,7 +102,11 @@ test('capabilities per platform', () => {
   assert.equal(kde.supported, true);
   assert.equal(kde.overFullscreen, 'yes');
   const noXprop = policy.overlayCapabilities({ platform: 'linux', env: { XDG_CURRENT_DESKTOP: 'KDE', DISPLAY: ':0' }, ozone: 'x11', xprop: false });
-  assert.deepEqual(noXprop.notes, ['xprop-missing']);
+  assert.deepEqual(noXprop.notes, [], 'KDE needs no xprop');
+  assert.equal(noXprop.overFullscreen, 'yes');
+  const gsNoXprop = policy.overlayCapabilities({ platform: 'linux', env: { XDG_CURRENT_DESKTOP: 'gamescope' }, ozone: 'x11', xprop: false });
+  assert.deepEqual(gsNoXprop.notes, ['gamescope-experimental', 'xprop-missing']);
+  assert.equal(gsNoXprop.overFullscreen, 'no');
   assert.equal(policy.overlayCapabilities({ platform: 'linux', env: { XDG_CURRENT_DESKTOP: 'gamescope' }, ozone: 'x11', xprop: true }).notes.includes('gamescope-experimental'), true);
 });
 
@@ -176,6 +179,12 @@ function makeFakes() {
     setIgnoreMouseEvents(v, o) {
       this.ignore = [v, o];
     }
+    setFocusable(v) {
+      this.focusable = v;
+    }
+    focus() {
+      this.focused = true;
+    }
     setBounds(b) {
       this.bounds = b;
     }
@@ -198,10 +207,8 @@ function makeFakes() {
       this.destroyed = true;
       this.emit('closed');
     }
-    getNativeWindowHandle() {
-      const b = Buffer.alloc(8);
-      b.writeBigUInt64LE(42n);
-      return b;
+    getMediaSourceId() {
+      return 'window:42:0';
     }
   }
   const displays = [
@@ -296,9 +303,12 @@ test('interactive and visibility toggles, display choice and hotkeys', async () 
   const win = f.windows[0];
   mgr.setInteractive(true);
   assert.deepEqual(win.ignore, [false, undefined]);
+  assert.equal(win.focusable, true, 'edit mode takes the keyboard');
+  assert.equal(win.focused, true);
   mgr.setVisible(false);
   assert.equal(win.visible, false);
   assert.equal(mgr.interactive, false, 'hiding leaves edit mode');
+  assert.equal(win.focusable, false, 'click-through mode never takes focus');
   f.shortcuts.get('Alt+Shift+O')();
   assert.equal(win.visible, true);
   assert.ok(win.webContents.sent.some(([c, p]) => c === IPC.overlayHotkey && p === 'toggle'));
@@ -360,7 +370,7 @@ test('linux under native Wayland: no window, restart requested', () => {
   assert.equal(st.capabilities.notes[0], 'wayland-needs-xwayland');
 });
 
-test('linux KDE under XWayland: OSD window type is applied before loading', async () => {
+test('linux KDE under XWayland: no xprop needed, restart to go back to Wayland', async () => {
   const { mgr, f, xprop } = makeManager({
     platform: 'linux',
     env: { XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'KDE' },
@@ -370,10 +380,24 @@ test('linux KDE under XWayland: OSD window type is applied before loading', asyn
   });
   const st = mgr.setEnabled(true);
   assert.equal(st.needsRestart, false);
+  assert.equal(st.capabilities.overFullscreen, 'yes');
   await flush();
-  assert.equal(xprop.length, 1);
-  assert.deepEqual(xprop[0].slice(0, 3), ['xprop', '-id', '42']);
+  assert.equal(xprop.length, 0);
   assert.equal(f.windows[0].webContents.url, `${SERVER}/overlay`);
-  // Disabling after the X11 switch was forced asks for a restart to go back to Wayland.
   assert.equal(mgr.setEnabled(false).needsRestart, true);
+});
+
+test('gamescope: the external-overlay atom is set by xid before loading', async () => {
+  const { mgr, f, xprop } = makeManager({
+    platform: 'linux',
+    env: { XDG_CURRENT_DESKTOP: 'gamescope', DISPLAY: ':1' },
+    ozone: 'x11',
+    forcedX11: true,
+    xprop: true,
+  });
+  mgr.setEnabled(true);
+  await flush();
+  assert.deepEqual(xprop[0].slice(0, 3), ['xprop', '-id', '42']);
+  assert.deepEqual(xprop[0].slice(-2), ['GAMESCOPE_EXTERNAL_OVERLAY', '1']);
+  assert.equal(f.windows[0].webContents.url, `${SERVER}/overlay`);
 });
