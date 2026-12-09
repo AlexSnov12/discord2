@@ -34,6 +34,7 @@ const { autoUpdater } = require('electron-updater');
 
 const { IPC, SIDECAR_NAME } = require('./config');
 const { SidecarManager } = require('./sidecar');
+const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber } = require('./localRtc');
 const { createUpdater } = require('./updater');
@@ -121,8 +122,16 @@ function sendToRenderer(channel, payload) {
   wc.send(channel, payload);
 }
 
+// Windows has no console for a GUI app: keep the engine's output in
+// %APPDATA%\Discord2\logs\native-client.log (~/.config/Discord2/logs on Linux).
+const nativeLogFile = createRotatingLog({ dir: () => app.getPath('logs') });
+
 const sidecar = new SidecarManager({
   binaryPath: sidecarBinaryPath(),
+  log: (msg) => {
+    console.error(msg);
+    nativeLogFile(msg);
+  },
   onGiveUp: () =>
     sendToRenderer(IPC.nativeEvent, {
       event: 'error',
