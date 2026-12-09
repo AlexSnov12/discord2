@@ -120,3 +120,59 @@ en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
    de segundos con `bwe_kbps` bajo indica cola en la red (como en la prueba del navegador), no en el motor.
 4. En el servidor, `docker logs discord2-livekit | grep "clock skew"` y `clientInfo` del participante
    (`sdk: RUST` = motor nativo; `sdk: JS` = navegador o la propia interfaz).
+5. Desde 2.5.1 (GPU del codificador, prioridad y resolución adaptativa):
+   - `GPU adapter (high-performance order)`: una línea por GPU al arrancar el motor (`index`, `name`,
+     `vendor`, `luid`). En el portátil híbrido se espera la GTX 1050 con `index=0` y la Intel con `index=1`.
+   - `H.264 encoder GPU candidates`: orden en que vaon12 prueba los adaptadores.
+   - `Screen-share encoder GPU selected` (al empezar a compartir): `gpu`, `vendor`, `luid`. Si dice la
+     Intel, la NVIDIA no ofrece codificación H.264 por D3D12 con ese controlador (Pascal puede no tenerla):
+     probar a actualizar el controlador de NVIDIA. `none` = sin vaon12 → VP8 por software.
+     Para comparar: `DISCORD2_ENCODER_GPU=intel` / `nvidia` / `default` en el entorno del motor.
+   - `Process priority class set (screen share active)` con `priority="below_normal"` al empezar y
+     `normal` al parar. `DISCORD2_SHARE_PRIORITY=normal` lo desactiva para pruebas A/B.
+   - `Screen-share resolution adapted to the available upload`: `from_height` → `to_height` con
+     `budget_kbps` y `bwe_kbps`. Sin estas líneas la subida aguantó la resolución elegida.
+   - En el Administrador de tareas (pestaña Rendimiento / Detalles con la columna «Motor de GPU»): el
+     motor debería aparecer en la GPU 1 (`GPU 1 - Video Encode`) y no en la GPU 0 (Intel).
+   - Overlay: con PresentMon (`PresentMon.exe -process_name DarkSoulsRemastered.exe`), la columna
+     `PresentMode` debería decir `Hardware: Independent Flip` cuando el overlay no muestra nada; con el
+     overlay visible encima pasa a `Composed: Flip` (DWM compone el juego: más latencia y menos fps).
+
+### Por qué el juego bajaba de 60 a 30 fps (2.5.0) y qué cambió en 2.5.1
+
+En el HP Pavilion Power 15 (Intel HD 630 = GPU 0, que maneja la pantalla; GTX 1050 = GPU 1, que
+renderiza el juego) el motor usaba un 17 % de CPU y un 12 % de la GPU 0. La captura (WGC, `scap`) copia
+cada fotograma a memoria del sistema y lo convertimos a I420 en CPU, así que no hay copias directas
+entre GPU; pero vaon12 abría el **adaptador por defecto** (`vaGetDisplayWin32(nullptr)`), la Intel,
+que además compone y presenta cada fotograma que la NVIDIA le pasa. Con el juego sincronizado a 60 Hz,
+cualquier fotograma que se retrasa en la Intel cae al siguiente intervalo (60 → 30 fps).
+
+- El codificador va ahora a la GPU de alto rendimiento (la del juego) si su controlador D3D12 ofrece
+  H.264 (NVENC/AMF/Quick Sync por debajo); si no, a la siguiente, y al final a la de por defecto
+  (`native-client/src/gpu.rs`, parche 8 de `vendor/webrtc-sys/DISCORD2_PATCHES.md`).
+- Mientras se comparte, el proceso baja a prioridad «por debajo de lo normal» y los hilos de audio
+  se registran en MMCSS «Pro Audio» (la voz no se resiente).
+- Media Foundation (MFT de NVENC/AMF/QSV) sería otra vía, pero es un codificador nuevo en C++ que solo
+  se puede compilar en el CI de Windows; queda pendiente si vaon12 en la NVIDIA no basta.
+- Lo que no se puede evitar con `scap`: la captura WGC y su copia a CPU siguen en la GPU que compone
+  el escritorio (la Intel), a la tasa de refresco del monitor (el ritmo de fps descarta el resto).
+
+### Calidad de imagen (2.5.1)
+
+A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por
+GPU usa H.264 **Constrained Baseline** (sin CABAC ni transformada 8×8; es lo que negocia el SDK por
+compatibilidad), con control CBR y un IDR cada 5 s. 5 Mbps a 1080p60 son 0,04 bits por píxel; hacen
+falta ~0,07–0,1. Cambios:
+
+- Perfiles (`SCREEN_SHARE_PROFILES`): 720p60 6 Mbps, 1080p30 5 Mbps, 1080p60 8 Mbps, 1080p60 alta
+  12 Mbps (720p30 sigue en 2,5). Ojo con el túnel VPN (~12 Mbps de subida del servidor en total):
+  cada espectador remoto recibe la capa completa.
+- Resolución adaptativa en el motor (`native-client/src/resolution_adapt.rs`, solo contenido en
+  movimiento): baja a 720p y luego a 540p si la estimación de ancho de banda no alcanza (10 s), y
+  vuelve con histéresis (15 s por encima y 30 s desde el último cambio). El escalador de calidad de
+  WebRTC no actúa con simulcast de dos capas.
+- Nivel H.264 correcto para 1080p60 (4.2; antes siempre 4.1).
+- Pendiente (decisión de compatibilidad): pasar a perfil High (CABAC + 8×8) daría ~15–20 % menos
+  bitrate a igual calidad, pero hay que negociarlo en el SDP con LiveKit y comprobar los
+  decodificadores de los espectadores (Firefox usa OpenH264).
+
