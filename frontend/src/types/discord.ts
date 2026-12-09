@@ -85,7 +85,10 @@ export interface NekoConfig {
   displayName: string;
   avatarUrl?: string | null;
   isAdmin?: boolean;
-  /** Per-user Neko credentials; present when the backend could provision the member. */
+  /**
+   * One-time Neko auto-login (the password changes on every request and expires after
+   * `expiresInSec`); present when the backend could provision the member.
+   */
   login?: { usr: string; pwd: string };
 }
 

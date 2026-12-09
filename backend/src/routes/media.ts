@@ -10,7 +10,7 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { requireAuth } from '../auth.js';
-import { absoluteAvatarUrl, nekoCredentials, provisionNekoMember } from '../neko.js';
+import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
 
@@ -116,24 +116,28 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
     },
   );
 
-  app.get('/api/media/neko-config', { preHandler: auth }, async (request) => {
+  const nekoLogins = new NekoLogins(config);
+  app.addHook('onClose', async () => nekoLogins.close());
+
+  app.get('/api/media/neko-config', { preHandler: auth }, async (request, reply) => {
     const user = request.user!;
     const isAdmin = user.role === 'admin';
     const avatarUrl = avatarRef(user.id, user.avatarUrl);
     const absolute = absoluteAvatarUrl(config, avatarUrl, request.headers, request.protocol);
-    const provisioned = await provisionNekoMember(
-      config,
+    const login = await nekoLogins.issue(
       { id: user.id, username: user.username, displayName: user.displayName, isAdmin, avatarUrl: absolute },
       absolute,
     );
-    const { usr, pwd } = nekoCredentials(config, user.id);
+    // The answer carries a one-time password: never cache it.
+    reply.header('cache-control', 'no-store');
     return {
       path: config.nekoPath,
       displayName: user.displayName || user.username,
       avatarUrl,
       isAdmin,
-      // Auto-login so Neko shows the Discord 2 name and avatar; null if Neko was unreachable.
-      ...(provisioned ? { login: { usr, pwd } } : {}),
+      // Auto-login so Neko shows the Discord 2 name and avatar; absent if Neko was unreachable.
+      // Valid for `expiresInSec` only: the client asks again for every new tab or reload.
+      ...(login ? { login } : {}),
     };
   });
 

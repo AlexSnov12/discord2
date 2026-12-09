@@ -4,7 +4,7 @@ import { AuthGate } from '../src/components/AuthGate.js';
 import { ChannelSidebar } from '../src/components/ChannelSidebar.js';
 import { TextChat } from '../src/components/TextChat.js';
 import { PlaylistPanel } from '../src/components/PlaylistPanel.js';
-import { NekoPanel } from '../src/components/NekoPanel.js';
+import { NekoPanel, scrubNekoFrameUrl } from '../src/components/NekoPanel.js';
 import { api } from '../src/api/client.js';
 
 describe('Frontend UI components', () => {
@@ -205,5 +205,45 @@ describe('Frontend UI components', () => {
     await waitFor(() => {
       expect(screen.getByTitle(/navegador compartido neko/i)).toHaveAttribute('src', '/neko/?usr=u7&pwd=abc123');
     });
+  });
+
+  it('NekoPanel never puts the password in the new-tab link and asks for a fresh one when opening it', async () => {
+    const getConfig = vi
+      .spyOn(api, 'getNekoConfig')
+      .mockResolvedValueOnce({ url: '/neko/', displayName: 'alex', login: { usr: 'u7', pwd: 'primera' } })
+      .mockResolvedValueOnce({ url: '/neko/', displayName: 'alex', login: { usr: 'u7', pwd: 'segunda' } });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    render(<NekoPanel />);
+    await waitFor(() => expect(screen.getByTitle(/navegador compartido neko/i)).toHaveAttribute('src', '/neko/?usr=u7&pwd=primera'));
+
+    const link = screen.getByRole('link', { name: /abrir en una pestaña nueva/i });
+    expect(link).toHaveAttribute('href', '/neko/');
+    fireEvent.click(link);
+    await waitFor(() => expect(open).toHaveBeenCalledWith('/neko/?usr=u7&pwd=segunda', '_blank', 'noopener,noreferrer'));
+    expect(getConfig).toHaveBeenCalledTimes(2);
+    // The iframe keeps its own session: it is not reloaded with the new password.
+    expect(screen.getByTitle(/navegador compartido neko/i)).toHaveAttribute('src', '/neko/?usr=u7&pwd=primera');
+  });
+
+  it('scrubNekoFrameUrl removes usr/pwd from the frame address and keeps the rest', () => {
+    const replaceState = vi.fn();
+    const frame = {
+      contentWindow: {
+        location: { href: 'https://d2.example/neko/?usr=u7&pwd=abc&embed=1#x' },
+        history: { state: null, replaceState },
+      },
+    } as unknown as HTMLIFrameElement;
+    scrubNekoFrameUrl(frame);
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/neko/?embed=1#x');
+
+    replaceState.mockClear();
+    (frame.contentWindow as unknown as { location: { href: string } }).location.href = 'https://d2.example/neko/';
+    scrubNekoFrameUrl(frame);
+    expect(replaceState).not.toHaveBeenCalled();
+    // Cross-origin frames throw on access: ignored.
+    expect(() =>
+      scrubNekoFrameUrl({ get contentWindow() { throw new DOMException('denied'); } } as unknown as HTMLIFrameElement),
+    ).not.toThrow();
   });
 });

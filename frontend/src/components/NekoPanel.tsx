@@ -8,12 +8,34 @@ import { StickerPicker } from './StickerPicker.js';
 import { StreamReactionButton } from './StreamReactions.js';
 import { useCooldownSeconds } from './StickerReactionLayer.js';
 
-/** Neko v3 accepts `usr`/`pwd` query params to log in without the form. */
+/**
+ * Neko v3 accepts `usr`/`pwd` query params to log in without the form. The backend hands out a
+ * one-time password that expires within a minute, so this URL is only good right after fetching
+ * the config: never store it, copy it into a link or reuse it later.
+ */
 export function nekoUrl(config: NekoConfig | null): string {
   const base = config?.url || '/neko/';
   if (!config?.login) return base;
   const params = new URLSearchParams({ usr: config.login.usr, pwd: config.login.pwd });
   return `${base}?${params.toString()}`;
+}
+
+/**
+ * Removes `usr`/`pwd` from the address of the (same-origin) Neko frame once it has loaded and
+ * read them, so the password does not stay in its history or in the Referer of later requests.
+ */
+export function scrubNekoFrameUrl(frame: HTMLIFrameElement | null): void {
+  try {
+    const win = frame?.contentWindow;
+    if (!win) return;
+    const url = new URL(win.location.href);
+    if (!url.searchParams.has('usr') && !url.searchParams.has('pwd')) return;
+    url.searchParams.delete('usr');
+    url.searchParams.delete('pwd');
+    win.history.replaceState(win.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Neko served from another origin: its address cannot be touched from here.
+  }
 }
 
 export interface PanelReactions {
@@ -98,6 +120,18 @@ export function NekoPanel({
   };
 
   const targetUrl = nekoUrl(config);
+  const baseUrl = config?.url || '/neko/';
+
+  /** A new tab needs its own one-time password: the iframe's one is already used or expired. */
+  const openInNewTab = async () => {
+    let url = baseUrl;
+    try {
+      url = nekoUrl(await api.getNekoConfig());
+    } catch {
+      // Neko will show its own login form.
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   return (
     <section className="panel-stage" aria-label="Navegador Compartido Neko">
@@ -139,9 +173,13 @@ export function NekoPanel({
               <span>Pantalla completa</span>
             </button>
             <a
-              href={targetUrl}
+              href={baseUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(event) => {
+                event.preventDefault();
+                void openInNewTab();
+              }}
               className="btn-ghost btn-sm"
               aria-label="Abrir en una pestaña nueva"
               title="Abrir en una pestaña nueva"
@@ -179,6 +217,7 @@ export function NekoPanel({
             key={reloadTick}
             title="Navegador Compartido Neko"
             src={targetUrl}
+            onLoad={(event) => scrubNekoFrameUrl(event.currentTarget)}
             className="neko-iframe"
             allow="autoplay; fullscreen; clipboard-read; clipboard-write"
           />
