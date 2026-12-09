@@ -447,9 +447,11 @@ fn run_capture_thread(
     let _ = ready_tx.send(Ok(()));
 
     let mut pacer = pacing::FramePacer::new(fps);
+    let mut failures = FailureStreak::default();
     while running.load(Relaxed) && !slot.is_closed() {
         match capturer.get_next_frame() {
             Ok(Frame::BGRA(frame)) => {
+                failures.reset();
                 let received = Instant::now();
                 if frame.width <= 0 || frame.height <= 0 || frame.data.is_empty() {
                     continue;
@@ -467,7 +469,16 @@ fn run_capture_thread(
                 // Ignore non-BGRA frame variants (not requested).
             }
             Err(err) => {
-                if running.load(Relaxed) {
+                if !running.load(Relaxed) {
+                    break;
+                }
+                // A closed window (or unplugged display) makes scap fail on every
+                // call: give up instead of spinning, so the share stops by itself.
+                if failures.record(Instant::now()) {
+                    warn!(error = ?err, "Capture source is gone; ending screen capture");
+                    break;
+                }
+                if failures.count() == 1 {
                     warn!(error = ?err, "Error reading next captured frame");
                 }
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -480,6 +491,38 @@ fn run_capture_thread(
     capturer.stop_capture();
     info!("Native screen capture stopped");
     Ok(())
+}
+
+/// How long frame reads may fail back to back before the capture source is
+/// considered gone (window closed, display unplugged).
+const CAPTURE_GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Tracks an uninterrupted run of failed frame reads.
+#[derive(Debug, Default)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+struct FailureStreak {
+    since: Option<std::time::Instant>,
+    count: u32,
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+impl FailureStreak {
+    /// Records a failure at `now`; `true` once failures have lasted
+    /// [`CAPTURE_GONE_AFTER`] without a single successful frame.
+    fn record(&mut self, now: std::time::Instant) -> bool {
+        self.count = self.count.saturating_add(1);
+        let since = *self.since.get_or_insert(now);
+        now.duration_since(since) >= CAPTURE_GONE_AFTER
+    }
+
+    fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn reset(&mut self) {
+        self.since = None;
+        self.count = 0;
+    }
 }
 
 /// Converter half of [`run_capture_thread`]: newest BGRA frame -> I420 (libyuv, scalar
@@ -1080,6 +1123,21 @@ mod tests {
         let (w, h) = fit_target_dimensions(10_000, 10, 1920, 1080);
         assert_eq!(w, 1920);
         assert!(h >= 2 && h % 2 == 0);
+    }
+
+    #[test]
+    fn failure_streak_gives_up_only_after_continuous_failures() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut streak = FailureStreak::default();
+        assert!(!streak.record(t0));
+        assert!(!streak.record(t0 + Duration::from_millis(1500)));
+        // A good frame in between starts the count again.
+        streak.reset();
+        assert!(!streak.record(t0 + Duration::from_millis(1600)));
+        assert!(!streak.record(t0 + Duration::from_millis(3000)));
+        assert!(streak.record(t0 + Duration::from_millis(3600)));
+        assert_eq!(streak.count(), 3);
     }
 
     #[test]

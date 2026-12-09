@@ -14,8 +14,8 @@
 //!   can render participant cards even when its WebView has no WebRTC.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
@@ -270,6 +270,9 @@ struct ActiveRoom {
 }
 
 struct ActiveScreenShare {
+    /// Identifies this share so a late "capture ended" signal from an older
+    /// share never stops a newer one.
+    generation: u64,
     capture_session: ScreenCaptureSession,
     video_pump_task: JoinHandle<()>,
     /// Logs sender-side encoder/bitrate stats (see `screen_stats`).
@@ -292,7 +295,12 @@ pub struct LiveKitClient {
     status: Arc<StdMutex<ClientStatus>>,
     /// Set while the (possibly slow, portal-driven) capture start runs unlocked.
     screen_share_starting: AtomicBool,
+    /// Source of [`ActiveScreenShare::generation`].
+    share_generation: AtomicU64,
     events_tx: broadcast::Sender<MediaEvent>,
+    /// Lets background tasks (room events, video pump) run end-of-session
+    /// cleanup on the client without keeping it alive.
+    weak_self: Weak<Self>,
 }
 
 impl LiveKitClient {
@@ -300,13 +308,15 @@ impl LiveKitClient {
     /// along with a broadcast receiver for UI events.
     pub fn new(mixer: Arc<AudioMixer>) -> (Arc<Self>, broadcast::Receiver<MediaEvent>) {
         let (events_tx, events_rx) = broadcast::channel(128);
-        let client = Arc::new(Self {
+        let client = Arc::new_cyclic(|weak_self| Self {
             state: Mutex::new(None),
             mixer,
             settings: StdMutex::new(RuntimeAudioSettings::default()),
             status: Arc::new(StdMutex::new(ClientStatus::default())),
             screen_share_starting: AtomicBool::new(false),
+            share_generation: AtomicU64::new(0),
             events_tx,
+            weak_self: weak_self.clone(),
         });
         (client, events_rx)
     }
@@ -396,6 +406,7 @@ impl LiveKitClient {
             self.events_tx.clone(),
             Arc::clone(&self.status),
             Arc::clone(&alive),
+            self.weak_self.clone(),
         ));
 
         let settings = self.audio_settings();
@@ -433,6 +444,52 @@ impl LiveKitClient {
         });
         info!("Left LiveKit room cleanly");
         Ok(())
+    }
+
+    /// End-of-session cleanup when the *server* ends the session (kicked, room
+    /// closed, network loss after reconnect attempts): releases the microphone,
+    /// screen capture and system audio exactly like [`Self::leave_room`].
+    /// `alive` identifies the room that dropped, so a newer room is untouched.
+    async fn release_dropped_room(&self, alive: &Arc<AtomicBool>) {
+        let mut guard = self.state.lock().await;
+        let is_same_room = guard
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.alive, alive));
+        if !is_same_room {
+            return;
+        }
+        if let Some(active) = guard.take() {
+            self.teardown(active).await;
+            info!("Released native media after the server ended the session");
+        }
+    }
+
+    /// Stops screen share `generation` when its capture ended on its own (the
+    /// shared window was closed, the display was unplugged, the capture backend
+    /// failed). No-op if that share was already stopped or replaced.
+    async fn stop_ended_screen_share(&self, generation: u64) {
+        let mut guard = self.state.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return;
+        };
+        if !active
+            .screen_share
+            .as_ref()
+            .is_some_and(|share| share.generation == generation)
+        {
+            return;
+        }
+        if let Some(share) = active.screen_share.take() {
+            stop_screen_share_chain(&active.room, share).await;
+            lock_std(&self.status).screen_sharing = false;
+            self.emit(MediaEvent::Error {
+                message: "Screen capture ended (the shared window or screen is no longer available)"
+                    .to_string(),
+            });
+            self.emit(MediaEvent::ScreenShareStateChanged { active: false });
+            refresh_participants(&active.room, &self.status, &self.events_tx);
+            warn!("Screen capture ended on its own; stopped the screen share");
+        }
     }
 
     async fn teardown(&self, mut active: ActiveRoom) {
@@ -715,12 +772,22 @@ impl LiveKitClient {
         );
         // Start pumping frames before publishing so the encoder has input the moment the
         // track goes live (and the capture channel never fills up while we wait for the SFU).
-        let video_pump_task = tokio::spawn(run_video_pump(
+        let generation = self.share_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let pump = run_video_pump(
             frame_rx,
             video_source.clone(),
             self.events_tx.clone(),
             config.preview_frames,
-        ));
+        );
+        let weak_client = self.weak_self.clone();
+        let video_pump_task = tokio::spawn(async move {
+            pump.await;
+            // Reached only when the capture closed its channel by itself: an
+            // explicit stop aborts this task first.
+            if let Some(client) = weak_client.upgrade() {
+                tokio::spawn(async move { client.stop_ended_screen_share(generation).await });
+            }
+        });
         let local_video_track = LocalVideoTrack::create_video_track(
             "screen",
             RtcVideoSource::Native(video_source),
@@ -787,6 +854,7 @@ impl LiveKitClient {
         // Capture + encoding must never compete with the game (see `gpu.rs`).
         crate::gpu::set_sharing_priority(true);
         active.screen_share = Some(ActiveScreenShare {
+            generation,
             capture_session,
             video_pump_task,
             stats_task,
@@ -1141,6 +1209,33 @@ const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2
 /// wait for a keyframe. Re-feed the last frame at this interval while the source is idle.
 const IDLE_FRAME_REPEAT: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Keeps the timestamps handed to the encoder strictly increasing. Idle repeats of a
+/// still image and real frames share one clock: a repeat is stamped from the last
+/// *sent* timestamp (not the original frame's), and a frame that would repeat or go
+/// back in time is moved one microsecond past the previous one.
+#[derive(Debug, Default)]
+struct FrameClock {
+    last_us: Option<u64>,
+}
+
+impl FrameClock {
+    /// Returns the timestamp to send for a frame that wants `candidate_us`.
+    fn stamp(&mut self, candidate_us: u64) -> u64 {
+        let ts = match self.last_us {
+            Some(last) if candidate_us <= last => last.saturating_add(1),
+            _ => candidate_us,
+        };
+        self.last_us = Some(ts);
+        ts
+    }
+
+    /// Timestamp for an idle repeat sent `elapsed_us` after the previous frame.
+    fn stamp_repeat(&mut self, fallback_us: u64, elapsed_us: u64) -> u64 {
+        let base = self.last_us.unwrap_or(fallback_us);
+        self.stamp(base.saturating_add(elapsed_us.max(1)))
+    }
+}
+
 /// Forwards captured frames to the LiveKit video source and, optionally, emits throttled
 /// downscaled local preview frames for UIs that cannot receive WebRTC video.
 async fn run_video_pump(
@@ -1152,6 +1247,7 @@ async fn run_video_pump(
     let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
     let mut last_frame: Option<CapturedI420Frame> = None;
     let mut last_sent = tokio::time::Instant::now();
+    let mut clock = FrameClock::default();
     let mut idle = tokio::time::interval(IDLE_FRAME_REPEAT);
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -1166,7 +1262,7 @@ async fn run_video_pump(
                     if let Some(prev) = last_frame.as_ref() {
                         let elapsed_us = last_sent.elapsed().as_micros() as u64;
                         let mut repeat = prev.clone();
-                        repeat.timestamp_us = prev.timestamp_us.saturating_add(elapsed_us);
+                        repeat.timestamp_us = clock.stamp_repeat(prev.timestamp_us, elapsed_us);
                         if push_frame(&video_source, &repeat) {
                             last_sent = tokio::time::Instant::now();
                         }
@@ -1176,6 +1272,8 @@ async fn run_video_pump(
             }
         };
 
+        let mut frame = frame;
+        frame.timestamp_us = clock.stamp(frame.timestamp_us);
         if !push_frame(&video_source, &frame) {
             continue;
         }
@@ -1363,6 +1461,7 @@ async fn run_room_events(
     events_tx: broadcast::Sender<MediaEvent>,
     status: Arc<StdMutex<ClientStatus>>,
     alive: Arc<AtomicBool>,
+    client: Weak<LiveKitClient>,
 ) {
     // track sid -> (mixer key, pump task)
     let mut remote_audio: HashMap<TrackSid, (String, JoinHandle<()>)> = HashMap::new();
@@ -1459,6 +1558,12 @@ async fn run_room_events(
                     room: Some(room_name.clone()),
                 });
                 clear_participants(&status, &events_tx);
+                // Same cleanup as an explicit leave (mic, screen capture, system
+                // audio). Detached: the teardown aborts this very task.
+                if let Some(client) = client.upgrade() {
+                    let alive = Arc::clone(&alive);
+                    tokio::spawn(async move { client.release_dropped_room(&alive).await });
+                }
                 break;
             }
             _ => {}
@@ -1557,6 +1662,32 @@ mod tests {
         sort_remote_participants(&mut list);
         let ids: Vec<_> = list.iter().map(|p| p.identity.as_str()).collect();
         assert_eq!(ids, ["user-1", "user-2", "user-3"]);
+    }
+
+    #[test]
+    fn frame_timestamps_strictly_increase_across_idle_repeats() {
+        let mut clock = FrameClock::default();
+        // A real frame, then a still image: three idle repeats ~500 ms apart.
+        // Before the fix every repeat was stamped `original + elapsed since the
+        // previous repeat`, i.e. the same value each time.
+        let first = clock.stamp(1_000_000);
+        assert_eq!(first, 1_000_000);
+        let r1 = clock.stamp_repeat(1_000_000, 500_000);
+        let r2 = clock.stamp_repeat(1_000_000, 500_000);
+        let r3 = clock.stamp_repeat(1_000_000, 500_000);
+        assert_eq!((r1, r2, r3), (1_500_000, 2_000_000, 2_500_000));
+
+        // The next real frame carries a capture time older than the last repeat
+        // (repeats run on the wall clock): it must not go back in time.
+        let late = clock.stamp(2_200_000);
+        assert!(late > r3, "{late} <= {r3}");
+        // Duplicates and zero elapsed time still move forward.
+        let dup = clock.stamp(late);
+        assert!(dup > late);
+        let zero = clock.stamp_repeat(0, 0);
+        assert!(zero > dup);
+        // A normal, newer frame keeps its own capture time.
+        assert_eq!(clock.stamp(9_000_000), 9_000_000);
     }
 
     #[test]
