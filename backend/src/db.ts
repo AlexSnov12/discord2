@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS users (
   created_at    INTEGER NOT NULL
 );
 
+-- Login sessions: every session token carries the id ("sid"); signing out deletes the row,
+-- which invalidates the token at once (HTTP and WebSocket). Expired rows are pruned on start.
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  id         TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+
 CREATE TABLE IF NOT EXISTS channels (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT    NOT NULL,
@@ -207,6 +217,8 @@ export function createDatabase(dbPath: string): Database.Database {
     insert.run('Sala Principal', 'voice', 0, now);
   });
   seed();
+
+  db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(Date.now());
 
   return db;
 }

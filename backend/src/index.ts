@@ -42,7 +42,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   let hub: RoomHub | null = null;
 
   app.get('/api/health', async () => ({ ok: true }));
-  registerAuthRoutes(app, db, config);
+  registerAuthRoutes(app, db, config, { onSessionRevoked: (sessionId) => hub?.closeSession(sessionId) });
   registerChannelRoutes(app, db, config, { onChannelsChanged: () => hub?.broadcastChannels() });
   registerMediaRoutes(app, db, config);
   registerPlaylistRoutes(app, db, config);

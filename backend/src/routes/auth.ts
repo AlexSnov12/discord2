@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { decodeAvatar } from '../avatar.js';
@@ -7,14 +7,21 @@ import {
   type Role,
   burnPasswordCheck,
   clearSessionCookie,
+  createSession,
+  extendSession,
+  extractToken,
   hashPassword,
+  pruneExpiredSessions,
   requireAdmin,
   requireAuth,
+  revokeSession,
   safeEqual,
   setSessionCookie,
   signToken,
   verifyPassword,
+  verifyToken,
 } from '../auth.js';
+import { FailureCounter } from '../limiter.js';
 
 const USERNAME_PATTERN = '^[A-Za-z0-9_.-]{3,32}$';
 
@@ -34,8 +41,25 @@ const credentialsProps = {
   password: { type: 'string', minLength: 8, maxLength: 128 },
 } as const;
 
-export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+export interface AuthRouteHooks {
+  /** Called after a session is revoked (logout) so open WebSockets of that session are closed. */
+  onSessionRevoked?: (sessionId: string) => void;
+}
+
+export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConfig, hooks: AuthRouteHooks = {}): void {
   if (!app.hasRequestDecorator('user')) app.decorateRequest('user', null);
+  if (!app.hasRequestDecorator('sessionId')) app.decorateRequest('sessionId', null);
+
+  // Brute-force brakes: failed logins (and sign-ups with a wrong invite code) per client IP, and
+  // failed logins per username. Only failures count, so a household behind one IP is not blocked.
+  const windowMs = config.loginFailureWindowSec * 1000;
+  const ipFailures = new FailureCounter(config.loginMaxFailuresPerIp, windowMs);
+  const userFailures = new FailureCounter(config.loginMaxFailuresPerUser, windowMs);
+  const tooMany = (reply: FastifyReply, waitMs: number) =>
+    reply
+      .code(429)
+      .header('retry-after', Math.ceil(waitMs / 1000))
+      .send({ error: 'Too many failed attempts, try again later', retryAfterSec: Math.ceil(waitMs / 1000) });
 
   const findUser = db.prepare(
     'SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role, password_hash FROM users WHERE username = ?',
@@ -50,7 +74,12 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const countAdmins = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
   const insertUser = db.prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)');
 
-  const issueSession = (user: AuthUser) => signToken(user, config.jwtSecret, config.sessionTtlSec);
+  /** Opens a new login session and returns its token. */
+  const issueSession = (user: AuthUser) => {
+    pruneExpiredSessions(db);
+    const sessionId = createSession(db, user.id, config.sessionTtlSec);
+    return signToken(user, config.jwtSecret, config.sessionTtlSec, sessionId);
+  };
 
   app.post<{ Body: RegisterBody }>(
     '/api/auth/register',
@@ -65,12 +94,16 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     },
     async (request, reply) => {
       const { username, password, inviteCode } = request.body;
+      const ipKey = `ip:${request.ip}`;
+      const ipWait = ipFailures.blockedFor(ipKey);
+      if (ipWait > 0) return tooMany(reply, ipWait);
 
       if (typeof inviteCode !== 'string' || !safeEqual(inviteCode, config.inviteCode)) {
+        ipFailures.fail(ipKey);
         return reply.code(403).send({ error: 'Invalid invite code' });
       }
 
-      const passwordHash = hashPassword(password);
+      const passwordHash = await hashPassword(password);
 
       // better-sqlite3 is synchronous, so this transaction is atomic: the
       // "first user is admin" check cannot race with a concurrent register.
@@ -116,15 +149,21 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     },
     async (request, reply) => {
       const { username, password } = request.body;
-      const row = findUser.get(username) as (AuthUser & { password_hash: string }) | undefined;
+      const ipKey = `ip:${request.ip}`;
+      const userKey = `user:${username.toLowerCase()}`;
+      const wait = Math.max(ipFailures.blockedFor(ipKey), userFailures.blockedFor(userKey));
+      if (wait > 0) return tooMany(reply, wait);
 
-      if (!row) {
-        burnPasswordCheck(password); // equalize timing with the "wrong password" path
+      const row = findUser.get(username) as (AuthUser & { password_hash: string }) | undefined;
+      // Unknown users go through the same scrypt (and the same queue) as a wrong password,
+      // so the response time does not reveal which usernames exist.
+      const ok = row ? await verifyPassword(password, row.password_hash) : (await burnPasswordCheck(password), false);
+      if (!row || !ok) {
+        ipFailures.fail(ipKey);
+        userFailures.fail(userKey);
         return reply.code(401).send({ error: 'Invalid credentials' });
       }
-      if (!verifyPassword(password, row.password_hash)) {
-        return reply.code(401).send({ error: 'Invalid credentials' });
-      }
+      userFailures.clear(userKey);
 
       const user: AuthUser = {
         id: row.id,
@@ -139,7 +178,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     },
   );
 
-  app.post('/api/auth/logout', async (_request, reply) => {
+  /**
+   * Ends the current session (cookie or `Authorization: Bearer`): the token stops working on
+   * every route and the session's WebSockets are closed. Always succeeds, even when the token
+   * was already invalid, so the client can always clear its state.
+   */
+  app.post('/api/auth/logout', async (request, reply) => {
+    const claims = verifyToken(extractToken(request.cookies, request.headers.authorization) ?? '', config.jwtSecret);
+    if (claims?.sessionId && revokeSession(db, claims.sessionId)) {
+      try {
+        hooks.onSessionRevoked?.(claims.sessionId);
+      } catch (err) {
+        request.log.error({ err }, 'failed to close the WebSockets of a revoked session');
+      }
+    }
     clearSessionCookie(reply, config);
     return reply.send({ ok: true });
   });
@@ -222,7 +274,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         avatarUrl: nextAvatarUrl,
         role: current.role,
       };
-      const token = issueSession(updated);
+      // Same login session, fresh claims (the username may have changed).
+      const sessionId = request.sessionId!;
+      extendSession(db, sessionId, config.sessionTtlSec);
+      const token = signToken(updated, config.jwtSecret, config.sessionTtlSec, sessionId);
       setSessionCookie(reply, token, config);
       return reply.send({ user: updated });
     },

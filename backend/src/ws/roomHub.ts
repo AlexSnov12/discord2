@@ -6,7 +6,7 @@ import { fetchMediaTitle, fileTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
-import { type AuthUser, resolveUser, SESSION_COOKIE } from '../auth.js';
+import { type AuthUser, isSessionActive, resolveSession, SESSION_COOKIE } from '../auth.js';
 import { hydrateMessages, listChannels, MSG_COLUMNS, type ChatMessage } from '../routes/channels.js';
 import {
   getReactions,
@@ -28,6 +28,8 @@ export { validateMediaUrl };
 export const WS_PATH = '/ws';
 export const CLOSE_UNAUTHORIZED = 4001;
 export const CLOSE_FORBIDDEN_ORIGIN = 4003;
+/** The user signed out of this login session (POST /api/auth/logout): do not reconnect. */
+export const CLOSE_SESSION_ENDED = 4002;
 
 /**
  * Largest client frame accepted. `ws` closes the socket (code 1009) on anything bigger, which the
@@ -74,6 +76,8 @@ export interface PresenceUser {
 interface Client {
   ws: WebSocket;
   user: AuthUser;
+  /** Login session the socket was opened with; closing that session closes the socket. */
+  sessionId: string;
   voiceChannelId: number | null;
   alive: boolean;
   rateWindowStart: number;
@@ -123,6 +127,8 @@ export interface RoomHub {
   broadcastChannels(): void;
   getPlaylistState(): PlaylistState;
   getPresence(): PresenceUser[];
+  /** Closes every WebSocket opened with this login session (after logout). Returns how many. */
+  closeSession(sessionId: string): number;
   close(): Promise<void>;
 }
 
@@ -979,15 +985,17 @@ export function attachWebSocketHub(
       const url = new URL(req.url ?? '/', 'http://localhost');
       token = url.searchParams.get('token');
     }
-    const user = resolveUser(token, db, config);
-    if (!user) {
+    const session = resolveSession(token, db, config);
+    if (!session) {
       ws.close(CLOSE_UNAUTHORIZED, 'Unauthorized');
       return;
     }
+    const { user } = session;
 
     const client: Client = {
       ws,
       user,
+      sessionId: session.sessionId,
       voiceChannelId: null,
       alive: true,
       rateWindowStart: Date.now(),
@@ -1029,10 +1037,31 @@ export function attachWebSocketHub(
   };
   server.server.on('upgrade', onUpgrade);
 
+  const closeSession = (sessionId: string) => {
+    let n = 0;
+    for (const c of clients) {
+      if (c.sessionId !== sessionId) continue;
+      c.ws.close(CLOSE_SESSION_ENDED, 'Session ended');
+      n++;
+    }
+    return n;
+  };
+
   const heartbeat = setInterval(() => {
     for (const c of clients) {
       if (!c.alive) {
         c.ws.terminate();
+        continue;
+      }
+      // Sessions also end by expiry (or from another process): re-check on every beat.
+      let active = true;
+      try {
+        active = isSessionActive(db, c.sessionId);
+      } catch {
+        /* database closing: leave it to shutdown */
+      }
+      if (!active) {
+        c.ws.close(CLOSE_UNAUTHORIZED, 'Session expired');
         continue;
       }
       c.alive = false;
@@ -1050,6 +1079,7 @@ export function attachWebSocketHub(
     broadcastChannels: () => broadcast({ type: 'channels:updated', channels: listChannels(db) }),
     getPlaylistState: () => playlist,
     getPresence,
+    closeSession,
     close: async () => {
       titleQueue.close();
       clearInterval(heartbeat);

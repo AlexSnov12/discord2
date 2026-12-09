@@ -57,6 +57,15 @@ export interface AppConfig {
   whiteboardMaxImages: number;
   whiteboardMaxElements: number;
   audioProxyMaxConcurrent: number;
+  /** yt-dlp processes running at once for titles, searches, imports and video downloads (YTDLP_MAX_CONCURRENT). */
+  ytDlpMaxConcurrent: number;
+  /** Failed logins/sign-ups allowed per client IP within `loginFailureWindowSec` (LOGIN_MAX_FAILURES_PER_IP). */
+  loginMaxFailuresPerIp: number;
+  /** Failed logins allowed per username within `loginFailureWindowSec` (LOGIN_MAX_FAILURES_PER_USER). */
+  loginMaxFailuresPerUser: number;
+  loginFailureWindowSec: number;
+  /** Lifetime of the one-time Neko auto-login password handed to the browser (NEKO_LOGIN_TTL_SEC). */
+  nekoLoginTtlSec: number;
   trustProxy: boolean;
 }
 
@@ -139,6 +148,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const stickerPersonalCooldownMs = parseIntInRange('STICKER_PERSONAL_COOLDOWN_MS', env.STICKER_PERSONAL_COOLDOWN_MS, 3000, 0, 600_000, errors);
   const whiteboardMaxImageBytes = parseIntInRange('WHITEBOARD_MAX_IMAGE_BYTES', env.WHITEBOARD_MAX_IMAGE_BYTES, 5 * 1024 * 1024, 1024, 50 * 1024 * 1024, errors);
   const whiteboardMaxImages = parseIntInRange('WHITEBOARD_MAX_IMAGES', env.WHITEBOARD_MAX_IMAGES, 200, 1, 10_000, errors);
+  const ytDlpMaxConcurrent = parseIntInRange('YTDLP_MAX_CONCURRENT', env.YTDLP_MAX_CONCURRENT, 3, 1, 16, errors);
+  const loginMaxFailuresPerIp = parseIntInRange('LOGIN_MAX_FAILURES_PER_IP', env.LOGIN_MAX_FAILURES_PER_IP, 20, 1, 10_000, errors);
+  const loginMaxFailuresPerUser = parseIntInRange('LOGIN_MAX_FAILURES_PER_USER', env.LOGIN_MAX_FAILURES_PER_USER, 10, 1, 10_000, errors);
+  const loginFailureWindowSec = parseIntInRange('LOGIN_FAILURE_WINDOW_SEC', env.LOGIN_FAILURE_WINDOW_SEC, 15 * 60, 10, 24 * 60 * 60, errors);
+  const nekoLoginTtlSec = parseIntInRange('NEKO_LOGIN_TTL_SEC', env.NEKO_LOGIN_TTL_SEC, 60, 10, 3600, errors);
   const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
 
   if (errors.length > 0) {
@@ -197,6 +211,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     whiteboardMaxImageBytes,
     whiteboardMaxImages,
     whiteboardMaxElements,
+    ytDlpMaxConcurrent,
+    loginMaxFailuresPerIp,
+    loginMaxFailuresPerUser,
+    loginFailureWindowSec,
+    nekoLoginTtlSec,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }
