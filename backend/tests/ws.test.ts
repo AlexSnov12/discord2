@@ -1115,7 +1115,12 @@ esac
     return { dir, bin, callsFile };
   }
 
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+  });
+
   afterEach(async () => {
+    vi.unstubAllGlobals();
     for (const c of clients.splice(0)) c.ws.terminate();
     for (const a of apps.splice(0)) await a.close();
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
