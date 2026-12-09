@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { MonitorOff, MonitorUp } from 'lucide-react';
+import { Info, MonitorOff, MonitorUp } from 'lucide-react';
 import { getScreenShareProfile, type ScreenShareQuality } from '../utils/voiceConfig.js';
+import { exceedsSuggestion, type ScreenShareSuggestion } from '../utils/screenShareSuggestion.js';
 
 export interface ScreenShareSettings {
   quality: ScreenShareQuality;
@@ -53,6 +54,15 @@ export function loadScreenShareSettings(): ScreenShareSettings {
   }
 }
 
+/** True when the user already chose (and saved) screen-share options in this browser. */
+export function hasSavedScreenShareSettings(): boolean {
+  try {
+    return window.localStorage.getItem(SCREEN_SHARE_SETTINGS_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function saveScreenShareSettings(settings: ScreenShareSettings): void {
   try {
     window.localStorage.setItem(SCREEN_SHARE_SETTINGS_KEY, JSON.stringify(settings));
@@ -78,6 +88,7 @@ export function ScreenShareMenu({
   onChange,
   onStart,
   onStop,
+  suggestion = null,
 }: {
   sharing: boolean;
   disabled?: boolean;
@@ -85,12 +96,15 @@ export function ScreenShareMenu({
   onChange: (next: ScreenShareSettings) => void;
   onStart: () => void;
   onStop: () => void;
+  /** Hardware-based ceiling (Steam Deck, screens under 1080p): shown as a short notice. */
+  suggestion?: ScreenShareSuggestion | null;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const summary = summarizeScreenShareSettings(settings);
+  const overSuggestion = exceedsSuggestion(settings.quality, suggestion);
 
   // Never leave the menu open while sharing or disabled: the settings are locked then.
   useEffect(() => {
@@ -181,6 +195,26 @@ export function ScreenShareMenu({
               ))}
             </select>
           </label>
+          {suggestion && (
+            <div
+              className={`screen-share-hint${overSuggestion ? ' is-over' : ''}`}
+              data-reason={suggestion.reason}
+            >
+              <Info size={16} aria-hidden="true" />
+              <div>
+                <p>{suggestion.message}</p>
+                {overSuggestion && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => onChange({ ...settings, quality: suggestion.quality })}
+                  >
+                    Usar {suggestion.quality.replace(/^(\d+p)(\d+)$/, '$1 $2fps')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <label className="screen-share-check">
             <input
               type="checkbox"

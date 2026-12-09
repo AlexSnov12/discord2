@@ -4168,6 +4168,41 @@ button.chat-image-wrap {
   justify-content: center;
 }
 
+/* Hardware notice (Steam Deck, screens under 1080p): advice, amber edge only when the
+   chosen quality goes over what it proposes. */
+.screen-share-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  background: var(--mx-cinta);
+  border-left: 3px solid var(--mx-linea-fuerte);
+  color: var(--mx-cartel);
+  font-size: var(--mx-text-xs);
+  line-height: 1.4;
+}
+
+.screen-share-hint.is-over {
+  border-left-color: var(--mx-aviso);
+}
+
+.screen-share-hint > svg {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.screen-share-hint > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.screen-share-hint p {
+  margin: 0;
+}
+
 .member-item:hover {
   background: var(--mx-cinta);
 }

@@ -47,12 +47,14 @@ import { useElementSize } from '../utils/useElementSize.js';
 import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip, isStreamAutoMuted } from '../utils/fullscreenStage.js';
 import { streamIdFor, stripViewerSuffix } from '../utils/streamId.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
+import { useScreenShareSuggestion } from '../utils/useScreenShareSuggestion.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { StickerPicker } from './StickerPicker.js';
 import {
   ScreenShareMenu,
+  hasSavedScreenShareSettings,
   loadScreenShareSettings,
   saveScreenShareSettings,
   summarizeScreenShareSettings,
@@ -677,6 +679,10 @@ export function VoiceStage({
     setShareSettings(next);
     saveScreenShareSettings(next);
   };
+  // Steam Deck / screens under 1080p: propose 720p (never overrides a saved choice).
+  const shareSuggestion = useScreenShareSuggestion(screenQuality, hasSavedScreenShareSettings, (quality) =>
+    setShareSettings((s) => ({ ...s, quality })),
+  );
 
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [videoTracks, setVideoTracks] = useState<TrackEntry[]>([]);
@@ -2117,6 +2123,7 @@ export function VoiceStage({
               sharing={screenSharing}
               disabled={stoppingNativeShare}
               settings={shareSettings}
+              suggestion={shareSuggestion}
               onChange={updateShareSettings}
               onStart={() => void toggleScreenShare()}
               onStop={() => void toggleScreenShare()}

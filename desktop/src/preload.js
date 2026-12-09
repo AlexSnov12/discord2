@@ -12,6 +12,7 @@ const IPC = Object.freeze({
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
   localRtcHosts: 'discord2:local-rtc-hosts',
+  deviceInfo: 'discord2:device-info',
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',
   overlaySetDisplay: 'discord2:overlay-set-display',
@@ -54,6 +55,11 @@ contextBridge.exposeInMainWorld(
      * `serverIp`) when the LiveKit RTC port is served on this machine, otherwise null.
      */
     localRtcHosts: (port, serverIp) => ipcRenderer.invoke(IPC.localRtcHosts, port, serverIp),
+    /**
+     * `{ platform, vendor, product, steamDeck }` of this machine (`src/deviceInfo.js`);
+     * `steamDeck` is 'lcd', 'oled' or null. Used for hardware-specific screen-share defaults.
+     */
+    getDeviceInfo: () => ipcRenderer.invoke(IPC.deviceInfo),
     /**
      * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
      * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.

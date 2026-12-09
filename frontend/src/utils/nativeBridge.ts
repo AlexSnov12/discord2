@@ -173,6 +173,16 @@ export interface DesktopShellApi {
   onNativeEvent?: (cb: (payload: unknown) => void) => () => void;
   getCaptureThumbnails?: () => Promise<DesktopCaptureThumbnail[]>;
   openServerSetup?: () => void;
+  getDeviceInfo?: () => Promise<DesktopDeviceInfo | null>;
+}
+
+/** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */
+export interface DesktopDeviceInfo {
+  platform: string;
+  vendor: string;
+  product: string;
+  /** Steam Deck model from the DMI strings, or null on any other machine. */
+  steamDeck: 'lcd' | 'oled' | null;
 }
 
 /** Desktop-shell IPC transport (Electron preload or legacy Tauri). */
@@ -220,6 +230,27 @@ export async function getDesktopCaptureThumbnails(): Promise<DesktopCaptureThumb
     return Array.isArray(res) ? res : [];
   } catch {
     return [];
+  }
+}
+
+/**
+ * Hardware of the machine running the desktop app, or null (browser, older shells, errors).
+ */
+export async function getDesktopDeviceInfo(): Promise<DesktopDeviceInfo | null> {
+  const desktop = getDesktopApi();
+  if (!desktop || typeof desktop.getDeviceInfo !== 'function') return null;
+  try {
+    const info = await desktop.getDeviceInfo();
+    if (!info || typeof info !== 'object') return null;
+    const steamDeck = info.steamDeck === 'lcd' || info.steamDeck === 'oled' ? info.steamDeck : null;
+    return {
+      platform: typeof info.platform === 'string' ? info.platform : '',
+      vendor: typeof info.vendor === 'string' ? info.vendor : '',
+      product: typeof info.product === 'string' ? info.product : '',
+      steamDeck,
+    };
+  } catch {
+    return null;
   }
 }
 
