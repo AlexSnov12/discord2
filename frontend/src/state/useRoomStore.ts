@@ -163,6 +163,14 @@ export function mergeHistory(cached: ChatMessage[] | undefined, fresh: ChatMessa
   ];
 }
 
+/** Login/register error text; 429 = too many failed attempts (backend rate limit). */
+function authErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.status === 429) {
+    return 'Demasiados intentos fallidos. Espera unos minutos y vuelve a intentarlo.';
+  }
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -609,7 +617,7 @@ export function useRoomStore() {
       const loggedIn = await api.login({ username, password });
       setUser(loggedIn);
     } catch (err) {
-      setAuthError(err instanceof ApiError ? err.message : 'No se pudo iniciar sesión');
+      setAuthError(authErrorMessage(err, 'No se pudo iniciar sesión'));
       throw err;
     } finally {
       setAuthSubmitting(false);
@@ -624,7 +632,7 @@ export function useRoomStore() {
         const created = await api.register({ username, password, inviteCode });
         setUser(created);
       } catch (err) {
-        setAuthError(err instanceof ApiError ? err.message : 'No se pudo completar el registro');
+        setAuthError(authErrorMessage(err, 'No se pudo completar el registro'));
         throw err;
       } finally {
         setAuthSubmitting(false);
