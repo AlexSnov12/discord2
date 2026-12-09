@@ -103,7 +103,7 @@ describe('Frontend UI components', () => {
     fireEvent.change(input, { target: { value: '  hola equipo  ' } });
     fireEvent.submit(input.closest('form')!);
 
-    expect(onSend).toHaveBeenCalledWith(1, 'hola equipo');
+    expect(onSend).toHaveBeenCalledWith(1, 'hola equipo', undefined, undefined, expect.any(String));
   });
 
   it('TextChat formats numeric epoch timestamps cleanly without Invalid Date', () => {

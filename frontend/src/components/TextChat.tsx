@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
 import { Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
@@ -11,6 +11,14 @@ import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
 import type { Channel, ChatMessage, PresenceUser, User } from '../types/discord.js';
+import {
+  EMPTY_DRAFT,
+  getChatDraft,
+  newClientId,
+  setChatDraft,
+  textAfterSend,
+  type ChatDraft,
+} from '../state/chatDrafts.js';
 
 interface TextChatProps {
   channel: Channel | null;
@@ -18,7 +26,17 @@ interface TextChatProps {
   onlineUsers: PresenceUser[];
   wsConnected: boolean;
   currentUser?: User | null;
-  onSendMessage: (channelId: number, content: string, attachmentUrl?: string, replyTo?: number) => void;
+  /**
+   * Sends a message; the returned promise settles when the server confirms (or rejects) it.
+   * `clientId` makes retries idempotent: the server never stores the same one twice.
+   */
+  onSendMessage: (
+    channelId: number,
+    content: string,
+    attachmentUrl?: string,
+    replyTo?: number,
+    clientId?: string,
+  ) => void | Promise<unknown>;
   /** Id of the signed-in user: enables deleting their own messages. */
   currentUserId?: number;
   /** Admins can delete any message. */
@@ -29,13 +47,6 @@ interface TextChatProps {
   onPinMessage?: (messageId: number, pinned: boolean) => void;
   /** Pinned messages of the channel. */
   pins?: ChatMessage[];
-}
-
-interface StagedItem {
-  key: number;
-  file: File;
-  /** Data URL preview for images (already downscaled); absent for other files. */
-  preview?: string;
 }
 
 const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
@@ -162,13 +173,19 @@ export function TextChat({
   pins = [],
 }: TextChatProps) {
   const [showStickers, setShowStickers] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [staged, setStaged] = useState<StagedItem[]>([]);
+  // Composer contents (text, staged files, reply) belong to the channel on screen; the other
+  // channels' drafts wait in chatDrafts until the user comes back to them.
+  const [composer, setComposer] = useState<ChatDraft>(() => (channel ? getChatDraft(channel.id) : EMPTY_DRAFT));
+  const { text: draft, staged, replyTo } = composer;
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  /** Channel whose draft `composer` holds (null once unmounted: updates then go to the store). */
+  const shownChannelRef = useRef<number | null>(channel?.id ?? null);
+  const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ChatMessage | null>(null);
   const [menu, setMenu] = useState<{ msg: ChatMessage; x: number; y: number } | null>(null);
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [showPins, setShowPins] = useState(false);
   const longPress = useRef<number | undefined>(undefined);
   const feedRef = useRef<HTMLDivElement | null>(null);
@@ -209,12 +226,36 @@ export function TextChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uploading]);
 
-  useEffect(() => {
-    setReplyTo(null);
+  /** Applies a change to a channel's draft, whether it is on screen or stored. */
+  const updateDraft = (channelId: number, fn: (d: ChatDraft) => ChatDraft) => {
+    if (shownChannelRef.current === channelId) setComposer(fn);
+    else setChatDraft(channelId, fn(getChatDraft(channelId)));
+  };
+  const setDraft = (text: string) => setComposer((c) => ({ ...c, text, textClientId: undefined }));
+  const setReplyTo = (msg: ChatMessage | null) => setComposer((c) => ({ ...c, replyTo: msg }));
+
+  // Switching channel: park this channel's draft and bring back the other one's. Layout effect,
+  // so a send finishing in between already sees the new channel in shownChannelRef.
+  const channelId = channel?.id ?? null;
+  useLayoutEffect(() => {
+    const prev = shownChannelRef.current;
+    if (prev === channelId) return;
+    if (prev !== null) setChatDraft(prev, composerRef.current);
+    shownChannelRef.current = channelId;
+    setComposer(channelId !== null ? getChatDraft(channelId) : EMPTY_DRAFT);
     setEditing(null);
     setMenu(null);
     setShowPins(false);
-  }, [channel?.id]);
+    setUploadError(null);
+  }, [channelId]);
+
+  useLayoutEffect(
+    () => () => {
+      if (shownChannelRef.current !== null) setChatDraft(shownChannelRef.current, composerRef.current);
+      shownChannelRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -231,13 +272,16 @@ export function TextChat({
   const stageFile = async (file: File) => {
     setUploadError(null);
     const key = (stagedKey += 1);
+    const target = channel.id;
+    const add = (item: ChatDraft['staged'][number]) =>
+      updateDraft(target, (d) => ({ ...d, staged: [...d.staged, item] }));
     if (!IMAGE_TYPE.test(file.type)) {
-      setStaged((prev) => [...prev, { key, file }]);
+      add({ key, file, clientId: newClientId() });
       return;
     }
     try {
       const preview = await prepareChatImage(file);
-      setStaged((prev) => [...prev, { key, file, preview }]);
+      add({ key, file, preview, clientId: newClientId() });
     } catch {
       setUploadError('No se pudo leer esa imagen.');
       feedback('error');
@@ -302,41 +346,79 @@ export function TextChat({
     chatScale.step(e.deltaY < 0 ? 1 : -1);
   };
 
+  const sendFailed = (err: unknown) => {
+    setUploadError(
+      err instanceof Error && err.message
+        ? err.message
+        : 'No se pudo enviar el mensaje. Sigue en el cuadro: pulsa enviar para reintentar.',
+    );
+    feedback('error');
+  };
+
+  // Everything stays in the draft until the server confirms it; a retry reuses the same
+  // clientId (and the already uploaded file), so it never produces a second message.
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (sending || uploading) return;
+    const target = channel.id;
     const trimmed = draft.trim();
-    if (!trimmed && staged.length === 0) return;
+    const items = staged;
+    if (!trimmed && items.length === 0) return;
 
     const replyId = replyTo?.id;
-    if (staged.length === 0) {
-      if (replyId) onSendMessage(channel.id, trimmed, undefined, replyId);
-      else onSendMessage(channel.id, trimmed);
-      setDraft('');
-      setReplyTo(null);
-      focusLater(draftRef);
+    const clearReply = (d: ChatDraft) => (replyId && d.replyTo?.id === replyId ? null : d.replyTo);
+    setUploadError(null);
+    if (items.length === 0) {
+      const clientId = composer.textClientId ?? newClientId();
+      updateDraft(target, (d) => ({ ...d, textClientId: clientId }));
+      setSending(true);
+      try {
+        await onSendMessage(target, trimmed, undefined, replyId, clientId);
+        updateDraft(target, (d) => ({
+          ...d,
+          text: textAfterSend(d.text, trimmed),
+          textClientId: undefined,
+          replyTo: clearReply(d),
+        }));
+        focusLater(draftRef);
+      } catch (err) {
+        sendFailed(err);
+      } finally {
+        setSending(false);
+      }
       return;
     }
 
     // One message per file; the typed text goes with the first one.
     setUploading(true);
-    setUploadError(null);
     let text = trimmed;
     try {
-      for (const item of staged) {
-        const { url } = item.preview
-          ? await api.uploadChatImage(item.preview, channel.id)
-          : await api.uploadChatFile(item.file, { channelId: channel.id });
-        if (item === staged[0] && replyId) onSendMessage(channel.id, text, url, replyId);
-        else onSendMessage(channel.id, text, url);
-        if (item === staged[0]) setReplyTo(null);
+      for (const item of items) {
+        let url = item.uploadedUrl;
+        if (!url) {
+          const uploaded = item.preview
+            ? await api.uploadChatImage(item.preview, target)
+            : await api.uploadChatFile(item.file, { channelId: target });
+          url = uploaded.url;
+          updateDraft(target, (d) => ({
+            ...d,
+            staged: d.staged.map((p) => (p.key === item.key ? { ...p, uploadedUrl: uploaded.url } : p)),
+          }));
+        }
+        const first = item === items[0];
+        await onSendMessage(target, text, url, first ? replyId : undefined, item.clientId);
+        const sentText = text;
+        updateDraft(target, (d) => ({
+          ...d,
+          staged: d.staged.filter((p) => p.key !== item.key),
+          ...(sentText ? { text: textAfterSend(d.text, sentText), textClientId: undefined } : {}),
+          replyTo: first ? clearReply(d) : d.replyTo,
+        }));
         text = '';
-        setStaged((prev) => prev.filter((p) => p.key !== item.key));
       }
-      setDraft('');
       feedback('uploadDone');
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Error al subir el archivo');
-      feedback('error');
+      sendFailed(err);
     } finally {
       setUploading(false);
     }
@@ -658,7 +740,7 @@ export function TextChat({
             <button
               type="button"
               className="icon-btn-sm"
-              onClick={() => setStaged((prev) => prev.filter((p) => p.key !== item.key))}
+              onClick={() => updateDraft(channel.id, (d) => ({ ...d, staged: d.staged.filter((p) => p.key !== item.key) }))}
               aria-label={item.preview ? 'Quitar imagen' : 'Quitar archivo'}
               disabled={uploading}
             >
@@ -690,7 +772,9 @@ export function TextChat({
               user={currentUser}
               onClose={() => setShowStickers(false)}
               onPick={(sticker) => {
-                onSendMessage(channel.id, '', stickerImageUrl(sticker.id));
+                Promise.resolve(
+                  onSendMessage(channel.id, '', stickerImageUrl(sticker.id), undefined, newClientId()),
+                ).catch(sendFailed);
                 setShowStickers(false);
               }}
             />
@@ -722,7 +806,7 @@ export function TextChat({
             type="submit"
             className="btn-primary"
             aria-label="Enviar mensaje"
-            disabled={!wsConnected || uploading || (!draft.trim() && staged.length === 0)}
+            disabled={!wsConnected || uploading || sending || (!draft.trim() && staged.length === 0)}
           >
             <Send size={16} />
           </button>

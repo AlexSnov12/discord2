@@ -157,7 +157,9 @@ export function App() {
         onCreateChannel={store.createChannel}
         onDeleteChannel={store.deleteChannel}
         onOpenSettings={() => setSettingsOpen(true)}
-        onLogout={() => void store.logout()}
+        onLogout={() => {
+          if (!store.logoutPending) void store.logout();
+        }}
       />
 
       <main className="main-stage">
@@ -189,6 +191,29 @@ export function App() {
             }}
             onDismiss={store.dismissIncomingRing}
           />
+        )}
+        {store.logoutError && (
+          <div className="toast-error" role="alert">
+            <span>{store.logoutError}</span>
+            <span className="toast-actions">
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                disabled={store.logoutPending}
+                onClick={() => void store.logout()}
+              >
+                {store.logoutPending ? 'Cerrando…' : 'Reintentar'}
+              </button>
+              <button
+                type="button"
+                className="icon-btn-sm"
+                aria-label="Cerrar aviso"
+                onClick={store.clearLogoutError}
+              >
+                <X size={14} />
+              </button>
+            </span>
+          </div>
         )}
         {store.appError && (
           <div className="toast-error" role="alert">

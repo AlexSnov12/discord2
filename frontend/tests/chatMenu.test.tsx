@@ -151,7 +151,7 @@ describe('menu actions', () => {
     expect(onEditMessage).toHaveBeenCalledWith(1, 'nuevo');
   });
 
-  it('replies with a quote bar and sends the original id', () => {
+  it('replies with a quote bar and sends the original id', async () => {
     const { onSendMessage } = setup([msg({ id: 4, userId: 9, username: 'beto', content: 'pregunta' })]);
     fireEvent.click(screen.getByRole('button', { name: 'Más acciones' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Responder' }));
@@ -159,8 +159,8 @@ describe('menu actions', () => {
     const input = screen.getByPlaceholderText(/enviar mensaje/i);
     fireEvent.change(input, { target: { value: 'respuesta' } });
     fireEvent.submit(input.closest('form')!);
-    expect(onSendMessage).toHaveBeenCalledWith(1, 'respuesta', undefined, 4);
-    expect(screen.queryByText(/respondiendo a/i)).not.toBeInTheDocument();
+    expect(onSendMessage).toHaveBeenCalledWith(1, 'respuesta', undefined, 4, expect.any(String));
+    await waitFor(() => expect(screen.queryByText(/respondiendo a/i)).not.toBeInTheDocument());
   });
 
   it('shows the quote in a reply, jumps to the original, and says "Mensaje eliminado" if it is gone', () => {
@@ -278,14 +278,14 @@ describe('useRoomStore chat events', () => {
       result.current.editChatMessage(10, 'x');
       result.current.reactToMessage(10, { emoji: '👍' });
       result.current.pinChatMessage(10, true);
-      result.current.sendChatMessage(1, 'r', undefined, 10);
+      void result.current.sendChatMessage(1, 'r', undefined, 10, 'client-id-1');
     });
     const sent = sockets[0]!.send.mock.calls.map((c) => JSON.parse(c[0] as string));
     expect(sent).toEqual([
       { type: 'chat:edit', messageId: 10, content: 'x' },
       { type: 'chat:react', messageId: 10, emoji: '👍' },
       { type: 'chat:pin', messageId: 10, pinned: true },
-      { type: 'chat:send', channelId: 1, content: 'r', replyTo: 10 },
+      { type: 'chat:send', channelId: 1, content: 'r', replyTo: 10, clientId: 'client-id-1' },
     ]);
 
     emit({ type: 'chat:edited', channelId: 1, messageId: 10, content: 'editado', editedAt: 99 });

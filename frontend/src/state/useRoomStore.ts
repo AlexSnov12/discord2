@@ -20,6 +20,7 @@ import type {
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
 import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
+import { clearChatDrafts, newClientId } from './chatDrafts.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard';
 
@@ -132,11 +133,43 @@ export function normalizeStickerReaction(raw: Record<string, unknown>): StickerR
   };
 }
 
+/** How long a chat send waits for the server's confirmation before it counts as failed. */
+export const CHAT_ACK_TIMEOUT_MS = 10_000;
+
+/** WebSocket close codes that mean the session is no longer valid (expired, revoked, logged out). */
+const SESSION_CLOSE_CODES = new Set([4001, 4002]);
+
+interface PendingSend {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+/**
+ * Merges a freshly fetched history page into the cached list: the server copy wins inside the
+ * page's id range (edits, reactions, deletions made while offline), older cached messages
+ * (beyond the page) are kept, and newer ones that arrived live meanwhile are not lost.
+ */
+export function mergeHistory(cached: ChatMessage[] | undefined, fresh: ChatMessage[]): ChatMessage[] {
+  if (!cached || cached.length === 0) return fresh;
+  if (fresh.length === 0) return [];
+  const ids = fresh.map((m) => m.id);
+  const minId = Math.min(...ids);
+  const maxId = Math.max(...ids);
+  return [
+    ...cached.filter((m) => m.id < minId),
+    ...fresh,
+    ...cached.filter((m) => m.id > maxId),
+  ];
+}
+
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<number | null>(null);
@@ -178,6 +211,26 @@ export function useRoomStore() {
   const loadedChannelsRef = useRef<Set<number>>(new Set());
   const activeVoiceRef = useRef<number | null>(null);
   activeVoiceRef.current = activeVoiceChannelId;
+  const activeChannelRef = useRef<number | null>(null);
+  activeChannelRef.current = activeChannelId;
+  /** Chat sends waiting for the server's ack, by clientId. */
+  const pendingSendsRef = useRef<Map<string, PendingSend>>(new Map());
+
+  const settleSend = useCallback((clientId: string, err?: Error) => {
+    const pending = pendingSendsRef.current.get(clientId);
+    if (!pending) return;
+    pendingSendsRef.current.delete(clientId);
+    window.clearTimeout(pending.timer);
+    if (err) pending.reject(err);
+    else pending.resolve();
+  }, []);
+
+  const failAllSends = useCallback(
+    (message: string) => {
+      for (const clientId of [...pendingSendsRef.current.keys()]) settleSend(clientId, new Error(message));
+    },
+    [settleSend],
+  );
 
   const loadMessages = useCallback(async (channelId: number) => {
     try {
@@ -185,7 +238,7 @@ export function useRoomStore() {
       loadedChannelsRef.current.add(channelId);
       setMessagesByChannel((prev) => ({
         ...prev,
-        [channelId]: history,
+        [channelId]: mergeHistory(prev[channelId], history),
       }));
       api
         .getChannelPins(channelId)
@@ -243,7 +296,10 @@ export function useRoomStore() {
       setOnlineUsers([]);
       setPlaylist(INITIAL_PLAYLIST);
       setPlaylistJoined(false);
+      setPinsByChannel({});
+      setUnreadByChannel({});
       loadedChannelsRef.current.clear();
+      clearChatDrafts();
       return;
     }
 
@@ -291,6 +347,11 @@ export function useRoomStore() {
         if (dropped) {
           dropped = false;
           feedback('reconnect');
+          // Whatever happened while offline (new, edited, deleted messages) was not pushed to us:
+          // re-read the channel on screen and let the others reload when opened again.
+          const current = activeChannelRef.current;
+          loadedChannelsRef.current = new Set();
+          if (current !== null) void loadMessages(current);
         }
         if (activeVoiceRef.current !== null) {
           socket.send(JSON.stringify({ type: 'voice:join', channelId: activeVoiceRef.current }));
@@ -315,8 +376,11 @@ export function useRoomStore() {
             return;
           }
 
-          if (type === 'chat:message') {
+          if (type === 'chat:ack') {
+            if (typeof data.clientId === 'string') settleSend(data.clientId);
+          } else if (type === 'chat:message') {
             const msg = normalizeMessage(data);
+            if (typeof data.clientId === 'string' && msg.userId === userIdRef.current) settleSend(data.clientId);
             const looking =
               viewingChannelRef.current === msg.channelId &&
               (typeof document === 'undefined' || document.visibilityState !== 'hidden');
@@ -459,7 +523,12 @@ export function useRoomStore() {
                   ? 'URL inválida: solo se permiten enlaces http:// o https://'
                   : 'Error en tiempo real';
             if (requestType === 'sticker:react' && code !== 'COOLDOWN') setStickerCooldownUntil(0);
-            if (code === 'COOLDOWN' && requestType === 'sticker:react') {
+            if (requestType === 'chat:send' && typeof data.clientId === 'string') {
+              // Shown by the composer, which keeps the draft.
+              settleSend(data.clientId, new Error(errMsg));
+            } else if (code === 'RATE_LIMITED' && !requestType && pendingSendsRef.current.size > 0) {
+              failAllSends('Vas demasiado rápido: espera un momento y vuelve a enviar.');
+            } else if (code === 'COOLDOWN' && requestType === 'sticker:react') {
               const wait = typeof data.retryAfterMs === 'number' ? data.retryAfterMs : STICKER_COOLDOWN_MS;
               setStickerCooldownUntil(Date.now() + Math.max(0, wait));
             } else if (
@@ -482,11 +551,19 @@ export function useRoomStore() {
           wsRef.current = null;
         }
         if (disposed) return;
+        failAllSends(
+          'Se perdió la conexión antes de que el servidor confirmara el envío. Tu mensaje sigue aquí: pulsa enviar para reintentar.',
+        );
 
-        if (event.code === 4001) {
+        if (SESSION_CLOSE_CODES.has(event.code)) {
+          // The server ended this session (expired, revoked or closed from another device).
           setWsStatus('unauthorized');
           setUser(null);
-          setAuthError('Tu sesión expiró. Inicia sesión de nuevo.');
+          setAuthError(
+            /revoc|revok|logout|cerr/i.test(String(event.reason ?? ''))
+              ? 'Tu sesión se cerró. Inicia sesión de nuevo.'
+              : 'Tu sesión expiró. Inicia sesión de nuevo.',
+          );
           return;
         }
 
@@ -513,7 +590,7 @@ export function useRoomStore() {
         wsRef.current = null;
       }
     };
-  }, [user]);
+  }, [user, loadMessages, settleSend, failAllSends]);
 
   const sendWs = useCallback((payload: ClientWsMessage): boolean => {
     const socket = wsRef.current;
@@ -556,16 +633,29 @@ export function useRoomStore() {
     [],
   );
 
+  /**
+   * Logs out only once the server confirmed it: if the request fails (no network, server down)
+   * the session is still valid and would come back on reload, so we say so and stay signed in.
+   * A 401 means the session was already gone, which is just as good.
+   */
   const logout = useCallback(async () => {
+    setLogoutPending(true);
+    setLogoutError(null);
     try {
       await api.logout();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setLogoutError('No se pudo cerrar la sesión: el servidor no respondió. Sigues conectado; vuelve a intentarlo.');
+        return;
+      }
     } finally {
-      setWsStatus('disconnected');
-      setUser(null);
-      setPlaylistJoined(false);
-      setActiveVoiceChannelId(null);
-      setAuthError(null);
+      setLogoutPending(false);
     }
+    setWsStatus('disconnected');
+    setUser(null);
+    setPlaylistJoined(false);
+    setActiveVoiceChannelId(null);
+    setAuthError(null);
   }, []);
 
   const clearUnread = useCallback((channelId: number) => {
@@ -668,19 +758,49 @@ export function useRoomStore() {
     [activeChannelId, activeVoiceChannelId],
   );
 
+  /**
+   * Sends a chat message and resolves once the server confirms it (its broadcast or `chat:ack`
+   * carries our clientId). Rejects on a server error, a dropped connection or no answer in
+   * CHAT_ACK_TIMEOUT_MS; retrying with the same clientId never creates a second message.
+   */
   const sendChatMessage = useCallback(
-    (channelId: number, content: string, attachmentUrl?: string, replyTo?: number) => {
+    (
+      channelId: number,
+      content: string,
+      attachmentUrl?: string,
+      replyTo?: number,
+      clientId: string = newClientId(),
+    ): Promise<void> => {
       const trimmed = content.trim();
-      if (!trimmed && !attachmentUrl) return;
-      sendWs({
-        type: 'chat:send',
-        channelId,
-        content: trimmed,
-        ...(attachmentUrl ? { attachmentUrl } : {}),
-        ...(replyTo ? { replyTo } : {}),
+      if (!trimmed && !attachmentUrl) return Promise.resolve();
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error('Sin conexión con el servidor. Tu mensaje sigue aquí: envíalo al reconectar.'));
+      }
+      settleSend(clientId, new Error('Reintentando'));
+      return new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(
+          () =>
+            settleSend(
+              clientId,
+              new Error('El servidor no confirmó el envío. Tu mensaje sigue aquí: pulsa enviar para reintentar.'),
+            ),
+          CHAT_ACK_TIMEOUT_MS,
+        );
+        pendingSendsRef.current.set(clientId, { resolve, reject, timer });
+        socket.send(
+          JSON.stringify({
+            type: 'chat:send',
+            channelId,
+            content: trimmed,
+            ...(attachmentUrl ? { attachmentUrl } : {}),
+            ...(replyTo ? { replyTo } : {}),
+            clientId,
+          } satisfies ClientWsMessage),
+        );
       });
     },
-    [sendWs],
+    [settleSend],
   );
 
   const editChatMessage = useCallback(
@@ -849,6 +969,9 @@ export function useRoomStore() {
     login,
     register,
     logout,
+    logoutPending,
+    logoutError,
+    clearLogoutError: () => setLogoutError(null),
     updateProfile: async (input: {
       username?: string;
       displayName?: string | null;

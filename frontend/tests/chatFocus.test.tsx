@@ -75,7 +75,7 @@ describe('focus management around reply and edit', () => {
     fireEvent.change(draft(), { target: { value: 'respuesta' } });
     draft().blur();
     fireEvent.submit(draft().closest('form')!);
-    expect(onSend).toHaveBeenCalledWith(1, 'respuesta', undefined, 1);
+    expect(onSend).toHaveBeenCalledWith(1, 'respuesta', undefined, 1, expect.any(String));
     await waitFor(() => expect(draft()).toHaveFocus());
   });
 });
