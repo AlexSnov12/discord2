@@ -89,6 +89,7 @@ detect_force_recreate_services() {
     [ "${recreate_livekit}" -eq 1 ] && FORCE_RECREATE_SERVICES+=(livekit)
     [ "${recreate_duckdns}" -eq 1 ] && FORCE_RECREATE_SERVICES+=(duckdns)
   fi
+  return 0
 }
 
 # Todo 'docker compose up' pasa por sincronizar-estado.sh levantar: toma el cerrojo de la
