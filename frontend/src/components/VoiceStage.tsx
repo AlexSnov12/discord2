@@ -521,28 +521,34 @@ function RemoteAudioRenderer({
   gainRef.current = effectiveGain;
   const levelingRef = useRef(leveling);
   levelingRef.current = leveling;
+  // Web Audio only when it is needed (boost above 100 % or leveling): at 100 % or less the
+  // plain element keeps playing exactly as before (browser echo cancellation included).
+  const useWebAudio = leveling || gain * masterGain > 1.0001;
 
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     entry.track.attach(el);
-    // Web Audio path (gain above 100 % + limiter). The element keeps consuming the stream,
-    // muted, because Chrome needs that to feed remote WebRTC audio into Web Audio.
-    const mst = entry.track.mediaStreamTrack;
-    const channel = mst
-      ? voicePlayback.attach(mst, { gain: gainRef.current, leveling: levelingRef.current })
-      : null;
-    channelRef.current = channel;
-    if (channel) {
-      el.muted = true;
-    }
-
     return () => {
-      channel?.dispose();
-      channelRef.current = null;
       entry.track.detach(el);
     };
   }, [entry.track]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    const mst = entry.track.mediaStreamTrack;
+    if (!el || !useWebAudio || !mst) return;
+    // The element keeps consuming the stream, muted, because Chrome needs that to feed
+    // remote WebRTC audio into Web Audio.
+    const channel = voicePlayback.attach(mst, { gain: gainRef.current, leveling: levelingRef.current });
+    if (!channel) return;
+    channelRef.current = channel;
+    el.muted = true;
+    return () => {
+      channel.dispose();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [entry.track, useWebAudio]);
 
   useEffect(() => {
     const el = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
@@ -553,14 +559,14 @@ function RemoteAudioRenderer({
       el.muted = true;
       return;
     }
-    // Fallback without Web Audio: the element caps at 100 %. Muting leaves `volume` alone.
+    // Plain element (no boost, or no Web Audio here): caps at 100 %. Muting leaves `volume` alone.
     const clamped = Math.min(1, Math.max(0, gain * masterGain));
     el.muted = deafened || autoMuted || clamped === 0;
     el.volume = clamped;
     if (outputDeviceId && typeof el.setSinkId === 'function') {
       void el.setSinkId(outputDeviceId).catch(() => undefined);
     }
-  }, [effectiveGain, gain, deafened, autoMuted, masterGain, outputDeviceId, entry.track]);
+  }, [effectiveGain, gain, deafened, autoMuted, masterGain, outputDeviceId, entry.track, useWebAudio]);
 
   useEffect(() => {
     channelRef.current?.setLeveling(leveling);

@@ -2,8 +2,10 @@
  * Web Audio playback of the remote call audio in the browser (the desktop app with the native
  * engine plays it in Rust instead).
  *
- * `HTMLMediaElement.volume` stops at 1.0, so voices that arrive quiet can't be raised. Every
- * remote track goes through its own chain and a shared master bus:
+ * `HTMLMediaElement.volume` stops at 1.0, so voices that arrive quiet can't be raised. A remote
+ * track that needs more than 100 % in total (person × general) or voice leveling goes through
+ * its own chain and a shared master bus (the rest keep playing on their plain `<audio>`, so the
+ * usual case behaves exactly as before, browser echo cancellation included):
  *
  *   track → [leveler: soft compressor, optional] → GainNode (person) ─┐
  *   track → …                                                         ├→ GainNode (master)
