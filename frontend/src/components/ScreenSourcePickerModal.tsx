@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AppWindow, Monitor, RefreshCw, X } from 'lucide-react';
-import type { NativeCaptureSource } from '../utils/nativeBridge.js';
+import type { DesktopCaptureThumbnail, NativeCaptureSource } from '../utils/nativeBridge.js';
 import { getFullscreenElement } from '../utils/fullscreenStage.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { EmptyState } from './ui/EmptyState.js';
@@ -33,6 +33,62 @@ export function formatSourceTitle(source: NativeCaptureSource): string {
     if (match) return `Pantalla ${match[1]}`;
   }
   return source.title;
+}
+
+/**
+ * Attaches Electron `desktopCapturer` thumbnails onto `native-client` capture sources.
+ * Matches windows by exact decimal HWND (`window:<id>`) first and falls back to title;
+ * matches displays by `\\.\DISPLAY<n>` index or display order.
+ */
+export function mergeCaptureThumbnails(
+  sources: NativeCaptureSource[],
+  thumbnails: DesktopCaptureThumbnail[],
+): NativeCaptureSource[] {
+  if (thumbnails.length === 0) return sources;
+
+  const byWindowId = new Map<string, DesktopCaptureThumbnail>();
+  const byDisplayIndex = new Map<number, DesktopCaptureThumbnail>();
+  const byName = new Map<string, DesktopCaptureThumbnail[]>();
+  const sourceTitleCount = new Map<string, number>();
+
+  for (const s of sources) {
+    if (s.kind !== 'window') continue;
+    const key = s.title.trim().toLocaleLowerCase();
+    if (key) sourceTitleCount.set(key, (sourceTitleCount.get(key) ?? 0) + 1);
+  }
+
+  for (const t of thumbnails) {
+    if (!t.thumbnailDataUrl) continue;
+    if (t.windowId) byWindowId.set(t.windowId, t);
+    if (typeof t.displayIndex === 'number') byDisplayIndex.set(t.displayIndex, t);
+    const key = t.name.trim().toLocaleLowerCase();
+    if (key) {
+      const list = byName.get(key) ?? [];
+      list.push(t);
+      byName.set(key, list);
+    }
+  }
+
+  let displaySeq = 0;
+  return sources.map((source) => {
+    let match: DesktopCaptureThumbnail | undefined;
+    if (source.kind === 'display') {
+      const m = /^\\\\\.\\DISPLAY(\d+)$/i.exec(source.title.trim());
+      const idx = m ? Number(m[1]) - 1 : displaySeq;
+      displaySeq++;
+      match = byDisplayIndex.get(idx);
+    } else if (source.kind === 'window') {
+      match = byWindowId.get(source.id);
+      if (!match) {
+        const key = source.title.trim().toLocaleLowerCase();
+        const candidates = byName.get(key);
+        if (sourceTitleCount.get(key) === 1 && candidates && candidates.length === 1) {
+          match = candidates[0];
+        }
+      }
+    }
+    return match?.thumbnailDataUrl ? { ...source, thumbnailUrl: match.thumbnailDataUrl } : source;
+  });
 }
 
 function sortSources(sources: NativeCaptureSource[]): NativeCaptureSource[] {
@@ -268,9 +324,18 @@ export function ScreenSourcePickerModal({
                     }}
                     disabled={starting}
                   >
+                    <div className="source-picker-thumb" aria-hidden="true">
+                      {source.thumbnailUrl ? (
+                        <img src={source.thumbnailUrl} alt="" />
+                      ) : (
+                        <span className="source-picker-thumb-empty">
+                          {isDisplay ? <Monitor size={28} /> : <AppWindow size={28} />}
+                        </span>
+                      )}
+                    </div>
                     <div className="source-picker-item-head">
                       <span className="source-picker-icon" aria-hidden="true">
-                        {isDisplay ? <Monitor size={18} /> : <AppWindow size={18} />}
+                        {isDisplay ? <Monitor size={16} /> : <AppWindow size={16} />}
                       </span>
                       <span className="source-picker-kind">{sourceKindLabel(source.kind)}</span>
                     </div>

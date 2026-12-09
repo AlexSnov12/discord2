@@ -8,6 +8,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const IPC = Object.freeze({
   nativeRequest: 'discord2:native-request',
   nativeEvent: 'discord2:native-event',
+  captureThumbnails: 'discord2:capture-thumbnails',
   openServerSetup: 'discord2:open-server-setup',
   probeLocalRtc: 'discord2:probe-local-rtc',
   localRtcHosts: 'discord2:local-rtc-hosts',
@@ -42,6 +43,8 @@ contextBridge.exposeInMainWorld(
     nativeRequest: (request) => ipcRenderer.invoke(IPC.nativeRequest, request),
     /** Subscribes to native media events; returns an unsubscribe function. */
     onNativeEvent: (callback) => subscribe(IPC.nativeEvent, callback),
+    /** Screen/window thumbnails from Electron's desktopCapturer (for the native source picker). */
+    getCaptureThumbnails: () => ipcRenderer.invoke(IPC.captureThumbnails),
     /** Goes back to the bundled server picker. */
     openServerSetup: () => ipcRenderer.send(IPC.openServerSetup),
     /** True when the LiveKit RTC port is served on this machine's loopback (local RTC shortcut). */

@@ -58,7 +58,10 @@ import {
   summarizeScreenShareSettings,
   type ScreenShareSettings,
 } from './ScreenShareMenu.js';
-import { ScreenSourcePickerModal } from './ScreenSourcePickerModal.js';
+import {
+  ScreenSourcePickerModal,
+  mergeCaptureThumbnails,
+} from './ScreenSourcePickerModal.js';
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
   applyScreenShareJitterBuffer,
@@ -99,6 +102,7 @@ import { setRemoteSpeaking, useDuckFactor } from '../utils/playlistDucking.js';
 import { publishOverlayTopic } from '../overlay/feed.js';
 import { TOPIC_VOICE, type OverlayVoiceTopic } from '../overlay/topics.js';
 import {
+  getDesktopCaptureThumbnails,
   isViewerParticipant,
   nativeBridge,
   parseNativeParticipants,
@@ -712,6 +716,7 @@ export function VoiceStage({
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [startingNativeShare, setStartingNativeShare] = useState(false);
+  const [stoppingNativeShare, setStoppingNativeShare] = useState(false);
 
   const syncRoomSnapshot = useCallback((room: Room) => {
     const native = nativeModeRef.current;
@@ -1319,9 +1324,13 @@ export function VoiceStage({
     setSourcesLoading(true);
     setSourcesError(null);
     try {
-      const sources = await nativeBridge.listCaptureSources();
-      setCaptureSources(sources);
-      return sources;
+      const [sources, thumbnails] = await Promise.all([
+        nativeBridge.listCaptureSources(),
+        getDesktopCaptureThumbnails(),
+      ]);
+      const merged = mergeCaptureThumbnails(sources, thumbnails);
+      setCaptureSources(merged);
+      return merged;
     } catch (err) {
       const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       setSourcesError(msg || 'No se pudieron obtener las pantallas y ventanas disponibles.');
@@ -1333,19 +1342,24 @@ export function VoiceStage({
 
   const toggleScreenShare = async () => {
     if (nativeModeRef.current) {
+      if (stoppingNativeShare) return;
       if (screenSharing) {
+        // Update the UI immediately while the native capture thread drains/joins.
+        setScreenSharing(false);
+        setActiveShare(null);
+        setNativePreviewUrl(null);
+        setStoppingNativeShare(true);
         try {
           await nativeBridge.stopScreenShare();
-          setScreenSharing(false);
-          setActiveShare(null);
-          setNativePreviewUrl(null);
         } catch (err) {
           const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
           setErrorMsg(
             msg
-              ? `No se pudo compartir pantalla (cliente nativo): ${msg}`
-              : 'No se pudo compartir pantalla con el cliente nativo.',
+              ? `No se pudo detener la compartición de pantalla (cliente nativo): ${msg}`
+              : 'No se pudo detener la compartición de pantalla con el cliente nativo.',
           );
+        } finally {
+          setStoppingNativeShare(false);
         }
         return;
       }
@@ -2064,6 +2078,7 @@ export function VoiceStage({
 
             <ScreenShareMenu
               sharing={screenSharing}
+              disabled={stoppingNativeShare}
               settings={shareSettings}
               onChange={updateShareSettings}
               onStart={() => void toggleScreenShare()}

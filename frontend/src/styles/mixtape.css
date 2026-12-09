@@ -1414,6 +1414,30 @@ input[type='checkbox']:not(.ui-switch) {
   cursor: not-allowed;
 }
 
+.source-picker-thumb {
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--mx-asfalto);
+  border: 1px solid var(--mx-linea-fuerte);
+}
+
+.source-picker-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.source-picker-thumb-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mx-polvo);
+}
+
 .source-picker-item-head {
   display: flex;
   align-items: center;

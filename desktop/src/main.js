@@ -38,6 +38,7 @@ const { SidecarManager } = require('./sidecar');
 const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
+const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
@@ -422,6 +423,10 @@ function setupIpc() {
   ipcMain.handle(IPC.nativeRequest, async (event, request) => {
     if (!isTrustedSender(event)) throw new Error('Origen no autorizado para el cliente nativo');
     return forwarder.request(request);
+  });
+  ipcMain.handle(IPC.captureThumbnails, async (event) => {
+    if (!isTrustedSender(event)) return [];
+    return collectCaptureThumbnails({ desktopCapturer });
   });
   ipcMain.on(IPC.openServerSetup, (event) => {
     if (isTrustedSender(event)) openServerSetup();
