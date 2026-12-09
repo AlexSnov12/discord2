@@ -93,6 +93,7 @@ export function StreamReactionOverlay({
         <div className="stream-picker-anchor">
           <StickerPicker
             user={reactions.user}
+            layout="bar"
             disabled={cooldownSec > 0}
             notice={
               cooldownSec > 0

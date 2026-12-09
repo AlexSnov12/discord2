@@ -39,21 +39,25 @@ describe('StickerPicker', () => {
     vi.restoreAllMocks();
   });
 
-  it('lists packs as tabs and switches between them', async () => {
+  it('groups server packs under Stikers base and filters by pack', async () => {
     render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} />);
     // Always opens on Favoritos.
     expect(await screen.findByRole('tab', { name: 'Favoritos' })).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
-    expect(screen.getByRole('tab', { name: 'Gatitos' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
+    expect(screen.getByRole('tab', { name: 'Stikers base' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('button', { name: 'Sticker' })).toHaveLength(3);
+
+    const select = screen.getByLabelText('Paquete de stikers base');
+    fireEvent.change(select, { target: { value: 'p1' } });
     expect(screen.getAllByRole('button', { name: 'Sticker' })).toHaveLength(2);
-    fireEvent.click(screen.getByRole('tab', { name: 'Perritos' }));
+    fireEvent.change(select, { target: { value: 'p2' } });
     expect(screen.getAllByRole('button', { name: 'Sticker' })).toHaveLength(1);
   });
 
   it('calls onPick with the chosen sticker', async () => {
     const onPick = vi.fn();
     render(<StickerPicker user={ana} onPick={onPick} onClose={() => undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     fireEvent.click((await screen.findAllByRole('button', { name: 'Sticker' }))[0]!);
     expect(onPick).toHaveBeenCalledWith(packs[0]!.stickers[0]);
   });
@@ -61,21 +65,24 @@ describe('StickerPicker', () => {
   it('disables stickers and shows the notice while disabled', async () => {
     render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} disabled notice="Espera 7 s" />);
     expect(await screen.findByText('Espera 7 s')).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     for (const b of screen.getAllByRole('button', { name: 'Sticker' })) expect(b).toBeDisabled();
   });
 
   it('shows the delete button only to the importer or an admin', async () => {
     const { unmount } = render(<StickerPicker user={other} onPick={() => undefined} onClose={() => undefined} />);
-    await screen.findByRole('tab', { name: 'Gatitos' });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
+    fireEvent.change(screen.getByLabelText('Paquete de stikers base'), { target: { value: 'p1' } });
     expect(screen.queryByRole('button', { name: 'Borrar paquete' })).toBeNull();
     unmount();
     const owner = render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
+    fireEvent.change(screen.getByLabelText('Paquete de stikers base'), { target: { value: 'p1' } });
     expect(await screen.findByRole('button', { name: 'Borrar paquete' })).toBeInTheDocument();
     owner.unmount();
     render(<StickerPicker user={admin} onPick={() => undefined} onClose={() => undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
+    fireEvent.change(screen.getByLabelText('Paquete de stikers base'), { target: { value: 'p1' } });
     expect(await screen.findByRole('button', { name: 'Borrar paquete' })).toBeInTheDocument();
   });
 
@@ -93,7 +100,8 @@ describe('StickerPicker', () => {
 
     const good = new File(['zip'], 'gatos.wastickers');
     fireEvent.change(input, { target: { files: [good] } });
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Perritos' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Stikers base' })).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.getByTestId('sticker-grid-base')).toBeInTheDocument();
     const call = fetchMock.mock.calls.find(([u]) => String(u).startsWith('/api/stickers/packs'))!;
     expect(call[0]).toBe('/api/stickers/packs?name=gatos.wastickers');
     expect((call[1] as RequestInit).body).toBe(good);
@@ -106,8 +114,30 @@ describe('StickerPicker', () => {
   it('closes with Escape', async () => {
     const onClose = vi.fn();
     render(<StickerPicker user={ana} onPick={() => undefined} onClose={onClose} />);
-    await screen.findByRole('tab', { name: 'Gatitos' });
+    await screen.findByRole('tab', { name: 'Stikers base' });
     fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('in bar layout renders horizontal strip, close button and scrolls horizontally on wheel', async () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <StickerPicker user={ana} layout="bar" notice="Un sticker cada 5 s" onPick={() => undefined} onClose={onClose} />,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Stickers' });
+    expect(dialog).toHaveClass('is-bar');
+    expect(screen.getByText('Un sticker cada 5 s')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
+    const grid = container.querySelector('.sticker-grid') as HTMLDivElement;
+    Object.defineProperty(grid, 'scrollWidth', { configurable: true, value: 600 });
+    Object.defineProperty(grid, 'clientWidth', { configurable: true, value: 200 });
+    grid.scrollLeft = 0;
+
+    fireEvent.wheel(grid, { deltaY: 80 });
+    expect(grid.scrollLeft).toBe(80);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar stickers' }));
     expect(onClose).toHaveBeenCalled();
   });
 });
@@ -127,7 +157,7 @@ describe('TextChat stickers', () => {
     const onSend = vi.fn();
     render(<TextChat channel={channel} messages={[]} onlineUsers={[]} wsConnected currentUser={ana} onSendMessage={onSend} />);
     fireEvent.click(screen.getByRole('button', { name: 'Stickers' }));
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     fireEvent.click((await screen.findAllByRole('button', { name: 'Sticker' }))[0]!);
     expect(onSend).toHaveBeenCalledWith(5, '', '/api/stickers/aaaaaaaa-0001/image');
     expect(screen.queryByRole('dialog', { name: 'Stickers' })).toBeNull();

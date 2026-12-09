@@ -269,6 +269,7 @@ describe('LocalNativeBroadcastTile con reacciones', () => {
 
     fireEvent.click(reactBtn);
     const picker = screen.getByRole('dialog', { name: 'Stickers' });
+    expect(picker).toHaveClass('is-bar');
     const anchor = container.querySelector('.stream-picker-anchor') as HTMLElement;
     const media = container.querySelector('.stream-media') as HTMLElement;
     expect(anchor).toContainElement(picker);

@@ -1400,8 +1400,9 @@ h4 {
 
 .stream-picker-anchor {
   position: absolute;
-  right: 0.75rem;
-  bottom: 3.25rem;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 35;
 }
 
@@ -1410,7 +1411,8 @@ h4 {
   left: auto;
   right: auto;
   bottom: auto;
-  max-height: min(22rem, calc(100vh - 6rem));
+  width: 100%;
+  max-height: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2035,12 +2037,36 @@ h4 {
 }
 
 .player-column {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
   padding: 1rem;
   gap: 0;
+}
+
+.playlist-picker-bar {
+  position: absolute;
+  left: 1rem;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 35;
+}
+
+.panel-stage.is-fullscreen .playlist-picker-bar {
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0.5rem;
+}
+
+.playlist-picker-bar .sticker-picker {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  max-height: calc(100vh - 4rem);
 }
 
 .player-frame {
@@ -3076,6 +3102,91 @@ button.chat-image-wrap {
   border: 1px solid transparent;
   border-radius: var(--mx-radius);
   cursor: pointer;
+}
+
+.sticker-tab-label {
+  width: auto;
+  padding: 0 0.55rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--mx-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sticker-pack-select {
+  max-width: 13rem;
+  min-width: 0;
+  padding: 0.15rem 0.4rem;
+  font-size: var(--mx-text-xs);
+}
+
+.sticker-notice-inline {
+  margin-left: auto;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sticker-close-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.sticker-notice-inline + .sticker-close-btn {
+  margin-left: 0.25rem;
+}
+
+/* Franja baja horizontal (3 filas desplazables con la rueda del ratón). */
+.sticker-picker.is-bar {
+  width: 100%;
+  max-height: none;
+  gap: 0.3rem;
+  padding: 0.4rem 0.5rem;
+}
+
+.sticker-picker.is-bar .sticker-tabs {
+  align-items: center;
+}
+
+.sticker-picker.is-bar .sticker-tab {
+  height: var(--mx-control-h-sm);
+  min-width: var(--mx-control-h-sm);
+}
+
+.sticker-picker.is-bar .sticker-tab:not(.sticker-tab-label) {
+  width: var(--mx-control-h-sm);
+}
+
+.sticker-picker.is-bar .sticker-grid {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(3, 42px);
+  grid-auto-columns: 42px;
+  gap: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+
+.sticker-picker.is-bar .sticker-more {
+  grid-column: auto;
+  grid-row: 1 / -1;
+  align-items: center;
+}
+
+.sticker-picker.is-bar .sticker-empty {
+  margin: 0.25rem 0;
+}
+
+.sticker-picker.is-bar.is-creating {
+  width: min(34rem, 100%);
+  max-height: min(36rem, calc(100vh - 4rem));
+  margin-left: auto;
 }
 
 .sticker-tab img {

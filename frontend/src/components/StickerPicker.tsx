@@ -6,7 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import { LayoutGrid, Pencil, Plus, Star, Trash2, Upload, UserRound, Volume2 } from "lucide-react";
+import { Layers, LayoutGrid, Pencil, Plus, Star, Trash2, Upload, UserRound, Volume2, X } from "lucide-react";
 import { api, stickerImageUrl } from "../api/client.js";
 import {
   getStickerFavoriteIds,
@@ -24,6 +24,8 @@ interface StickerPickerProps {
   disabled?: boolean;
   /** Notice shown above the grid (e.g. an active reaction cooldown). */
   notice?: string | null;
+  /** 'bar' renders a compact full-width horizontal strip (3 rows) with mouse-wheel horizontal scroll. */
+  layout?: "popover" | "bar";
 }
 
 /**
@@ -127,6 +129,7 @@ export function resetStickerPacksCache(): void {
 export const ALL_TAB_ID = "__all__";
 export const FAV_TAB_ID = "__fav__";
 export const MINE_TAB_ID = "__mine__";
+export const BASE_TAB_ID = "__base__";
 /** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
 export const ALL_PAGE_SIZE = 120;
 
@@ -143,10 +146,13 @@ export function StickerPicker({
   onClose,
   disabled,
   notice,
+  layout = "popover",
 }: StickerPickerProps) {
+  const isBar = layout === "bar";
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
   const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
+  const [basePackId, setBasePackId] = useState<string>(ALL_TAB_ID);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -172,9 +178,9 @@ export function StickerPicker({
         current === ALL_TAB_ID ||
         current === FAV_TAB_ID ||
         current === MINE_TAB_ID ||
-        (current && list.some((p) => p.id === current))
+        current === BASE_TAB_ID
           ? current
-          : (list[0]?.id ?? null),
+          : BASE_TAB_ID,
       );
     } catch (err) {
       setPacks((prev) => prev ?? []);
@@ -238,7 +244,8 @@ export function StickerPicker({
         packsCache = next;
         return next;
       });
-      setActiveId(pack.id);
+      setActiveId(BASE_TAB_ID);
+      setBasePackId(pack.id);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "No se pudo importar el paquete",
@@ -295,6 +302,41 @@ export function StickerPicker({
   const showFav = activeId === FAV_TAB_ID;
   const favSet = useMemo(() => new Set(favorites), [favorites]);
   const showMine = activeId === MINE_TAB_ID;
+  const showBase = activeId === BASE_TAB_ID;
+  const basePacks = packs ?? [];
+  const selectedBasePack = useMemo(() => {
+    if (basePacks.length === 1) return basePacks[0]!;
+    if (basePackId === ALL_TAB_ID) return null;
+    return basePacks.find((p) => p.id === basePackId) ?? null;
+  }, [basePacks, basePackId]);
+  const baseStickers = useMemo(() => {
+    if (selectedBasePack) {
+      return selectedBasePack.stickers.map((sticker) => ({
+        sticker,
+        packName: selectedBasePack.name,
+      }));
+    }
+    const out: Array<{ sticker: StickerInfo; packName: string }> = [];
+    for (const p of basePacks) {
+      for (const sticker of p.stickers) out.push({ sticker, packName: p.name });
+    }
+    return out;
+  }, [basePacks, selectedBasePack]);
+
+  const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isBar || !stripEl) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      if (stripEl.scrollWidth <= stripEl.clientWidth) return;
+      const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? stripEl.clientWidth : 1;
+      stripEl.scrollLeft += e.deltaY * scale;
+      e.preventDefault();
+    };
+    stripEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => stripEl.removeEventListener("wheel", onWheel);
+  }, [isBar, stripEl]);
   const favStickers = useMemo(() => {
     const byId = new Map<string, { sticker: StickerInfo; packName: string }>();
     for (const f of favInfos.values()) byId.set(f.id, { sticker: f, packName: f.packName });
@@ -332,7 +374,8 @@ export function StickerPicker({
     }
   };
 
-  const active = packs?.find((p) => p.id === activeId) ?? null;
+  const canDelete = (p: StickerPack) =>
+    !!user && (user.role === "admin" || p.userId === user.id);
   const allStickers = useMemo(() => {
     const q = norm(query.trim());
     const out: Array<{ sticker: StickerInfo; packName: string }> = [];
@@ -361,8 +404,6 @@ export function StickerPicker({
     io.observe(node);
     return () => io.disconnect();
   }, [hasMore, visible]);
-  const canDelete = (p: StickerPack) =>
-    !!user && (user.role === "admin" || p.userId === user.id);
 
   const renderCell = (
     s: StickerInfo,
@@ -425,7 +466,7 @@ export function StickerPicker({
 
   return (
     <div
-      className={`sticker-picker${creating ? " is-creating" : ""}`}
+      className={`sticker-picker${isBar ? " is-bar" : ""}${creating ? " is-creating" : ""}`}
       ref={rootRef}
       role="dialog"
       aria-label="Stickers"
@@ -478,32 +519,22 @@ export function StickerPicker({
         >
           <UserRound size={16} />
         </button>
-        {(packs ?? []).map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            aria-selected={p.id === activeId}
-            aria-label={p.name}
-            title={p.name}
-            className={`sticker-tab ${p.id === activeId ? "active" : ""}`}
-            onClick={() => setActiveId(p.id)}
-            ref={(el) => {
-              if (el && p.id === activeId)
-                el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-            }}
-          >
-            {p.stickers[0] ? (
-              <img
-                src={stickerImageUrl(p.stickers[0].id)}
-                alt=""
-                loading="lazy"
-              />
-            ) : (
-              p.name.slice(0, 2)
-            )}
-          </button>
-        ))}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={showBase}
+          aria-label="Stikers base"
+          title={`Stikers base (${basePacks.reduce((n, p) => n + p.stickers.length, 0)})`}
+          className={`sticker-tab sticker-tab-label ${showBase ? "active" : ""}`}
+          onClick={() => {
+            setActiveId(BASE_TAB_ID);
+            setEditSounds(false);
+            setSelectedId(null);
+          }}
+        >
+          <Layers size={15} />
+          <span>Stikers base</span>
+        </button>
         <button
           type="button"
           className="sticker-tab sticker-import"
@@ -514,6 +545,22 @@ export function StickerPicker({
         >
           <Upload size={16} />
         </button>
+        {isBar && notice && (
+          <span className="sticker-notice-inline" role="status">
+            {notice}
+          </span>
+        )}
+        {isBar && (
+          <button
+            type="button"
+            className="icon-btn-sm sticker-close-btn"
+            aria-label="Cerrar stickers"
+            title="Cerrar (Esc)"
+            onClick={onClose}
+          >
+            <X size={14} />
+          </button>
+        )}
         <input
           ref={fileRef}
           type="file"
@@ -523,7 +570,7 @@ export function StickerPicker({
         />
       </div>
 
-      {notice && (
+      {!isBar && notice && (
         <div className="sticker-notice" role="status">
           {notice}
         </div>
@@ -588,7 +635,7 @@ export function StickerPicker({
                 Los demás solo lo ven cuando lo envías, y pueden guardarlo en sus favoritos.
               </p>
             ) : (
-              <div className="sticker-grid" data-testid="sticker-grid-mine">
+              <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-mine">
                 {mine.map((st) => renderCell(st, st.name ?? undefined, true))}
               </div>
             )}
@@ -634,7 +681,7 @@ export function StickerPicker({
             quieras tener a mano (también con clic derecho o pulsación larga).
           </p>
         ) : (
-          <div className="sticker-grid" data-testid="sticker-grid-fav">
+          <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-fav">
             {favStickers.map(({ sticker, packName }) =>
               renderCell(sticker, packName, false),
             )}
@@ -656,7 +703,7 @@ export function StickerPicker({
           {allStickers.length === 0 ? (
             <p className="sticker-empty">Sin resultados</p>
           ) : (
-            <div className="sticker-grid" data-testid="sticker-grid-all">
+            <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-all">
               {shown.map(({ sticker, packName }) =>
                 renderCell(sticker, packName, false),
               )}
@@ -674,16 +721,37 @@ export function StickerPicker({
             </div>
           )}
         </>
-      ) : !active ? (
+      ) : !showBase || basePacks.length === 0 ? (
         <p className="sticker-empty">
           Aún no hay stickers. Importa un paquete .wastickers
         </p>
       ) : (
         <>
           <div className="sticker-pack-header">
-            <span className="sticker-pack-name">{active.name}</span>
-            {active.author && <small>{active.author}</small>}
-            {canDelete(active) && (
+            <span className="sticker-pack-name">Stikers base</span>
+            {basePacks.length > 1 && (
+              <select
+                className="sticker-pack-select"
+                aria-label="Paquete de stikers base"
+                value={selectedBasePack ? selectedBasePack.id : ALL_TAB_ID}
+                onChange={(e) => {
+                  setBasePackId(e.target.value);
+                  setEditSounds(false);
+                  setSelectedId(null);
+                }}
+              >
+                <option value={ALL_TAB_ID}>
+                  Todos ({basePacks.reduce((n, p) => n + p.stickers.length, 0)})
+                </option>
+                {basePacks.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.stickers.length})
+                  </option>
+                ))}
+              </select>
+            )}
+            {selectedBasePack?.author && <small>{selectedBasePack.author}</small>}
+            {selectedBasePack && canDelete(selectedBasePack) && (
               <button
                 type="button"
                 className={`icon-btn-sm ${editSounds ? "active" : ""}`}
@@ -698,22 +766,24 @@ export function StickerPicker({
                 <Volume2 size={14} />
               </button>
             )}
-            {canDelete(active) && (
+            {selectedBasePack && canDelete(selectedBasePack) && (
               <button
                 type="button"
                 className="icon-btn-sm"
                 aria-label="Borrar paquete"
                 title="Borrar paquete"
-                onClick={() => void handleDelete(active)}
+                onClick={() => void handleDelete(selectedBasePack)}
               >
                 <Trash2 size={14} />
               </button>
             )}
           </div>
-          <div className="sticker-grid">
-            {active.stickers.map((s) => renderCell(s, undefined, true))}
+          <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-base">
+            {baseStickers.map(({ sticker, packName }) =>
+              renderCell(sticker, packName, Boolean(selectedBasePack)),
+            )}
           </div>
-          {editSounds && canDelete(active) && (
+          {editSounds && selectedBasePack && canDelete(selectedBasePack) && (
             <div className="sticker-sound-editor">
               {selectedId ? (
                 <>
@@ -725,7 +795,7 @@ export function StickerPicker({
                   >
                     Subir sonido (mp3, ogg, opus, m4a · máx. 10 s)
                   </button>
-                  {active.stickers.find((s) => s.id === selectedId)
+                  {selectedBasePack.stickers.find((s) => s.id === selectedId)
                     ?.hasSound && (
                     <button
                       type="button"

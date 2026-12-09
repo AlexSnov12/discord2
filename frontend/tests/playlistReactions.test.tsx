@@ -96,8 +96,10 @@ describe('Botón de reaccionar en los controles del reproductor de la lista', ()
     const btn = document.querySelector('.playlist-react-anchor button') as HTMLButtonElement;
     expect(btn).toHaveAccessibleName('Reaccionar con sticker');
     fireEvent.click(btn);
+    expect(document.querySelector('.playlist-picker-bar .sticker-picker.is-bar')).not.toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'Sticker' }));
     expect(onReact).toHaveBeenCalledWith('aaaaaaaa-0001');
+    expect(document.querySelector('.playlist-picker-bar')).toBeNull();
     expect(document.querySelector('.playlist-react-anchor .sticker-picker')).toBeNull();
   });
 });

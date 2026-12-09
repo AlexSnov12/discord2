@@ -145,7 +145,7 @@ describe('StickerPicker sound editing', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     render(<StickerPicker user={{ id: 1, username: 'ana', role: 'member' }} onPick={onPick} onClose={() => undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Gatitos' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Editar sonidos' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sticker' }));
     expect(onPick).not.toHaveBeenCalled();
@@ -159,7 +159,7 @@ describe('StickerPicker sound editing', () => {
   it('does not offer sound editing to other users', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ packs: [pack] })))));
     render(<StickerPicker user={{ id: 5, username: 'zed', role: 'member' }} onPick={() => undefined} onClose={() => undefined} />);
-    await screen.findByRole('tab', { name: 'Gatitos' });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Stikers base' }));
     expect(screen.queryByRole('button', { name: 'Editar sonidos' })).toBeNull();
   });
 });
