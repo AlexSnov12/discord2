@@ -118,12 +118,21 @@ export const SCREEN_SHARE_AUDIO_CAPTURE = {
 type ScreenShareAudioConstraints = MediaTrackConstraints & { restrictOwnAudio?: boolean };
 
 /** Whether the browser can drop its own playback from a display capture (`restrictOwnAudio`). */
-export function supportsRestrictOwnAudio(
-  supported: Record<string, boolean | undefined> | undefined = typeof navigator !== 'undefined'
-    ? (navigator.mediaDevices?.getSupportedConstraints?.() as Record<string, boolean | undefined> | undefined)
-    : undefined,
-): boolean {
-  return supported?.restrictOwnAudio === true;
+export function supportsRestrictOwnAudio(supported?: Record<string, boolean | undefined>): boolean {
+  return (supported ?? readSupportedConstraints())?.restrictOwnAudio === true;
+}
+
+/**
+ * The browser's supported constraints, or undefined. Kept out of a default parameter on purpose:
+ * esbuild lowered `navigator.mediaDevices?.getSupportedConstraints?.()` inside a default
+ * parameter into code that referenced an out-of-scope temporary (`ReferenceError: n is not
+ * defined` in production), which broke every screen share.
+ */
+function readSupportedConstraints(): Record<string, boolean | undefined> | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  const devices = navigator.mediaDevices;
+  if (!devices || typeof devices.getSupportedConstraints !== 'function') return undefined;
+  return devices.getSupportedConstraints() as Record<string, boolean | undefined>;
 }
 
 /** Audio constraints for `getDisplayMedia`, according to what the browser supports. */
