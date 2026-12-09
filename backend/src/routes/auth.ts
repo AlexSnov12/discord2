@@ -47,6 +47,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     'UPDATE users SET username = ?, display_name = ?, avatar_url = ? WHERE id = ?',
   );
   const countUsers = db.prepare('SELECT COUNT(*) AS n FROM users');
+  const countAdmins = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
   const insertUser = db.prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)');
 
   const issueSession = (user: AuthUser) => signToken(user, config.jwtSecret, config.sessionTtlSec);
@@ -75,9 +76,14 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
       // "first user is admin" check cannot race with a concurrent register.
       const create = db.transaction((): AuthUser | null => {
         if (findUser.get(username)) return null;
+        // Privileged sign-up is only for the initial setup: the first account, or the
+        // ADMIN_USERNAME account while no admin exists yet. Once there is an admin, that name
+        // registers as a plain member (whoever knows the invite code could otherwise claim it).
         const isFirst = (countUsers.get() as { n: number }).n === 0;
         const isConfiguredAdmin =
-          config.adminUsername !== null && config.adminUsername.toLowerCase() === username.toLowerCase();
+          config.adminUsername !== null &&
+          config.adminUsername.toLowerCase() === username.toLowerCase() &&
+          (countAdmins.get() as { n: number }).n === 0;
         const role: Role = isFirst || isConfiguredAdmin ? 'admin' : 'member';
         const id = Number(insertUser.run(username, passwordHash, role, Date.now()).lastInsertRowid);
         return { id, username, role };

@@ -99,8 +99,12 @@ export function sanitizeDiskName(original: string): string {
   return safe || 'archivo';
 }
 
-export function isInside(root: string, target: string): boolean {
-  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+/**
+ * True when `target` is `root` or lies under it. Uses the platform separator, so it also works
+ * with Windows paths (`C:\\data\\files\\x`); `separator` only exists so tests can check that.
+ */
+export function isInside(root: string, target: string, separator: string = sep): boolean {
+  return target === root || target.startsWith(root.endsWith(separator) ? root : root + separator);
 }
 
 /**

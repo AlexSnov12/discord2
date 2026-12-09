@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
-import { resolveFilesDir, saveBufferToFiles } from './files.js';
+import { isInside, resolveFilesDir, saveBufferToFiles } from './files.js';
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
@@ -88,7 +88,7 @@ export function registerUploadRoutes(app: FastifyInstance, db: DB, config: AppCo
           try {
             const root = realpathSync(resolveFilesDir(config));
             const real = realpathSync(resolve(root, stored.storedPath));
-            if (real.startsWith(root + '/')) path = real;
+            if (isInside(root, real)) path = real;
           } catch {
             path = null;
           }

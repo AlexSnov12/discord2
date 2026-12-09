@@ -81,12 +81,24 @@ describe('auth routes', () => {
     expect(row.password_hash).not.toContain('contraseña-larga');
   });
 
-  it('grants admin to ADMIN_USERNAME even if not first', async () => {
+  it('registers ADMIN_USERNAME as a member once an admin exists', async () => {
+    await app.close();
+    ({ app, db } = await buildAuthOnlyApp(testConfig({ adminUsername: 'Jefe' })));
+    expect((await register(app, 'ana')).json()).toMatchObject({ user: { role: 'admin' } });
+    const res = await register(app, 'jefe');
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ user: { username: 'jefe', role: 'member' } });
+  });
+
+  it('grants admin to ADMIN_USERNAME during the initial setup (no admin yet)', async () => {
     await app.close();
     ({ app, db } = await buildAuthOnlyApp(testConfig({ adminUsername: 'Jefe' })));
     await register(app, 'ana');
+    // e.g. an old database whose only admin was demoted or deleted
+    db.prepare("UPDATE users SET role = 'member'").run();
     const res = await register(app, 'jefe');
     expect(res.json()).toMatchObject({ user: { role: 'admin' } });
+    expect((await register(app, 'otro')).json()).toMatchObject({ user: { role: 'member' } });
   });
 
   it('rejects duplicate usernames (case-insensitive) with 409', async () => {

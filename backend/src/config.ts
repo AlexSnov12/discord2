@@ -16,7 +16,7 @@ export interface AppConfig {
   cookieSecure: boolean;
   /** Code required to register (SERVER_INVITE_CODE). */
   inviteCode: string;
-  /** Username that is always granted admin on registration (besides the first user). */
+  /** Username granted admin on registration while no admin exists yet (besides the first user). */
   adminUsername: string | null;
   livekitApiKey: string;
   livekitApiSecret: string;
