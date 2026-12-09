@@ -775,6 +775,8 @@ impl LiveKitClient {
             None => None,
         };
 
+        // Capture + encoding must never compete with the game (see `gpu.rs`).
+        crate::gpu::set_sharing_priority(true);
         active.screen_share = Some(ActiveScreenShare {
             capture_session,
             video_pump_task,
@@ -948,6 +950,7 @@ async fn publish_screen_audio(
 }
 
 async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
+    crate::gpu::set_sharing_priority(false);
     share.video_pump_task.abort();
     share.stats_task.abort();
     share.capture_session.stop();
@@ -1089,6 +1092,7 @@ fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
         .unwrap_or(false);
     let chosen = choose_screen_share_encoder(&available, force_software);
     info!(?available, codec = ?chosen.0, backend = ?chosen.1, "Screen-share encoder selected");
+    crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
     chosen
 }
 

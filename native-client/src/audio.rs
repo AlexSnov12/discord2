@@ -605,7 +605,10 @@ where
 {
     device.build_input_stream(
         config,
-        move |data: &[T], _: &cpal::InputCallbackInfo| processor.process(data),
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            crate::gpu::register_audio_thread();
+            processor.process(data)
+        },
         |err| error!(error = %err, "cpal input stream error"),
         None,
     )
@@ -981,7 +984,10 @@ where
 {
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| renderer.render(data),
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            crate::gpu::register_audio_thread();
+            renderer.render(data)
+        },
         |err| error!(error = %err, "cpal output stream error"),
         None,
     )
