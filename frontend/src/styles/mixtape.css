@@ -905,6 +905,16 @@ input[type='checkbox']:not(.ui-switch) {
     padding: 0.6rem;
   }
 
+  .playlist-picker-bar {
+    left: 0.6rem;
+    right: 0.6rem;
+    bottom: 0.6rem;
+  }
+
+  .sticker-notice-inline {
+    display: none;
+  }
+
   .neko-frame-wrap {
     margin: 0.5rem;
   }

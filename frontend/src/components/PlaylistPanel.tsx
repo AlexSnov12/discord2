@@ -375,6 +375,7 @@ export function PlaylistPanel({
     reactions && (
       <StickerPicker
         user={reactions.user}
+        layout="bar"
         disabled={reactCooldownSec > 0}
         notice={reactCooldownSec > 0 ? `Espera ${reactCooldownSec} s para volver a reaccionar` : 'Un sticker cada 5 s'}
         onClose={() => setReactPickerAt(null)}
@@ -1053,7 +1054,6 @@ export function PlaylistPanel({
                       cooldownSec={reactCooldownSec}
                       onToggle={() => toggleReactPicker('toolbar')}
                     />
-                    {reactPickerAt === 'toolbar' && renderReactPicker()}
                   </span>
                 )}
                 <button type="button" className="btn-ghost btn-xs" aria-label="Salir de pantalla completa" onClick={toggleFullscreen}>
@@ -1062,6 +1062,12 @@ export function PlaylistPanel({
               </div>
             )}
           </div>
+
+          {reactPickerAt !== null && (
+            <div className="playlist-picker-bar">
+              {renderReactPicker()}
+            </div>
+          )}
 
           <div className="transport-bar">
             <div className="transport-buttons">
@@ -1159,7 +1165,6 @@ export function PlaylistPanel({
                   cooldownSec={reactCooldownSec}
                   onToggle={() => toggleReactPicker('transport')}
                 />
-                {reactPickerAt === 'transport' && renderReactPicker()}
               </span>
             )}
           </div>
