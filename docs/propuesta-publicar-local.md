@@ -61,6 +61,16 @@ LiveKit elegía `tcp prflx <IP pública de casa>` → `198.44.159.43`, es decir,
     ofertas/respuestas que se envían.
   - `resolution_adapt.rs`: no baja de resolución durante los primeros 20 s (arranque del BWE).
 
+### Vídeo en negro con la ruta local (2026-12-09, mismo día)
+
+Al probar el atajo, el envío iba perfecto (RTT 0–2 ms) pero la pantalla compartida salía en negro para todos.
+No era la ruta: en un laboratorio (LiveKit desechable en Docker Desktop + motor + suscriptor web)
+VP8 por software se veía por la misma ruta y H.264 por VAAPI no, con o sin atajo. LiveKit registraba
+`sending PLI for layer lock` cada 200 ms: vaon12 solo escribe SPS/PPS antes del primer IDR, los IDR
+forzados por PLI salen sin ellos y LiveKit no reconoce un fotograma clave H.264 sin SPS. Con la VPN el
+ajuste de resolución reiniciaba el codificador a los ~10 s (SPS nuevo) y la imagen acababa apareciendo;
+con la ruta local no bajaba nunca. Arreglo: parche 10 de `native-client/vendor/webrtc-sys` (SPS/PPS delante de cada fotograma clave).
+
 Estado original de la propuesta:
 
 ## Problema

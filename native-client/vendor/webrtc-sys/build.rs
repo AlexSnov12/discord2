@@ -401,6 +401,11 @@ fn main() {
         println!("cargo:rerun-if-changed={}", entry.unwrap().display());
     }
 
+    // Discord 2: headers next to the sources (e.g. src/vaapi/h264_parameter_sets.h).
+    for entry in glob::glob("./src/**/*.h").unwrap() {
+        println!("cargo:rerun-if-changed={}", entry.unwrap().display());
+    }
+
     for entry in glob::glob("./src/**/*.mm").unwrap() {
         println!("cargo:rerun-if-changed={}", entry.unwrap().display());
     }

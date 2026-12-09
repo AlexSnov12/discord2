@@ -15,6 +15,7 @@
 #include "modules/video_coding/svc/scalable_video_controller.h"
 #include "modules/video_coding/utility/quality_scaler.h"
 
+#include "h264_parameter_sets.h"
 #include "vaapi_h264_encoder_wrapper.h"
 
 namespace webrtc {
@@ -73,6 +74,9 @@ class VAAPIH264EncoderWrapper : public VideoEncoder {
   bool has_reported_init_ = false;
   bool has_reported_error_ = false;
   webrtc::H264BitstreamParser h264_bitstream_parser_;
+  // Discord 2: last SPS/PPS from the driver, re-sent with key frames that lack them
+  // (h264_parameter_sets.h).
+  std::vector<uint8_t> parameter_sets_;
   const SdpVideoFormat format_;
   H264Profile profile_ = H264Profile::kProfileConstrainedBaseline;
   H264Level level_ = H264Level::kLevel1_b;
