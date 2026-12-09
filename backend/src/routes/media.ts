@@ -11,8 +11,8 @@ import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
 import { requireAuth } from '../auth.js';
 import { absoluteAvatarUrl, nekoCredentials, provisionNekoMember } from '../neko.js';
-import { isPublicFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
-import { cookieArgs, runYtDlp } from '../ytdlp.js';
+import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
+import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
 
 const FIRST_BYTE_TIMEOUT_MS = 30_000;
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -159,7 +159,10 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
         return reply.code(503).send({ error: 'Audio relay is disabled' });
       }
       const url = validateMediaUrl(request.query.url);
-      if (!url || !isPublicFetchUrl(url)) {
+      if (activeAudioStreams >= config.audioProxyMaxConcurrent) {
+        return reply.code(429).send({ error: 'Too many active audio streams' });
+      }
+      if (!url || !(await isSafeServerFetchUrl(url))) {
         return reply.code(400).send({ error: 'Invalid URL' });
       }
       if (activeAudioStreams >= config.audioProxyMaxConcurrent) {
@@ -176,6 +179,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
           '--no-playlist',
           '--quiet',
           '--no-warnings',
+          ...NO_GENERIC_EXTRACTOR,
           '-f',
           'bestaudio[abr<=192][ext=webm]/bestaudio[abr<=192]/bestaudio',
           '-o',
@@ -267,6 +271,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
           '--no-playlist',
           '--quiet',
           '--no-warnings',
+          ...NO_GENERIC_EXTRACTOR,
           '--max-filesize',
           VIDEO_MAX_FILESIZE,
           '-f',

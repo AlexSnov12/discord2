@@ -1,5 +1,6 @@
 import type { AppConfig } from './config.js';
-import { cookieArgs, runYtDlp } from './ytdlp.js';
+import { isSafeServerFetchUrl } from './urls.js';
+import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from './ytdlp.js';
 
 const TITLE_TIMEOUT_MS = 25_000;
 const OEMBED_TIMEOUT_MS = 5_000;
@@ -65,16 +66,28 @@ async function fetchYoutubeOembedTitle(url: URL): Promise<string | null> {
 /**
  * Title of a link added without one: the file name for direct media files, YouTube oEmbed
  * when available, otherwise the page title from yt-dlp (YouTube fallback, SoundCloud, Twitch clips…).
- * Null when it cannot tell.
+ * yt-dlp only gets links whose host resolves to public addresses, and never uses its generic
+ * extractor (it would fetch any page the member names, following redirects). Null when it cannot tell.
  */
 export async function fetchMediaTitle(config: AppConfig, url: URL): Promise<string | null> {
   const fromFile = fileTitle(url);
   if (fromFile) return fromFile;
   const fromOembed = await fetchYoutubeOembedTitle(url);
   if (fromOembed) return fromOembed;
+  if (!(await isSafeServerFetchUrl(url))) return null;
   const out = await runYtDlp(
     config,
-    ['--no-playlist', '--skip-download', '--no-warnings', '--print', 'title', ...cookieArgs(config), '--', url.href],
+    [
+      '--no-playlist',
+      '--skip-download',
+      '--no-warnings',
+      ...NO_GENERIC_EXTRACTOR,
+      '--print',
+      'title',
+      ...cookieArgs(config),
+      '--',
+      url.href,
+    ],
     { timeoutMs: TITLE_TIMEOUT_MS, maxBytes: 64 * 1024 },
   );
   const title = out?.split('\n').map((l) => l.trim()).find(Boolean);
