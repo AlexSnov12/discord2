@@ -251,6 +251,16 @@ describe('Logout', () => {
     expect(result.current.logoutError).toBeNull();
   });
 
+  it('shows a Spanish rate-limit message when login answers 429', async () => {
+    vi.spyOn(api, 'me').mockRejectedValue(new ApiError('Unauthorized', 401));
+    vi.spyOn(api, 'login').mockRejectedValue(new ApiError('Too many failed attempts, try again later', 429));
+    const { result } = renderHook(() => useRoomStore());
+    await act(async () => {
+      await result.current.login('alex', 'mal').catch(() => undefined);
+    });
+    expect(result.current.authError).toMatch(/demasiados intentos/i);
+  });
+
   it('treats a 401 (session already gone) as logged out', async () => {
     const { result } = await setupStore();
     vi.spyOn(api, 'logout').mockRejectedValue(new ApiError('Unauthorized', 401));
