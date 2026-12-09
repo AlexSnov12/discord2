@@ -269,7 +269,18 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
 - **Arrancar** (`./iniciar.sh` → `sincronizar-estado.sh levantar`): si la copia del disco no es la
   última que este sistema sincronizó (la escribió el otro), para el backend y Caddy si corrían
   (Docker los arranca solo al encender), guarda el estado local en `.sincro/previas/`, vuelca la
-  copia en los volúmenes, comprueba el hash y levanta el stack.
+  copia en los volúmenes y levanta el stack. Se compara **cada componente** (base, `uploads/`,
+  `caddy_data`, `caddy_config`) con los hashes de `meta.txt`, así que también se restaura un
+  cambio solo en los certificados de Caddy. Cada componente se extrae primero a
+  `<volumen>/.d2-sincro-nuevo` y se valida (hash del contenido; la base, además,
+  `integrity_check`); solo entonces se sustituye por renombrado, con lo anterior apartado en
+  `.d2-sincro-previo` hasta comprobar el resultado. La marca `.sincro/sincronizado.txt` solo se
+  actualiza si todo salió bien.
+- **Si la restauración falla** (copia dañada, hash que no cuadra, error al volcar): se revierte,
+  el estado local queda como estaba, se registra en `logs/sincronizar.log` y `levantar` **no
+  arranca el stack** (sale con error). Tras revisar el log, para arrancar con los datos locales:
+  `docker compose up -d`. Un corte a mitad de una restauración se deshace solo en el siguiente
+  arranque. Pruebas: `scripts/tests/sincronizar-estado.test.sh` (volúmenes desechables).
 - **Conflicto:** si la base local también cambió desde la última sincronización, **no se
   sobrescribe nada**: las dos versiones van a `.estado/conflictos/<fecha>-<host>/`, se avisa en el
   log y el servidor sigue con los datos locales. La copia periódica queda en pausa hasta resolverlo:
