@@ -195,6 +195,21 @@ services:
     volumes:
       - ./infra/duckdns/update.sh:/update.sh:ro
 
+  # Si Docker reinicia gluetun por su cuenta, los servicios que usan su red salen con código 128 y
+  # nadie los vuelve a levantar. El vigilante los arranca cuando gluetun vuelve a estar sano
+  # (infra/vigilante/vigilante.sh). Necesita el socket de Docker; no tiene red propia.
+  vigilante:
+    image: docker:29-cli
+    container_name: discord2-vigilante
+    restart: unless-stopped
+    network_mode: none
+    entrypoint: ["/bin/sh", "/vigilante.sh"]
+    environment:
+      - COMPOSE_PROJECT=${COMPOSE_PROJECT_NAME:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./infra/vigilante/vigilante.sh:/vigilante.sh:ro
+
 volumes:
   gluetun_data:
   caddy_data:
