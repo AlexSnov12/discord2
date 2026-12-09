@@ -113,9 +113,9 @@ vi.mock('livekit-client', async (importOriginal) => {
         this.localParticipant.isCameraEnabled = enabled;
         return mockSetCameraEnabled(enabled);
       },
-      setScreenShareEnabled: async (enabled: boolean, opts?: unknown) => {
+      setScreenShareEnabled: async (enabled: boolean, opts?: unknown, publishOpts?: unknown) => {
         this.localParticipant.isScreenShareEnabled = enabled;
-        return mockSetScreenShareEnabled(enabled, opts);
+        return mockSetScreenShareEnabled(enabled, opts, publishOpts);
       },
     };
     remoteParticipants = new Map(roomFixture.remotes.map((p) => [p.identity, p]));
@@ -242,7 +242,10 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() => {
       expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ audio: true }),
+        expect.objectContaining({
+          audio: expect.objectContaining({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
+        }),
+        expect.objectContaining({ dtx: false, forceStereo: true }),
       );
     });
 

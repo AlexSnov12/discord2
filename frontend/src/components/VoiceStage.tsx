@@ -61,6 +61,7 @@ import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from '.
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptions,
+  buildScreenShareAudioPublishOptions,
   createVoiceRoomOptions,
   getScreenShareProfile,
   resolveLiveKitServerUrl,
@@ -1248,6 +1249,7 @@ export function VoiceStage({
       await room.localParticipant.setScreenShareEnabled(
         !screenSharing,
         buildScreenShareOptions(shareSystemAudio, screenQuality, gameMode),
+        buildScreenShareAudioPublishOptions(),
       );
       syncRoomSnapshot(room);
     } catch {
