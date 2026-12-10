@@ -1,7 +1,7 @@
 {
   "name": "discord2-desktop",
   "private": true,
-  "version": "2.6.4",
+  "version": "2.6.5",
   "description": "Electron desktop shell for Discord 2 (Chromium UI with full WebRTC + native media sidecar).",
   "author": "Discord 2",
   "license": "MIT",
