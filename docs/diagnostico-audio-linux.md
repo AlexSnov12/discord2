@@ -8,7 +8,7 @@ suena con estática o el sonido del juego se traba. Todo lo que sigue es de solo
 Mientras transmite con audio del sistema, unos 2 minutos, que hable y que suene el juego. Luego:
 
 ```bash
-grep -E "Audio I/O stats|System audio|Capturing system audio|promoted|priority|Opening audio|Microphone speech AGC|Noise suppression|echo filter|channel full|PipeWire" ~/.config/discord2-desktop/logs/native-client.log | tail -n 200
+grep -E "Audio I/O stats|Mic stats|Received audio stats|Playback limiter|System audio|Capturing system audio|promoted|priority|Opening audio|Microphone speech AGC|Noise suppression|echo filter|channel full|PipeWire" ~/.config/discord2-desktop/logs/native-client.log | tail -n 200
 ```
 
 Cómo leerlo:
@@ -24,8 +24,13 @@ Cómo leerlo:
 | `period_ms` | periodo real que negoció cpal/PipeWire (25 ms por defecto en ALSA) | |
 | `System audio channel full` / `Audio PCM channel full` | no aparece | el envío a LiveKit no da abasto (CPU) |
 | `System audio echo filter diverged` | no aparece con `LinuxPipeWireApps` | solo en el camino de respaldo |
+| `Mic stats` (emisor) | `raw_clipped=0`, `raw_peak_dbfs` por debajo de −3, `soft_clipped=0` | `raw_clipped>0`: el micro satura antes de llegar a la app (bajar la ganancia del micro en el sistema, en la Deck en Ajustes → Audio); `noise_floor_dbfs` por encima de −50: micro ruidoso (activar la supresión de ruido); `soft_clipped>0`: el AGC o la ganancia de entrada empujan la voz al recortador |
+| `Received audio stats track=user-N` (receptor) | `near_clip=0`, `dips` 0 o muy pocos | `near_clip>0`: la voz ya llega recortada desde el emisor; `dips` frecuentes: huecos de 10 ms (silencio insertado por el emisor o pérdida de paquetes) |
+| `Playback limiter active` (receptor) | no aparece | volumen de esa persona por encima del 100 % con una voz ya fuerte: el limitador trabaja |
 
-Las líneas `Audio I/O stats` salen cada 30 s por flujo, en `WARN` cuando hay problemas.
+Las líneas `Audio I/O stats`, `Mic stats` y `Received audio stats` salen cada 30 s, en `WARN`
+cuando hay problemas. Para la «estática» en la voz de alguien hacen falta los dos logs a la vez:
+el `Mic stats` de quien habla y el `Received audio stats` de quien escucha.
 
 ## 2. Grafo de PipeWire mientras transmite
 
