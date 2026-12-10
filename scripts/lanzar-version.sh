@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Lanza una versión nueva de Discord 2 de principio a fin, desde main:
+#   1. Integra en main las ramas indicadas con --rama (merge --no-ff).
+#   2. Sube la versión de desktop/package.json y la commitea: "chore(desktop): versión X".
+#   3. Ejecuta ./publicar.sh: tests, imágenes Docker, stack local y AppImage firmado en
+#      $RELEASES_DIR. Con --ghcr usa `publicar.sh --push --up`, que además sube las imágenes a GHCR.
+#   4. Mueve los Discord2-*.AppImage anteriores a $RELEASES_DIR/old-releases.
+#   5. Verifica las firmas de latest.yml y latest-linux.yml.
+#   6. Crea el tag anotado vX y, con --push, sube main y el tag a GitHub.
+# No lanza el CI de Windows (es manual: gh workflow run, solo cuando se acuerde).
+#
+# Uso:
+#   scripts/lanzar-version.sh [--rama RAMA]... [--version X.Y.Z] [--push] [--ghcr]
+#                             [--mensaje "resumen del tag"]
+# Sin --version se sube el parche (2.6.5 -> 2.6.6).
+# COMMIT_TRAILER="Co-Authored-By: ..." añade esa línea a los commits que crea el script.
+#
+# Para subir a GitHub versiones ya publicadas (sin tag), usa --solo-push: crea los tags
+# vX que falten en los commits "chore(desktop): versión X" y sube main con todos ellos.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
+
+RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
+RAMAS=()
+VERSION=""
+PUSH=0
+GHCR=0
+SOLO_PUSH=0
+MENSAJE=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rama) RAMAS+=("$2"); shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
+    --mensaje) MENSAJE="$2"; shift 2 ;;
+    --push) PUSH=1; shift ;;
+    --ghcr) GHCR=1; shift ;;
+    --solo-push) SOLO_PUSH=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "Opción desconocida: $1" >&2; exit 2 ;;
+  esac
+done
+
+paso() { printf '\n==> %s\n' "$*"; }
+falla() { echo "ERROR: $*" >&2; exit 1; }
+
+mensaje_commit() {
+  if [ -n "${COMMIT_TRAILER:-}" ]; then
+    printf '%s\n\n%s\n' "$1" "${COMMIT_TRAILER}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || falla "hay que estar en main"
+if ! git diff --quiet HEAD || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+  falla "hay cambios sin commitear; limpia el árbol antes de lanzar"
+fi
+
+etiquetar_pendientes() {
+  # Crea vX en cada commit "chore(desktop): versión X" que aún no tenga tag.
+  local sha ver
+  while read -r sha ver; do
+    if ! git rev-parse -q --verify "refs/tags/v${ver}" >/dev/null; then
+      git tag -a "v${ver}" -m "Discord 2 v${ver}" "${sha}"
+      echo "Tag creado: v${ver} (${sha})"
+    fi
+  done < <(git log --format='%h %s' main | sed -n 's/^\([0-9a-f]*\) chore(desktop): versión \([0-9.]*\)$/\1 \2/p' | head -n 20)
+}
+
+subir() {
+  local tags
+  tags=$(git log --format=%h -n 200 main | xargs -I{} git tag --points-at {} | grep '^v' || true)
+  paso "Subiendo main y tags a GitHub"
+  # shellcheck disable=SC2086
+  git push origin main ${tags}
+}
+
+if [ "${SOLO_PUSH}" -eq 1 ]; then
+  paso "Etiquetando versiones sin tag"
+  etiquetar_pendientes
+  subir
+  exit 0
+fi
+
+for rama in "${RAMAS[@]}"; do
+  paso "Integrando ${rama}"
+  git merge --no-ff -q "${rama}" -m "$(mensaje_commit "Merge branch '${rama}'")"
+done
+
+paso "Subiendo versión"
+if [ -n "${VERSION}" ]; then
+  (cd desktop && npm version "${VERSION}" --no-git-tag-version >/dev/null)
+else
+  (cd desktop && npm version patch --no-git-tag-version >/dev/null)
+fi
+VERSION="$(node -p "require('./desktop/package.json').version")"
+git commit -q -am "$(mensaje_commit "chore(desktop): versión ${VERSION}")"
+echo "Versión ${VERSION}"
+
+paso "Publicando (publicar.sh)"
+if [ "${GHCR}" -eq 1 ]; then
+  ./publicar.sh --push --up
+else
+  ./publicar.sh
+fi
+
+paso "Moviendo AppImages anteriores a old-releases"
+mkdir -p "${RELEASES_DIR}/old-releases"
+for f in "${RELEASES_DIR}"/Discord2-*.AppImage; do
+  [ -e "$f" ] || continue
+  [ "$(basename "$f")" = "Discord2-${VERSION}.AppImage" ] && continue
+  mv -v "$f" "${RELEASES_DIR}/old-releases/"
+done
+
+paso "Verificando firmas"
+node scripts/firmar-actualizacion.js --verificar "${RELEASES_DIR}"
+grep -q "^version: ${VERSION}$" "${RELEASES_DIR}/latest-linux.yml" \
+  || echo "Aviso: latest-linux.yml no es ${VERSION} (¿no cambió el motor nativo ni el escritorio?)"
+
+paso "Etiquetando v${VERSION}"
+git tag -a "v${VERSION}" -m "${MENSAJE:-Discord 2 v${VERSION}}"
+
+if [ "${PUSH}" -eq 1 ]; then
+  etiquetar_pendientes
+  subir
+else
+  echo "Sin --push: main y v${VERSION} quedan solo en local (súbelos con --solo-push)."
+fi
+
+paso "Listo: v${VERSION}"
