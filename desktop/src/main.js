@@ -87,7 +87,14 @@ const desktopState = loadDesktopState(USER_DATA);
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
-app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
+// Chromium keeps only the LAST `enable-features` switch, so every feature goes in this one list.
+// On Linux, hardware video decoding (VAAPI) is off by default: receiving 1080p60 (e.g. on the
+// Steam Deck) would otherwise decode H.264/VP8 in software. DISCORD2_NO_VAAPI_DECODE=1 turns it off.
+const enabledFeatures = ['WaylandWindowDecorations'];
+if (process.platform === 'linux' && !['1', 'true'].includes(String(process.env.DISCORD2_NO_VAAPI_DECODE || '').toLowerCase())) {
+  enabledFeatures.push('AcceleratedVideoDecodeLinuxGL', 'AcceleratedVideoDecodeLinuxZeroCopyGL', 'VaapiVideoDecoder');
+}
+app.commandLine.appendSwitch('enable-features', enabledFeatures.join(','));
 // The in-game overlay needs always-on-top + absolute positioning, which Wayland does not offer to
 // Electron: while it is enabled the app runs through XWayland (docs/overlay.md). Chromium only
 // honours `--ozone-platform` from the real command line, so relaunch once with the flag.

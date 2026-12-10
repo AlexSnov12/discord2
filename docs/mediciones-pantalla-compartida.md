@@ -470,3 +470,18 @@ DISCORD2_VAAPI_MIN_QP=24 ~/Applications/Discord2-*.AppImage
 
 `TRUSTED_RC=1` apaga el frame dropper de WebRTC (si así va fluido y `kbps` no se dispara, el
 control de tasa ya basta y se puede activar por defecto para `motion`).
+
+
+## Decodificación de vídeo por VAAPI en Linux (receptor, R4)
+
+`desktop/src/main.js` activa en Linux, en una única `enable-features` (Chromium solo respeta la
+última), `WaylandWindowDecorations` + `AcceleratedVideoDecodeLinuxGL`,
+`AcceleratedVideoDecodeLinuxZeroCopyGL` y `VaapiVideoDecoder`, para no decodificar 1080p60 por
+software en la Deck. Para desactivarla (A/B o si el driver da problemas):
+
+```bash
+DISCORD2_NO_VAAPI_DECODE=1 ~/Applications/Discord2-*.AppImage
+```
+
+Comprobar: `chrome://gpu` (Video Decode: «Hardware accelerated») y `getStats()` → `inbound-rtp`
+`decoderImplementation` / `powerEfficientDecoder`.
