@@ -6,14 +6,25 @@ Red: subida directa ~30 Mbps; a través del túnel gluetun/AirVPN (EE. UU.) ~12 
 
 ## Cómo se mide
 
-- **Emisor** (desde la rama `perf/screen-share-quality`): el motor nativo escribe cada 5 s una
-  línea `screen-share sender stats` por capa simulcast, con `capture_fps`, `encoded_fps`, `sent_fps`,
-  `kbps`, `target_kbps`, `bwe_kbps`, `rtt_ms`, `qp`, `encode_ms`, `limited_by` y `encoder`. Lanzar el
-  AppImage desde una terminal para verlas.
+- **Emisor** (desde la rama `perf/screen-share-quality`, ampliado en el bloque O): el motor nativo
+  escribe cada 5 s una línea `screen-share sender stats` por capa simulcast, con `capture_fps`,
+  `encoded_fps`, `sent_fps`, `kbps`, `target_kbps`, `retrans_kbps`, `retrans_pkts`, `pacer_ms`,
+  `bwe_kbps`, `rtt_ms`, `sfu_lost`, `sfu_loss_pct`, `sfu_jitter_ms`, `sfu_rtt_ms`, `transport`,
+  `local_rtc`, `qp`, `encode_ms`, `limited_by` y `encoder`, además de una línea
+  `screen-share publisher transport selected` cuando se elige o cambia el par ICE (`transport=udp|tcp`,
+  `local_rtc=true|false`, `route=loopback|lan|remote|relay`). El log en archivo se escribe sin códigos
+  ANSI cuando la salida no es una terminal.
   - `capture_fps` > `encoded_fps`: WebRTC descarta frames antes del codificador.
   - `kbps` muy por encima de `target_kbps`: el control de tasa del codificador se pasa del objetivo.
-- **Espectador**: hook sobre `RTCPeerConnection` en el navegador integrado + `getStats()`
-  (`framesReceived`, `framesDecoded`, `framesDropped`, `bytesReceived`, `freezeCount`), deltas de 10 s.
+  - `pacer_ms` alto (decenas/cientos de ms) o `retrans_kbps` elevado: cola de envío o pérdidas en la
+    subida (clave a través del túnel VPN).
+  - `sfu_lost` / `sfu_loss_pct` / `sfu_jitter_ms`: pérdidas y jitter tal como los recibe el SFU
+    (`remote-inbound-rtp`).
+- **Espectador**: el frontend lee `track.getRTCStatsReport()` (`inbound-rtp` + `codec`), muestra en
+  la pastilla resolución, fps, bitrate, códec/decodificador (`HW`/`SW`) y congelones, y escribe cada
+  10 s una línea `[pantalla-stats]` en la consola de DevTools con `drop`, `freeze`, `total_freeze`,
+  `jb` (`jitterBufferDelay / jitterBufferEmittedCount`), `lost`, `nack`, `pli`, `codec`, `dec` y
+  `hw` (`powerEfficientDecoder`).
 - **SFU**: `docker logs discord2-livekit` (rtpStats por capa).
 
 ## Antes (v2.0.0)
@@ -485,3 +496,91 @@ DISCORD2_NO_VAAPI_DECODE=1 ~/Applications/Discord2-*.AppImage
 
 Comprobar: `chrome://gpu` (Video Decode: «Hardware accelerated») y `getStats()` → `inbound-rtp`
 `decoderImplementation` / `powerEfficientDecoder`.
+
+## Medición de latencia de extremo a extremo y sincronía audio/vídeo (claqueta)
+
+Las estadísticas de WebRTC muestran partes del recorrido (`latency_ms_avg`, `encode_ms`, `pacer_ms`,
+`rtt_ms`, `jb`), pero no miden juntas la cadena completa ni el desfase real entre la imagen y el
+sonido que percibe el espectador (ver hallazgos S1 y A3 en `docs/auditoria-transmision.md`). Para
+medirlo de forma repetible se usa una **claqueta** (destello visual + pitido sincronizados en el
+mismo milisegundo).
+
+### 1. Generar o abrir el vídeo de claqueta
+
+Se puede usar cualquier vídeo «Audio/Video Sync Test 60 fps» en YouTube (con destello y pitido cada
+segundo), o generar un clip local limpio de 30 s a 60 fps con `ffmpeg` (sin anuncios ni reescalado,
+con destello blanco de 1 fotograma y pitido de 1 kHz de 20 ms exactamente en cada segundo entero):
+
+```bash
+ffmpeg -y \
+  -f lavfi -i "color=c=black:s=1920x1080:r=60:d=30,geq=r='if(eq(mod(N,60),0),255,0)':g='if(eq(mod(N,60),0),255,0)':b='if(eq(mod(N,60),0),255,0)',drawtext=text='%{pts\:hms}  frame=%{frame_num}':fontcolor=white:fontsize=64:x=80:y=80:box=1:boxcolor=black@0.7" \
+  -f lavfi -i "aevalsrc='if(lt(mod(t,1),0.02),0.5*sin(2*PI*1000*t),0)':s=48000:d=30" \
+  -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k \
+  claqueta-60fps.mp4
+```
+
+(Si `ffmpeg` no tiene `drawtext`/libfreetype, quitar la parte `,drawtext=...`: el destello de 1
+fotograma y el pitido siguen sirviendo igual para el desfase A/V.)
+
+Comprobación rápida del clip antes de compartirlo: reproducirlo en local y comprobar que el destello
+y el pitido caen a la vez (desfase local = 0 ms).
+
+### 2. Medir el desfase audio/vídeo (sincronía labial)
+
+Sirve tanto en local como con un espectador remoto (no hace falta ver las dos pantallas a la vez).
+
+1. **Emisor:** compartir la ventana del reproductor (o la pantalla completa) en bucle con el **audio
+   del sistema** activado, usando el perfil que interese (p. ej. 1080p60 o 720p60, contenido en
+   movimiento).
+2. **Espectador:** poner la transmisión en grande, subir el volumen del stream para que el pitido
+   destaque bien y **grabar 10–15 s de vídeo + audio** de lo que recibe:
+   - **Grabación local (preferida, sin artefactos de cámara):** OBS o `ffmpeg` grabando la ventana
+     del espectador a 60 fps junto a la salida de audio del sistema.
+   - **Con el móvil:** grabar la pantalla del espectador a 60, 120 o 240 fps con el micrófono cerca
+     de los altavoces o cascos (a 120 fps la resolución temporal es de 8,3 ms; a 60 fps, 16,7 ms).
+3. **Repetir tras 5–10 minutos** de la misma sesión de pantalla compartida sin reiniciar, para
+   detectar si el desfase crece con el tiempo (deriva de cola A3 o deriva de reloj del mezclador A4).
+4. **Leer el desfase en la grabación:**
+   - Abrir la grabación en Kdenlive, Shotcut o Audacity + reproductor fotograma a fotograma (o
+     inspeccionar los picos de audio y fotogramas blancos con `ffmpeg`).
+   - En cada pulso, anotar:
+     - `t_video`: instante (ms) del primer fotograma donde aparece el destello blanco.
+     - `t_audio`: instante (ms) del flanco de subida del pitido de 1 kHz en la pista de audio.
+   - Calcular **`desfase_ms = t_audio − t_video`**:
+     - **Positivo (`+`):** el audio llega **tarde** respecto a la imagen (p. ej. cola de
+       `NativeAudioSource` A3 o colchón alto en el mezclador).
+     - **Negativo (`−`):** el audio llega **antes** que la imagen (típico si el vídeo lleva 400 ms
+       de `playoutDelay` / `jitterBufferDelay` en Chromium mientras el audio entra por el mezclador
+       nativo sin esperar al vídeo).
+   - Medir al menos **5 destellos** seguidos y anotar mediana y rango (`min..max`).
+
+Umbrales orientativos de percepción (ITU-R BT.1359):
+- `|desfase| ≤ 45 ms`: imperceptible.
+- `45–100 ms`: aceptable en juegos y contenido general.
+- Audio adelantado `> 125 ms` o atrasado `> 185 ms`: molesto en diálogos.
+
+### 3. Medir la latencia de extremo a extremo (*glass-to-glass*)
+
+Requiere tener **emisor y espectador a la vista a la vez** (dos monitores, PC + Steam Deck, o PC +
+portátil en la misma habitación):
+
+1. Abrir en el emisor un cronómetro con milisegundos (o el clip `claqueta-60fps.mp4` con
+   `drawtext`, que ya pinta `hh:mm:ss` y número de fotograma a 60 fps).
+2. Compartir esa ventana y verla en el espectador al lado.
+3. Hacer 5 fotos (o grabar 5 s) encuadrando **ambas pantallas en la misma imagen** (con buena luz
+   para evitar velocidad de obturación lenta).
+4. En cada foto, restar los relojes: `latencia_video_ms = t_emisor − t_espectador`.
+5. Cruzar esa cifra con los logs de esa misma ventana de tiempo para ver dónde se va cada milisegundo:
+   - **Emisor (`native-client.log`):** `native capture stats` (`latency_ms_avg`, `convert_ms_avg`),
+     `screen-share publisher transport selected` (`transport`, `local_rtc`, `route`) y
+     `screen-share sender stats` (`encode_ms`, `pacer_ms`, `rtt_ms`, `sfu_rtt_ms`).
+   - **Espectador (consola DevTools):** líneas `[pantalla-stats]` (`jb` en ms, `dec`, `hw`, `drop`,
+     `freeze`).
+
+### 4. Plantilla de resultados
+
+| Fecha / versión | Escenario (emisor → espectador) | Ruta (`transport`/`local_rtc`) | Perfil | Latencia vídeo (mediana ms) | Desfase A/V inicio (`t_audio − t_video`) | Desfase A/V tras 10 min | `jb` espectador (ms) | `dec` / `hw` |
+|---|---|---|---|---|---|---|---|---|
+| — | Nativo → Navegador web | — | 1080p60 | — | — | — | — | — |
+| — | Nativo → App escritorio (mezclador nativo) | — | 1080p60 | — | — | — | — | — |
+| — | Navegador web → Navegador web (referencia) | — | 1080p60 | — | — | — | — | — |
