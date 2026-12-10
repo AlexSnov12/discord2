@@ -48,6 +48,22 @@ const PREBUFFER_MAX_MS: f64 = 150.0;
 const GAP_FADE_MS: usize = 2;
 /// Smoothing of the typical output request size.
 const REQUEST_EMA_ALPHA: f64 = 0.2;
+/// Clock drift (audit A4): remote audio arrives at the sender's/WebRTC's pace (10 ms per
+/// 10 ms of system clock) while cpal consumes at the sound card's. Each participant keeps
+/// the audio left after every output request (its *margin*) near
+/// [`PREBUFFER_MARGIN_MS`]: the lowest margin of each window decides whether the next
+/// window plays a hair faster or slower (inaudible ±0.1 %, ±0.3 % when far off).
+const DRIFT_WINDOW_MS: f64 = 1000.0;
+/// Margin above which playback speeds up / below which it slows down.
+const DRIFT_HIGH_MS: f64 = PREBUFFER_MARGIN_MS + 20.0;
+const DRIFT_FAR_MS: f64 = PREBUFFER_MARGIN_MS + 60.0;
+/// The margin moves in steps of a network frame (10 ms) against the output period,
+/// so the lowest margin of a healthy window reads 0, 5, 10… ms: react at 10.
+const DRIFT_LOW_MS: f64 = 10.0;
+const DRIFT_STEP: f64 = 0.001;
+const DRIFT_FAR_STEP: f64 = 0.003;
+/// Cross-fade applied when old audio is cut at [`MAX_BUFFER_MS`] (no click).
+const TRIM_FADE_MS: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
 struct ParticipantSettings {
@@ -75,6 +91,65 @@ struct ParticipantState {
     fade_in: bool,
     /// What arrived from the network for this track (diagnosis).
     received: ReceivedStats,
+    /// Playback speed correction (1.0 = none) and fractional read position.
+    ratio: f64,
+    frac: f64,
+    /// Lowest margin (frames left after a request) in the current drift window.
+    window_min_margin: usize,
+    window_frames: usize,
+    /// What playback did with this track (diagnosis).
+    playout: PlayoutStats,
+}
+
+/// How a remote track was played over a report interval (audit O1).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PlayoutStats {
+    /// Output requests served while playing.
+    pub requests: u64,
+    /// Sum / max of the buffered audio at each request (frames).
+    level_sum: u64,
+    level_max: usize,
+    /// Times this track ran dry (a gap).
+    pub underruns: u64,
+    /// Cuts at the buffer cap and audio thrown away by them (frames).
+    pub trims: u64,
+    pub trimmed_frames: u64,
+    /// Requests played faster / slower to follow the clock drift.
+    pub speedup_requests: u64,
+    pub slowdown_requests: u64,
+    per_ms: f64,
+}
+
+impl PlayoutStats {
+    pub fn level_avg_ms(&self) -> f64 {
+        if self.requests == 0 || self.per_ms <= 0.0 {
+            0.0
+        } else {
+            self.level_sum as f64 / self.requests as f64 / self.per_ms
+        }
+    }
+
+    pub fn level_max_ms(&self) -> f64 {
+        if self.per_ms <= 0.0 { 0.0 } else { self.level_max as f64 / self.per_ms }
+    }
+
+    pub fn trimmed_ms(&self) -> f64 {
+        if self.per_ms <= 0.0 { 0.0 } else { self.trimmed_frames as f64 / self.per_ms }
+    }
+
+    fn take(&mut self) -> Self {
+        let out = *self;
+        *self = Self { per_ms: self.per_ms, ..Self::default() };
+        out
+    }
+}
+
+/// Per-track statistics of one report interval.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackStats {
+    pub key: String,
+    pub received: ReceivedStats,
+    pub playout: PlayoutStats,
 }
 
 /// Measurements of a remote track as decoded, before our volume/limiter: tells sender-side
@@ -157,7 +232,7 @@ pub struct MixerStats {
     pub limited_blocks: u64,
     /// Samples that reached the soft clipper (above the knee after the limiter).
     pub soft_clipped: u64,
-    pub received: Vec<(String, ReceivedStats)>,
+    pub tracks: Vec<TrackStats>,
 }
 
 impl Default for ParticipantState {
@@ -169,6 +244,11 @@ impl Default for ParticipantState {
             playing: true,
             fade_in: false,
             received: ReceivedStats::default(),
+            ratio: 1.0,
+            frac: 0.0,
+            window_min_margin: usize::MAX,
+            window_frames: 0,
+            playout: PlayoutStats::default(),
         }
     }
 }
@@ -196,6 +276,8 @@ struct MixerState {
     limiter_reduction: f32,
     /// Reusable accumulator for stream (screen share) audio.
     stream_accum: Vec<i32>,
+    /// Reusable per-participant block (after drift resampling).
+    block: Vec<i16>,
     /// Current gain reduction of the stream sub-mix limiter.
     stream_reduction: f32,
     /// Stream audio volume per *identity* (applies to every `identity#sid` key).
@@ -223,6 +305,9 @@ pub struct AudioMixer {
     input: Arc<InputControls>,
     /// Per-voice automatic leveling of microphones.
     voice_leveling: AtomicBool,
+    /// Latency from the mixer to the DAC (µs), published by the output callback;
+    /// the echo canceller uses it as its delay hint.
+    output_latency_us: AtomicU32,
     state: Mutex<MixerState>,
 }
 
@@ -242,6 +327,7 @@ impl AudioMixer {
             voice_volume: AtomicU32::new(1.0f32.to_bits()),
             input: Arc::new(InputControls::default()),
             voice_leveling: AtomicBool::new(false),
+            output_latency_us: AtomicU32::new(0),
             state: Mutex::new(MixerState::default()),
         })
     }
@@ -254,6 +340,15 @@ impl AudioMixer {
     /// Internal channel count of the mixer.
     pub fn channels(&self) -> u16 {
         self.channels
+    }
+
+    /// Records the output latency (mixer → DAC) measured by the output callback.
+    pub fn set_output_latency_us(&self, us: u32) {
+        self.output_latency_us.store(us, Ordering::Relaxed);
+    }
+
+    pub fn output_latency_us(&self) -> u32 {
+        self.output_latency_us.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, MixerState> {
@@ -316,10 +411,22 @@ impl AudioMixer {
 
         let len = participant.buffer.len();
         if len > self.max_buffered {
-            // Drop the oldest samples, keeping frame alignment.
-            let excess = len - self.max_buffered;
-            let excess = excess.div_ceil(ch) * ch;
-            participant.buffer.drain(..excess.min(len));
+            // Drop the oldest samples, keeping frame alignment, and cross-fade the audio
+            // that would have played next into what plays now: no click at the cut.
+            let excess = (len - self.max_buffered).div_ceil(ch) * ch;
+            let excess = excess.min(len);
+            let fade = (self.sample_rate as usize * TRIM_FADE_MS / 1000).max(1);
+            let fade_samples = (fade * ch).min(len - excess);
+            for i in 0..fade_samples {
+                let w = ((i / ch) + 1) as f32 / (fade + 1) as f32;
+                let old = participant.buffer[i] as f32;
+                let new = participant.buffer[excess + i] as f32;
+                participant.buffer[excess + i] = (old + (new - old) * w).round() as i16;
+            }
+            participant.buffer.drain(..excess);
+            participant.playout.per_ms = self.sample_rate as f64 / 1000.0;
+            participant.playout.trims += 1;
+            participant.playout.trimmed_frames += (excess / ch) as u64;
         }
     }
 
@@ -445,6 +552,7 @@ impl AudioMixer {
         let prebuffer_frames = prebuffer_frames(state.request_ema_frames, per_ms);
         let fade_frames = (GAP_FADE_MS as f64 * per_ms).round().max(1.0) as usize;
 
+        let window_frames = (DRIFT_WINDOW_MS * per_ms) as usize;
         let MixerState {
             participants,
             settings,
@@ -452,27 +560,58 @@ impl AudioMixer {
             stream_accum,
             stream_volumes,
             underruns,
+            block,
             ..
         } = &mut *state;
         for (key, participant) in participants.iter_mut() {
             let avail_frames = participant.buffer.len() / ch;
+            participant.playout.per_ms = per_ms;
             if !participant.playing {
                 if avail_frames < prebuffer_frames.max(1) {
                     continue;
                 }
                 participant.playing = true;
                 participant.fade_in = true;
+                participant.window_min_margin = usize::MAX;
+                participant.window_frames = 0;
+            }
+            participant.playout.requests += 1;
+            participant.playout.level_sum += avail_frames as u64;
+            participant.playout.level_max = participant.playout.level_max.max(avail_frames);
+
+            // Frames this request consumes at the current playback speed.
+            let mut consume = (participant.frac + in_frames as f64 * participant.ratio).floor() as usize;
+            if consume > avail_frames && avail_frames >= in_frames {
+                // Speeding up but not enough queued for it: this request plays at 1×.
+                participant.ratio = 1.0;
+                participant.frac = 0.0;
+                consume = in_frames;
             }
             let n_frames = in_frames.min(avail_frames);
             let starving = n_frames < in_frames;
             if starving {
                 participant.playing = false;
+                participant.ratio = 1.0;
+                participant.frac = 0.0;
+                participant.playout.underruns += 1;
                 *underruns += 1;
             }
             let fade_in = std::mem::take(&mut participant.fade_in);
             let n = n_frames * ch;
             if n == 0 {
                 continue;
+            }
+            block.clear();
+            if starving || (participant.ratio == 1.0 && participant.frac == 0.0) {
+                block.extend(participant.buffer.drain(..n));
+            } else {
+                read_stretched(&participant.buffer, ch, participant.frac, participant.ratio, in_frames, block);
+                let exact = participant.frac + in_frames as f64 * participant.ratio;
+                participant.buffer.drain(..consume * ch);
+                participant.frac = exact - consume as f64;
+            }
+            if !starving {
+                drift_step(participant, avail_frames - consume.min(avail_frames), in_frames, window_frames, per_ms);
             }
             // Voices and stream audio are summed apart: streams get their own volume
             // (by identity) and their own limiter below.
@@ -498,7 +637,7 @@ impl AudioMixer {
                 } else {
                     usize::MAX
                 };
-                for (i, (acc, s)) in target.iter_mut().zip(participant.buffer.drain(..n)).enumerate() {
+                for (i, (acc, &s)) in target.iter_mut().zip(block.iter()).enumerate() {
                     let f = i / ch;
                     let env = gap_envelope(f, n_frames, fade_frames, fade_in, fade_out_from);
                     *acc += if unity && env == 1.0 {
@@ -507,8 +646,6 @@ impl AudioMixer {
                         (s as f32 * gain * env).round() as i32
                     };
                 }
-            } else {
-                participant.buffer.drain(..n);
             }
         }
 
@@ -593,18 +730,22 @@ impl AudioMixer {
     /// Returns (and resets) the playback and per-track reception counters.
     pub fn take_stats(&self) -> MixerStats {
         let mut state = self.lock();
-        let mut received: Vec<(String, ReceivedStats)> = state
+        let mut tracks: Vec<TrackStats> = state
             .participants
             .iter_mut()
-            .map(|(k, p)| (k.clone(), p.received.take()))
-            .filter(|(_, r)| r.frames > 0)
+            .map(|(k, p)| TrackStats {
+                key: k.clone(),
+                received: p.received.take(),
+                playout: p.playout.take(),
+            })
+            .filter(|t| t.received.frames > 0 || t.playout.requests > 0 || t.playout.trims > 0)
             .collect();
-        received.sort_by(|a, b| a.0.cmp(&b.0));
+        tracks.sort_by(|a, b| a.key.cmp(&b.key));
         MixerStats {
             underruns: std::mem::take(&mut state.underruns),
             limited_blocks: std::mem::take(&mut state.limited_blocks),
             soft_clipped: std::mem::take(&mut state.soft_clipped),
-            received,
+            tracks,
         }
     }
 
@@ -630,14 +771,84 @@ impl AudioMixer {
     /// `from_frame` is older than the retained history, `start_frame` is the
     /// oldest frame still available (callers detect the gap by comparing).
     pub fn output_since(&self, from_frame: u64) -> (u64, Vec<i16>) {
+        let mut out = Vec::new();
+        let start = self.output_since_into(from_frame, &mut out);
+        (start, out)
+    }
+
+    /// Same as [`Self::output_since`], writing into `out` (cleared first) so a real-time
+    /// caller reuses its buffer. Returns the start frame.
+    pub fn output_since_into(&self, from_frame: u64, out: &mut Vec<i16>) -> u64 {
+        out.clear();
         let state = self.lock();
         let ch = self.channels as usize;
         let retained = (state.recent.len() / ch) as u64;
         let oldest = state.total_frames - retained;
         let start = from_frame.clamp(oldest, state.total_frames);
         let skip = ((start - oldest) as usize) * ch;
-        (start, state.recent.iter().skip(skip).copied().collect())
+        let (a, b) = state.recent.as_slices();
+        if skip < a.len() {
+            out.extend_from_slice(&a[skip..]);
+            out.extend_from_slice(b);
+        } else {
+            out.extend_from_slice(&b[skip - a.len()..]);
+        }
+        start
     }
+}
+
+/// Reads `out_frames` frames from `buffer` starting at fractional position `frac`,
+/// advancing `ratio` input frames per output frame (linear interpolation; the last
+/// frame repeats when the lookahead is not queued yet).
+fn read_stretched(buffer: &VecDeque<i16>, ch: usize, frac: f64, ratio: f64, out_frames: usize, out: &mut Vec<i16>) {
+    let avail = buffer.len() / ch;
+    if avail == 0 {
+        return;
+    }
+    for j in 0..out_frames {
+        let pos = frac + j as f64 * ratio;
+        let i0 = (pos as usize).min(avail - 1);
+        let i1 = (i0 + 1).min(avail - 1);
+        let t = pos - pos.floor();
+        for c in 0..ch {
+            let a = buffer[i0 * ch + c] as i32;
+            let b = buffer[i1 * ch + c] as i32;
+            out.push(lerp_i16(a, b, t));
+        }
+    }
+}
+
+/// Updates the drift window of a playing participant with the `margin` (frames left
+/// after this request) and picks the playback speed for the next window.
+fn drift_step(p: &mut ParticipantState, margin: usize, request: usize, window: usize, per_ms: f64) {
+    p.window_min_margin = p.window_min_margin.min(margin);
+    p.window_frames += request;
+    if p.ratio > 1.0 {
+        p.playout.speedup_requests += 1;
+    } else if p.ratio < 1.0 {
+        p.playout.slowdown_requests += 1;
+    }
+    if p.window_frames < window.max(1) {
+        return;
+    }
+    let low_ms = p.window_min_margin as f64 / per_ms;
+    p.ratio = if low_ms > DRIFT_HIGH_MS {
+        // Far off, or still high after a faster window: the card is slower than that.
+        if low_ms > DRIFT_FAR_MS || p.ratio > 1.0 { 1.0 + DRIFT_FAR_STEP } else { 1.0 + DRIFT_STEP }
+    } else if low_ms <= DRIFT_LOW_MS {
+        // Nearly dry, or still short after a slower window: the card is faster than that.
+        if p.ratio < 1.0 || low_ms < DRIFT_LOW_MS / 2.0 { 1.0 - DRIFT_FAR_STEP } else { 1.0 - DRIFT_STEP }
+    } else if (p.ratio > 1.0 && low_ms <= PREBUFFER_MARGIN_MS) || (p.ratio < 1.0 && low_ms >= PREBUFFER_MARGIN_MS) {
+        1.0 // back at the target: play at the card's pace again
+    } else {
+        p.ratio
+    };
+    if p.ratio == 1.0 {
+        // Back to the exact path (a sub-sample jump, inaudible).
+        p.frac = 0.0;
+    }
+    p.window_min_margin = usize::MAX;
+    p.window_frames = 0;
 }
 
 /// Frames to queue before a participant resumes after running dry.
@@ -1119,6 +1330,87 @@ mod tests {
         assert!(mixer.take_underruns() <= 2);
     }
 
+    /// Simulates `secs` of 10 ms network frames against 25 ms output periods on a card
+    /// whose clock runs `card_ppm` fast (+) or slow (−) relative to the network.
+    fn drift_run(secs: u32, card_ppm: f64) -> (PlayoutStats, usize) {
+        let mixer = AudioMixer::new(48_000, 1);
+        let mut out = vec![0i16; 1200];
+        let period_ms = 25.0 / (1.0 + card_ppm * 1e-6);
+        let mut next_mix = 0.0f64;
+        let mut holes = 0usize;
+        let mut playout = PlayoutStats::default();
+        for t in 0..(secs * 100) {
+            mixer.push_remote_samples("ana", &[3000; 480], 48_000, 1);
+            let now = t as f64 * 10.0 + 10.0;
+            while next_mix <= now {
+                mixer.mix_into(&mut out, 48_000, 1);
+                if t >= 300 {
+                    holes += out.iter().filter(|&&s| s < 2990).count();
+                }
+                next_mix += period_ms;
+            }
+            if t % 3000 == 2999 {
+                let st = mixer.take_stats();
+                let p = st.tracks[0].playout;
+                playout.trims += p.trims;
+                playout.underruns += p.underruns;
+                playout.speedup_requests += p.speedup_requests;
+                playout.slowdown_requests += p.slowdown_requests;
+                playout.level_max = playout.level_max.max(p.level_max);
+                playout.per_ms = p.per_ms;
+            }
+        }
+        (playout, holes)
+    }
+
+    /// A slow card (Bluetooth/USB, −2000 ppm) used to let latency creep up to 200 ms and
+    /// then cut; the drift correction keeps it near the target without trimming.
+    #[test]
+    fn slow_card_drift_is_absorbed_without_trims() {
+        let (p, holes) = drift_run(120, -2000.0);
+        assert_eq!(p.trims, 0, "{p:?}");
+        assert!(p.level_max_ms() < 110.0, "level max {:.1} ms", p.level_max_ms());
+        assert!(p.speedup_requests > 0);
+        assert_eq!(holes, 0);
+    }
+
+    /// A fast card used to run dry every few seconds (a gap); now playback slows a hair.
+    #[test]
+    fn fast_card_drift_is_absorbed_without_gaps() {
+        let (p, holes) = drift_run(120, 2000.0);
+        assert_eq!(holes, 0, "{p:?}");
+        assert!(p.slowdown_requests > 0);
+        assert_eq!(p.trims, 0);
+    }
+
+    /// Cutting old audio at the cap cross-fades into the newer audio: no step.
+    #[test]
+    fn trim_at_the_cap_crossfades_and_is_counted() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.push_remote_samples("a", &vec![1000; 48 * 50], 48_000, 1);
+        mixer.push_remote_samples("a", &vec![-1000; 48 * 200], 48_000, 1);
+        let mut out = vec![0i16; 480];
+        mixer.mix_into(&mut out, 48_000, 1);
+        let max_step = out.windows(2).map(|w| (w[1] as i32 - w[0] as i32).abs()).max().unwrap();
+        assert!(max_step < 60, "step of {max_step} at the cut");
+        assert!(out[0] > 900, "{}", out[0]);
+        assert_eq!(out[200], -1000);
+        let st = mixer.take_stats();
+        let p = st.tracks[0].playout;
+        assert_eq!(p.trims, 1);
+        assert!((p.trimmed_ms() - 50.0).abs() < 0.5, "{}", p.trimmed_ms());
+        assert_eq!(p.requests, 1);
+        assert!((p.level_avg_ms() - 200.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn output_latency_is_published() {
+        let mixer = AudioMixer::new(48_000, 2);
+        assert_eq!(mixer.output_latency_us(), 0);
+        mixer.set_output_latency_us(31_000);
+        assert_eq!(mixer.output_latency_us(), 31_000);
+    }
+
     #[test]
     fn received_stats_measure_level_clipping_and_holes() {
         let mixer = AudioMixer::new(48_000, 1);
@@ -1129,7 +1421,7 @@ mod tests {
         }
         mixer.push_remote_samples("deck", &[32_767; 480], 48_000, 1);
         let stats = mixer.take_stats();
-        let (key, r) = &stats.received[0];
+        let (key, r) = (&stats.tracks[0].key, &stats.tracks[0].received);
         assert_eq!(key, "deck");
         assert_eq!(r.frames, 21);
         assert_eq!(r.dips, 1, "one 10 ms hole between loud frames");
@@ -1138,7 +1430,7 @@ mod tests {
         let level = r.active_dbfs().unwrap();
         assert!(level > -12.0 && level < -5.0, "{level}");
         // Reset after taking.
-        assert!(mixer.take_stats().received.is_empty());
+        assert!(mixer.take_stats().tracks.is_empty());
     }
 
     /// The limiter catches the onset of a loud burst within 1 ms instead of ramping
