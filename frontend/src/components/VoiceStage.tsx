@@ -48,6 +48,8 @@ import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip, isStreamAutoMuted } fro
 import { streamIdFor, stripViewerSuffix } from '../utils/streamId.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { useScreenShareSuggestion } from '../utils/useScreenShareSuggestion.js';
+import { useScreenShareReception } from '../utils/useScreenShareReception.js';
+import { formatReceivedStats } from '../utils/screenShareQuality.js';
 import { api } from '../api/client.js';
 import type { Channel, PresenceUser, StickerReaction, User } from '../types/discord.js';
 import { EmptyState } from './ui/EmptyState.js';
@@ -393,6 +395,13 @@ export function TrackVideoTile({
   }, [entry.track]);
 
   const isScreen = entry.source === Track.Source.ScreenShare;
+  // Pantallas remotas: capa completa en cuanto el mosaico es útil + lo recibido de verdad.
+  const received = useScreenShareReception(
+    entry.track,
+    videoRef,
+    isScreen && !entry.isLocal,
+    entry.participantName,
+  );
 
   return (
     <StreamFrame
@@ -420,6 +429,15 @@ export function TrackVideoTile({
             {isScreen ? ' · Pantalla' : ''}
           </span>
           <div className="tile-controls">
+            {received && (
+              <span
+                className="pill-quality stream-received-stats"
+                title="Recibido ahora: resolución, fotogramas por segundo y bitrate"
+                aria-label={`Recibido: ${formatReceivedStats(received)}`}
+              >
+                {formatReceivedStats(received)}
+              </span>
+            )}
             {!entry.isLocal && (
               <>
                 <button

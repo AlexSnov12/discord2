@@ -2427,6 +2427,18 @@ h4 {
   gap: 0.35rem;
 }
 
+/* Diagnóstico de recepción de pantallas remotas: solo aparece con la barra (al pasar el ratón). */
+.stream-received-stats {
+  color: var(--mx-polvo);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .stream-received-stats {
+    display: none;
+  }
+}
+
 .tile-volume-slider {
   width: 68px;
   cursor: pointer;
