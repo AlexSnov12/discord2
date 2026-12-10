@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
 };
 
-use crate::audio::{soft_limit, InputControls, SpeechAgc, LIMITER_KNEE};
+use crate::audio::{gain_ramp, soft_limit, InputControls, SpeechAgc, LIMITER_KNEE};
 
 /// Maximum audio buffered per participant before old samples are discarded
 /// (bounds playback latency when the producer outruns the output device).
@@ -73,6 +73,91 @@ struct ParticipantState {
     playing: bool,
     /// Fade the first samples in (set when playback resumes after a gap).
     fade_in: bool,
+    /// What arrived from the network for this track (diagnosis).
+    received: ReceivedStats,
+}
+
+/// Measurements of a remote track as decoded, before our volume/limiter: tells sender-side
+/// problems (clipping mic, inserted silences) apart from local playback ones.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ReceivedStats {
+    /// 10 ms frames received.
+    pub frames: u64,
+    /// Frames above −50 dBFS RMS (someone talking / something playing).
+    pub active_frames: u64,
+    /// Sum of squared RMS of active frames (for the average level).
+    active_sum_sq: f64,
+    /// Highest absolute sample.
+    pub peak: u16,
+    /// Samples at or above −0.3 dBFS: the sender clipped (mic gain too high) or its limiter.
+    pub near_clip: u64,
+    /// Isolated ~10 ms holes (−30 dB or more below both neighbours) in the middle of sound:
+    /// silence inserted by the sender's audio source or packet loss concealment.
+    pub dips: u64,
+    prev_rms: f32,
+    dip_candidate: bool,
+}
+
+impl ReceivedStats {
+    const ACTIVE_RMS: f32 = 0.0032; // −50 dBFS
+    const LOUD_RMS: f32 = 0.01; // −40 dBFS
+    const NEAR_CLIP: u16 = 31_650; // −0.3 dBFS
+
+    fn observe(&mut self, frame: &[i16]) {
+        if frame.is_empty() {
+            return;
+        }
+        let mut sum_sq = 0.0f64;
+        for &s in frame {
+            let a = s.unsigned_abs();
+            self.peak = self.peak.max(a);
+            if a >= Self::NEAR_CLIP {
+                self.near_clip += 1;
+            }
+            let x = s as f64 / 32768.0;
+            sum_sq += x * x;
+        }
+        let rms = (sum_sq / frame.len() as f64).sqrt() as f32;
+        self.frames += 1;
+        if rms >= Self::ACTIVE_RMS {
+            self.active_frames += 1;
+            self.active_sum_sq += (rms as f64) * (rms as f64);
+        }
+        if self.dip_candidate && rms >= Self::LOUD_RMS && rms > 30.0 * self.prev_rms {
+            self.dips += 1;
+        }
+        self.dip_candidate = self.prev_rms >= Self::LOUD_RMS && rms * 30.0 < self.prev_rms;
+        self.prev_rms = rms;
+    }
+
+    /// Average RMS of the active frames, in dBFS (`None` if silent).
+    pub fn active_dbfs(&self) -> Option<f32> {
+        (self.active_frames > 0).then(|| {
+            let rms = (self.active_sum_sq / self.active_frames as f64).sqrt();
+            (20.0 * rms.log10()) as f32
+        })
+    }
+
+    pub fn peak_dbfs(&self) -> f32 {
+        20.0 * (self.peak.max(1) as f32 / 32768.0).log10()
+    }
+
+    fn take(&mut self) -> Self {
+        let out = *self;
+        *self = Self { prev_rms: self.prev_rms, ..Self::default() };
+        out
+    }
+}
+
+/// Mixer diagnosis for one report interval ([`AudioMixer::take_stats`]).
+#[derive(Debug, Default, Clone)]
+pub struct MixerStats {
+    pub underruns: u64,
+    /// Output blocks where the limiter pulled the mix down by more than ~1 dB.
+    pub limited_blocks: u64,
+    /// Samples that reached the soft clipper (above the knee after the limiter).
+    pub soft_clipped: u64,
+    pub received: Vec<(String, ReceivedStats)>,
 }
 
 impl Default for ParticipantState {
@@ -83,6 +168,7 @@ impl Default for ParticipantState {
             // A new track starts right away; the cushion is rebuilt only after a gap.
             playing: true,
             fade_in: false,
+            received: ReceivedStats::default(),
         }
     }
 }
@@ -118,6 +204,8 @@ struct MixerState {
     request_ema_frames: f64,
     /// Times a playing participant ran dry since the last [`AudioMixer::take_underruns`].
     underruns: u64,
+    limited_blocks: u64,
+    soft_clipped: u64,
 }
 
 /// Mixes remote participants' audio for local playback.
@@ -214,6 +302,10 @@ impl AudioMixer {
             .participants
             .entry(participant_id.to_string())
             .or_default();
+        let frame_len = (self.sample_rate as usize / 100 * ch).max(ch);
+        for frame in data.chunks(frame_len) {
+            participant.received.observe(frame);
+        }
         if level {
             leveled.extend_from_slice(data);
             participant.leveler.process(&mut leveled);
@@ -434,11 +526,10 @@ impl AudioMixer {
             let (prev, next) =
                 limiter_step(1.0 - state.stream_reduction, peak, STREAM_LIMIT_LEVEL, release_coeff);
             state.stream_reduction = 1.0 - next;
-            let step = if in_frames > 0 { (next - prev) / in_frames as f32 } else { 0.0 };
             let MixerState { accum, stream_accum, .. } = &mut *state;
             for (i, (acc, &st)) in accum.iter_mut().zip(stream_accum.iter()).enumerate() {
                 if st != 0 {
-                    let g = prev + step * ((i / ch) as f32 + 1.0);
+                    let g = gain_ramp(prev, next, i / ch, in_frames);
                     *acc += (st as f32 * g).round() as i32;
                 }
             }
@@ -458,17 +549,19 @@ impl AudioMixer {
             release_coeff,
         );
         state.limiter_reduction = 1.0 - next_gain;
-        let step = if in_frames > 0 {
-            (next_gain - prev_gain) / in_frames as f32
-        } else {
-            0.0
-        };
+        if next_gain < 0.9 {
+            state.limited_blocks += 1;
+        }
 
-        let MixerState { accum, mixed, .. } = &mut *state;
+        let MixerState { accum, mixed, soft_clipped, .. } = &mut *state;
         mixed.clear();
         mixed.extend(accum.iter().enumerate().map(|(i, &v)| {
-            let g = prev_gain + step * ((i / ch) as f32 + 1.0);
-            let y = soft_limit(v as f32 * SCALE * g);
+            let g = gain_ramp(prev_gain, next_gain, i / ch, in_frames);
+            let x = v as f32 * SCALE * g;
+            if x.abs() > LIMITER_KNEE {
+                *soft_clipped += 1;
+            }
+            let y = soft_limit(x);
             (y * 32768.0)
                 .round()
                 .clamp(i16::MIN as f32, i16::MAX as f32) as i16
@@ -495,6 +588,24 @@ impl AudioMixer {
     /// short gap heard locally (network jitter, or the output asking for more than arrived).
     pub fn take_underruns(&self) -> u64 {
         std::mem::take(&mut self.lock().underruns)
+    }
+
+    /// Returns (and resets) the playback and per-track reception counters.
+    pub fn take_stats(&self) -> MixerStats {
+        let mut state = self.lock();
+        let mut received: Vec<(String, ReceivedStats)> = state
+            .participants
+            .iter_mut()
+            .map(|(k, p)| (k.clone(), p.received.take()))
+            .filter(|(_, r)| r.frames > 0)
+            .collect();
+        received.sort_by(|a, b| a.0.cmp(&b.0));
+        MixerStats {
+            underruns: std::mem::take(&mut state.underruns),
+            limited_blocks: std::mem::take(&mut state.limited_blocks),
+            soft_clipped: std::mem::take(&mut state.soft_clipped),
+            received,
+        }
     }
 
     /// Returns the last `len` interleaved samples sent to the output (internal
@@ -1006,6 +1117,48 @@ mod tests {
         }
         assert_eq!(gaps_second_half, 0, "steady state must have no holes");
         assert!(mixer.take_underruns() <= 2);
+    }
+
+    #[test]
+    fn received_stats_measure_level_clipping_and_holes() {
+        let mixer = AudioMixer::new(48_000, 1);
+        let loud: Vec<i16> = (0..480).map(|i| ((i as f32 * 0.3).sin() * 10_000.0) as i16).collect();
+        for i in 0..20 {
+            let frame = if i == 10 { vec![0i16; 480] } else { loud.clone() };
+            mixer.push_remote_samples("deck", &frame, 48_000, 1);
+        }
+        mixer.push_remote_samples("deck", &[32_767; 480], 48_000, 1);
+        let stats = mixer.take_stats();
+        let (key, r) = &stats.received[0];
+        assert_eq!(key, "deck");
+        assert_eq!(r.frames, 21);
+        assert_eq!(r.dips, 1, "one 10 ms hole between loud frames");
+        assert_eq!(r.near_clip, 480);
+        assert!(r.peak_dbfs() > -0.1);
+        let level = r.active_dbfs().unwrap();
+        assert!(level > -12.0 && level < -5.0, "{level}");
+        // Reset after taking.
+        assert!(mixer.take_stats().received.is_empty());
+    }
+
+    /// The limiter catches the onset of a loud burst within 1 ms instead of ramping
+    /// down across the whole output block (which pushed the onset into the soft clipper).
+    #[test]
+    fn limiter_attack_is_fast_even_with_long_output_blocks() {
+        let mixer = AudioMixer::new(48_000, 1);
+        mixer.set_participant_volume("a", 3.0);
+        let mut out = vec![0i16; 1536]; // 32 ms block, as PipeWire/ALSA gives here
+        mixer.push_remote_samples("a", &vec![1000; 1536], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        // Sudden loud burst: 3 × 20000 would be far above full scale.
+        mixer.push_remote_samples("a", &vec![20_000; 1536], 48_000, 1);
+        mixer.mix_into(&mut out, 48_000, 1);
+        let knee = (LIMITER_KNEE * 32768.0) as i16;
+        let over = out.iter().filter(|&&s| s > knee).count();
+        assert!(over <= crate::audio::ATTACK_RAMP, "{over} samples in the soft clipper");
+        let stats = mixer.take_stats();
+        assert!(stats.limited_blocks >= 1);
+        assert!(stats.soft_clipped <= crate::audio::ATTACK_RAMP as u64);
     }
 
     /// A gap fades out and the resumed audio fades in, instead of a hard step.

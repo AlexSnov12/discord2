@@ -13,7 +13,7 @@
 //!   [`AudioMixer::mix_into`] in the device's native format.
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -207,6 +207,103 @@ struct ThreadParams {
     muted: Arc<AtomicBool>,
     rnnoise_enabled: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    meter: Arc<MicMeter>,
+}
+
+/// Microphone measurements, written by the input callback and logged every
+/// [`crate::audio_stats::REPORT_INTERVAL`] as "Mic stats" (diagnosis of static/distortion).
+#[derive(Debug, Default)]
+pub(crate) struct MicMeter {
+    /// Highest absolute device sample (before any gain of ours).
+    raw_peak: AtomicU32,
+    /// Device samples at or above −0.1 dBFS: the mic/ADC itself is clipping.
+    raw_clipped: AtomicU64,
+    raw_samples: AtomicU64,
+    /// 10 ms frames sent.
+    frames: AtomicU64,
+    /// Sent samples that went through the soft clipper (above the knee).
+    soft_clipped: AtomicU64,
+    /// AGC gain ×1000: sum over frames and maximum.
+    agc_gain_sum: AtomicU64,
+    agc_gain_max: AtomicU32,
+    /// Last AGC background estimate (`f32` bits).
+    noise_floor: AtomicU32,
+}
+
+const RAW_CLIP_LEVEL: u16 = 32_400; // −0.1 dBFS
+
+impl MicMeter {
+    fn observe_raw(&self, data: &[i16]) {
+        let mut peak = 0u16;
+        let mut clipped = 0u64;
+        for &s in data {
+            let a = s.unsigned_abs();
+            peak = peak.max(a);
+            clipped += u64::from(a >= RAW_CLIP_LEVEL);
+        }
+        self.raw_peak.fetch_max(u32::from(peak), Ordering::Relaxed);
+        self.raw_clipped.fetch_add(clipped, Ordering::Relaxed);
+        self.raw_samples.fetch_add(data.len() as u64, Ordering::Relaxed);
+    }
+
+    fn observe_sent(&self, frame: &[i16], agc: Option<&SpeechAgc>) {
+        let knee = (LIMITER_KNEE * 32768.0) as u16;
+        let over = frame.iter().filter(|s| s.unsigned_abs() > knee).count() as u64;
+        self.soft_clipped.fetch_add(over, Ordering::Relaxed);
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        if let Some(agc) = agc {
+            let g = (agc.current_gain() * 1000.0).round().max(0.0) as u32;
+            self.agc_gain_sum.fetch_add(u64::from(g), Ordering::Relaxed);
+            self.agc_gain_max.fetch_max(g, Ordering::Relaxed);
+            self.noise_floor.store(agc.noise_floor().to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Logs and resets the counters.
+    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool) {
+        let frames = self.frames.swap(0, Ordering::Relaxed);
+        let raw_samples = self.raw_samples.swap(0, Ordering::Relaxed);
+        if frames == 0 && raw_samples == 0 {
+            return;
+        }
+        let raw_peak = self.raw_peak.swap(0, Ordering::Relaxed);
+        let raw_clipped = self.raw_clipped.swap(0, Ordering::Relaxed);
+        let soft_clipped = self.soft_clipped.swap(0, Ordering::Relaxed);
+        let gain_sum = self.agc_gain_sum.swap(0, Ordering::Relaxed);
+        let gain_max = self.agc_gain_max.swap(0, Ordering::Relaxed);
+        let floor = f32::from_bits(self.noise_floor.load(Ordering::Relaxed));
+        let db = |x: f32| {
+            if x > 0.0 && x.is_finite() {
+                format!("{:.1}", 20.0 * x.log10())
+            } else {
+                "-inf".to_string()
+            }
+        };
+        let gain_avg = if frames > 0 { gain_sum as f64 / frames as f64 / 1000.0 } else { 0.0 };
+        let troubled = raw_clipped > 0 || soft_clipped > 0;
+        macro_rules! emit {
+            ($lvl:ident) => {
+                $lvl!(
+                    raw_peak_dbfs = %db(raw_peak as f32 / 32768.0),
+                    raw_clipped,
+                    input_gain = format!("{input_gain:.2}"),
+                    denoise,
+                    agc,
+                    agc_gain_avg = format!("{gain_avg:.2}"),
+                    agc_gain_max = format!("{:.2}", gain_max as f64 / 1000.0),
+                    noise_floor_dbfs = %db(floor),
+                    soft_clipped,
+                    frames,
+                    "Mic stats"
+                )
+            };
+        }
+        if troubled {
+            emit!(warn);
+        } else {
+            emit!(info);
+        }
+    }
 }
 
 impl AudioPipeline {
@@ -237,6 +334,7 @@ impl AudioPipeline {
             muted: Arc::clone(&muted),
             rnnoise_enabled: Arc::clone(&rnnoise_enabled),
             running: Arc::clone(&running),
+            meter: Arc::default(),
         };
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -301,6 +399,43 @@ impl Drop for AudioPipeline {
     }
 }
 
+/// Logs the output limiter activity and what each remote track looked like on arrival.
+fn log_mixer_stats(stats: &crate::mixer::MixerStats) {
+    if stats.limited_blocks > 0 || stats.soft_clipped > 0 {
+        warn!(
+            limited_blocks = stats.limited_blocks,
+            soft_clipped = stats.soft_clipped,
+            "Playback limiter active (voices/streams above 100 % or too loud)"
+        );
+    }
+    for (track, r) in &stats.received {
+        if r.active_frames == 0 {
+            continue;
+        }
+        let level = r.active_dbfs().map(|d| format!("{d:.1}")).unwrap_or_else(|| "-inf".into());
+        let troubled = r.near_clip > 0 || r.dips > 0;
+        macro_rules! emit {
+            ($lvl:ident) => {
+                $lvl!(
+                    track = %track,
+                    active_level_dbfs = %level,
+                    peak_dbfs = format!("{:.1}", r.peak_dbfs()),
+                    near_clip = r.near_clip,
+                    dips = r.dips,
+                    active_frames = r.active_frames,
+                    frames = r.frames,
+                    "Received audio stats"
+                )
+            };
+        }
+        if troubled {
+            emit!(warn);
+        } else {
+            emit!(info);
+        }
+    }
+}
+
 fn effective_config(mut config: AudioConfig, settings: &RuntimeAudioSettings) -> AudioConfig {
     if settings.stereo_music_mode {
         config.channels = 2;
@@ -354,11 +489,31 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
 
     let _ = ready_tx.send(Ok(()));
 
+    let agc_on = !params.settings.stereo_music_mode && agc_allowed_by_env();
+    let mut mic_logged = std::time::Instant::now();
     while params.running.load(Ordering::Relaxed) {
         thread::sleep(std::time::Duration::from_millis(25));
+        let mut mixer_stats = None;
         crate::audio_stats::drain_reports(&report_rx, |r| {
-            (r.kind == "output").then(|| params.mixer.take_underruns())
+            if r.kind != "output" {
+                return None;
+            }
+            let stats = params.mixer.take_stats();
+            let underruns = stats.underruns;
+            mixer_stats = Some(stats);
+            Some(underruns)
         });
+        if let Some(stats) = mixer_stats {
+            log_mixer_stats(&stats);
+        }
+        if mic_logged.elapsed() >= crate::audio_stats::REPORT_INTERVAL {
+            mic_logged = std::time::Instant::now();
+            params.meter.log_and_reset(
+                params.mixer.input_controls().gain(),
+                params.rnnoise_enabled.load(Ordering::Relaxed) && params.config.channels == 1,
+                agc_on && params.config.channels == 1,
+            );
+        }
     }
 
     drop(output_stream);
@@ -594,6 +749,8 @@ fn open_input_stream(
         agc_enabled,
         params.mixer.input_controls(),
     );
+    let mut processor = processor;
+    processor.meter = Some(Arc::clone(&params.meter));
     let cfg = stream_config(&neg);
     let stats = IoStats::new("input", neg.sample_rate, neg.channels, Some(report_tx));
 
@@ -688,6 +845,8 @@ const AGC_MAX_BOOSTED_NOISE_RMS: f32 = AGC_NOISE_GATE_RMS;
 /// short enough to follow a fan turning on, long enough to span pauses between words.
 const AGC_FLOOR_BLOCK_FRAMES: u32 = 10;
 const AGC_FLOOR_BLOCKS: usize = 15;
+/// Peak level the AGC plans for (just under the soft clipper's knee).
+const AGC_PEAK_LEVEL: f32 = LIMITER_KNEE * 0.98;
 /// Hard ceiling of the output (never reached thanks to the soft knee).
 pub(crate) const LIMITER_CEILING: f32 = 0.95;
 /// Below this level samples pass untouched; above it they are soft-compressed.
@@ -747,7 +906,10 @@ impl SpeechAgc {
         floor
     }
 
-    #[cfg(test)]
+    pub(crate) fn current_gain(&self) -> f32 {
+        self.gain
+    }
+
     pub(crate) fn noise_floor(&self) -> f32 {
         self.floor_blocks.iter().copied().fold(self.block_min, f32::min)
     }
@@ -790,23 +952,42 @@ impl SpeechAgc {
             };
             prev + (desired - prev) * coeff
         };
-        // Instant peak protection: never plan a gain that pushes the peak past the ceiling.
-        if peak > 0.0 && peak * next > LIMITER_CEILING {
-            next = LIMITER_CEILING / peak;
+        // Instant peak protection: keep the peak just under the soft clipper's knee. It used
+        // to aim at the ceiling, so every loud syllable sat inside the `tanh` region and came
+        // out distorted (a gritty "static" on laughs and plosives).
+        if peak > 0.0 && peak * next > AGC_PEAK_LEVEL {
+            next = AGC_PEAK_LEVEL / peak;
         }
         next = next.clamp(AGC_MIN_GAIN.min(LIMITER_CEILING), AGC_MAX_GAIN);
         if !next.is_finite() {
             next = 1.0;
         }
 
-        let n = frame.len() as f32;
-        let step = (next - prev) / n;
+        let n = frame.len();
         for (i, s) in frame.iter_mut().enumerate() {
-            let g = prev + step * (i as f32 + 1.0);
+            let g = gain_ramp(prev, next, i, n);
             let y = soft_limit(*s as f32 * SCALE * g);
             *s = (y * 32768.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
         self.gain = next;
+    }
+}
+
+/// Gain reductions reach their target within this many samples/frames (1 ms at 48 kHz).
+pub(crate) const ATTACK_RAMP: usize = 48;
+
+/// Gain for position `i` of a block of `n` going from `prev` to `next`: increases ramp
+/// over the whole block, reductions within [`ATTACK_RAMP`]. Ramping a reduction over the
+/// whole block (10 ms here, up to 32 ms+ in the output mixer) let the onset of a loud
+/// syllable through almost unattenuated, straight into the soft clipper: a crackle on
+/// every plosive or laugh.
+#[inline]
+pub(crate) fn gain_ramp(prev: f32, next: f32, i: usize, n: usize) -> f32 {
+    let len = if next < prev { n.min(ATTACK_RAMP) } else { n };
+    if len == 0 || i + 1 >= len {
+        next
+    } else {
+        prev + (next - prev) * (i + 1) as f32 / len as f32
     }
 }
 
@@ -884,6 +1065,7 @@ struct CaptureProcessor {
     dropped_frames: u64,
     agc: Option<SpeechAgc>,
     input: Arc<InputControls>,
+    meter: Option<Arc<MicMeter>>,
 }
 
 impl CaptureProcessor {
@@ -925,6 +1107,7 @@ impl CaptureProcessor {
             // AGC targets speech: only for mono capture (stereo = music mode).
             agc: (agc_enabled && target.channels == 1).then(SpeechAgc::new),
             input,
+            meter: None,
         }
     }
 
@@ -941,6 +1124,9 @@ impl CaptureProcessor {
     }
 
     fn process_i16(&mut self, data: &[i16]) {
+        if let Some(meter) = &self.meter {
+            meter.observe_raw(data);
+        }
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
         apply_input_gain(&mut self.resampled, &self.input);
@@ -967,6 +1153,9 @@ impl CaptureProcessor {
             let mut frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
             if let Some(agc) = self.agc.as_mut() {
                 agc.process(&mut frame);
+            }
+            if let Some(meter) = &self.meter {
+                meter.observe_sent(&frame, self.agc.as_ref());
             }
             if let Err(mpsc::error::TrySendError::Full(_)) = self.pcm_tx.try_send(frame) {
                 self.dropped_frames += 1;
@@ -1280,6 +1469,24 @@ mod tests {
             agc.process(&mut f);
         }
         assert!(agc.gain() > 4.0, "gain {}", agc.gain());
+    }
+
+    /// After a boosted quiet passage, a loud onset is pulled down within 1 ms instead of
+    /// ramping across the whole 10 ms frame through the soft clipper.
+    #[test]
+    fn agc_attack_catches_a_loud_onset_within_a_millisecond() {
+        let mut agc = SpeechAgc::new();
+        for n in 0..200 {
+            agc.process(&mut speech_frame(0.02, n));
+        }
+        assert!(agc.gain() > 5.0);
+        let mut f = sine_frame(0.5, 0);
+        agc.process(&mut f);
+        let knee = (LIMITER_KNEE * 32768.0) as u16;
+        let over = f.iter().filter(|s| s.unsigned_abs() > knee).count();
+        assert!(over <= ATTACK_RAMP, "{over} samples in the soft clipper");
+        assert_eq!(gain_ramp(1.0, 0.5, ATTACK_RAMP - 1, 480), 0.5);
+        assert_eq!(gain_ramp(1.0, 2.0, 239, 480), 1.5);
     }
 
     #[test]
