@@ -413,6 +413,8 @@ fn run_capture_thread(
     let options = Options {
         fps,
         show_cursor: config.show_cursor,
+        // On Windows the WGC backend starts with the system border. It changes
+        // that same session after three seconds only with Windows consent.
         show_highlight: false,
         target,
         output_type: FrameType::BGRAFrame,
