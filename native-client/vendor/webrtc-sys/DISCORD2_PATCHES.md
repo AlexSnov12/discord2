@@ -103,3 +103,47 @@ from git history.
     (`native-client/src/encoder_stats.rs`) so `screen-share sender stats` can tell frames
     dropped by WebRTC before the encoder (`drop_pre_enc_fps`) from frames lost inside it.
     Standalone test: `src/vaapi/rate_control_params_test.cpp` (build line in the file).
+
+12. **Real key-frame type, long GOP and NVENC rate updates (audit block E, after 2.6.5)**
+    (`gop_params.h`, `vaapi_h264_encoder_wrapper.{h,cpp}`, `h264_encoder_impl.cpp` in
+    `src/vaapi` and `src/nvidia`, `vaapi_encoder_factory.cpp`, `video_encoder_factory.cpp`).
+    See E1, E2, E6 and O3 in `docs/auditoria-transmision.md`.
+    - **VAAPI frame type (E2/O3).** The encoder made an IDR every 5 s of frames
+      (`intra_idr_period = 300` at 60 fps) but `h264_encoder_impl.cpp` labelled frames with
+      `send_key_frame`, i.e. only WebRTC's requests: those periodic IDRs went out as
+      `kVideoFrameDelta`, without `idr_frame`, without the SPS/PPS of patch 10 (vaon12),
+      `keyframes=0` in the stats, and WebRTC's frame dropper charged a key-frame-sized burst to
+      a delta frame. The wrapper now reports the type it really coded
+      (`last_frame_idr()`), and the frame type, `idr_frame`, `EnsureParameterSets` and the
+      `DISCORD2_VAAPI_NAL_LOG` line (`key=` real, `requested=` WebRTC's request) use it.
+    - **Long GOP instead of 5 s (E2).** One IDR every **4096 frames** (~68 s at 60 fps);
+      receivers get IDRs through key frame requests (PLI). Not a truly infinite GOP
+      (`intra_idr_period = 0`) because older Mesa frontends divide by `intra_idr_period`
+      (gop_coeff), and Mesa's D3D12 frontend (vaon12) derives the `frame_num` /
+      `pic_order_cnt_lsb` ranges of the SPS it writes from the GOP length (a GOP of 0 would
+      give a 4-bit `frame_num` while the wrapper counts to 2^16; 4096 gives 12/13 bits and
+      the declared GOP stays real). `frame_num` is reset by every IDR and never reaches
+      `MaxFrameNum` (2^16), so its wrap (where the P reference list, sorted by `frame_idx`,
+      would be wrong) is never exercised. Override for A/B: `DISCORD2_VAAPI_IDR_FRAMES=<n>`
+      (30..16384; `300` is the old behaviour at 60 fps). The `VAAPI H264 encoder` log line
+      prints `idr_period=`. Standalone test: `src/vaapi/gop_params_test.cpp`.
+    - **NVENC rate updates (E1).** `SetRates()` only stored the target, so NVENC kept its
+      start bitrate for the whole session. It now calls `NvEncoder::Reconfigure()` (no reset,
+      no forced IDR) whenever the target bitrate or the rounded frame rate changes, with CBR,
+      `averageBitRate = maxBitRate = target`, a VBV of 5 frames and `frameRateNum = fps` (the
+      same rate control upstream set once in `InitEncode`). A failed `Reconfigure()` is logged
+      and retried with the next change. Also: `nv_profile_guid_` was never initialised (an
+      indeterminate GUID went to NVENC as the profile; now Baseline/Main/High from the SDP
+      profile), the level is `NV_ENC_LEVEL_AUTOSELECT` (the SDP's 3.1 does not cover
+      1080p60), `idr_frame` is set on IDRs, and a failed `CreateEncoder()` frees the session.
+    - **Software fallback for NVENC (E1).** `WithSoftwareFallback` (patch 7) now wraps NVENC
+      too, so an `InitEncode` failure (GeForce session limit, old driver) gives OpenH264
+      instead of no video. H.265 has no software encoder and is left unwrapped.
+    - **H.264 Main, opt-in (E6).** `DISCORD2_H264_PROFILE=main` makes the VAAPI factory offer
+      `4d001f` (Main, CABAC) before `42e01f`. Off by default: not yet checked that the LiveKit
+      SFU and every receiver (Firefox uses OpenH264) negotiate and decode it.
+    - **NVENC is not in the shipped builds.** `build.rs` compiles `src/nvidia` only on Linux
+      when `$CUDA_HOME/include/cuda.h` exists, and the AppImage builder
+      (`scripts/build-linux-desktop.sh`, Ubuntu 24.04 without CUDA) has none; Windows never
+      compiles it. The NVENC changes were syntax-checked against the vendored NVENC headers
+      and a stub `cuda.h`, not built or run.

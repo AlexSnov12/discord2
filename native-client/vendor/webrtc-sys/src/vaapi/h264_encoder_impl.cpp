@@ -24,6 +24,7 @@
 #include "third_party/libyuv/include/libyuv/scale.h"
 
 #include "../discord2_encoder_stats.h"
+#include "gop_params.h"
 #include "rate_control_params.h"
 
 #define VA_FOURCC_I420 0x30323449  // I420
@@ -141,10 +142,11 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
 
   if (!encoder_->IsInitialized()) {
     // Initialize encoder.
-    int keyFrameInterval = 60;
-    if (codec_.maxFramerate > 0) {
-      keyFrameInterval = codec_.maxFramerate * 5;
-    }
+    // Discord 2 (patch 12): one IDR every 4096 frames instead of every 5 s;
+    // receivers get IDRs through key frame requests (PLI). Not 0 (infinite):
+    // see gop_params.h. DISCORD2_VAAPI_IDR_FRAMES=<n> overrides it.
+    const int keyFrameInterval = livekit_ffi::gop::IdrPeriodFrames(
+        std::getenv("DISCORD2_VAAPI_IDR_FRAMES"));
     auto va_profile = GetVAProfile();
     if (va_profile == VAProfileNone) {
       RTC_LOG(LS_ERROR) << "Unsupported H264 profile: "
@@ -175,7 +177,8 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
                      << " screensharing=" << screensharing
                      << " start_kbps=" << codec_.startBitrate
                      << " max_kbps=" << codec_.maxBitrate
-                     << " max_fps=" << codec_.maxFramerate;
+                     << " max_fps=" << codec_.maxFramerate
+                     << " idr_period=" << keyFrameInterval;
     stats_slot_ = discord2::EncoderStatsRegister(codec_.width, codec_.height);
   }
 
@@ -269,16 +272,22 @@ int32_t VAAPIH264EncoderWrapper::Encode(
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
+  // Discord 2 (patch 12): the real frame type. Upstream labelled the frame with
+  // send_key_frame (key frame requested by WebRTC), so the GOP's own IDRs went
+  // out as delta frames: no SPS/PPS added, keyframes=0 in the stats and WebRTC's
+  // frame dropper charging a key-frame-sized burst to a delta frame.
+  const bool is_idr = encoder_->last_frame_idr();
+
   // Discord 2: vaon12 writes SPS/PPS only before the first IDR; without them in
   // later key frames LiveKit never locks a subscriber onto the layer (black video).
-  ::livekit_ffi::h264_ps::EnsureParameterSets(output, parameter_sets_, send_key_frame);
+  ::livekit_ffi::h264_ps::EnsureParameterSets(output, parameter_sets_, is_idr);
 
   // Discord 2 (diagnostics): DISCORD2_VAAPI_NAL_LOG=1 prints the NAL unit types of
   // every key frame and of the first frames to stderr (the sidecar log).
   {
     static const bool nal_log = std::getenv("DISCORD2_VAAPI_NAL_LOG") != nullptr;
     static int logged = 0;
-    if (nal_log && (send_key_frame || logged < 6)) {
+    if (nal_log && (is_idr || logged < 6)) {
       logged++;
       std::string types;
       for (size_t i = 0; i + 3 < output.size(); i++) {
@@ -291,9 +300,9 @@ int32_t VAAPIH264EncoderWrapper::Encode(
           i = h;
         }
       }
-      fprintf(stderr, "VAAPI_NAL %dx%d key=%d bytes=%zu nals=[%s]\n",
-              configuration_.width, configuration_.height, send_key_frame ? 1 : 0,
-              output.size(), types.c_str());
+      fprintf(stderr, "VAAPI_NAL %dx%d key=%d requested=%d bytes=%zu nals=[%s]\n",
+              configuration_.width, configuration_.height, is_idr ? 1 : 0,
+              send_key_frame ? 1 : 0, output.size(), types.c_str());
       fflush(stderr);
     }
   }
@@ -309,14 +318,14 @@ int32_t VAAPIH264EncoderWrapper::Encode(
   encoded_image_._encodedHeight = configuration_.height;
   encoded_image_.SetRtpTimestamp(input_frame.rtp_timestamp());
   encoded_image_.SetColorSpace(input_frame.color_space());
-  encoded_image_._frameType = send_key_frame ? VideoFrameType::kVideoFrameKey
-                                             : VideoFrameType::kVideoFrameDelta;
+  encoded_image_._frameType =
+      is_idr ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
   CodecSpecificInfo codec_specific;
   codec_specific.codecType = kVideoCodecH264;
   codec_specific.codecSpecific.H264.packetization_mode = packetization_mode_;
   codec_specific.codecSpecific.H264.temporal_idx = kNoTemporalIdx;
   codec_specific.codecSpecific.H264.base_layer_sync = false;
-  codec_specific.codecSpecific.H264.idr_frame = send_key_frame;
+  codec_specific.codecSpecific.H264.idr_frame = is_idr;
   encoded_image_callback_->OnEncodedImage(encoded_image_, &codec_specific);
   discord2::EncoderStatsFrameOut(stats_slot_, output.size(), encoded_image_.qp_);
 

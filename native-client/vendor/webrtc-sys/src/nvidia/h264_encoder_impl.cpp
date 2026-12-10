@@ -74,6 +74,50 @@ NV_ENC_LEVEL H264LevelToNvEncLevel(webrtc::H264Level level) {
 }
 
 
+namespace {
+
+// Discord 2 (patch 12): NVENC rate control from WebRTC's target. Used by
+// InitEncode() and by SetRates() through NvEncoder::Reconfigure(); upstream set
+// the bitrate once in InitEncode() and never changed it.
+// CBR with a VBV of kVbvFrames frames: low latency, as upstream.
+constexpr uint32_t kVbvFrames = 5;
+
+void ApplyNvencRates(NV_ENC_INITIALIZE_PARAMS& init,
+                     NV_ENC_CONFIG& config,
+                     uint32_t target_bps,
+                     uint32_t fps) {
+  if (fps == 0) {
+    fps = 30;
+  }
+  init.frameRateNum = fps;
+  init.frameRateDen = 1;
+  config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+  config.rcParams.averageBitRate = target_bps;
+  config.rcParams.maxBitRate = target_bps;
+  config.rcParams.vbvBufferSize = (target_bps / fps) * kVbvFrames;
+  config.rcParams.vbvInitialDelay = config.rcParams.vbvBufferSize;
+}
+
+GUID NvencProfileGuid(H264Profile profile) {
+  if (profile == H264Profile::kProfileMain) {
+    return NV_ENC_H264_PROFILE_MAIN_GUID;
+  }
+  if (profile == H264Profile::kProfileConstrainedHigh) {
+    return NV_ENC_H264_PROFILE_CONSTRAINED_HIGH_GUID;
+  }
+  if (profile == H264Profile::kProfileHigh) {
+    return NV_ENC_H264_PROFILE_HIGH_GUID;
+  }
+  // (Constrained) Baseline, and anything else WebRTC may add later.
+  return NV_ENC_H264_PROFILE_BASELINE_GUID;
+}
+
+uint32_t RoundFps(float fps) {
+  return std::max<uint32_t>(1, static_cast<uint32_t>(fps + 0.5f));
+}
+
+}  // namespace
+
 NvidiaH264EncoderImpl::NvidiaH264EncoderImpl(
     const webrtc::Environment& env,
     CUcontext context,
@@ -97,11 +141,13 @@ NvidiaH264EncoderImpl::NvidiaH264EncoderImpl(
     level_ = profile_level_id->level;
   }
 
+  // Discord 2 (patch 12): let NVENC choose the level from the real resolution
+  // and frame rate. The SDP level (3.1 for 42e01f) is what the receiver offered
+  // with level-asymmetry-allowed, and 3.1 does not cover 1080p60.
   nv_enc_level_ = NV_ENC_LEVEL_AUTOSELECT;
-  if (level_ != H264Level::kLevel1_b) {
-    // Convert H264Level to NV_ENC_LEVEL.
-    nv_enc_level_ = webrtc::H264LevelToNvEncLevel(level_);
-  }
+  // Discord 2 (patch 12): upstream never initialised nv_profile_guid_ (an
+  // indeterminate GUID was passed to NVENC as the profile).
+  nv_profile_guid_ = NvencProfileGuid(profile_);
 
   RTC_CHECK_NE(cu_memory_type_, CU_MEMORYTYPE_HOST);
 }
@@ -209,9 +255,6 @@ int32_t NvidiaH264EncoderImpl::InitEncode(
                                        presetGuid,
                                        NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
 
-  nv_initialize_params_.frameRateNum =
-      static_cast<uint32_t>(configuration_.max_frame_rate);
-  nv_initialize_params_.frameRateDen = 1;
   nv_initialize_params_.bufferFormat = nv_format_;
 
   nv_encode_config_.profileGUID = nv_profile_guid_;
@@ -221,20 +264,18 @@ int32_t NvidiaH264EncoderImpl::InitEncode(
   nv_encode_config_.encodeCodecConfig.h264Config.idrPeriod =
       NVENC_INFINITE_GOPLENGTH;
   nv_encode_config_.rcParams.version = NV_ENC_RC_PARAMS_VER;
-  nv_encode_config_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-  nv_encode_config_.rcParams.averageBitRate = configuration_.target_bps;
-  nv_encode_config_.rcParams.vbvBufferSize =
-      (nv_encode_config_.rcParams.averageBitRate *
-       nv_initialize_params_.frameRateDen /
-       nv_initialize_params_.frameRateNum) *
-      5;
-  nv_encode_config_.rcParams.vbvInitialDelay =
-      nv_encode_config_.rcParams.vbvBufferSize;
+  applied_bps_ = configuration_.target_bps;
+  applied_fps_ = RoundFps(configuration_.max_frame_rate);
+  ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,
+                  applied_fps_);
 
   try {
     encoder_->CreateEncoder(&nv_initialize_params_);
   } catch (const NVENCException& e) {
     RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
+    // Discord 2: free the session so the software fallback (patch 12) starts
+    // from a clean state.
+    Release();
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
@@ -370,6 +411,7 @@ int32_t NvidiaH264EncoderImpl::ProcessEncodedFrame(
   encoded_image_.content_type_ = VideoContentType::UNSPECIFIED;
   encoded_image_.timing_.flags = VideoSendTiming::kInvalid;
   encoded_image_._frameType = VideoFrameType::kVideoFrameDelta;
+  encoded_image_.qp_ = -1;
   encoded_image_.SetColorSpace(inputFrame.color_space());
   std::vector<H264::NaluIndex> naluIndices =
       H264::FindNaluIndices(MakeArrayView(packet.data(), packet.size()));
@@ -393,6 +435,10 @@ int32_t NvidiaH264EncoderImpl::ProcessEncodedFrame(
   codecInfo.codecType = kVideoCodecH264;
   codecInfo.codecSpecific.H264.packetization_mode =
       H264PacketizationMode::NonInterleaved;
+  codecInfo.codecSpecific.H264.temporal_idx = kNoTemporalIdx;
+  codecInfo.codecSpecific.H264.base_layer_sync = false;
+  codecInfo.codecSpecific.H264.idr_frame =
+      encoded_image_._frameType == VideoFrameType::kVideoFrameKey;
 
   const auto result =
       encoded_image_callback_->OnEncodedImage(encoded_image_, &codecInfo);
@@ -433,16 +479,50 @@ void NvidiaH264EncoderImpl::SetRates(
   }
 
   codec_.maxFramerate = static_cast<uint32_t>(parameters.framerate_fps);
-  codec_.maxBitrate = parameters.bitrate.GetSpatialLayerSum(0);
 
   configuration_.target_bps = parameters.bitrate.GetSpatialLayerSum(0);
   configuration_.max_frame_rate = parameters.framerate_fps;
 
   if (configuration_.target_bps) {
     configuration_.SetStreamState(true);
+    ReconfigureRates();
   } else {
     configuration_.SetStreamState(false);
   }
+}
+
+// Discord 2 (patch 12): apply WebRTC's bitrate and frame rate to the running
+// NVENC session. Upstream only stored them, so the encoder kept its start
+// bitrate (a few hundred kbps) for the whole session, or overshot the pacer
+// when the bandwidth estimate dropped. Reconfigure() changes rate control
+// without resetting the encoder or forcing an IDR.
+void NvidiaH264EncoderImpl::ReconfigureRates() {
+  const uint32_t bps = configuration_.target_bps;
+  const uint32_t fps = RoundFps(configuration_.max_frame_rate);
+  if (!encoder_ || (bps == applied_bps_ && fps == applied_fps_)) {
+    return;
+  }
+
+  ApplyNvencRates(nv_initialize_params_, nv_encode_config_, bps, fps);
+  NV_ENC_RECONFIGURE_PARAMS reconfigure = {};
+  reconfigure.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+  reconfigure.reInitEncodeParams = nv_initialize_params_;
+  reconfigure.reInitEncodeParams.encodeConfig = &nv_encode_config_;
+  reconfigure.resetEncoder = 0;
+  reconfigure.forceIDR = 0;
+  try {
+    encoder_->Reconfigure(&reconfigure);
+  } catch (const NVENCException& e) {
+    RTC_LOG(LS_WARNING) << "NVENC Reconfigure(" << bps << " bps, " << fps
+                        << " fps) failed: " << e.what();
+    // Keep the previous values in the encoder config so the next attempt
+    // compares against what NVENC really runs with.
+    ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,
+                    applied_fps_);
+    return;
+  }
+  applied_bps_ = bps;
+  applied_fps_ = fps;
 }
 
 void NvidiaH264EncoderImpl::LayerConfig::SetStreamState(bool send_stream) {
