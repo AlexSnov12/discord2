@@ -929,6 +929,7 @@ export function VoiceStage({
             setNativePreviewUrl(null);
             setSourcePickerOpen(false);
             setNativeParticipants([]);
+            setSpeakerIds(new Set());
             setConnState(ConnectionState.Disconnected);
             setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
           }
@@ -953,6 +954,7 @@ export function VoiceStage({
         case 'bridge_disconnected':
           nativeJoined = false;
           setNativeParticipants([]);
+          setSpeakerIds(new Set());
           setNativePreviewUrl(null);
           setConnState(ConnectionState.Disconnected);
           setErrorMsg('Se perdió la conexión con el cliente nativo.');
@@ -994,7 +996,9 @@ export function VoiceStage({
       .on(RoomEvent.LocalTrackPublished, (_pub: LocalTrackPublication) => handleRefresh())
       .on(RoomEvent.LocalTrackUnpublished, handleRefresh)
       .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
-        if (!cancelled) {
+        // The viewer room can report a different speaker list. In native mode,
+        // only the engine's active_speakers_changed events drive the indicator.
+        if (!cancelled && !nativeModeRef.current) {
           setSpeakerIds(
             new Set(speakers.filter((s) => !isViewerParticipant(s)).map((s) => s.identity)),
           );
@@ -1007,7 +1011,10 @@ export function VoiceStage({
         setViewerConnected(false);
         // In native mode the voice session lives in the native engine; only the
         // viewer room dropped.
-        if (!nativeModeRef.current) setConnState(ConnectionState.Disconnected);
+        if (!nativeModeRef.current) {
+          setSpeakerIds(new Set());
+          setConnState(ConnectionState.Disconnected);
+        }
       });
 
     (async () => {
@@ -1017,6 +1024,7 @@ export function VoiceStage({
         setSettingsFailed(false);
         setGainFailed(false);
         setWaitingForMic(false);
+        setSpeakerIds(new Set());
         setConnState(ConnectionState.Connecting);
 
         const bridgeAvailable = await nativeBridge.connect();

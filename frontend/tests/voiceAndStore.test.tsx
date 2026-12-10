@@ -317,6 +317,16 @@ describe('VoiceStage and useRoomStore integration', () => {
     // Only user-2 gets a volume slider (not self, not viewers)
     expect(screen.getAllByRole('button', { name: /^Opciones de/ })).toHaveLength(1);
 
+    const remoteCard = screen.getByText('user-2').closest('.participant-tile');
+    const emitNative = bridgeMocks.onEvent.mock.calls[0]![0];
+    act(() => emitNative({ event: 'active_speakers_changed', data: { speaker_ids: ['user-2'] } }));
+    expect(remoteCard).toHaveClass('speaking');
+    act(() => roomFixture.instances[0]!.emit('activeSpeakersChanged', []));
+    expect(remoteCard).toHaveClass('speaking');
+    act(() => emitNative({ event: 'active_speakers_changed', data: { speaker_ids: [] } }));
+    act(() => roomFixture.instances[0]!.emit('activeSpeakersChanged', [makeRemote('user-2')]));
+    expect(remoteCard).not.toHaveClass('speaking');
+
     // Viewer joins/leaves never play peer cues; real peers do
     const room = roomFixture.instances[0]!;
     act(() => {
