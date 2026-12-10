@@ -70,7 +70,7 @@ import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from '.
 import {
   applyScreenShareJitterBuffer,
   buildScreenShareOptionsWithAudio,
-  buildScreenShareAudioPublishOptions,
+  buildScreenSharePublishOptions,
   describeScreenShareError,
   isScreenShareCancel,
   screenShareBrowserHint,
@@ -724,6 +724,8 @@ export function VoiceStage({
   const [mutedStreams, setMutedStreams] = useState<Record<string, boolean>>({});
   const [pinnedTrackKey, setPinnedTrackKey] = useState<string | null>(null);
   const [hiddenTrackKeys, setHiddenTrackKeys] = useState<Record<string, boolean>>({});
+  const hiddenTrackKeysRef = useRef<Record<string, boolean>>({});
+  hiddenTrackKeysRef.current = hiddenTrackKeys;
   // Native mode: audio + outgoing screen share run in discord2-native-client; the browser Room
   // only joins with a subscribe-only viewer token to render remote video.
   const [nativeMode, setNativeMode] = useState(false);
@@ -770,13 +772,26 @@ export function VoiceStage({
     const collectFrom = (p: Participant, isLocal: boolean) => {
       p.trackPublications.forEach((pub) => {
         const key = `${p.identity}-${pub.trackSid || pub.source}`;
-        if (native && !p.isLocal && pub.kind === Track.Kind.Audio) {
-          // Remote audio is played by the native engine; never download it in the WebView.
+        if (native && !p.isLocal) {
           const remotePub = pub as RemoteTrackPublication;
-          if (remotePub.isSubscribed && typeof remotePub.setSubscribed === 'function') {
-            remotePub.setSubscribed(false);
+          if (pub.kind === Track.Kind.Audio) {
+            // Remote audio is played by the native engine; never download it in the WebView.
+            if (remotePub.isSubscribed && typeof remotePub.setSubscribed === 'function') {
+              remotePub.setSubscribed(false);
+            }
+            return;
           }
-          return;
+          if (pub.kind === Track.Kind.Video && !hiddenTrackKeysRef.current[key]) {
+            // The viewer joins with `autoSubscribe: false` so it never pulls audio;
+            // subscribe explicitly to video tracks unless the user closed this stream.
+            const wantsSubscription =
+              typeof remotePub.isDesired === 'boolean'
+                ? remotePub.isDesired
+                : remotePub.isSubscribed;
+            if (!wantsSubscription && typeof remotePub.setSubscribed === 'function') {
+              remotePub.setSubscribed(true);
+            }
+          }
         }
         if (
           native &&
@@ -976,6 +991,7 @@ export function VoiceStage({
           );
         }
       })
+      .on(RoomEvent.Reconnected, handleRefresh)
       .on(RoomEvent.Disconnected, () => {
         viewerLive = false;
         if (cancelled) return;
@@ -1047,7 +1063,7 @@ export function VoiceStage({
               .catch(() => undefined);
 
             try {
-              await room.connect(serverUrl, res.viewerToken);
+              await room.connect(serverUrl, res.viewerToken, { autoSubscribe: false });
               if (cancelled) {
                 await room.disconnect();
                 return;
@@ -1453,7 +1469,7 @@ export function VoiceStage({
           await room.localParticipant.setScreenShareEnabled(
             true,
             buildScreenShareOptionsWithAudio(audio, screenQuality, gameMode),
-            buildScreenShareAudioPublishOptions(),
+            buildScreenSharePublishOptions(screenQuality, gameMode),
           );
         },
       );
@@ -1506,7 +1522,9 @@ export function VoiceStage({
   };
 
   const setStreamSubscribed = (stream: RemoteStreamMeta, subscribed: boolean) => {
-    setHiddenTrackKeys((prev) => ({ ...prev, [stream.key]: !subscribed }));
+    const nextHidden = { ...hiddenTrackKeysRef.current, [stream.key]: !subscribed };
+    hiddenTrackKeysRef.current = nextHidden;
+    setHiddenTrackKeys(nextHidden);
     if (typeof stream.pub.setSubscribed === 'function') {
       stream.pub.setSubscribed(subscribed);
     }
@@ -1524,6 +1542,7 @@ export function VoiceStage({
         s.pub.setSubscribed(keep);
       }
     }
+    hiddenTrackKeysRef.current = nextHidden;
     setHiddenTrackKeys(nextHidden);
     if (roomRef.current) {
       syncRoomSnapshot(roomRef.current);
@@ -2001,7 +2020,9 @@ export function VoiceStage({
                             if (match) {
                               setStreamSubscribed(match, false);
                             } else {
-                              setHiddenTrackKeys((prev) => ({ ...prev, [entry.key]: true }));
+                              const nextHidden = { ...hiddenTrackKeysRef.current, [entry.key]: true };
+                              hiddenTrackKeysRef.current = nextHidden;
+                              setHiddenTrackKeys(nextHidden);
                             }
                           }}
                           reactions={
