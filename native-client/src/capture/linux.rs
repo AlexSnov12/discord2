@@ -8,9 +8,12 @@
 //!    to the default daemon socket yields "target not found").
 //! 2. PipeWire: `Context::connect_fd(fd)` → input `Stream` connected to the
 //!    portal node id, negotiating packed RGB formats with SHM buffers.
-//! 3. Each buffer is paced to the requested fps ([`FramePacer`]), scaled + converted to
-//!    I420 and sent on the frame channel. Every 5 s a `native capture stats` line (same
-//!    fields as Windows) says what PipeWire delivered and what reached the encoder.
+//! 3. Each buffer is paced to the requested fps ([`FramePacer`]), debounced across live
+//!    window resizes ([`OutputSizeDebouncer`]), scaled + converted to I420, stamped from
+//!    PipeWire's `spa_meta_header.pts` ([`PtsClock`], monotonic fallback) and sent on the
+//!    frame channel. Every 5 s a `native capture stats` line (same base fields as Windows,
+//!    plus PipeWire delivery cadence, `pts` age/jitter, sequence gaps and MemFd throughput)
+//!    says what PipeWire delivered and what reached the encoder.
 //!
 //! Every failure (portal missing, user cancelled, PipeWire error) is returned
 //! as `Err`, never a panic, so a broken/cancelled screen share can never take
@@ -27,7 +30,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use dbus::arg::{PropMap, RefArg, Variant};
@@ -36,7 +39,6 @@ use dbus::blocking::{Connection, Proxy};
 use dbus::message::MatchRule;
 use pipewire as pw;
 use pw::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
-use pw::spa::buffer::DataType;
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::param::ParamType;
 use pw::spa::pod::Pod;
@@ -45,7 +47,10 @@ use pw::stream::{StreamFlags, StreamRef, StreamState};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use super::pacing::{CaptureCounters, FramePacer, CAPTURE_STATS_INTERVAL};
+use super::pacing::{
+    CaptureCounters, DeliveryMetrics, FramePacer, OutputSizeDebouncer, PtsClock, ResizeOutcome,
+    CAPTURE_STATS_INTERVAL,
+};
 use super::{
     fit_target_dimensions, packed_rgb_to_i420_scaled, packed_rgb_to_i420_scaled_simd, CaptureConfig,
     CapturedI420Frame, PixelLayout,
@@ -374,12 +379,19 @@ struct StreamData {
     /// 2x the target: a game at 50 fps shared at 30 gave 25 fps, 60 fps on a 90 Hz Steam
     /// Deck OLED gave 45. The pacer keeps a schedule instead, so it reaches the target.
     pacer: FramePacer,
+    /// Maps PipeWire `spa_meta_header.pts` onto the monotonic capture clock (E5).
+    pts_clock: PtsClock,
+    /// Debounces live window resizes so dragging a border does not reconfigure the encoder
+    /// on every frame (E4).
+    size_debouncer: OutputSizeDebouncer,
+    /// Per-interval cadence, `pts` age/jitter, upstream drop and MemFd bandwidth metrics (E3).
+    delivery: DeliveryMetrics,
     counters: CaptureCounters,
     /// Buffers PipeWire handed over that we could not read (DMA-BUF not mapped, corrupted
     /// or empty chunks, too short).
     unreadable: u64,
-    /// Memory type of the last buffer (`MemFd` = shared memory, `DmaBuf` = GPU memory).
-    buffer_type: Option<DataType>,
+    /// Memory type of the last buffer (`SPA_DATA_MemFd`, `SPA_DATA_MemPtr`, `SPA_DATA_DmaBuf`).
+    buffer_type: Option<u32>,
     /// Negotiated `framerate` and `maxFramerate` (num, denom); `0/1` = variable.
     framerate: (u32, u32),
     max_framerate: (u32, u32),
@@ -524,6 +536,9 @@ fn run_pipewire(
         resolution_cap: config.resolution_cap.clone(),
         target_fps: fps,
         pacer: FramePacer::new(fps),
+        pts_clock: PtsClock::default(),
+        size_debouncer: OutputSizeDebouncer::default(),
+        delivery: DeliveryMetrics::new(fps),
         counters: CaptureCounters::default(),
         unreadable: 0,
         buffer_type: None,
@@ -562,8 +577,8 @@ fn run_pipewire(
                     StreamState::Connecting => {}
                 }
             })
-            .param_changed(|_stream, data, id, param| {
-                let _ = catch_unwind(AssertUnwindSafe(|| on_param_changed(data, id, param)));
+            .param_changed(|stream, data, id, param| {
+                let _ = catch_unwind(AssertUnwindSafe(|| on_param_changed(stream, data, id, param)));
             })
             .process(|stream, data| {
                 if catch_unwind(AssertUnwindSafe(|| on_process(stream, data))).is_err() {
@@ -707,7 +722,173 @@ fn build_enum_format_pod(fps: u32, cap_max_framerate: bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn on_param_changed(data: &mut StreamData, id: u32, param: Option<&Pod>) {
+/// `SPA_PARAM_Meta` requesting `SPA_META_Header` (`pts`, `seq`, `flags`) on every buffer.
+/// Compositors that don't expose header metadata simply negotiate an empty meta set and
+/// [`PtsClock`] falls back to `monotonic_timestamp_us`.
+// TODO(verificar-compilación): confirm `pw::spa::sys::{SPA_TYPE_OBJECT_ParamMeta,
+// SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_PARAM_META_size, SPA_META_Header,
+// spa_meta_header}`, `pw::spa::pod::{Object, Property, PropertyFlags, Value}` and
+// `pw::spa::utils::Id` against pipewire 0.8.0 / libspa 0.8.0.
+fn build_meta_header_pod() -> Result<Vec<u8>> {
+    let obj = pw::spa::pod::Object {
+        type_: pw::spa::sys::SPA_TYPE_OBJECT_ParamMeta,
+        id: pw::spa::sys::SPA_PARAM_Meta,
+        properties: vec![
+            pw::spa::pod::Property {
+                key: pw::spa::sys::SPA_PARAM_META_type,
+                flags: pw::spa::pod::PropertyFlags::empty(),
+                value: pw::spa::pod::Value::Id(pw::spa::utils::Id(
+                    pw::spa::sys::SPA_META_Header,
+                )),
+            },
+            pw::spa::pod::Property {
+                key: pw::spa::sys::SPA_PARAM_META_size,
+                flags: pw::spa::pod::PropertyFlags::empty(),
+                value: pw::spa::pod::Value::Int(
+                    std::mem::size_of::<pw::spa::sys::spa_meta_header>() as i32,
+                ),
+            },
+        ],
+    };
+    let bytes = pw::spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &pw::spa::pod::Value::Object(obj),
+    )
+    .map_err(|e| anyhow!("Failed to serialize PipeWire meta header pod: {e:?}"))?
+    .0
+    .into_inner();
+    Ok(bytes)
+}
+
+fn buffer_type_label(raw: u32) -> &'static str {
+    match raw {
+        pw::spa::sys::SPA_DATA_MemFd => "MemFd",
+        pw::spa::sys::SPA_DATA_MemPtr => "MemPtr",
+        pw::spa::sys::SPA_DATA_DmaBuf => "DmaBuf",
+        _ => "other",
+    }
+}
+
+/// Maps a PipeWire `spa_data` plane to a byte slice tied to the plane's lifetime.
+/// DMA-BUF buffers are not mapped (we don't advertise modifiers), so `plane.data` is null.
+fn plane_bytes(plane: &pw::spa::sys::spa_data) -> Option<&[u8]> {
+    if plane.data.is_null() {
+        return None;
+    }
+    // SAFETY: with `StreamFlags::MAP_BUFFERS`, PipeWire maps `plane.maxsize` bytes
+    // at `plane.data` for the lifetime of the dequeued buffer (`plane`).
+    Some(unsafe { std::slice::from_raw_parts(plane.data.cast::<u8>(), plane.maxsize as usize) })
+}
+
+/// Finds `SPA_META_Header` inside a raw `spa_buffer`'s metadata array.
+// TODO(verificar-compilación): confirm `spa_buffer::{n_metas, metas}`, `spa_meta::{type_,
+// size, data}` and `spa_meta_header` layout in libspa-sys 0.8.0.
+fn extract_header_meta(spa: &pw::spa::sys::spa_buffer) -> Option<pw::spa::sys::spa_meta_header> {
+    if spa.n_metas == 0 || spa.metas.is_null() {
+        return None;
+    }
+    // SAFETY: `spa.metas` points to `spa.n_metas` entries valid for the lifetime of `spa`.
+    let metas = unsafe { std::slice::from_raw_parts(spa.metas, spa.n_metas as usize) };
+    for meta in metas {
+        if meta.type_ == pw::spa::sys::SPA_META_Header
+            && !meta.data.is_null()
+            && (meta.size as usize) >= std::mem::size_of::<pw::spa::sys::spa_meta_header>()
+        {
+            // SAFETY: `meta.data` holds at least `size_of::<spa_meta_header>()` bytes.
+            return Some(unsafe {
+                std::ptr::read_unaligned(meta.data.cast::<pw::spa::sys::spa_meta_header>())
+            });
+        }
+    }
+    None
+}
+
+/// RAII wrapper around a raw `pw_buffer` dequeued from a PipeWire stream so it is always
+/// re-queued on drop (including early returns and unwinds) while exposing `spa_buffer.metas`,
+/// which `pipewire` 0.8.0's `Buffer` wrapper does not surface.
+// TODO(verificar-compilación): confirm `StreamRef::dequeue_raw_buffer`,
+// `StreamRef::queue_raw_buffer` and `pw::sys::pw_buffer` against pipewire 0.8.0.
+struct RawPwBuffer<'s> {
+    stream: &'s StreamRef,
+    raw: *mut pw::sys::pw_buffer,
+}
+
+impl<'s> RawPwBuffer<'s> {
+    fn dequeue(stream: &'s StreamRef) -> Option<Self> {
+        // SAFETY: called inside PipeWire's `process` callback on a live stream.
+        let raw = unsafe { stream.dequeue_raw_buffer() };
+        if raw.is_null() {
+            None
+        } else {
+            Some(Self { stream, raw })
+        }
+    }
+
+    fn spa_buffer(&self) -> Option<&pw::spa::sys::spa_buffer> {
+        // SAFETY: `self.raw` is non-null and owned until `Drop` re-queues it.
+        let spa = unsafe { (*self.raw).buffer };
+        unsafe { spa.as_ref() }
+    }
+
+    fn header_meta(&self) -> Option<pw::spa::sys::spa_meta_header> {
+        extract_header_meta(self.spa_buffer()?)
+    }
+
+    fn first_plane(&self) -> Option<&pw::spa::sys::spa_data> {
+        let spa = self.spa_buffer()?;
+        if spa.n_datas == 0 || spa.datas.is_null() {
+            return None;
+        }
+        // SAFETY: `spa.datas` holds `spa.n_datas >= 1` entries owned by this buffer.
+        unsafe { spa.datas.as_ref() }
+    }
+}
+
+impl Drop for RawPwBuffer<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.raw` was dequeued from `self.stream` and is re-queued once here.
+        unsafe {
+            let _ = self.stream.queue_raw_buffer(self.raw);
+        }
+    }
+}
+
+/// Current `CLOCK_MONOTONIC` timestamp in nanoseconds, matching PipeWire's graph clock
+/// so we can measure `pts -> on_process` delivery age (E3 readback latency metric).
+#[cfg(target_pointer_width = "64")]
+fn clock_monotonic_ns() -> Option<i64> {
+    use std::ffi::{c_int, c_long};
+
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: c_long,
+        tv_nsec: c_long,
+    }
+    const CLOCK_MONOTONIC: c_int = 1;
+
+    extern "C" {
+        fn clock_gettime(clk_id: c_int, tp: *mut Timespec) -> c_int;
+    }
+
+    let mut ts = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid writable `timespec` on 64-bit Linux targets.
+    if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return None;
+    }
+    (ts.tv_sec as i64)
+        .checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(ts.tv_nsec as i64))
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn clock_monotonic_ns() -> Option<i64> {
+    None
+}
+
+fn on_param_changed(stream: &StreamRef, data: &mut StreamData, id: u32, param: Option<&Pod>) {
     let Some(param) = param else { return };
     if id != ParamType::Format.as_raw() {
         return;
@@ -741,6 +922,19 @@ fn on_param_changed(data: &mut StreamData, id: u32, param: Option<&Pod>) {
                 "Screen-cast video format negotiated"
             );
             data.format = Some((layout, size.width, size.height));
+            // Request `SPA_META_Header` (`pts`, `seq`) for the buffers about to be negotiated.
+            // TODO(verificar-compilación): confirm `StreamRef::update_params(&mut [&Pod])` in pipewire 0.8.0.
+            match build_meta_header_pod() {
+                Ok(meta_bytes) => {
+                    if let Some(meta_pod) = Pod::from_bytes(&meta_bytes) {
+                        let mut params = [meta_pod];
+                        if let Err(e) = stream.update_params(&mut params) {
+                            debug!(error = %e, "Failed to advertise SPA_META_Header on PipeWire stream");
+                        }
+                    }
+                }
+                Err(e) => debug!(error = %e, "Failed to build SPA_META_Header pod"),
+            }
         }
         None => {
             warn!(format = ?info.format(), "Unsupported screen-cast pixel format; frames will be skipped");
@@ -750,17 +944,39 @@ fn on_param_changed(data: &mut StreamData, id: u32, param: Option<&Pod>) {
 }
 
 fn on_process(stream: &StreamRef, data: &mut StreamData) {
-    // Always dequeue so the compositor never starves; `Buffer` re-queues on drop.
-    let Some(mut buffer) = stream.dequeue_buffer() else { return };
+    // Always dequeue so the compositor never starves; `RawPwBuffer` re-queues on drop.
+    let Some(buffer) = RawPwBuffer::dequeue(stream) else { return };
+    let now = Instant::now();
+    let mono_now_ns = clock_monotonic_ns();
     let Some((layout, src_w, src_h)) = data.format else { return };
     if src_w == 0 || src_h == 0 {
         return;
     }
 
-    let now = Instant::now();
     if now.duration_since(data.stats_at) >= CAPTURE_STATS_INTERVAL {
         log_capture_stats(data, now);
     }
+
+    let header = buffer.header_meta();
+    let valid_header = header.filter(|h| {
+        h.flags & (pw::spa::sys::SPA_META_HEADER_FLAG_CORRUPTED as u32) == 0
+    });
+    let header_corrupted = header.is_some() && valid_header.is_none();
+    let header_discont = valid_header.is_some_and(|h| {
+        h.flags & (pw::spa::sys::SPA_META_HEADER_FLAG_DISCONT as u32) != 0
+    });
+    let pts_ns = valid_header.map(|h| h.pts);
+    let seq = valid_header.map(|h| h.seq);
+
+    let frame_bytes = if header_corrupted {
+        0
+    } else {
+        u64::from(src_w)
+            .saturating_mul(u64::from(src_h))
+            .saturating_mul(layout.bytes_per_pixel as u64)
+    };
+    data.delivery
+        .record_delivery(now, frame_bytes, pts_ns, mono_now_ns, seq, header_discont);
     data.counters.delivered.fetch_add(1, Ordering::Relaxed);
     if !data.pacer.admit(now) {
         data.counters.paced_out.fetch_add(1, Ordering::Relaxed);
@@ -778,41 +994,60 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
         return;
     }
 
-    let datas = buffer.datas_mut();
-    let Some(plane) = datas.first_mut() else { return };
-    data.buffer_type = Some(plane.type_());
-    if plane.as_raw().chunk.is_null() {
+    let Some(plane) = buffer.first_plane() else { return };
+    data.buffer_type = Some(plane.type_);
+    if header_corrupted {
         data.unreadable += 1;
         return;
     }
-    let chunk = plane.chunk();
-    if chunk.flags().contains(pw::spa::buffer::ChunkFlags::CORRUPTED) || chunk.size() == 0 {
+    // SAFETY: `plane.chunk` belongs to this dequeued buffer.
+    let Some(chunk) = (unsafe { plane.chunk.as_ref() }) else {
+        data.unreadable += 1;
+        return;
+    };
+    if (chunk.flags as u32) & (pw::spa::sys::SPA_CHUNK_FLAG_CORRUPTED as u32) != 0
+        || chunk.size == 0
+    {
         data.unreadable += 1;
         return;
     }
-    let offset = chunk.offset() as usize;
+    let offset = chunk.offset as usize;
     let row_bytes = src_w as usize * layout.bytes_per_pixel;
-    let stride = match usize::try_from(chunk.stride()) {
+    let stride = match usize::try_from(chunk.stride) {
         Ok(s) if s >= row_bytes => s,
         _ => row_bytes,
     };
-    // DMA-BUF buffers are not mapped (we don't advertise modifiers), so `data()` is None.
-    let Some(bytes) = plane.data() else {
+    // DMA-BUF buffers are not mapped (we don't advertise modifiers), so `plane_bytes` is None.
+    let Some(bytes) = plane_bytes(plane) else {
         data.unreadable += 1;
         return;
     };
-    let needed = stride * (src_h as usize - 1) + row_bytes;
+    let Some(needed) = stride
+        .checked_mul(src_h as usize - 1)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        data.unreadable += 1;
+        return;
+    };
     let Some(pixels) = offset.checked_add(needed).and_then(|end| bytes.get(offset..end)) else {
         data.unreadable += 1;
         return;
     };
 
-    let (cap_w, cap_h) = data.resolution_cap.bounds(data.max_w, data.max_h);
-    let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+    let cap = data.resolution_cap.bounds(data.max_w, data.max_h);
+    let desired = fit_target_dimensions(src_w, src_h, cap.0, cap.1);
+    let ((dst_w, dst_h), resize_outcome) = data.size_debouncer.resolve(desired, cap, now);
+    data.delivery.record_resize(resize_outcome);
+    if resize_outcome == ResizeOutcome::Applied {
+        info!(src_w, src_h, dst_w, dst_h, "Screen-cast output size changed");
+    }
     data.dims = Some((src_w, src_h, dst_w, dst_h));
+
+    let convert_start = Instant::now();
     // libyuv needs whole rows (`stride * height`); fall back to the scalar path otherwise.
-    let full_rows = offset
-        .checked_add(stride * src_h as usize)
+    let full_rows = stride
+        .checked_mul(src_h as usize)
+        .and_then(|len| offset.checked_add(len))
         .and_then(|end| bytes.get(offset..end));
     let simd = full_rows
         .and_then(|px| packed_rgb_to_i420_scaled_simd(px, src_w, src_h, stride, layout, dst_w, dst_h));
@@ -823,10 +1058,12 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     let converted = Instant::now();
     data.repeats.push(crate::capture::FrameRepeatDetector::fingerprint(&y));
 
-    let timestamp_us = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0);
+    let (timestamp_us, ts_source) = data.pts_clock.resolve(pts_ns, header_discont, now);
+    let convert = converted.saturating_duration_since(convert_start);
+    let process_total = converted.saturating_duration_since(now);
+    data.delivery
+        .record_processed_frame(convert, process_total, ts_source);
+
     let frame = CapturedI420Frame {
         width: dst_w,
         height: dst_h,
@@ -837,8 +1074,7 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     };
     match data.frame_tx.try_send(frame) {
         Ok(()) => {
-            let convert = converted - now;
-            data.counters.record_sent(convert, convert, scalar);
+            data.counters.record_sent(convert, process_total, scalar);
         }
         Err(mpsc::error::TrySendError::Full(_)) => {
             data.counters.channel_full.fetch_add(1, Ordering::Relaxed);
@@ -847,24 +1083,44 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     }
 }
 
-/// The `native capture stats` line (same fields as Windows' `capture.rs`, plus what PipeWire
-/// negotiated and the buffer memory type). `source_fps` = frames PipeWire delivered,
-/// `sent_fps` = frames handed to the encoder.
+/// The `native capture stats` line (same base fields as Windows' `capture.rs`, plus what
+/// PipeWire negotiated, the buffer memory type, and E3/E4/E5 diagnostics):
+/// - `source_fps` / `sent_fps`: frames PipeWire delivered vs. handed to the encoder;
+/// - `convert_ms_p95`: 95th percentile of MemFd RGB->I420 + scale time;
+/// - `deliver_ms=p50/p95/max` & `slow_gaps`: compositor delivery cadence (distinguishes
+///   a steady 45 fps game from 60 fps with readback stalls);
+/// - `seq_gaps`: frames dropped upstream in PipeWire (`spa_meta_header.seq`);
+/// - `bw_mbs` / `busy_pct`: raw RGB shared-memory throughput (MB/s) and capture-thread CPU %;
+/// - `pts=used/total`, `pts_age_ms=avg/p95/max`, `pts_jitter_ms=avg/max`: PipeWire `pts`
+///   adoption and compositor->client delivery latency/jitter;
+/// - `resizes=applied/deferred`: E4 resize debouncer activity.
 fn log_capture_stats(data: &mut StreamData, now: Instant) {
-    let report = data.counters.take_report(now.duration_since(data.stats_at));
+    let elapsed = now.duration_since(data.stats_at);
+    let report = data.counters.take_report(elapsed);
+    let d = data.delivery.take_summary(elapsed);
     let (frames, same, back) = data.repeats.take();
     let (src_w, src_h, dst_w, dst_h) = data.dims.unwrap_or_default();
-    let buffer = match data.buffer_type {
-        Some(DataType::MemFd) => "MemFd",
-        Some(DataType::MemPtr) => "MemPtr",
-        Some(DataType::DmaBuf) => "DmaBuf",
-        Some(_) => "other",
-        None => "none",
+    let buffer = data.buffer_type.map_or("none", buffer_type_label);
+    let pts_age = if d.pts_age_samples > 0 {
+        format!(
+            "{:.1}/{:.1}/{:.1}",
+            d.pts_age_ms_avg, d.pts_age_ms_p95, d.pts_age_ms_max
+        )
+    } else {
+        "na".to_string()
     };
+    let pts_jitter = if d.pts_jitter_samples > 0 {
+        format!("{:.1}/{:.1}", d.pts_jitter_ms_avg, d.pts_jitter_ms_max)
+    } else {
+        "na".to_string()
+    };
+    let pts_total = d.pts_used + d.pts_fallback;
     let line = format!(
         "source_fps={:.1} sent_fps={:.1} target_fps={} paced_out={} channel_full={} \
          unreadable={} convert_ms_avg={:.1} convert_ms_max={:.1} scalar_conversions={} \
-         src={}x{} dst={}x{} static={}/{} back={} buffer={} framerate={}/{} max_framerate={}/{}",
+         src={}x{} dst={}x{} static={}/{} back={} buffer={} framerate={}/{} max_framerate={}/{} \
+         convert_ms_p95={:.1} deliver_ms={:.1}/{:.1}/{:.1} slow_gaps={} seq_gaps={} \
+         bw_mbs={:.1} busy_pct={:.1} pts={}/{} pts_age_ms={} pts_jitter_ms={} resizes={}/{}",
         report.source_fps,
         report.sent_fps,
         data.target_fps,
@@ -886,6 +1142,20 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
         data.framerate.1,
         data.max_framerate.0,
         data.max_framerate.1,
+        d.convert_ms_p95,
+        d.deliver_ms_p50,
+        d.deliver_ms_p95,
+        d.deliver_ms_max,
+        d.slow_gaps,
+        d.seq_gaps,
+        d.bw_mbs,
+        d.capture_busy_pct,
+        d.pts_used,
+        pts_total,
+        pts_age,
+        pts_jitter,
+        d.resizes_applied,
+        d.resizes_deferred,
     );
     if report.converter_overloaded {
         warn!(
@@ -976,5 +1246,87 @@ mod tests {
         assert_eq!((max.num, max.denom), (30, 1));
         // The fallback leaves it to the compositor.
         assert!(max_framerate_of(&build_enum_format_pod(30, false).unwrap()).is_none());
+    }
+
+    #[test]
+    fn meta_header_pod_serializes_with_header_type_and_size() {
+        use pw::spa::pod::{deserialize::PodDeserializer, Value};
+        let bytes = build_meta_header_pod().expect("meta header pod");
+        assert!(Pod::from_bytes(&bytes).is_some());
+        let (_, value) = PodDeserializer::deserialize_any_from(&bytes).expect("deserialize");
+        let Value::Object(obj) = value else { panic!("not an object") };
+        assert_eq!(obj.type_, pw::spa::sys::SPA_TYPE_OBJECT_ParamMeta);
+        assert_eq!(obj.id, pw::spa::sys::SPA_PARAM_Meta);
+        let meta_type = obj
+            .properties
+            .iter()
+            .find(|p| p.key == pw::spa::sys::SPA_PARAM_META_type)
+            .map(|p| &p.value);
+        assert!(matches!(
+            meta_type,
+            Some(Value::Id(pw::spa::utils::Id(id))) if *id == pw::spa::sys::SPA_META_Header
+        ));
+        let meta_size = obj
+            .properties
+            .iter()
+            .find(|p| p.key == pw::spa::sys::SPA_PARAM_META_size)
+            .map(|p| &p.value);
+        assert!(matches!(
+            meta_size,
+            Some(Value::Int(sz))
+                if *sz == std::mem::size_of::<pw::spa::sys::spa_meta_header>() as i32
+        ));
+    }
+
+    #[test]
+    fn extract_header_meta_reads_valid_header_and_skips_short_or_other_metas() {
+        let empty: pw::spa::sys::spa_buffer = unsafe { std::mem::zeroed() };
+        assert!(extract_header_meta(&empty).is_none());
+
+        let mut header: pw::spa::sys::spa_meta_header = unsafe { std::mem::zeroed() };
+        header.flags = pw::spa::sys::SPA_META_HEADER_FLAG_DISCONT as u32;
+        header.pts = 123_456_789_000;
+        header.seq = 42;
+
+        let mut crop: pw::spa::sys::spa_meta = unsafe { std::mem::zeroed() };
+        crop.type_ = pw::spa::sys::SPA_META_VideoCrop;
+        crop.size = 16;
+
+        let mut short_hdr: pw::spa::sys::spa_meta = unsafe { std::mem::zeroed() };
+        short_hdr.type_ = pw::spa::sys::SPA_META_Header;
+        short_hdr.size = 4; // smaller than spa_meta_header -> must be skipped
+        short_hdr.data = (&mut header as *mut pw::spa::sys::spa_meta_header).cast();
+
+        let mut valid_hdr: pw::spa::sys::spa_meta = unsafe { std::mem::zeroed() };
+        valid_hdr.type_ = pw::spa::sys::SPA_META_Header;
+        valid_hdr.size = std::mem::size_of::<pw::spa::sys::spa_meta_header>() as u32;
+        valid_hdr.data = (&mut header as *mut pw::spa::sys::spa_meta_header).cast();
+
+        let mut metas = [crop, short_hdr, valid_hdr];
+        let mut spa: pw::spa::sys::spa_buffer = unsafe { std::mem::zeroed() };
+        spa.n_metas = metas.len() as u32;
+        spa.metas = metas.as_mut_ptr();
+
+        let parsed = extract_header_meta(&spa).expect("header meta");
+        assert_eq!(parsed.pts, 123_456_789_000);
+        assert_eq!(parsed.seq, 42);
+        assert_eq!(parsed.flags, pw::spa::sys::SPA_META_HEADER_FLAG_DISCONT as u32);
+    }
+
+    #[test]
+    fn buffer_type_label_maps_known_spa_data_types() {
+        assert_eq!(buffer_type_label(pw::spa::sys::SPA_DATA_MemFd), "MemFd");
+        assert_eq!(buffer_type_label(pw::spa::sys::SPA_DATA_MemPtr), "MemPtr");
+        assert_eq!(buffer_type_label(pw::spa::sys::SPA_DATA_DmaBuf), "DmaBuf");
+        assert_eq!(buffer_type_label(999), "other");
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn clock_monotonic_ns_is_positive_and_non_decreasing() {
+        let a = clock_monotonic_ns().expect("CLOCK_MONOTONIC");
+        let b = clock_monotonic_ns().expect("CLOCK_MONOTONIC");
+        assert!(a > 0, "monotonic ns {a}");
+        assert!(b >= a, "{b} < {a}");
     }
 }
