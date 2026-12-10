@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { AudioPresets, Track } from 'livekit-client';
+import { AudioPresets, Track, VideoPresets } from 'livekit-client';
 import {
   applyScreenShareJitterBuffer,
   SCREEN_SHARE_JITTER_BUFFER_MS,
   createVoiceRoomOptions,
   buildScreenShareOptions,
   buildScreenShareAudioPublishOptions,
+  buildScreenSharePublishOptions,
   buildScreenShareAudioCapture,
   buildScreenShareOptionsWithAudio,
   describeScreenShareError,
@@ -18,10 +19,12 @@ import {
   getScreenShareProfile,
   resolveScreenContentHint,
   resolveLiveKitServerUrl,
+  type ScreenShareQuality,
 } from '../src/utils/voiceConfig.js';
+import { DEFAULT_AUDIO_SETTINGS } from '../src/utils/audioSettings.js';
 
 describe('voiceConfig', () => {
-  it('configures LiveKit Room with lightweight speech defaults, maintain-framerate, and H264', () => {
+  it('configures LiveKit Room with music-grade voice + RED, maintain-framerate, simulcast layers, and H264', () => {
     const opts = createVoiceRoomOptions();
 
     expect(opts.adaptiveStream).toBe(true);
@@ -35,14 +38,36 @@ describe('voiceConfig', () => {
     });
     expect(opts.publishDefaults).toMatchObject({
       simulcast: true,
-      audioPreset: AudioPresets.speech,
+      audioPreset: AudioPresets.music,
       dtx: true,
-      red: false,
+      red: true,
+      forceStereo: false,
       degradationPreference: 'maintain-framerate',
     });
     expect(opts.publishDefaults?.videoSimulcastLayers?.length).toBeGreaterThanOrEqual(2);
-    expect(opts.publishDefaults?.screenShareSimulcastLayers).toEqual([]);
+    expect(opts.publishDefaults?.screenShareSimulcastLayers).toEqual([VideoPresets.h360]);
     expect(opts.publishDefaults?.videoCodec).toBe('h264');
+
+    const opts1080 = createVoiceRoomOptions(DEFAULT_AUDIO_SETTINGS, '1080p60');
+    expect(opts1080.publishDefaults?.screenShareSimulcastLayers).toEqual([
+      VideoPresets.h360,
+      VideoPresets.h720,
+    ]);
+  });
+
+  it('switches voice publish defaults to 128 kbps stereo without DTX or RED in stereo music mode', () => {
+    const opts = createVoiceRoomOptions({ ...DEFAULT_AUDIO_SETTINGS, stereoMusicMode: true });
+
+    expect(opts.audioCaptureDefaults).toMatchObject({
+      channelCount: 2,
+      sampleRate: 48000,
+    });
+    expect(opts.publishDefaults).toMatchObject({
+      audioPreset: AudioPresets.musicHighQualityStereo,
+      dtx: false,
+      red: false,
+      forceStereo: true,
+    });
   });
 
   it('builds screen share options with optional system audio and bandwidth-safe limits', () => {
@@ -104,14 +129,99 @@ describe('voiceConfig', () => {
       forceStereo: true,
     });
     expect(AudioPresets.musicHighQualityStereo.maxBitrate).toBeGreaterThanOrEqual(128_000);
-    // The room defaults (used by the microphone) stay speech-tuned; the override must win.
+    // The room defaults (used by the microphone) stay voice-tuned; the override must win.
     const roomDefaults = createVoiceRoomOptions().publishDefaults!;
     expect(roomDefaults.dtx).toBe(true);
+    expect(roomDefaults.red).toBe(true);
     expect({ ...roomDefaults, ...buildScreenShareAudioPublishOptions() }).toMatchObject({
       dtx: false,
+      red: false,
       forceStereo: true,
       audioPreset: AudioPresets.musicHighQualityStereo,
     });
+  });
+
+  it('builds per-profile screen share publish options (encoding, degradationPreference, simulcast layers, audio)', () => {
+    const cases: Array<{
+      quality: ScreenShareQuality;
+      gameMode: boolean;
+      maxBitrate: number;
+      maxFramerate: number;
+      degradationPreference: 'maintain-resolution' | 'maintain-framerate';
+      layers: (typeof VideoPresets)[keyof typeof VideoPresets][];
+    }> = [
+      {
+        quality: '720p30',
+        gameMode: false,
+        maxBitrate: 2_500_000,
+        maxFramerate: 30,
+        degradationPreference: 'maintain-resolution',
+        layers: [VideoPresets.h360],
+      },
+      {
+        quality: '720p30',
+        gameMode: true,
+        maxBitrate: 2_500_000,
+        maxFramerate: 30,
+        degradationPreference: 'maintain-framerate',
+        layers: [VideoPresets.h360],
+      },
+      {
+        quality: '720p60',
+        gameMode: false,
+        maxBitrate: 6_000_000,
+        maxFramerate: 60,
+        degradationPreference: 'maintain-framerate',
+        layers: [VideoPresets.h360],
+      },
+      {
+        quality: '1080p30',
+        gameMode: false,
+        maxBitrate: 5_000_000,
+        maxFramerate: 30,
+        degradationPreference: 'maintain-resolution',
+        layers: [VideoPresets.h360, VideoPresets.h720],
+      },
+      {
+        quality: '1080p30',
+        gameMode: true,
+        maxBitrate: 5_000_000,
+        maxFramerate: 30,
+        degradationPreference: 'maintain-framerate',
+        layers: [VideoPresets.h360, VideoPresets.h720],
+      },
+      {
+        quality: '1080p60',
+        gameMode: false,
+        maxBitrate: 8_000_000,
+        maxFramerate: 60,
+        degradationPreference: 'maintain-framerate',
+        layers: [VideoPresets.h360, VideoPresets.h720],
+      },
+      {
+        quality: '1080p60hq',
+        gameMode: false,
+        maxBitrate: 12_000_000,
+        maxFramerate: 60,
+        degradationPreference: 'maintain-framerate',
+        layers: [VideoPresets.h360, VideoPresets.h720],
+      },
+    ];
+
+    for (const c of cases) {
+      expect(buildScreenSharePublishOptions(c.quality, c.gameMode)).toEqual({
+        audioPreset: AudioPresets.musicHighQualityStereo,
+        dtx: false,
+        red: false,
+        forceStereo: true,
+        screenShareEncoding: {
+          maxBitrate: c.maxBitrate,
+          maxFramerate: c.maxFramerate,
+        },
+        degradationPreference: c.degradationPreference,
+        screenShareSimulcastLayers: c.layers,
+      });
+    }
   });
 
   it('uses game-friendly bitrates and maps game mode / 1080p60 to the motion hint', () => {

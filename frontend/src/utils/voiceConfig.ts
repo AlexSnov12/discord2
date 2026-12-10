@@ -5,6 +5,7 @@ import {
   type RoomOptions,
   type ScreenShareCaptureOptions,
   type TrackPublishOptions,
+  type VideoPreset,
 } from 'livekit-client';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from './audioSettings.js';
 
@@ -48,9 +49,23 @@ export function getScreenShareProfile(screenQuality: ScreenShareQuality = '720p3
   return { ...SCREEN_SHARE_PROFILES[screenQuality] };
 }
 
+// Lower simulcast tiers for web screen shares (ordered lowest to highest quality).
+// Filtered strictly below the active profile height so 720p profiles only add h360
+// (no duplicate 720p layer) while 1080p profiles publish h360 + h720 fallbacks.
+const SCREEN_SHARE_SIMULCAST_LAYERS: readonly VideoPreset[] = [
+  VideoPresets.h360,
+  VideoPresets.h720,
+];
+
+function screenShareSimulcastLayersFor(screenQuality: ScreenShareQuality): VideoPreset[] {
+  const { height } = SCREEN_SHARE_PROFILES[screenQuality];
+  return SCREEN_SHARE_SIMULCAST_LAYERS.filter((layer) => layer.height < height);
+}
+
 /**
  * Builds LiveKit RoomOptions tuned for Discord 2:
- * - High-quality stereo Opus (96-128 kbps) with RED enabled for packet-loss resilience
+ * - Voice at 48 kbps Opus (`AudioPresets.music`) with RED + DTX to match the native engine,
+ *   or 128 kbps stereo without DTX/RED in stereo music mode
  * - Simulcast + Dynacast + AdaptiveStream to adapt smoothly to upload fluctuations
  */
 export function createVoiceRoomOptions(
@@ -81,9 +96,9 @@ export function createVoiceRoomOptions(
       videoCodec: 'h264',
       audioPreset: audioSettings.stereoMusicMode
         ? AudioPresets.musicHighQualityStereo
-        : AudioPresets.speech,
+        : AudioPresets.music,
       dtx: !audioSettings.stereoMusicMode,
-      red: audioSettings.stereoMusicMode,
+      red: !audioSettings.stereoMusicMode,
       forceStereo: audioSettings.stereoMusicMode,
       degradationPreference: 'maintain-framerate',
       videoEncoding: {
@@ -95,7 +110,7 @@ export function createVoiceRoomOptions(
         maxBitrate: screenProfile.maxBitrate,
         maxFramerate: screenProfile.frameRate,
       },
-      screenShareSimulcastLayers: [],
+      screenShareSimulcastLayers: screenShareSimulcastLayersFor(screenQuality),
     },
   };
 }
@@ -147,15 +162,13 @@ export function buildScreenShareAudioCapture(restrictOwnAudio = supportsRestrict
 }
 
 /**
- * Publish options for the screen share (`setScreenShareEnabled`'s third argument). Without them
- * the stream audio inherits the room's microphone defaults (speech preset 24 kbps, mono, DTX),
- * which made shared system audio sound like a cheap, choppy microphone.
+ * Audio publish overrides for a screen share. Without them the stream audio inherits the
+ * room's microphone defaults (48 kbps mono with DTX and RED), which chops music and games.
  * - `musicHighQualityStereo`: 128 kbps Opus stereo.
  * - `dtx: false`: DTX drops "silent" frames, which cuts music and game sound.
  * - `red: false`: redundancy doubles the bitrate of a 128 kbps stream; LiveKit also turns it off
  *   for stereo tracks by default.
  * - `forceStereo: true`: Chrome does not always report `channelCount`, keep both channels.
- * These fields only affect audio, so the screen video keeps the room's screen share encoding.
  */
 export function buildScreenShareAudioPublishOptions(): TrackPublishOptions {
   return {
@@ -163,6 +176,32 @@ export function buildScreenShareAudioPublishOptions(): TrackPublishOptions {
     dtx: false,
     red: false,
     forceStereo: true,
+  };
+}
+
+/**
+ * Full publish options for a web screen share (`setScreenShareEnabled`'s third argument):
+ * - Audio overrides (`buildScreenShareAudioPublishOptions`) for 128 kbps stereo without DTX/RED.
+ * - `screenShareEncoding` from the active quality profile (overrides the Room's initial default).
+ * - `degradationPreference` matching content hint (`maintain-framerate` for motion/games,
+ *   `maintain-resolution` for detail/text).
+ * - `screenShareSimulcastLayers` with lower tiers (`h360`, plus `h720` on 1080p profiles).
+ */
+export function buildScreenSharePublishOptions(
+  screenQuality: ScreenShareQuality = '720p30',
+  gameMode = false,
+): TrackPublishOptions {
+  const profile = SCREEN_SHARE_PROFILES[screenQuality];
+  const contentHint = resolveScreenContentHint(gameMode, screenQuality);
+  return {
+    ...buildScreenShareAudioPublishOptions(),
+    screenShareEncoding: {
+      maxBitrate: profile.maxBitrate,
+      maxFramerate: profile.frameRate,
+    },
+    degradationPreference:
+      contentHint === 'motion' ? 'maintain-framerate' : 'maintain-resolution',
+    screenShareSimulcastLayers: screenShareSimulcastLayersFor(screenQuality),
   };
 }
 

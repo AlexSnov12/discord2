@@ -144,8 +144,12 @@ vi.mock('livekit-client', async (importOriginal) => {
       return this;
     }
 
-    async connect(url: string, token: string) {
-      await mockRoomConnect(url, token);
+    async connect(url: string, token: string, opts?: unknown) {
+      if (opts !== undefined) {
+        await mockRoomConnect(url, token, opts);
+      } else {
+        await mockRoomConnect(url, token);
+      }
       for (const fn of this.handlers.get(actual.RoomEvent.ConnectionStateChanged) ?? []) {
         fn(actual.ConnectionState.Connected);
       }
@@ -245,15 +249,28 @@ describe('VoiceStage and useRoomStore integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
     // Opening the menu does not request the screen yet; only confirming does.
     expect(mockSetScreenShareEnabled).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Calidad de transmisión de pantalla'), {
+      target: { value: '1080p60' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    const { VideoPresets } = await import('livekit-client');
     await waitFor(() => {
       expect(mockSetScreenShareEnabled).toHaveBeenCalledWith(
         true,
         expect.objectContaining({
           // jsdom has no restrictOwnAudio: echo cancellation stays on so the call never echoes.
           audio: expect.objectContaining({ echoCancellation: true, noiseSuppression: false, autoGainControl: false }),
+          contentHint: 'motion',
+          resolution: { width: 1920, height: 1080, frameRate: 60 },
         }),
-        expect.objectContaining({ dtx: false, forceStereo: true }),
+        expect.objectContaining({
+          dtx: false,
+          red: false,
+          forceStereo: true,
+          screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60 },
+          degradationPreference: 'maintain-framerate',
+          screenShareSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
+        }),
       );
     });
 
@@ -289,7 +306,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(tokenSpy).toHaveBeenCalledWith(2, true);
     const expectedUrl = `ws://${window.location.host}/livekit`;
     expect(bridgeMocks.joinRoom).toHaveBeenCalledWith(expectedUrl, 'lk-main');
-    expect(mockRoomConnect).toHaveBeenCalledWith(expectedUrl, 'lk-viewer');
+    expect(mockRoomConnect).toHaveBeenCalledWith(expectedUrl, 'lk-viewer', { autoSubscribe: false });
     expect(mockSetMicEnabled).not.toHaveBeenCalled();
 
     // Viewer participants are hidden; the native participant is shown as "you"
@@ -531,7 +548,11 @@ describe('VoiceStage and useRoomStore integration', () => {
         onLeave={vi.fn()}
       />,
     );
-    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledWith(expect.any(String), 'lk-viewer'));
+    await waitFor(() =>
+      expect(mockRoomConnect).toHaveBeenCalledWith(expect.any(String), 'lk-viewer', {
+        autoSubscribe: false,
+      }),
+    );
 
     // Own screen share is capped to the low simulcast layer; its audio is never downloaded.
     await waitFor(() => expect(setVideoQuality).toHaveBeenCalledWith(VideoQuality.LOW));
@@ -547,6 +568,92 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(attach).toHaveBeenCalledWith(video);
     expect(within(tile).getByRole('button', { name: /dejar de compartir/i })).toBeInTheDocument();
     expect(tile).toHaveClass('has-preview');
+  });
+
+  it('VoiceStage viewer connects with autoSubscribe false, subscribes only to video, and keeps closed streams unsubscribed', async () => {
+    const { Track, VideoQuality } = await import('livekit-client');
+    resetBridgeMocks(true);
+    bridgeMocks.onEvent.mockImplementation(() => () => undefined);
+
+    const makeMockPub = (kind: string, source: string, trackSid: string) => {
+      const pub = {
+        kind,
+        source,
+        trackSid,
+        isMuted: false,
+        isSubscribed: false,
+        isDesired: false,
+        track: undefined as { attach: ReturnType<typeof vi.fn>; detach: ReturnType<typeof vi.fn> } | undefined,
+        setVideoQuality: vi.fn(),
+        setSubscribed: vi.fn((sub: boolean) => {
+          pub.isDesired = sub;
+          pub.isSubscribed = sub;
+          pub.track = sub ? { attach: vi.fn(), detach: vi.fn() } : undefined;
+        }),
+      };
+      return pub;
+    };
+
+    const self = makeRemote('user-1');
+    const selfScreenPub = makeMockPub(Track.Kind.Video, Track.Source.ScreenShare, 'TR_self_screen');
+    const selfAudioPub = makeMockPub(Track.Kind.Audio, Track.Source.Microphone, 'TR_self_audio');
+    self.trackPublications.set('TR_self_screen', selfScreenPub);
+    self.trackPublications.set('TR_self_audio', selfAudioPub);
+
+    const peer = makeRemote('user-2');
+    const peerScreenPub = makeMockPub(Track.Kind.Video, Track.Source.ScreenShare, 'TR_peer_screen');
+    const peerAudioPub = makeMockPub(Track.Kind.Audio, Track.Source.Microphone, 'TR_peer_audio');
+    peer.trackPublications.set('TR_peer_screen', peerScreenPub);
+    peer.trackPublications.set('TR_peer_audio', peerAudioPub);
+
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [self, peer];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+
+    render(
+      <VoiceStage
+        channel={{ id: 2, name: 'Sala Principal', type: 'voice' }}
+        compact={false}
+        onExpand={vi.fn()}
+        onLeave={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(mockRoomConnect).toHaveBeenCalledWith(expect.any(String), 'lk-viewer', {
+        autoSubscribe: false,
+      }),
+    );
+
+    // Viewer explicitly subscribes to video tracks (peer + own preview) and never subscribes to audio.
+    expect(peerScreenPub.setSubscribed).toHaveBeenCalledWith(true);
+    expect(selfScreenPub.setSubscribed).toHaveBeenCalledWith(true);
+    expect(selfScreenPub.setVideoQuality).toHaveBeenCalledWith(VideoQuality.LOW);
+    expect(selfScreenPub.setSubscribed.mock.invocationCallOrder[0]!).toBeLessThan(
+      selfScreenPub.setVideoQuality.mock.invocationCallOrder[0]!,
+    );
+    expect(peerAudioPub.setSubscribed).not.toHaveBeenCalled();
+    expect(selfAudioPub.setSubscribed).not.toHaveBeenCalled();
+
+    // Closing the remote stream unsubscribes it and subsequent room updates must not re-subscribe it.
+    peerScreenPub.setSubscribed.mockClear();
+    const closeBtn = await screen.findByTitle('Cerrar transmisión (dejar de recibirla)');
+    fireEvent.click(closeBtn);
+    expect(peerScreenPub.setSubscribed).toHaveBeenCalledWith(false);
+
+    peerScreenPub.setSubscribed.mockClear();
+    act(() => {
+      roomFixture.instances[0]!.emit('participantConnected', makeRemote('user-3'));
+    });
+    expect(peerScreenPub.setSubscribed).not.toHaveBeenCalled();
+
+    // Re-opening the stream explicitly subscribes again.
+    fireEvent.click(screen.getByTitle('Ver esta transmisión'));
+    expect(peerScreenPub.setSubscribed).toHaveBeenCalledWith(true);
   });
 
   it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {
