@@ -4,7 +4,11 @@ import {
   SCREEN_SHARE_FULL_RES_REQUEST,
   boostScreenShareRequest,
   deriveReceivedStats,
+  extractInboundVideoSample,
   formatReceivedStats,
+  formatReceivedStatsLog,
+  formatReceivedStatsTooltip,
+  normalizeCodecName,
   screenShareRequestDimensions,
 } from '../src/utils/screenShareQuality.js';
 
@@ -91,5 +95,125 @@ describe('estadísticas recibidas', () => {
     expect(formatReceivedStats({ width: 0, height: 0, fps: 30, kbps: 480 })).toBe(
       '— · 30 fps · 480 kbps',
     );
+  });
+
+  it('extrae inbound-rtp y códec desde RTCStatsReport y deriva métricas extendidas (O4)', () => {
+    const report1 = new Map<string, Record<string, unknown>>([
+      ['c1', { id: 'c1', type: 'codec', mimeType: 'video/H264' }],
+      [
+        'v1',
+        {
+          id: 'v1',
+          type: 'inbound-rtp',
+          kind: 'video',
+          timestamp: 10_000,
+          frameWidth: 1920,
+          frameHeight: 1080,
+          framesDecoded: 300,
+          bytesReceived: 2_000_000,
+          framesDropped: 2,
+          freezeCount: 1,
+          totalFreezesDuration: 0.4,
+          packetsLost: 5,
+          nackCount: 3,
+          pliCount: 1,
+          jitterBufferDelay: 12.0,
+          jitterBufferEmittedCount: 300,
+          decoderImplementation: 'VaapiVideoDecoder',
+          powerEfficientDecoder: true,
+          codecId: 'c1',
+        },
+      ],
+      ['a1', { id: 'a1', type: 'inbound-rtp', kind: 'audio', timestamp: 10_000, bytesReceived: 999 }],
+    ]) as unknown as RTCStatsReport;
+
+    const report2 = new Map<string, Record<string, unknown>>([
+      ['c1', { id: 'c1', type: 'codec', mimeType: 'video/H264' }],
+      [
+        'v1',
+        {
+          id: 'v1',
+          type: 'inbound-rtp',
+          kind: 'video',
+          timestamp: 20_000,
+          frameWidth: 1920,
+          frameHeight: 1080,
+          framesDecoded: 900,
+          bytesReceived: 12_000_000,
+          framesDropped: 7,
+          freezeCount: 3,
+          totalFreezesDuration: 1.6,
+          packetsLost: 14,
+          nackCount: 11,
+          pliCount: 2,
+          jitterBufferDelay: 39.0, // +27 s across +600 emitted frames = 45 ms avg
+          jitterBufferEmittedCount: 900,
+          decoderImplementation: 'VaapiVideoDecoder',
+          powerEfficientDecoder: true,
+          codecId: 'c1',
+        },
+      ],
+    ]) as unknown as RTCStatsReport;
+
+    const s1 = extractInboundVideoSample(report1);
+    const s2 = extractInboundVideoSample(report2);
+    expect(s1).not.toBeNull();
+    expect(s2).not.toBeNull();
+
+    const derived = deriveReceivedStats(s1, s2!);
+    expect(derived).toEqual({
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      kbps: 8000,
+      framesDropped: 5,
+      totalFramesDropped: 7,
+      freezeCount: 2,
+      totalFreezes: 3,
+      freezeMs: 1200,
+      totalFreezeMs: 1600,
+      packetsLost: 9,
+      nackCount: 8,
+      pliCount: 1,
+      jitterBufferMs: 45,
+      codec: 'H264',
+      decoderImplementation: 'VaapiVideoDecoder',
+      powerEfficientDecoder: true,
+    });
+
+    expect(formatReceivedStats(derived!)).toBe('1920×1080 · 60 fps · 8,0 Mbps · H264/VAAPI (HW) · 3 cong.');
+
+    const tooltip = formatReceivedStatsTooltip(derived!);
+    expect(tooltip).toContain('Decodificador: H264 · VaapiVideoDecoder (hardware)');
+    expect(tooltip).toContain('Búfer de jitter: 45 ms');
+    expect(tooltip).toContain('Fotogramas descartados: 5 (7 total)');
+    expect(tooltip).toContain('Congelones: 3 (1,6 s)');
+    expect(tooltip).toContain('Red: 9 perdidos · NACK 8 · PLI 1');
+
+    const logLine = formatReceivedStatsLog(
+      'Alex',
+      derived!,
+      { width: 3840, height: 2160 },
+      { width: 1280, height: 720 },
+    );
+    expect(logLine).toBe(
+      '[pantalla-stats] Alex: 1920x1080 60fps 8000kbps | drop=5(7) freeze=2(1200ms) total_freeze=3(1600ms) jb=45ms lost=9 nack=8 pli=1 | codec=H264 dec=VaapiVideoDecoder hw=true | tile=1280x720 req=3840x2160',
+    );
+  });
+
+  it('muestra decodificador por software y omite congelones si son 0', () => {
+    expect(normalizeCodecName('video/vp8')).toBe('VP8');
+    expect(
+      formatReceivedStats({
+        width: 1280,
+        height: 720,
+        fps: 30,
+        kbps: 2500,
+        codec: 'H264',
+        decoderImplementation: 'FFmpeg',
+        powerEfficientDecoder: false,
+        totalFreezes: 0,
+      }),
+    ).toBe('1280×720 · 30 fps · 2,5 Mbps · H264/FFmpeg (SW)');
   });
 });

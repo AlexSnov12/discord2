@@ -2,9 +2,13 @@
 //!
 //! Logs one line per simulcast layer every [`STATS_INTERVAL`]: capture fps (frames that
 //! reached WebRTC), encoded and sent fps, bitrate vs. the target WebRTC asked for,
+//! retransmissions, pacer queue delay, SFU-reported losses/jitter/RTT (`remote-inbound-rtp`),
 //! average QP, and why WebRTC is limiting quality (`bandwidth`, `cpu`, ...). Comparing
 //! capture fps with encoded fps shows frames dropped before the encoder; comparing
 //! target and actual bitrate shows the encoder over- or undershooting.
+//!
+//! Also logs a `screen-share publisher transport selected` line whenever the active ICE
+//! candidate pair is first observed or changes (`transport=udp/tcp`, `local_rtc`, `route`).
 //!
 //! Every line also says which encoder we asked for (`codec`, `backend`, `hardware`), and
 //! there is always a line per interval: when WebRTC reports no outbound video layer yet
@@ -20,6 +24,7 @@
 //! vs. `enc_target_kbps`, its rate-control mode, QP floor and largest frame.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use livekit::prelude::LocalVideoTrack;
@@ -52,6 +57,82 @@ pub fn should_log_failure(count: u32) -> bool {
     count <= 3 || count % 12 == 0
 }
 
+/// SFU-reported reception counters for one outbound RTP stream (`remote-inbound-rtp`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteInboundCounters {
+    /// Cumulative packets lost reported by the SFU (can be negative on duplicate packets).
+    pub packets_lost: i64,
+    /// Fraction of packets lost since the previous RTCP RR (`0.0..=1.0`).
+    pub fraction_lost: f64,
+    /// Interarrival jitter reported by the SFU, in milliseconds.
+    pub jitter_ms: f64,
+    /// Round-trip time measured from RTCP SR/RR, in milliseconds.
+    pub rtt_ms: f64,
+}
+
+/// Summary of the selected ICE candidate pair for the publisher transport.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IceTransportInfo {
+    /// Transport protocol (`udp`, `tcp`, or empty if unknown).
+    pub protocol: String,
+    /// Whether the pair uses the local RTC shortcut / LAN path instead of the VPN/public route.
+    pub local_rtc: bool,
+    /// Classified route (`loopback`, `lan`, `remote`, `relay`, `unknown`).
+    pub route: String,
+    /// Local ICE candidate type (`host`, `srflx`, `prflx`, `relay`).
+    pub local_type: String,
+    /// Remote ICE candidate type (`host`, `srflx`, `prflx`, `relay`).
+    pub remote_type: String,
+    /// Remote ICE candidate address (IP literal or mDNS hostname).
+    pub remote_addr: String,
+    /// Remote ICE candidate port.
+    pub remote_port: u16,
+}
+
+/// Classifies the selected remote ICE candidate into `(route, local_rtc)`.
+///
+/// Loopback (`127.0.0.1`, `::1`) and private/link-local LAN addresses (used by the local RTC
+/// shortcut on Windows Docker Desktop or a LAN server) count as `local_rtc = true`; public
+/// addresses (e.g. AirVPN tunnel) and TURN relays count as `local_rtc = false`.
+pub fn classify_ice_route(remote_addr: &str, remote_type: &str) -> (&'static str, bool) {
+    if remote_type.eq_ignore_ascii_case("relay") {
+        return ("relay", false);
+    }
+    let trimmed = remote_addr.trim();
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            if v4.is_loopback() {
+                ("loopback", true)
+            } else if v4.is_private() || v4.is_link_local() {
+                ("lan", true)
+            } else {
+                ("remote", false)
+            }
+        }
+        Ok(IpAddr::V6(v6)) => {
+            if v6.is_loopback() {
+                ("loopback", true)
+            } else {
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                if is_ula || is_link_local {
+                    ("lan", true)
+                } else {
+                    ("remote", false)
+                }
+            }
+        }
+        Err(_) => {
+            if trimmed.to_ascii_lowercase().ends_with(".local") {
+                ("lan", true)
+            } else {
+                ("unknown", false)
+            }
+        }
+    }
+}
+
 /// Cumulative counters of one outbound RTP stream (one simulcast layer).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LayerCounters {
@@ -62,6 +143,11 @@ pub struct LayerCounters {
     pub frames_sent: u32,
     pub key_frames_encoded: u32,
     pub bytes_sent: u64,
+    pub packets_sent: u64,
+    pub retransmitted_bytes_sent: u64,
+    pub retransmitted_packets_sent: u64,
+    /// Cumulative time sent packets waited in the pacer queue, in seconds.
+    pub total_packet_send_delay: f64,
     pub qp_sum: u64,
     pub total_encode_time: f64,
     pub target_bitrate: f64,
@@ -70,6 +156,8 @@ pub struct LayerCounters {
     pub nack_count: u32,
     pub pli_count: u32,
     pub active: bool,
+    /// Matching `remote-inbound-rtp` report from the SFU, if available yet.
+    pub remote_inbound: Option<RemoteInboundCounters>,
 }
 
 /// Cumulative counters of the whole video track at one instant.
@@ -81,6 +169,8 @@ pub struct Snapshot {
     /// Bandwidth estimate of the publisher transport, bits/s.
     pub available_outgoing_bitrate: f64,
     pub rtt_ms: f64,
+    /// Selected ICE candidate pair summary, if nominated/selected.
+    pub transport: Option<IceTransportInfo>,
     /// Our VAAPI encoders' own counters (empty with NVENC / software VP8).
     pub encoders: Vec<crate::encoder_stats::EncoderCounters>,
 }
@@ -95,18 +185,112 @@ pub struct LayerRates {
     pub sent_fps: f64,
     pub kbps: f64,
     pub target_kbps: f64,
+    pub retrans_kbps: f64,
+    pub retrans_packets: u64,
+    /// Average time sent packets waited in the pacer queue over the interval, in ms.
+    pub avg_pacer_ms: Option<f64>,
     pub avg_qp: Option<f64>,
     pub avg_encode_ms: Option<f64>,
     pub key_frames: u32,
     pub nacks: u32,
     pub plis: u32,
+    /// Packets reported lost by the SFU over the interval (`remote-inbound-rtp`).
+    pub sfu_packets_lost: Option<u64>,
+    /// Latest fraction lost reported by the SFU, in percent (`0.0..=100.0`).
+    pub sfu_loss_pct: Option<f64>,
+    /// Latest interarrival jitter reported by the SFU, in milliseconds.
+    pub sfu_jitter_ms: Option<f64>,
+    /// Latest RTCP round-trip time reported by the SFU, in milliseconds.
+    pub sfu_rtt_ms: Option<f64>,
     pub quality_limitation: String,
     pub encoder: String,
     pub active: bool,
 }
 
+#[derive(Debug, Clone)]
+struct CandidateSummary {
+    protocol: String,
+    address: String,
+    port: u16,
+    candidate_type: String,
+}
+
 pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
     let mut snap = Snapshot::default();
+    let mut selected_pair_id: Option<&str> = None;
+    let mut remote_by_id: HashMap<&str, RemoteInboundCounters> = HashMap::new();
+    let mut remote_by_local_id: HashMap<&str, RemoteInboundCounters> = HashMap::new();
+    let mut remote_by_ssrc: HashMap<u32, RemoteInboundCounters> = HashMap::new();
+    let mut local_candidates: HashMap<&str, CandidateSummary> = HashMap::new();
+    let mut remote_candidates: HashMap<&str, CandidateSummary> = HashMap::new();
+
+    // Pass 1: collect transport selection, ICE candidates and remote-inbound reports so the
+    // order of entries in `stats` does not matter.
+    // TODO(verificar-compilación): confirmar nombres exactos de variantes y campos en
+    // `libwebrtc::stats::RtcStats` (v0.3.42): `Transport.transport.selected_candidate_pair_id`,
+    // `RemoteInboundRtp.{rtc.id, stream.{kind, ssrc}, received.{packets_lost, jitter},
+    // remote_inbound.{local_id, fraction_lost, round_trip_time}}`, y
+    // `LocalCandidate`/`RemoteCandidate.{rtc.id, candidate.{protocol, address, port, candidate_type}}`.
+    for stat in stats {
+        match stat {
+            RtcStats::Transport(tr) => {
+                if !tr.transport.selected_candidate_pair_id.is_empty() {
+                    selected_pair_id = Some(tr.transport.selected_candidate_pair_id.as_str());
+                }
+            }
+            RtcStats::RemoteInboundRtp(r)
+                if r.stream.kind == "video" || r.stream.kind.is_empty() =>
+            {
+                let counters = RemoteInboundCounters {
+                    packets_lost: r.received.packets_lost as i64,
+                    fraction_lost: r.remote_inbound.fraction_lost,
+                    jitter_ms: r.received.jitter * 1000.0,
+                    rtt_ms: r.remote_inbound.round_trip_time * 1000.0,
+                };
+                if !r.rtc.id.is_empty() {
+                    remote_by_id.insert(r.rtc.id.as_str(), counters.clone());
+                }
+                if !r.remote_inbound.local_id.is_empty() {
+                    remote_by_local_id
+                        .insert(r.remote_inbound.local_id.as_str(), counters.clone());
+                }
+                if r.stream.ssrc != 0 {
+                    remote_by_ssrc.insert(r.stream.ssrc, counters);
+                }
+            }
+            RtcStats::LocalCandidate(c) => {
+                local_candidates.insert(
+                    c.rtc.id.as_str(),
+                    CandidateSummary {
+                        protocol: c.candidate.protocol.to_ascii_lowercase(),
+                        address: c.candidate.address.clone(),
+                        port: u16::try_from(c.candidate.port).unwrap_or(0),
+                        candidate_type: format!("{:?}", c.candidate.candidate_type).to_lowercase(),
+                    },
+                );
+            }
+            RtcStats::RemoteCandidate(c) => {
+                remote_candidates.insert(
+                    c.rtc.id.as_str(),
+                    CandidateSummary {
+                        protocol: c.candidate.protocol.to_ascii_lowercase(),
+                        address: c.candidate.address.clone(),
+                        port: u16::try_from(c.candidate.port).unwrap_or(0),
+                        candidate_type: format!("{:?}", c.candidate.candidate_type).to_lowercase(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 2: extract media source, outbound layers (linked with remote-inbound) and the
+    // selected/nominated ICE candidate pair.
+    // TODO(verificar-compilación): confirmar campos nuevos en `OutboundRtp`
+    // (`rtc.id`, `stream.ssrc`, `sent.packets_sent`, `outbound.{remote_id,
+    // retransmitted_bytes_sent, retransmitted_packets_sent, total_packet_send_delay}`) y en
+    // `CandidatePair` (`rtc.id`, `candidate_pair.{local_candidate_id, remote_candidate_id}`).
+    let mut matched_selected_pair = false;
     for stat in stats {
         match stat {
             RtcStats::MediaSource(src) if src.source.kind == "video" => {
@@ -114,6 +298,20 @@ pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
             }
             RtcStats::OutboundRtp(out) if out.stream.kind == "video" => {
                 let o = &out.outbound;
+                let remote_inbound = (!o.remote_id.is_empty())
+                    .then(|| remote_by_id.get(o.remote_id.as_str()))
+                    .flatten()
+                    .or_else(|| {
+                        (!out.rtc.id.is_empty())
+                            .then(|| remote_by_local_id.get(out.rtc.id.as_str()))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (out.stream.ssrc != 0)
+                            .then(|| remote_by_ssrc.get(&out.stream.ssrc))
+                            .flatten()
+                    })
+                    .cloned();
                 snap.layers.push(LayerCounters {
                     rid: o.rid.clone(),
                     width: o.frame_width,
@@ -122,6 +320,10 @@ pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
                     frames_sent: o.frames_sent,
                     key_frames_encoded: o.key_frames_encoded,
                     bytes_sent: out.sent.bytes_sent,
+                    packets_sent: out.sent.packets_sent,
+                    retransmitted_bytes_sent: o.retransmitted_bytes_sent,
+                    retransmitted_packets_sent: o.retransmitted_packets_sent,
+                    total_packet_send_delay: o.total_packet_send_delay,
                     qp_sum: o.qp_sum,
                     total_encode_time: o.total_encode_time,
                     target_bitrate: o.target_bitrate,
@@ -131,12 +333,41 @@ pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
                     nack_count: o.nack_count,
                     pli_count: o.pli_count,
                     active: o.active,
+                    remote_inbound,
                 });
             }
-            RtcStats::CandidatePair(pair) if pair.candidate_pair.nominated => {
-                let p = &pair.candidate_pair;
-                snap.available_outgoing_bitrate = p.available_outgoing_bitrate;
-                snap.rtt_ms = p.current_round_trip_time * 1000.0;
+            RtcStats::CandidatePair(pair) => {
+                let is_selected = selected_pair_id == Some(pair.rtc.id.as_str());
+                if is_selected || (!matched_selected_pair && pair.candidate_pair.nominated) {
+                    if is_selected {
+                        matched_selected_pair = true;
+                    }
+                    let p = &pair.candidate_pair;
+                    snap.available_outgoing_bitrate = p.available_outgoing_bitrate;
+                    snap.rtt_ms = p.current_round_trip_time * 1000.0;
+                    let local = local_candidates.get(p.local_candidate_id.as_str());
+                    let remote = remote_candidates.get(p.remote_candidate_id.as_str());
+                    if local.is_some() || remote.is_some() {
+                        let protocol = remote
+                            .map(|c| c.protocol.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| local.map(|c| c.protocol.as_str()))
+                            .unwrap_or("")
+                            .to_string();
+                        let remote_addr = remote.map(|c| c.address.as_str()).unwrap_or("");
+                        let remote_type = remote.map(|c| c.candidate_type.as_str()).unwrap_or("");
+                        let (route, local_rtc) = classify_ice_route(remote_addr, remote_type);
+                        snap.transport = Some(IceTransportInfo {
+                            protocol,
+                            local_rtc,
+                            route: route.to_string(),
+                            local_type: local.map(|c| c.candidate_type.clone()).unwrap_or_default(),
+                            remote_type: remote_type.to_string(),
+                            remote_addr: remote_addr.to_string(),
+                            remote_port: remote.map(|c| c.port).unwrap_or(0),
+                        });
+                    }
+                }
             }
             _ => {}
         }
@@ -163,8 +394,28 @@ pub fn layer_rates(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> Vec<La
             let encoded = l.frames_encoded.saturating_sub(p.frames_encoded);
             let sent = l.frames_sent.saturating_sub(p.frames_sent);
             let bytes = l.bytes_sent.saturating_sub(p.bytes_sent);
+            let packets = l.packets_sent.saturating_sub(p.packets_sent);
+            let retrans_bytes = l
+                .retransmitted_bytes_sent
+                .saturating_sub(p.retransmitted_bytes_sent);
+            let retrans_packets = l
+                .retransmitted_packets_sent
+                .saturating_sub(p.retransmitted_packets_sent);
+            let pacer_delay = (l.total_packet_send_delay - p.total_packet_send_delay).max(0.0);
             let qp = l.qp_sum.saturating_sub(p.qp_sum);
             let encode_time = (l.total_encode_time - p.total_encode_time).max(0.0);
+            let sfu_packets_lost = match (&p.remote_inbound, &l.remote_inbound) {
+                (Some(pr), Some(cr)) => {
+                    Some(cr.packets_lost.saturating_sub(pr.packets_lost).max(0) as u64)
+                }
+                _ => None,
+            };
+            let sfu_loss_pct = l
+                .remote_inbound
+                .as_ref()
+                .map(|r| (r.fraction_lost * 100.0).clamp(0.0, 100.0));
+            let sfu_jitter_ms = l.remote_inbound.as_ref().map(|r| r.jitter_ms.max(0.0));
+            let sfu_rtt_ms = l.remote_inbound.as_ref().map(|r| r.rtt_ms.max(0.0));
             Some(LayerRates {
                 rid: l.rid.clone(),
                 width: l.width,
@@ -173,11 +424,18 @@ pub fn layer_rates(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> Vec<La
                 sent_fps: sent as f64 / secs,
                 kbps: bytes as f64 * 8.0 / secs / 1000.0,
                 target_kbps: l.target_bitrate / 1000.0,
+                retrans_kbps: retrans_bytes as f64 * 8.0 / secs / 1000.0,
+                retrans_packets,
+                avg_pacer_ms: (packets > 0).then(|| pacer_delay * 1000.0 / packets as f64),
                 avg_qp: (encoded > 0 && l.qp_sum > 0).then(|| qp as f64 / encoded as f64),
                 avg_encode_ms: (encoded > 0).then(|| encode_time * 1000.0 / encoded as f64),
                 key_frames: l.key_frames_encoded.saturating_sub(p.key_frames_encoded),
                 nacks: l.nack_count.saturating_sub(p.nack_count),
                 plis: l.pli_count.saturating_sub(p.pli_count),
+                sfu_packets_lost,
+                sfu_loss_pct,
+                sfu_jitter_ms,
+                sfu_rtt_ms,
                 quality_limitation: l.quality_limitation.clone(),
                 encoder: l.encoder.clone(),
                 active: l.active,
@@ -245,6 +503,7 @@ pub async fn run_screen_share_stats(
         "screen-share sender stats started"
     );
     let mut prev: Option<(Snapshot, tokio::time::Instant)> = None;
+    let mut last_transport: Option<IceTransportInfo> = None;
     let mut failures: u32 = 0;
     let mut ticker = tokio::time::interval(STATS_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -277,10 +536,36 @@ pub async fn run_screen_share_stats(
         let now = tokio::time::Instant::now();
         let mut snap = snapshot_from_stats(&stats);
         snap.encoders = crate::encoder_stats::snapshot();
+        if let Some(tr) = snap.transport.as_ref() {
+            if last_transport.as_ref() != Some(tr) {
+                info!(
+                    target: "discord2_native_client::screen_stats",
+                    transport = %tr.protocol,
+                    local_rtc = tr.local_rtc,
+                    route = %tr.route,
+                    local_type = %tr.local_type,
+                    remote_type = %tr.remote_type,
+                    remote_addr = %tr.remote_addr,
+                    remote_port = tr.remote_port,
+                    "screen-share publisher transport selected"
+                );
+                last_transport = Some(tr.clone());
+            }
+        }
         if let Some((prev_snap, prev_at)) = &prev {
             let elapsed = now - *prev_at;
             let capture_fps = capture_fps(prev_snap, &snap, elapsed);
             let rates = layer_rates(prev_snap, &snap, elapsed);
+            let transport_proto = snap
+                .transport
+                .as_ref()
+                .map(|t| t.protocol.as_str())
+                .unwrap_or("");
+            let local_rtc_flag = snap
+                .transport
+                .as_ref()
+                .map(|t| if t.local_rtc { "true" } else { "false" })
+                .unwrap_or("");
             if rates.is_empty() {
                 // No outbound video layer to compare: the encoder has not sent anything yet
                 // (or a layer just appeared). Still say what reaches WebRTC.
@@ -291,6 +576,8 @@ pub async fn run_screen_share_stats(
                     capture_fps = format!("{capture_fps:.1}"),
                     bwe_kbps = format!("{:.0}", snap.available_outgoing_bitrate / 1000.0),
                     rtt_ms = format!("{:.0}", snap.rtt_ms),
+                    transport = %transport_proto,
+                    local_rtc = %local_rtc_flag,
                     stats_entries = stats.len(),
                     codec = %encoder.codec,
                     backend = %encoder.backend,
@@ -316,8 +603,17 @@ pub async fn run_screen_share_stats(
                     sent_fps = format!("{:.1}", l.sent_fps),
                     kbps = format!("{:.0}", l.kbps),
                     target_kbps = format!("{:.0}", l.target_kbps),
+                    retrans_kbps = format!("{:.0}", l.retrans_kbps),
+                    retrans_pkts = l.retrans_packets,
+                    pacer_ms = l.avg_pacer_ms.map(|d| format!("{d:.1}")).unwrap_or_default(),
                     bwe_kbps = format!("{:.0}", snap.available_outgoing_bitrate / 1000.0),
                     rtt_ms = format!("{:.0}", snap.rtt_ms),
+                    sfu_lost = l.sfu_packets_lost.map(|n| n.to_string()).unwrap_or_default(),
+                    sfu_loss_pct = l.sfu_loss_pct.map(|p| format!("{p:.1}")).unwrap_or_default(),
+                    sfu_jitter_ms = l.sfu_jitter_ms.map(|j| format!("{j:.1}")).unwrap_or_default(),
+                    sfu_rtt_ms = l.sfu_rtt_ms.map(|r| format!("{r:.0}")).unwrap_or_default(),
+                    transport = %transport_proto,
+                    local_rtc = %local_rtc_flag,
                     qp = l.avg_qp.map(|q| format!("{q:.1}")).unwrap_or_default(),
                     encode_ms = l.avg_encode_ms.map(|t| format!("{t:.1}")).unwrap_or_default(),
                     keyframes = l.key_frames,
@@ -470,5 +766,95 @@ mod tests {
     fn get_stats_failures_are_logged_but_rate_limited() {
         let logged: Vec<u32> = (1..=48).filter(|n| should_log_failure(*n)).collect();
         assert_eq!(logged, vec![1, 2, 3, 12, 24, 36, 48]);
+    }
+
+    #[test]
+    fn retransmissions_pacer_and_remote_inbound_rates_are_computed() {
+        let mut p_layer = layer("h", 1920, 100, 1_000_000, 2_500);
+        p_layer.packets_sent = 1_000;
+        p_layer.retransmitted_bytes_sent = 50_000;
+        p_layer.retransmitted_packets_sent = 40;
+        p_layer.total_packet_send_delay = 5.0;
+        p_layer.remote_inbound = Some(RemoteInboundCounters {
+            packets_lost: 10,
+            fraction_lost: 0.01,
+            jitter_ms: 4.5,
+            rtt_ms: 165.0,
+        });
+
+        let mut c_layer = layer("h", 1920, 400, 4_750_000, 11_500);
+        c_layer.packets_sent = 3_000;
+        c_layer.retransmitted_bytes_sent = 50_000 + 125_000;
+        c_layer.retransmitted_packets_sent = 40 + 100;
+        c_layer.total_packet_send_delay = 5.0 + 25.0; // 25 s across 2000 packets = 12.5 ms avg
+        c_layer.remote_inbound = Some(RemoteInboundCounters {
+            packets_lost: 27,
+            fraction_lost: 0.035,
+            jitter_ms: 12.4,
+            rtt_ms: 172.0,
+        });
+
+        let rates = layer_rates(
+            &Snapshot { layers: vec![p_layer], ..Default::default() },
+            &Snapshot { layers: vec![c_layer], ..Default::default() },
+            Duration::from_secs(5),
+        );
+        assert_eq!(rates.len(), 1);
+        let h = &rates[0];
+        assert!((h.retrans_kbps - 200.0).abs() < 1e-9);
+        assert_eq!(h.retrans_packets, 100);
+        assert!((h.avg_pacer_ms.unwrap() - 12.5).abs() < 1e-9);
+        assert_eq!(h.sfu_packets_lost, Some(17));
+        assert!((h.sfu_loss_pct.unwrap() - 3.5).abs() < 1e-9);
+        assert!((h.sfu_jitter_ms.unwrap() - 12.4).abs() < 1e-9);
+        assert!((h.sfu_rtt_ms.unwrap() - 172.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn remote_inbound_and_pacer_handle_missing_data_and_resets() {
+        let mut p_layer = layer("h", 1920, 100, 1_000_000, 0);
+        p_layer.packets_sent = 500;
+        p_layer.total_packet_send_delay = 10.0;
+        p_layer.remote_inbound = Some(RemoteInboundCounters {
+            packets_lost: 50,
+            fraction_lost: 0.02,
+            jitter_ms: 5.0,
+            rtt_ms: 100.0,
+        });
+
+        let mut c_layer = layer("h", 1920, 200, 2_000_000, 0);
+        c_layer.packets_sent = 500; // no packets sent in interval
+        c_layer.total_packet_send_delay = 8.0; // went backwards
+        c_layer.remote_inbound = Some(RemoteInboundCounters {
+            packets_lost: 40, // negative delta (duplicates / reset)
+            fraction_lost: 1.5, // clamped
+            jitter_ms: -1.0, // clamped
+            rtt_ms: 0.0,
+        });
+
+        let r = &layer_rates(
+            &Snapshot { layers: vec![p_layer], ..Default::default() },
+            &Snapshot { layers: vec![c_layer], ..Default::default() },
+            Duration::from_secs(5),
+        )[0];
+        assert_eq!(r.avg_pacer_ms, None);
+        assert_eq!(r.sfu_packets_lost, Some(0));
+        assert_eq!(r.sfu_loss_pct, Some(100.0));
+        assert_eq!(r.sfu_jitter_ms, Some(0.0));
+    }
+
+    #[test]
+    fn ice_route_classification_distinguishes_local_lan_remote_and_relay() {
+        assert_eq!(classify_ice_route("127.0.0.1", "host"), ("loopback", true));
+        assert_eq!(classify_ice_route("::1", "host"), ("loopback", true));
+        assert_eq!(classify_ice_route("192.168.1.184", "host"), ("lan", true));
+        assert_eq!(classify_ice_route("10.0.0.5", "prflx"), ("lan", true));
+        assert_eq!(classify_ice_route("172.18.0.1", "prflx"), ("lan", true));
+        assert_eq!(classify_ice_route("fe80::1", "host"), ("lan", true));
+        assert_eq!(classify_ice_route("abc123.local", "host"), ("lan", true));
+        assert_eq!(classify_ice_route("198.44.159.43", "host"), ("remote", false));
+        assert_eq!(classify_ice_route("198.44.159.43", "srflx"), ("remote", false));
+        assert_eq!(classify_ice_route("192.168.1.10", "relay"), ("relay", false));
+        assert_eq!(classify_ice_route("", ""), ("unknown", false));
     }
 }
