@@ -11,6 +11,13 @@
 //! (libwebrtc only creates `outbound-rtp` stats once the encoder has sent packets) the line
 //! says `layers=0`, and failed or stuck `get_stats` calls are logged as warnings instead of
 //! being silent (2.6.1 on a Steam Deck logged capture lines but no sender stats at all).
+//!
+//! With the VAAPI encoder each line also carries the encoder's own counters
+//! (`encoder_stats.rs`): `enc_in_fps` (frames that reached the encoder), `drop_pre_enc_fps`
+//! (capture − encoder input: dropped by WebRTC's frame dropper or adaptation before the
+//! encoder; on a layer capped below the capture rate, like the 30 fps `q`, it also includes
+//! that cap), `drop_enc_fps` (input − output inside the encoder), the encoder's own `enc_kbps`
+//! vs. `enc_target_kbps`, its rate-control mode, QP floor and largest frame.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -74,6 +81,8 @@ pub struct Snapshot {
     /// Bandwidth estimate of the publisher transport, bits/s.
     pub available_outgoing_bitrate: f64,
     pub rtt_ms: f64,
+    /// Our VAAPI encoders' own counters (empty with NVENC / software VP8).
+    pub encoders: Vec<crate::encoder_stats::EncoderCounters>,
 }
 
 /// Rates for one layer over one interval.
@@ -186,6 +195,41 @@ pub fn capture_fps(prev: &Snapshot, cur: &Snapshot, elapsed: Duration) -> f64 {
     cur.source_frames.saturating_sub(prev.source_frames) as f64 / secs
 }
 
+/// Encoder-counter fields of one log line, already formatted; blank without VAAPI.
+#[derive(Debug, Default, PartialEq)]
+pub struct EncoderFields {
+    pub in_fps: String,
+    pub drop_pre_enc_fps: String,
+    pub drop_enc_fps: String,
+    pub kbps: String,
+    pub target_kbps: String,
+    pub qp: String,
+    pub max_frame_kb: String,
+    pub failed: String,
+    /// e.g. `vbr/qp20-51`.
+    pub rc: String,
+}
+
+impl EncoderFields {
+    pub fn new(enc: Option<&crate::encoder_stats::EncoderRates>, capture_fps: f64) -> Self {
+        use crate::encoder_stats::{drop_fps, rc_mode_name};
+        let Some(e) = enc else {
+            return Self::default();
+        };
+        Self {
+            in_fps: format!("{:.1}", e.in_fps),
+            drop_pre_enc_fps: format!("{:.1}", drop_fps(capture_fps, e.in_fps)),
+            drop_enc_fps: format!("{:.1}", drop_fps(e.in_fps, e.out_fps)),
+            kbps: format!("{:.0}", e.kbps),
+            target_kbps: format!("{:.0}", e.target_kbps),
+            qp: e.avg_qp.map(|q| format!("{q:.1}")).unwrap_or_default(),
+            max_frame_kb: format!("{:.0}", e.max_frame_bytes as f64 / 1000.0),
+            failed: e.failed.to_string(),
+            rc: format!("{}/qp{}-{}", rc_mode_name(e.rc_mode), e.min_qp, e.max_qp),
+        }
+    }
+}
+
 /// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted and, for motion
 /// shares, feeds the bandwidth estimate to the resolution adapter.
 pub async fn run_screen_share_stats(
@@ -231,7 +275,8 @@ pub async fn run_screen_share_stats(
             }
         };
         let now = tokio::time::Instant::now();
-        let snap = snapshot_from_stats(&stats);
+        let mut snap = snapshot_from_stats(&stats);
+        snap.encoders = crate::encoder_stats::snapshot();
         if let Some((prev_snap, prev_at)) = &prev {
             let elapsed = now - *prev_at;
             let capture_fps = capture_fps(prev_snap, &snap, elapsed);
@@ -254,6 +299,14 @@ pub async fn run_screen_share_stats(
                 );
             }
             for l in rates {
+                let enc = crate::encoder_stats::rates_for_layer(
+                    &prev_snap.encoders,
+                    &snap.encoders,
+                    l.width,
+                    l.height,
+                    elapsed,
+                );
+                let f = EncoderFields::new(enc.as_ref(), capture_fps);
                 info!(
                     target: "discord2_native_client::screen_stats",
                     rid = %l.rid,
@@ -271,6 +324,15 @@ pub async fn run_screen_share_stats(
                     nacks = l.nacks,
                     plis = l.plis,
                     limited_by = %l.quality_limitation,
+                    enc_in_fps = %f.in_fps,
+                    drop_pre_enc_fps = %f.drop_pre_enc_fps,
+                    drop_enc_fps = %f.drop_enc_fps,
+                    enc_kbps = %f.kbps,
+                    enc_target_kbps = %f.target_kbps,
+                    enc_qp = %f.qp,
+                    enc_max_frame_kb = %f.max_frame_kb,
+                    enc_failed = %f.failed,
+                    rc = %f.rc,
                     encoder = %l.encoder,
                     codec = %encoder.codec,
                     backend = %encoder.backend,
@@ -379,6 +441,29 @@ mod tests {
         assert!(layer_rates(&prev, &cur, secs).is_empty(), "the stats loop must log a layers=0 line");
         assert_eq!(capture_fps(&cur, &prev, secs), 0.0);
         assert_eq!(capture_fps(&prev, &cur, Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn encoder_fields_are_blank_without_vaapi_and_formatted_with_it() {
+        assert_eq!(EncoderFields::new(None, 50.0), EncoderFields::default());
+        let e = crate::encoder_stats::EncoderRates {
+            in_fps: 37.6,
+            out_fps: 37.6,
+            kbps: 6005.0,
+            target_kbps: 5978.0,
+            avg_qp: Some(21.4),
+            failed: 0,
+            max_frame_bytes: 61_000,
+            rc_mode: 0x4,
+            min_qp: 20,
+            max_qp: 51,
+        };
+        let f = EncoderFields::new(Some(&e), 50.6);
+        assert_eq!(f.in_fps, "37.6");
+        assert_eq!(f.drop_pre_enc_fps, "13.0");
+        assert_eq!(f.drop_enc_fps, "0.0");
+        assert_eq!(f.max_frame_kb, "61");
+        assert_eq!(f.rc, "vbr/qp20-51");
     }
 
     #[test]
