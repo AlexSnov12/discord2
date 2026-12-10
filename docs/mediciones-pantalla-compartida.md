@@ -584,3 +584,122 @@ portátil en la misma habitación):
 | — | Nativo → Navegador web | — | 1080p60 | — | — | — | — | — |
 | — | Nativo → App escritorio (mezclador nativo) | — | 1080p60 | — | — | — | — | — |
 | — | Navegador web → Navegador web (referencia) | — | 1080p60 | — | — | — | — | — |
+
+## Infraestructura LiveKit y túnel (Bloque I: R2, O6, R5, R3)
+
+### Qué comprobar al actualizar LiveKit (R2)
+
+La imagen de LiveKit en `docker-compose.yml` está fijada a `livekit/livekit-server:v1.13.11` porque
+`infra/livekit/livekit.yaml` ajusta claves internas de `rtc.congestion_control.remote_bwe`
+(`channel_observer_non_probe` y `channel_observer_probe`). Un `docker compose pull` sobre `:latest`
+podría cambiar su comportamiento o dejar claves obsoletas sin aviso evidente.
+
+Antes de subir a una versión nueva de `livekit/livekit-server`:
+
+1. **Validar `infra/livekit/livekit.yaml` en modo estricto** con el binario de la imagen nueva (sin
+   tocar el stack en vivo):
+   ```bash
+   docker run --rm --network none \
+     -v ./infra/livekit/livekit.yaml:/etc/livekit.yaml:ro \
+     -e LIVEKIT_KEYS="testkey: testsecret" \
+     livekit/livekit-server:<nueva-version> --config /etc/livekit.yaml --version
+   ```
+   y arrancar en seco (`--network none`, interrumpiendo con Ctrl+C tras ver el arranque) para
+   comprobar que no aparece `field ... not found` ni avisos de deprecación en
+   `rtc.congestion_control.remote_bwe` o `prometheus_port`.
+2. **Revisar las notas de la versión** de LiveKit por cambios en `remotebwe`, `streamallocator` o
+   `prometheus_port` (en versiones más recientes también existe el bloque `prometheus: { port: 6789 }`).
+3. **Tras actualizar y rearmar (`./rearmar.sh`):**
+   - Comprobar que `http://127.0.0.1:6789/metrics` responde.
+   - Hacer una prueba breve con un espectador remoto a través del túnel y comprobar en
+     `docker logs discord2-livekit 2>&1 | grep -E "channel congestion detected|stream allocator: state change"`
+     que siguen sin producirse falsas caídas por `LOSS` con `nackRatio` < 0,2.
+   - Si se quiere inmunidad total ante re-etiquetados, fijar además el digest (`@sha256:...`), igual
+     que con `gluetun`.
+
+### Métricas Prometheus de LiveKit en loopback (O6)
+
+`infra/livekit/livekit.yaml` activa `prometheus_port: 6789` y `docker-compose.yml` lo publica
+únicamente en `127.0.0.1:6789` dentro de `gluetun` (sin incluirlo en `FIREWALL_VPN_INPUT_PORTS`, por
+lo que no es accesible ni desde internet/VPN ni desde la red local).
+
+Consulta rápida desde el servidor:
+
+```bash
+curl -s http://127.0.0.1:6789/metrics | grep -E "^livekit_(packet|nack|pli|rtp|room|participant)"
+```
+
+Para inspeccionar contadores concretos de pérdidas, NACK y PLI en una prueba, tomar una captura
+antes y otra después de la ventana medida y restar los acumulados. Si hace falta detalle por
+suscriptor que no salga en Prometheus, subir temporalmente `logging.level: debug` en
+`infra/livekit/livekit.yaml`, rearmar, recoger el log y devolverlo a `info`.
+
+### Comprobación de la MTU del túnel `tun0` (R5)
+
+`docker-compose.yml` no fija `WIREGUARD_MTU`: los paquetes RTP de Pion y libwebrtc llevan ≤ ~1200 B
+de carga (~1240 B con cabeceras IP/UDP), por debajo de cualquier MTU habitual de WireGuard
+(1280–1440 B), así que no debería haber fragmentación. **No cambiar la MTU sin evidencia.**
+
+Para comprobar el valor real en el servidor:
+
+```bash
+docker exec discord2-gluetun ip link show tun0
+```
+
+Qué mirar y qué valor usar solo si hay problemas:
+
+- **Valor esperado:** entre `1280` y `1440` (en pruebas anteriores gluetun dejó `tun0` en `1440`).
+- **Comprobación de PMTUD (opcional):** desde dentro de gluetun, probar pings sin fragmentar
+  (`ping -M do -s 1392 <destino>` para comprobar un techo de ~1420 B, bajando si falla) y revisar
+  si `ip -s link show tun0` acumula errores o descartes durante una transmisión.
+- **Cuándo tocar `WIREGUARD_MTU`:** únicamente si `tun0` aparece con una MTU > 1440 o si hay
+  evidencia de fragmentación/fallo de PMTUD (p. ej. conexión sobre PPPoE o encapsulación adicional).
+  En ese caso, fijar `WIREGUARD_MTU=1420` (PPPoE) o `1380` (conservador; mínimo seguro `1280`) en
+  `gluetun.environment` de `docker-compose.yml` y verificar de nuevo con `ip link show tun0`.
+
+### Prueba con dos espectadores remotos (R3)
+
+Objetivo: comprobar si el umbral `ratio_threshold: 0.2` (y `0.1` en sondeo) de `livekit.yaml`
+oculta congestión real cuando **dos espectadores remotos** comparten los ~12 Mbps de subida del
+túnel AirVPN (2 × 8 Mbps > 12 Mbps).
+
+#### Preparación
+
+- **Emisor:** pantalla compartida con movimiento (vídeo o juego) a **1080p60 (8 Mbps)**. Anotar si
+  publica por el atajo local (`rtt_ms=0`) o a través del túnel.
+- **Espectadores:** **dos personas fuera de la red del servidor** (ambas pasan por el túnel AirVPN),
+  cada una con la transmisión en mosaico grande (≥ 200 px de ancho para pedir la capa alta).
+- **Secuencia (~8–10 minutos):**
+  1. **Minutos 0–2 (línea base):** solo el espectador 1 conectado viendo la pantalla.
+  2. **Minutos 2–7 (carga doble):** entra el espectador 2 y ambos ven la capa alta a la vez.
+  3. **Minutos 7–9 (recuperación):** sale el espectador 2 y se comprueba si el espectador 1 vuelve a
+     estabilizarse.
+
+#### Qué recoger
+
+1. **Logs del SFU** (al terminar):
+   ```bash
+   docker logs --since 15m discord2-livekit 2>&1 | grep -E "channel congestion detected|stream allocator: state change"
+   ```
+2. **Métricas Prometheus en loopback (O6):** guardar una instantánea al minuto 2 (1 espectador),
+   al minuto 7 (tras 5 min con 2 espectadores) y al minuto 9:
+   ```bash
+   curl -s http://127.0.0.1:6789/metrics | grep -E "^livekit_(packet|nack|pli|rtp|room|participant)"
+   ```
+3. **Lado espectador (ambos):** anotar la hora UTC de congelones, artefactos o bajadas de
+   resolución, y registrar `inbound-rtp` de vídeo (`frameHeight`, `packetsLost`, `nackCount`,
+   `freezeCount`, `totalFreezesDuration`).
+4. **Lado emisor:** líneas `screen-share sender stats` del mismo intervalo para confirmar que el
+   emisor mantuvo la capa alta y no fue un límite de su propia subida.
+
+#### Cómo interpretar el resultado
+
+- **Sin problema:** el SFU baja de capa por `ESTIMATE` (caída de REMB) o `LOSS` cuando el túnel se
+  satura, y ninguno de los dos espectadores sufre congelones prolongados.
+- **R3 confirmado:** al entrar el segundo espectador ambos acumulan pérdidas sostenidas (NACK en
+  ráfagas entre 10 % y 20 %) y congelones visibles, mientras LiveKit tarda decenas de segundos en
+  pasar a `DEFICIENT` o no baja de capa.
+- **Acción recomendada si se confirma:** combinarlo con **R1** (capa media 720p a ~2,5 Mbps) en
+  lugar de bajar de golpe `ratio_threshold` a 0,08, para no reintroducir las falsas caídas a 360p
+  con un solo espectador. Solo si con capa media el túnel sigue saturándose, probar un valor
+  intermedio (p. ej. `0.15`) o reducir el perfil por defecto cuando haya varios espectadores.

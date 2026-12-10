@@ -19,6 +19,9 @@ services:
       # loopback para el atajo local del AppImage.
       - "127.0.0.1:${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
       - "127.0.0.1:${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
+      # Métricas Prometheus de LiveKit (O6): solo en loopback para diagnóstico local
+      # (http://127.0.0.1:6789/metrics). No se añade a FIREWALL_VPN_INPUT_PORTS.
+      - "127.0.0.1:6789:6789/tcp"
       - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/udp"
       - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/tcp"
     environment:
@@ -69,7 +72,10 @@ services:
       - caddy_config:/config
 
   livekit:
-    image: livekit/livekit-server:latest
+    # Fijada a v1.13.11 (R2): infra/livekit/livekit.yaml ajusta claves internas de
+    # rtc.congestion_control.remote_bwe (channel_observer_*). Al actualizar, validar la
+    # configuración en modo estricto y seguir docs/mediciones-pantalla-compartida.md.
+    image: livekit/livekit-server:v1.13.11
     container_name: discord2-livekit
     restart: unless-stopped
     network_mode: "service:gluetun"

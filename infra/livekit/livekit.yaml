@@ -4,6 +4,10 @@
 # API keys are injected via LIVEKIT_KEYS and UDP port via --udp-port in docker-compose.yml.
 
 port: 7880
+# Métricas Prometheus (O6): escucha en :6789/metrics dentro de la red de gluetun.
+# El cortafuegos de gluetun bloquea el acceso desde la VPN (no está en FIREWALL_VPN_INPUT_PORTS)
+# y docker-compose.yml solo lo publica en loopback (127.0.0.1:6789).
+prometheus_port: 6789
 
 rtc:
   # Single-port WebRTC muxing for AirVPN forwarded port (udp_port and tcp_port injected via docker-compose.yml)
