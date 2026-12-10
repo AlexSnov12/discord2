@@ -305,7 +305,11 @@ static std::unique_ptr<webrtc::VideoEncoder> WithSoftwareFallback(
     VideoEncoderBackend backend,
     const webrtc::SdpVideoFormat& format,
     std::unique_ptr<webrtc::VideoEncoder> hw_encoder) {
-  if (!hw_encoder || backend != VideoEncoderBackend::Vaapi) {
+  // Discord 2 (patch 12): NVENC too. Its InitEncode() fails when the GPU is out
+  // of encode sessions (GeForce limit) or the driver is too old, and upstream
+  // then left the track without video.
+  if (!hw_encoder || (backend != VideoEncoderBackend::Vaapi &&
+                      backend != VideoEncoderBackend::Nvenc)) {
     return hw_encoder;
   }
   auto sw_format =

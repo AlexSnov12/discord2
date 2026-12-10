@@ -66,6 +66,8 @@ class NvidiaH264EncoderImpl : public VideoEncoder {
  private:
   int32_t ProcessEncodedFrame(std::vector<uint8_t>& packet,
                               const ::webrtc::VideoFrame& inputFrame);
+  // Discord 2 (patch 12): push configuration_'s bitrate/fps to NVENC.
+  void ReconfigureRates();
  private:
   const webrtc::Environment& env_;
   EncodedImageCallback* encoded_image_callback_ = nullptr;
@@ -79,6 +81,9 @@ class NvidiaH264EncoderImpl : public VideoEncoder {
   NV_ENC_CONFIG nv_encode_config_;
   GUID nv_profile_guid_;
   NV_ENC_LEVEL nv_enc_level_;
+  // Discord 2 (patch 12): rates the NVENC session is running with.
+  uint32_t applied_bps_ = 0;
+  uint32_t applied_fps_ = 0;
 
   LayerConfig configuration_;
   EncodedImage encoded_image_;

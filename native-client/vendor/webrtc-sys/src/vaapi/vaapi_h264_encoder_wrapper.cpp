@@ -1918,6 +1918,7 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
                                      const uint8_t* v,
                                      bool forceIDR,
                                      std::vector<uint8_t>& encoded) {
+  last_frame_idr_ = false;
   if (forceIDR) {
     // reset the sequence to start with a new IDR regardless of layout
     context_->current_frame_num = context_->current_frame_display =
@@ -1941,6 +1942,7 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
       context_->config.intra_idr_period, context_->config.ip_period,
       &context_->current_frame_display, &context_->current_frame_type);
 
+  last_frame_idr_ = context_->current_frame_type == FRAME_IDR;
   if (context_->current_frame_type == FRAME_IDR) {
     context_->num_short_term = 0;
     context_->current_frame_num = 0;

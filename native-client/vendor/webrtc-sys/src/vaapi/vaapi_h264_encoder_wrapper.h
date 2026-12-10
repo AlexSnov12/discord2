@@ -137,6 +137,11 @@ class VaapiH264EncoderWrapper {
     return initialized_;
   }
 
+  // Discord 2: whether the last successful Encode() produced an IDR, whatever
+  // asked for it (forceIDR, the first frame, or the GOP). Upstream callers only
+  // knew about forced IDRs and labelled the GOP's own IDRs as delta frames.
+  bool last_frame_idr() const { return last_frame_idr_; }
+
   // Release resources.
   void Destroy();
 
@@ -144,6 +149,7 @@ class VaapiH264EncoderWrapper {
   std::unique_ptr<VA264Context> context_;
   std::unique_ptr<VaapiDisplay> va_display_;
   bool initialized_ = false;
+  bool last_frame_idr_ = false;
 };
 
 }  // namespace livekit_ffi

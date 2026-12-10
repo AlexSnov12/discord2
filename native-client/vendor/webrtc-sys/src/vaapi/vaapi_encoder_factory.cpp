@@ -1,6 +1,8 @@
 #include "vaapi_encoder_factory.h"
 
+#include <cstdlib>
 #include <initializer_list>
+#include <string>
 #include <memory>
 #include <iostream>
 #if !defined(_WIN32)
@@ -26,16 +28,22 @@ VAAPIVideoEncoderFactory::VAAPIVideoEncoderFactory() {
       {"level-asymmetry-allowed", "1"},
       {"packetization-mode", "1"},
   };
+  // Discord 2 (patch 12, opt-in): DISCORD2_H264_PROFILE=main also offers H.264
+  // Main (CABAC, ~10-15 % less bitrate for the same quality), listed first so it
+  // wins the negotiation when the SFU and every receiver accept it. Off by
+  // default until it has been checked against LiveKit and the browsers in use;
+  // Constrained Baseline stays in the list as the fallback.
+  const char* profile = std::getenv("DISCORD2_H264_PROFILE");
+  if (profile != nullptr && std::string(profile) == "main") {
+    std::map<std::string, std::string> mainParameters = {
+        {"profile-level-id", "4d001f"},
+        {"level-asymmetry-allowed", "1"},
+        {"packetization-mode", "1"},
+    };
+    supported_formats_.push_back(SdpVideoFormat("H264", mainParameters));
+    RTC_LOG(LS_INFO) << "VAAPI: offering H.264 Main before Constrained Baseline";
+  }
   supported_formats_.push_back(SdpVideoFormat("H264", baselineParameters));
-  /*
-  std::map<std::string, std::string> highParameters = {
-      {"profile-level-id", "4d0032"},
-      {"level-asymmetry-allowed", "1"},
-      {"packetization-mode", "1"},
-  };
-
-  supported_formats_.push_back(SdpVideoFormat("H264", highParameters));
-  */
 }
 
 VAAPIVideoEncoderFactory::~VAAPIVideoEncoderFactory() {}
