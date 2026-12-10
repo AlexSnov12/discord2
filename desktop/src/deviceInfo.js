@@ -27,7 +27,7 @@ function steamDeckModel(vendor, product) {
 
 function readDmi(readFile, name) {
   try {
-    const value = readFile(path.join(DMI_DIR, name));
+    const value = readFile(path.posix.join(DMI_DIR, name));
     return typeof value === 'string' ? value.trim().slice(0, 128) : '';
   } catch {
     return '';
