@@ -60,19 +60,22 @@ if ! git diff --quiet HEAD || [ -n "$(git ls-files --others --exclude-standard)"
 fi
 
 etiquetar_pendientes() {
-  # Crea vX en cada commit "chore(desktop): versión X" que aún no tenga tag.
-  local sha ver
+  # Crea vX en cada commit "chore(desktop): versión X" posterior al último tag v* de main
+  # que aún no tenga tag (no toca versiones antiguas que nunca se etiquetaron).
+  local sha ver desde rango
+  desde=$(git describe --tags --abbrev=0 --match 'v*' main 2>/dev/null || true)
+  rango="${desde:+${desde}..}main"
   while read -r sha ver; do
     if ! git rev-parse -q --verify "refs/tags/v${ver}" >/dev/null; then
       git tag -a "v${ver}" -m "Discord 2 v${ver}" "${sha}"
       echo "Tag creado: v${ver} (${sha})"
     fi
-  done < <(git log --format='%h %s' main | sed -n 's/^\([0-9a-f]*\) chore(desktop): versión \([0-9.]*\)$/\1 \2/p' | head -n 20)
+  done < <(git log --format='%h %s' "${rango}" | sed -n 's/^\([0-9a-f]*\) chore(desktop): versión \([0-9.]*\)$/\1 \2/p' | head -n 20)
 }
 
 subir() {
   local tags
-  tags=$(git log --format=%h -n 200 main | xargs -I{} git tag --points-at {} | grep '^v' || true)
+  tags=$(git log --format=%h -n 30 main | xargs -I{} git tag --points-at {} | grep '^v' || true)
   paso "Subiendo main y tags a GitHub"
   # shellcheck disable=SC2086
   git push origin main ${tags}
