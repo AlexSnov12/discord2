@@ -65,6 +65,7 @@ import {
 import {
   ScreenSourcePickerModal,
   mergeCaptureThumbnails,
+  type ScreenShareAudioScope,
 } from './ScreenSourcePickerModal.js';
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
@@ -109,6 +110,7 @@ import {
   getDesktopCaptureThumbnails,
   isCaptureSourceGone,
   isViewerParticipant,
+  isWindowsDesktop,
   nativeBridge,
   parseNativeParticipants,
   toNativeAudioSettings,
@@ -168,6 +170,7 @@ function screenShareQualityLabel(quality: ScreenShareQuality): string {
 export function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
+  applicationAudio = false,
   previewTrack,
   previewUrl,
   isFullscreen = false,
@@ -180,6 +183,7 @@ export function LocalNativeBroadcastTile({
 }: {
   qualityLabel: string;
   systemAudio: boolean;
+  applicationAudio?: boolean;
   previewTrack: Track | null;
   previewUrl: string | null;
   isFullscreen?: boolean;
@@ -206,7 +210,10 @@ export function LocalNativeBroadcastTile({
   }, [previewTrack]);
 
   const hasPreview = Boolean(previewTrack || previewUrl);
-  const systemAudioLabel = systemAudio ? 'Audio del sistema' : 'Sin audio del sistema';
+  const audioSourceLabel = applicationAudio ? 'audio de la aplicación' : 'audio del sistema';
+  const systemAudioLabel = systemAudio
+    ? (applicationAudio ? 'Audio de la aplicación' : 'Audio del sistema')
+    : `Sin ${audioSourceLabel}`;
 
   const liveBadge = (
     <span className="local-broadcast-live">
@@ -742,6 +749,7 @@ export function VoiceStage({
   const [activeShare, setActiveShare] = useState<{
     quality: ScreenShareQuality;
     systemAudio: boolean;
+    applicationAudio: boolean;
   } | null>(null);
   const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
@@ -935,6 +943,10 @@ export function VoiceStage({
           }
           break;
         }
+        case 'application_audio_unavailable':
+          setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+          setErrorMsg('No se pudo compartir el audio de la aplicación. La transmisión sigue con solo video.');
+          break;
         case 'error':
           if (typeof data.message === 'string' && /system audio/i.test(data.message)) {
             // Screen share continues video-only.
@@ -1384,24 +1396,35 @@ export function VoiceStage({
     }
   };
 
-  const startNativeScreenShare = async (source?: NativeCaptureSource) => {
+  const startNativeScreenShare = async (
+    source?: NativeCaptureSource,
+    audioScope: ScreenShareAudioScope = shareSystemAudio ? 'system' : 'none',
+  ) => {
     const profile = getScreenShareProfile(screenQuality);
+    const applicationAudio = audioScope === 'application';
     // Recorded before the request: a "system audio unavailable" error event can
     // arrive while start_screen_share is still pending.
-    setActiveShare({ quality: screenQuality, systemAudio: shareSystemAudio });
+    setErrorMsg(null);
+    setActiveShare({ quality: screenQuality, systemAudio: audioScope !== 'none', applicationAudio });
     setStartingNativeShare(true);
     try {
-      await nativeBridge.startScreenShare({
+      const result = await nativeBridge.startScreenShare({
         fps: profile.frameRate,
         width: profile.width,
         height: profile.height,
         bitrate_bps: profile.maxBitrate,
         ...(source ? { source_id: source.id } : {}),
-        include_system_audio: shareSystemAudio,
+        include_system_audio: audioScope === 'system',
+        ...(applicationAudio ? { include_application_audio: true } : {}),
         content_hint: resolveScreenContentHint(gameMode, screenQuality),
         // With a working viewer session the preview comes from the SFU.
         preview_frames: !viewerConnected,
       });
+      // Older engines ignore the application scope, but receive system audio = false.
+      if (applicationAudio && result?.audio_active !== true) {
+        setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+        setErrorMsg('No se pudo compartir el audio de la aplicación. La transmisión sigue con solo video.');
+      }
       setScreenSharing(true);
       setSourcePickerOpen(false);
     } catch (err) {
@@ -1470,7 +1493,7 @@ export function VoiceStage({
         return;
       }
       const sources = await loadCaptureSources();
-      if (sources !== null && sources.length === 0) {
+      if (sources !== null && sources.length === 0 && !isWindowsDesktop()) {
         // Linux (xdg-desktop-portal) picks the source in its own OS dialog.
         await startNativeScreenShare();
         return;
@@ -1993,6 +2016,7 @@ export function VoiceStage({
                       <LocalNativeBroadcastTile
                         qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                         systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                        applicationAudio={activeShare?.applicationAudio}
                         previewTrack={nativeSelfScreen?.track ?? null}
                         previewUrl={nativePreviewUrl}
                         isFullscreen={fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY}
@@ -2212,10 +2236,14 @@ export function VoiceStage({
               loading={sourcesLoading}
               error={sourcesError}
               starting={startingNativeShare}
-              qualitySummary={summarizeScreenShareSettings(shareSettings)}
+              qualitySummary={summarizeScreenShareSettings(
+                isWindowsDesktop() ? { ...shareSettings, systemAudio: true } : shareSettings,
+              )}
+              showAudioScope={isWindowsDesktop()}
+              defaultSystemAudio={shareSystemAudio}
               onRefresh={() => void loadCaptureSources()}
-              onConfirm={(source) => void startNativeScreenShare(source)}
-              onFallbackPrimary={() => void startNativeScreenShare()}
+              onConfirm={(source, audioScope) => void startNativeScreenShare(source, audioScope)}
+              onFallbackPrimary={() => void startNativeScreenShare(undefined, isWindowsDesktop() ? 'none' : undefined)}
               onClose={() => {
                 if (!startingNativeShare) setSourcePickerOpen(false);
               }}

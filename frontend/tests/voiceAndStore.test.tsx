@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { sliderToGain } from '../src/utils/volumeCurve.js';
 import { DEFAULT_STREAM_VOLUME, getListeningPrefs } from '../src/utils/listeningPrefs.js';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
@@ -738,6 +738,51 @@ describe('VoiceStage and useRoomStore integration', () => {
     } finally {
       delete (window as unknown as { discord2Desktop?: unknown }).discord2Desktop;
     }
+  });
+
+  it.each([
+    { audio_active: true },
+    { audio_active: false },
+    { ok: true },
+  ])('VoiceStage requests isolated window audio without system fallback (%j)', async (response) => {
+    resetBridgeMocks(true);
+    vi.stubGlobal('discord2Desktop', { isDesktop: true, platform: 'win32' });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    bridgeMocks.listCaptureSources.mockResolvedValue([
+      { id: 'display:1', title: 'Monitor 1', kind: 'display' },
+      { id: 'window:4242', title: 'Juego X', kind: 'window' },
+    ]);
+    bridgeMocks.startScreenShare.mockResolvedValue(response);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    const picker = await screen.findByRole('dialog', { name: /elige qué compartir/i });
+    expect(within(picker).queryByRole('option', { name: /solo audio de esta aplicación/i })).toBeNull();
+    fireEvent.click(within(picker).getByRole('radio', { name: /juego x/i }));
+    fireEvent.change(within(picker).getByLabelText('Audio de la transmisión'), {
+      target: { value: 'application' },
+    });
+    fireEvent.click(within(picker).getByRole('button', { name: /^compartir$/i }));
+    const tile = await screen.findByRole('status', { name: /tu transmisión/i });
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith(expect.objectContaining({
+      source_id: 'window:4242',
+      include_application_audio: true,
+      include_system_audio: false,
+    }));
+    if (response.audio_active) {
+      expect(tile).toHaveTextContent('Audio de la aplicación');
+      const emit = bridgeMocks.onEvent.mock.calls[0]![0];
+      act(() => emit({ event: 'application_audio_unavailable' }));
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('sigue con solo video');
+    expect(tile).toHaveTextContent('Sin audio de la aplicación');
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledTimes(1);
   });
 
   it('VoiceStage opens the Windows source picker when listCaptureSources returns targets and passes source_id', async () => {

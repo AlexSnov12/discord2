@@ -62,6 +62,7 @@ export interface NativeScreenShareOptions {
   source_id?: string;
   show_cursor?: boolean;
   include_system_audio?: boolean;
+  include_application_audio?: boolean;
   /** `motion` favours framerate (games), `detail` favours sharpness (text/UI). */
   content_hint?: 'motion' | 'detail';
   /** Still preview frames over the bridge; not needed when the UI receives WebRTC video. */
@@ -475,7 +476,7 @@ export class NativeBridgeClient {
     return this.request('set_participant_muted', { identity, muted });
   }
 
-  startScreenShare(opts: NativeScreenShareOptions = {}): Promise<unknown> {
+  startScreenShare(opts: NativeScreenShareOptions = {}): Promise<{ audio_active?: boolean } | undefined> {
     // The user may need time to pick a screen/window in the OS portal dialog.
     return this.request('start_screen_share', { ...opts }, SCREEN_SHARE_REQUEST_TIMEOUT_MS);
   }

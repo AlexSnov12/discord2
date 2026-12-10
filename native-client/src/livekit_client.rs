@@ -64,6 +64,7 @@ pub enum MediaEvent {
     MicMutedChanged { muted: bool },
     DeafenedChanged { deafened: bool },
     ScreenShareStateChanged { active: bool },
+    ApplicationAudioUnavailable,
     /// Periodic downscaled local preview frame while native screen share is active.
     ScreenPreviewFrame { width: u32, height: u32, data_url: String },
     ActiveSpeakersChanged { speaker_ids: Vec<String> },
@@ -74,6 +75,13 @@ pub enum MediaEvent {
     /// `state`: lost/reopened/switched; `device_id`: UI id in use, `None` = default).
     AudioDeviceChanged { kind: String, state: String, device_id: Option<String> },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScreenShareAudioMode {
+    None,
+    System,
+    Application,
 }
 
 /// One (non-viewer) room participant as seen by the native engine.
@@ -666,11 +674,11 @@ impl LiveKitClient {
 
     /// Starts native OS screen capture and publishes it as a LiveKit
     /// screenshare track (plus optional system audio).
-    pub async fn start_screen_share(
+    pub(crate) async fn start_screen_share(
         &self,
         config: CaptureConfig,
-        include_system_audio: bool,
-    ) -> Result<()> {
+        audio_mode: ScreenShareAudioMode,
+    ) -> Result<bool> {
         {
             let guard = self.state.lock().await;
             let Some(active) = guard.as_ref() else {
@@ -685,7 +693,7 @@ impl LiveKitClient {
         }
 
         let result = self
-            .start_screen_share_inner(config, include_system_audio)
+            .start_screen_share_inner(config, audio_mode)
             .await;
         self.screen_share_starting.store(false, Ordering::Release);
         result
@@ -694,8 +702,8 @@ impl LiveKitClient {
     async fn start_screen_share_inner(
         &self,
         config: CaptureConfig,
-        include_system_audio: bool,
-    ) -> Result<()> {
+        audio_mode: ScreenShareAudioMode,
+    ) -> Result<bool> {
         let encoder = screen_share_encoder();
         let config = if matches!(encoder.0, VideoCodec::VP8) {
             let env_spec = std::env::var("DISCORD2_SOFTWARE_SHARE_MAX").ok();
@@ -736,17 +744,31 @@ impl LiveKitClient {
         // runs off the async workers and without holding the state lock.
         let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
         let capture_cfg = config.clone();
-        let capture_session =
-            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx))
+        let application_audio = audio_mode == ScreenShareAudioMode::Application;
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut capture_session =
+            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio))
                 .await
                 .map_err(|e| anyhow!("Screen capture start task panicked: {e}"))?
                 .context("Failed to start native screen capture")?;
 
-        let system_audio = if include_system_audio {
+        let system_audio = if audio_mode != ScreenShareAudioMode::None {
             let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<i16>>(32);
             let mixer = Arc::clone(&self.mixer);
+            #[cfg(target_os = "windows")]
+            let target = capture_session.window_audio_target.take();
             let started =
-                tokio::task::spawn_blocking(move || SystemAudioCapture::start(mixer, pcm_tx))
+                tokio::task::spawn_blocking(move || {
+                    if application_audio {
+                        #[cfg(target_os = "windows")]
+                        return SystemAudioCapture::start_application(
+                            target.context("No application audio target")??, mixer, pcm_tx,
+                        );
+                        #[cfg(not(target_os = "windows"))]
+                        bail!("Application audio is only supported on Windows");
+                    }
+                    SystemAudioCapture::start(mixer, pcm_tx)
+                })
                     .await
                     .map_err(|e| anyhow!("System audio start task panicked: {e}"))
                     .and_then(|r| r);
@@ -761,9 +783,11 @@ impl LiveKitClient {
                 }
                 Err(err) => {
                     warn!(error = %err, "System audio unavailable; sharing video only");
-                    self.emit(MediaEvent::Error {
-                        message: format!("System audio unavailable, sharing video only: {err:#}"),
-                    });
+                    if !application_audio {
+                        self.emit(MediaEvent::Error {
+                            message: format!("System audio unavailable, sharing video only: {err:#}"),
+                        });
+                    }
                     None
                 }
             }
@@ -890,8 +914,16 @@ impl LiveKitClient {
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
+        let weak_client = self.weak_self.clone();
+        let audio_ended = move || {
+            if application_audio {
+                if let Some(client) = weak_client.upgrade() {
+                    tokio::spawn(async move { client.stop_ended_application_audio(generation).await });
+                }
+            }
+        };
         let audio = match system_audio {
-            Some((capture, pcm_rx)) => match publish_screen_audio(&active.room, pcm_rx).await {
+            Some((capture, pcm_rx)) => match publish_screen_audio(&active.room, pcm_rx, audio_ended).await {
                 Ok((pump_task, audio_sid)) => Some(ScreenShareAudio {
                     capture,
                     pump_task,
@@ -900,11 +932,13 @@ impl LiveKitClient {
                 Err(err) => {
                     capture.stop();
                     warn!(error = %err, "Failed to publish system audio; sharing video only");
-                    self.emit(MediaEvent::Error {
-                        message: format!(
-                            "Could not publish system audio, sharing video only: {err:#}"
-                        ),
-                    });
+                    if !application_audio {
+                        self.emit(MediaEvent::Error {
+                            message: format!(
+                                "Could not publish system audio, sharing video only: {err:#}"
+                            ),
+                        });
+                    }
                     None
                 }
             },
@@ -913,6 +947,7 @@ impl LiveKitClient {
 
         // Capture + encoding must never compete with the game (see `gpu.rs`).
         crate::gpu::set_sharing_priority(true);
+        let audio_active = audio.is_some();
         active.screen_share = Some(ActiveScreenShare {
             generation,
             capture_session,
@@ -932,7 +967,22 @@ impl LiveKitClient {
             height = config.height,
             "Published native screen-share track"
         );
-        Ok(())
+        Ok(audio_active)
+    }
+
+    async fn stop_ended_application_audio(&self, generation: u64) {
+        let mut guard = self.state.lock().await;
+        let Some(active) = guard.as_mut() else { return };
+        let Some(share) = active.screen_share.as_mut().filter(|share| share.generation == generation) else {
+            return;
+        };
+        if let Some(audio) = share.audio.take() {
+            self.emit(MediaEvent::ApplicationAudioUnavailable);
+            audio.capture.stop();
+            if let Err(err) = active.room.local_participant().unpublish_track(&audio.track_sid).await {
+                warn!(error = %err, "Failed to unpublish the ended application audio track");
+            }
+        }
     }
 
     /// Stops native OS screen capture and unpublishes the screenshare tracks.
@@ -1078,6 +1128,7 @@ fn screen_audio_publish_options() -> TrackPublishOptions {
 async fn publish_screen_audio(
     room: &Room,
     pcm_rx: mpsc::Receiver<Vec<i16>>,
+    on_ended: impl FnOnce() + Send + 'static,
 ) -> Result<(JoinHandle<()>, TrackSid)> {
     let source = NativeAudioSource::new(
         // Desktop audio is already clean; voice DSP would wreck music.
@@ -1104,13 +1155,10 @@ async fn publish_screen_audio(
         SYSTEM_AUDIO_FRAME_SAMPLES,
         (SYSTEM_AUDIO_SAMPLE_RATE / 100) as usize * SYSTEM_AUDIO_CHANNELS as usize
     );
-    let pump = tokio::spawn(run_pcm_pump(
-        "screen-audio",
-        pcm_rx,
-        source,
-        SYSTEM_AUDIO_SAMPLE_RATE,
-        SYSTEM_AUDIO_CHANNELS,
-    ));
+    let pump = tokio::spawn(async move {
+        run_pcm_pump("screen-audio", pcm_rx, source, SYSTEM_AUDIO_SAMPLE_RATE, SYSTEM_AUDIO_CHANNELS).await;
+        on_ended();
+    });
     Ok((pump, publication.sid()))
 }
 

@@ -66,6 +66,8 @@ const DROP_WARN_INTERVAL: u64 = 100;
 pub enum SystemAudioBackend {
     /// Windows process loopback excluding this process tree (no echo by design).
     WindowsProcessLoopback,
+    /// Windows process loopback limited to the shared application's process tree.
+    WindowsApplicationLoopback,
     /// Windows default-endpoint loopback + echo subtraction.
     WindowsEndpointLoopback,
     /// Linux PipeWire capture linked to other apps only (no echo by design).
@@ -80,7 +82,65 @@ impl SystemAudioBackend {
     /// `true` when Discord 2 voices are removed by subtraction (best effort)
     /// instead of being excluded by the OS.
     pub fn uses_echo_subtraction(self) -> bool {
-        !matches!(self, Self::WindowsProcessLoopback | Self::LinuxPipeWireApps)
+        !matches!(self, Self::WindowsProcessLoopback | Self::WindowsApplicationLoopback | Self::LinuxPipeWireApps)
+    }
+}
+
+/// The window owner as resolved by the native capture worker. Keeping the
+/// process handle alive prevents Windows from reusing its PID for a different app.
+#[cfg(target_os = "windows")]
+pub(crate) struct WindowAudioTarget {
+    pid: u32,
+    hwnd: isize,
+    process: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowAudioTarget {
+    pub(crate) fn from_capture_target(target: Option<&scap::Target>) -> Result<Self> {
+        use std::os::windows::io::FromRawHandle;
+        use anyhow::{bail, Context};
+        use windows::Win32::{
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE},
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        };
+
+        let Some(scap::Target::Window(window)) = target else {
+            bail!("Application audio requires a window");
+        };
+        let mut pid = 0;
+        if unsafe { GetWindowThreadProcessId(window.raw_handle, Some(&mut pid)) } == 0 || pid == 0 {
+            bail!("The selected window no longer has an owner");
+        }
+        let own_pid = std::process::id();
+        if pid == own_pid
+            || pid == loopback_exclusion_pid(std::env::var(HOST_PID_ENV).ok().as_deref(), own_pid)
+        {
+            bail!("Application audio cannot capture Discord 2 itself");
+        }
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+            .context("Cannot open the selected window's process")?;
+        let process = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) };
+        let mut current_pid = 0;
+        if unsafe { GetWindowThreadProcessId(window.raw_handle, Some(&mut current_pid)) } == 0
+            || current_pid != pid
+        {
+            bail!("The selected window changed owners");
+        }
+        Ok(Self { pid, hwnd: window.raw_handle.0 as isize, process })
+    }
+
+    fn is_available(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::{HANDLE, HWND, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        };
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(HWND(self.hwnd as _), Some(&mut pid)) };
+        thread != 0 && pid == self.pid
+            && unsafe { WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 0) } == WAIT_TIMEOUT
     }
 }
 
@@ -101,6 +161,17 @@ impl SystemAudioCapture {
         let capture = platform_start(mixer, pcm_tx, Arc::clone(&running))?;
         debug!(backend = ?capture.backend, "System audio capture started");
         Ok(capture)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn start_application(
+        target: WindowAudioTarget,
+        mixer: Arc<AudioMixer>,
+        pcm_tx: mpsc::Sender<Vec<i16>>,
+    ) -> Result<Self> {
+        let running = Arc::new(AtomicBool::new(true));
+        let (worker, backend) = windows_impl::start(mixer, pcm_tx, Arc::clone(&running), Some(target))?;
+        Ok(Self { backend, running, worker: Some(worker) })
     }
 
     /// Mechanism in use (lets the UI tell the user whether echo removal is exact).
@@ -1305,7 +1376,7 @@ fn platform_start(
     pcm_tx: mpsc::Sender<Vec<i16>>,
     running: Arc<AtomicBool>,
 ) -> Result<SystemAudioCapture> {
-    let (worker, backend) = windows_impl::start(mixer, pcm_tx, Arc::clone(&running))?;
+    let (worker, backend) = windows_impl::start(mixer, pcm_tx, Arc::clone(&running), None)?;
     Ok(SystemAudioCapture {
         backend,
         running,
@@ -1334,6 +1405,7 @@ mod windows_impl {
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
         AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
     };
     use windows::Win32::System::Com::{
@@ -1346,7 +1418,7 @@ mod windows_impl {
 
     use super::{
         decode_pcm_le, EchoCanceller, FrameAssembler, FrameProcessor, PcmEncoding,
-        SystemAudioBackend, SYSTEM_AUDIO_CHANNELS, SYSTEM_AUDIO_SAMPLE_RATE,
+        SystemAudioBackend, WindowAudioTarget, SYSTEM_AUDIO_CHANNELS, SYSTEM_AUDIO_SAMPLE_RATE,
     };
     use crate::mixer::AudioMixer;
 
@@ -1382,6 +1454,7 @@ mod windows_impl {
         mixer: Arc<AudioMixer>,
         pcm_tx: mpsc::Sender<Vec<i16>>,
         running: Arc<AtomicBool>,
+        target: Option<WindowAudioTarget>,
     ) -> Result<(JoinHandle<()>, SystemAudioBackend)> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SystemAudioBackend>>();
         let worker = thread::Builder::new()
@@ -1389,7 +1462,7 @@ mod windows_impl {
             .spawn(move || {
                 // Real-time priority even while the process class is lowered for sharing.
                 crate::gpu::register_audio_thread();
-                run(mixer, pcm_tx, running, ready_tx)
+                run(mixer, pcm_tx, running, target, ready_tx)
             })
             .context("Failed to spawn WASAPI loopback thread")?;
         match ready_rx.recv() {
@@ -1436,6 +1509,7 @@ mod windows_impl {
         mixer: Arc<AudioMixer>,
         pcm_tx: mpsc::Sender<Vec<i16>>,
         running: Arc<AtomicBool>,
+        target: Option<WindowAudioTarget>,
         ready_tx: std::sync::mpsc::Sender<Result<SystemAudioBackend>>,
     ) {
         if let Err(err) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
@@ -1444,10 +1518,52 @@ mod windows_impl {
         }
         let _com = ComGuard;
 
+        let session = match &target {
+            Some(target) => {
+                // A failed application request must never enter the system or endpoint fallback.
+                check_application_alive(target).and_then(|()| open_process_loopback(target.pid, true))
+            }
+            None => open_system_loopback(),
+        };
+        let session = match session.and_then(|s| {
+            unsafe { s.client.Start() }.context("IAudioClient::Start failed")?;
+            Ok(s)
+        }) {
+            Ok(session) => session,
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        };
+        info!(
+            backend = ?session.backend,
+            rate = session.rate,
+            channels = session.channels,
+            "Capturing screen-share audio via WASAPI"
+        );
+        let _ = ready_tx.send(Ok(session.backend));
+
+        let echo = session.backend.uses_echo_subtraction().then(|| EchoCanceller::new(mixer));
+        let mut processor = FrameProcessor::new(echo, pcm_tx);
+        let mut assembler = FrameAssembler::new(session.rate, session.channels);
+        if let Err(err) = capture_loop(&session, &running, target.as_ref(), &mut assembler, &mut processor) {
+            error!(error = %format!("{err:#}"), "Screen-share audio capture stopped");
+        }
+        unsafe { let _ = session.client.Stop(); }
+    }
+
+    fn check_application_alive(target: &WindowAudioTarget) -> Result<()> {
+        if !target.is_available() {
+            bail!("The selected application or window is no longer available");
+        }
+        Ok(())
+    }
+
+    fn open_system_loopback() -> Result<LoopbackSession> {
         let own_pid = unsafe { GetCurrentProcessId() };
         let exclude_pid =
             super::loopback_exclusion_pid(std::env::var(super::HOST_PID_ENV).ok().as_deref(), own_pid);
-        let process_loopback = open_process_loopback(exclude_pid).or_else(|err| {
+        let process_loopback = open_process_loopback(exclude_pid, false).or_else(|err| {
             if exclude_pid == own_pid {
                 return Err(err);
             }
@@ -1456,12 +1572,12 @@ mod windows_impl {
                 exclude_pid,
                 "Process loopback excluding the desktop app failed; excluding only the engine"
             );
-            open_process_loopback(own_pid)
+            open_process_loopback(own_pid, false)
         });
         if process_loopback.is_ok() {
             info!(exclude_pid, own_pid, "System audio: process loopback excluding the Discord 2 process tree");
         }
-        let session = match process_loopback {
+        match process_loopback {
             Ok(session) => Ok(session),
             Err(err) => {
                 warn!(
@@ -1471,51 +1587,27 @@ mod windows_impl {
                 );
                 open_endpoint_loopback()
             }
-        };
-        let session = match session.and_then(|s| {
-            unsafe { s.client.Start() }.context("IAudioClient::Start failed")?;
-            Ok(s)
-        }) {
-            Ok(session) => session,
-            Err(err) => {
-                let _ = ready_tx.send(Err(err.context("No system audio loopback available")));
-                return;
-            }
-        };
-        info!(
-            backend = ?session.backend,
-            rate = session.rate,
-            channels = session.channels,
-            "Capturing system audio via WASAPI"
-        );
-        let _ = ready_tx.send(Ok(session.backend));
-
-        let echo = session
-            .backend
-            .uses_echo_subtraction()
-            .then(|| EchoCanceller::new(mixer));
-        let mut processor = FrameProcessor::new(echo, pcm_tx);
-        let mut assembler = FrameAssembler::new(session.rate, session.channels);
-        if let Err(err) = capture_loop(&session, &running, &mut assembler, &mut processor) {
-            error!(error = %format!("{err:#}"), "System audio capture stopped");
-        }
-        unsafe {
-            let _ = session.client.Stop();
         }
     }
 
     fn capture_loop(
         session: &LoopbackSession,
         running: &AtomicBool,
+        target: Option<&WindowAudioTarget>,
         assembler: &mut FrameAssembler,
         processor: &mut FrameProcessor,
     ) -> Result<()> {
         let frame_bytes = session.channels as usize * session.encoding.bytes_per_sample();
         let mut samples: Vec<i16> = Vec::new();
         let mut last_audio = Instant::now();
+        let mut last_target_check = Instant::now();
         let mut alive = true;
 
         while running.load(Ordering::Relaxed) && alive {
+            if let Some(target) = target.filter(|_| last_target_check.elapsed() >= Duration::from_millis(250)) {
+                check_application_alive(target)?;
+                last_target_check = Instant::now();
+            }
             match &session.event {
                 Some(event) => {
                     let wait = unsafe { WaitForSingleObject(event.0, 20) };
@@ -1606,13 +1698,18 @@ mod windows_impl {
 
     impl IAgileObject_Impl for ActivationHandler_Impl {}
 
-    fn open_process_loopback(exclude_pid: u32) -> Result<LoopbackSession> {
+    fn open_process_loopback(pid: u32, include_tree: bool) -> Result<LoopbackSession> {
+        let (mode, backend) = if include_tree {
+            (PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, SystemAudioBackend::WindowsApplicationLoopback)
+        } else {
+            (PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, SystemAudioBackend::WindowsProcessLoopback)
+        };
         let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                    TargetProcessId: exclude_pid,
-                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: mode,
                 },
             },
         };
@@ -1704,7 +1801,7 @@ mod windows_impl {
             rate: SYSTEM_AUDIO_SAMPLE_RATE,
             channels: SYSTEM_AUDIO_CHANNELS,
             encoding: PcmEncoding::I16,
-            backend: SystemAudioBackend::WindowsProcessLoopback,
+            backend,
         })
     }
 
