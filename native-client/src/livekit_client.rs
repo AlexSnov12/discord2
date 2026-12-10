@@ -47,6 +47,14 @@ pub const REMOTE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const REMOTE_AUDIO_CHANNELS: u16 = 2;
 /// Opus bitrate for the system-audio track (music quality, stereo).
 const SCREEN_AUDIO_BITRATE_BPS: u64 = 128_000;
+/// Opus bitrate for stereo music mode on the microphone track (matches web
+/// `AudioPresets.musicHighQualityStereo`, A5).
+const MIC_MUSIC_MODE_BITRATE_BPS: u64 = 128_000;
+/// Common LiveKit stream id for screen-share video + system audio so remote browsers
+/// keep both tracks in the same MediaStream / lip-sync group (S1).
+const SCREEN_STREAM_ID: &str = "screen";
+/// Common LiveKit stream id for microphone/camera tracks (matches the JS SDK, S1).
+const CAMERA_STREAM_ID: &str = "camera";
 
 /// High-level events emitted by the native media engine toward the UI over IPC.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -401,7 +409,7 @@ impl LiveKitClient {
     }
 
     async fn connect_and_publish(&self, url: &str, token: &str) -> Result<ActiveRoom> {
-        let (room, room_events) = Room::connect(url, token, RoomOptions::default())
+        let (room, room_events) = Room::connect(url, token, native_room_options())
             .await
             .context("Failed to connect to LiveKit room")?;
         let room = Arc::new(room);
@@ -804,11 +812,27 @@ impl LiveKitClient {
             RtcVideoSource::Native(video_source),
         );
         let publish_opts = screen_share_publish_options(
+            config.width,
+            config.height,
             config.bitrate_bps,
             config.fps,
             config.motion,
             encoder,
         );
+        let lower_layer_heights: Vec<u32> = publish_opts
+            .simulcast_layers
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|p| p.height.min(p.width))
+            .collect();
+        let lower_layers_bps: u64 = publish_opts
+            .simulcast_layers
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|p| p.encoding.max_bitrate)
+            .sum();
 
         let publication = match active
             .room
@@ -827,11 +851,35 @@ impl LiveKitClient {
             }
         };
         let track_sid = publication.sid();
-        // Games/video: drop to 720p/540p when the upload cannot carry the configured
-        // resolution (resolution_adapt.rs). Text/UI keeps its resolution.
+        // Games/video: drop to lower steps when the upload cannot carry the configured
+        // resolution (resolution_adapt.rs). Reserve the actual lower simulcast layers'
+        // bitrate (R1) and keep the lowest layer >= 180p under fixed scaling (E7).
+        // Text/UI keeps its resolution.
         let adapt = if config.motion {
-            crate::resolution_adapt::ResolutionAdapter::new(config.height, config.fps, config.bitrate_bps)
-                .map(|a| (a, config.resolution_cap.clone()))
+            crate::resolution_adapt::ResolutionAdapter::new(
+                config.height,
+                config.fps,
+                config.bitrate_bps,
+            )
+            .and_then(|a| {
+                a.with_simulcast(lower_layers_bps, lower_layer_heights.first().copied())
+            })
+            .map(|a| {
+                if let Some(&lowest) = a.steps().last() {
+                    let adapted_lowers = crate::resolution_adapt::effective_layer_heights(
+                        config.height,
+                        lowest,
+                        &lower_layer_heights,
+                    );
+                    debug!(
+                        steps = ?a.steps(),
+                        reserved_kbps = (a.reserved_bps() / 1000.0).round() as u32,
+                        lowest_step_lower_layers = ?adapted_lowers,
+                        "Motion screen-share resolution adapter configured"
+                    );
+                }
+                (a, config.resolution_cap.clone())
+            })
         } else {
             None
         };
@@ -952,16 +1000,14 @@ async fn start_mic_chain(
                 AudioSourceOptions::default(),
                 config.sample_rate,
                 config.channels as u32,
-                100,
+                // A3: queue_size_ms = 0 selects the direct fast path in webrtc-sys
+                // (`audio_track.cpp`), avoiding the 10 ms repeating timer that injected
+                // silence between cpal bursts and accumulated clock-drift latency.
+                0,
             );
             let track =
                 LocalAudioTrack::create_audio_track("mic", RtcAudioSource::Native(source.clone()));
-            let opts = TrackPublishOptions {
-                source: TrackSource::Microphone,
-                // Music mode: no DTX so quiet passages aren't cut.
-                dtx: !settings.stereo_music_mode,
-                ..Default::default()
-            };
+            let opts = mic_publish_options(settings.stereo_music_mode);
             let publication = match room
                 .local_participant()
                 .publish_track(LocalTrack::Audio(track), opts)
@@ -978,6 +1024,7 @@ async fn start_mic_chain(
     };
 
     let pump_task = tokio::spawn(run_pcm_pump(
+        "mic",
         pcm_rx,
         source.clone(),
         config.sample_rate,
@@ -991,6 +1038,40 @@ async fn start_mic_chain(
         config,
         track_sid,
     })
+}
+
+/// Publish options for the native microphone track.
+///
+/// Speech mode keeps LiveKit's default 48 kbps preset with DTX + RED for packet-loss
+/// resilience. Stereo music mode raises Opus to 128 kbps and disables DTX (so quiet
+/// passages aren't cut) and RED (matching LiveKit JS for stereo tracks, A5).
+fn mic_publish_options(stereo_music_mode: bool) -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::Microphone,
+        stream: CAMERA_STREAM_ID.to_string(),
+        audio_encoding: stereo_music_mode.then_some(AudioEncoding {
+            max_bitrate: MIC_MUSIC_MODE_BITRATE_BPS,
+        }),
+        dtx: !stereo_music_mode,
+        red: !stereo_music_mode,
+        ..Default::default()
+    }
+}
+
+/// Publish options for the native screen-share system-audio track: 128 kbps stereo Opus
+/// without DTX or RED, sharing the `"screen"` stream id with the screen video track so
+/// remote browsers keep them in the same lip-sync group (S1).
+fn screen_audio_publish_options() -> TrackPublishOptions {
+    TrackPublishOptions {
+        source: TrackSource::ScreenshareAudio,
+        stream: SCREEN_STREAM_ID.to_string(),
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: SCREEN_AUDIO_BITRATE_BPS,
+        }),
+        dtx: false,
+        red: false,
+        ..Default::default()
+    }
 }
 
 /// Publishes the system-audio track and spawns its PCM pump.
@@ -1007,18 +1088,12 @@ async fn publish_screen_audio(
         },
         SYSTEM_AUDIO_SAMPLE_RATE,
         SYSTEM_AUDIO_CHANNELS as u32,
-        100,
+        // A3: direct fast path (SystemAudioCapture emits exact 10 ms frames).
+        0,
     );
     let track =
         LocalAudioTrack::create_audio_track("screen-audio", RtcAudioSource::Native(source.clone()));
-    let opts = TrackPublishOptions {
-        source: TrackSource::ScreenshareAudio,
-        audio_encoding: Some(AudioEncoding {
-            max_bitrate: SCREEN_AUDIO_BITRATE_BPS,
-        }),
-        dtx: false,
-        ..Default::default()
-    };
+    let opts = screen_audio_publish_options();
     let publication = room
         .local_participant()
         .publish_track(LocalTrack::Audio(track), opts)
@@ -1030,6 +1105,7 @@ async fn publish_screen_audio(
         (SYSTEM_AUDIO_SAMPLE_RATE / 100) as usize * SYSTEM_AUDIO_CHANNELS as usize
     );
     let pump = tokio::spawn(run_pcm_pump(
+        "screen-audio",
         pcm_rx,
         source,
         SYSTEM_AUDIO_SAMPLE_RATE,
@@ -1063,18 +1139,188 @@ async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     }
 }
 
-/// Forwards interleaved 10 ms PCM frames into a `NativeAudioSource`.
+/// Reporting interval for [`PcmPumpStats`] (matches `audio_stats::REPORT_INTERVAL`).
+const PCM_PUMP_STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Arrival gap above which a capture stall is counted in [`PcmPumpStats`].
+const PCM_PUMP_GAP_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(100);
+/// Rate-limit per-frame warnings from [`run_pcm_pump`].
+const PCM_PUMP_WARN_INTERVAL: u64 = 100;
+
+/// Summary of one [`run_pcm_pump`] reporting window (A3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PcmPumpReport {
+    frames_sent: u64,
+    /// Sent 10 ms frames whose samples were all zero (e.g. muted mic or silent capture).
+    silent_frames: u64,
+    /// Frames dropped before `capture_frame` (empty or not exact 10 ms for fast-path mode).
+    dropped_malformed: u64,
+    /// Frames rejected/dropped by `NativeAudioSource::capture_frame`.
+    dropped_capture_err: u64,
+    /// Arrival gaps >= [`PCM_PUMP_GAP_THRESHOLD`] (stalls with no frames arriving).
+    gaps: u64,
+    max_gap_ms: u32,
+}
+
+impl PcmPumpReport {
+    fn is_troubled(&self) -> bool {
+        self.dropped_malformed > 0 || self.dropped_capture_err > 0 || self.gaps > 0
+    }
+}
+
+/// Counters for [`run_pcm_pump`]: silences forwarded, drops (malformed / `capture_frame`
+/// errors) and arrival stalls, logged every [`PCM_PUMP_STATS_INTERVAL`].
+struct PcmPumpStats {
+    window_start: std::time::Instant,
+    last_frame: Option<std::time::Instant>,
+    frames_sent: u64,
+    silent_frames: u64,
+    dropped_malformed: u64,
+    dropped_capture_err: u64,
+    gaps: u64,
+    max_gap: std::time::Duration,
+    total_malformed: u64,
+    total_capture_err: u64,
+}
+
+impl PcmPumpStats {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            window_start: now,
+            last_frame: None,
+            frames_sent: 0,
+            silent_frames: 0,
+            dropped_malformed: 0,
+            dropped_capture_err: 0,
+            gaps: 0,
+            max_gap: std::time::Duration::ZERO,
+            total_malformed: 0,
+            total_capture_err: 0,
+        }
+    }
+
+    fn observe_arrival(&mut self, now: std::time::Instant) {
+        if let Some(prev) = self.last_frame {
+            let gap = now.saturating_duration_since(prev);
+            self.max_gap = self.max_gap.max(gap);
+            if gap >= PCM_PUMP_GAP_THRESHOLD {
+                self.gaps += 1;
+            }
+        }
+        self.last_frame = Some(now);
+    }
+
+    fn record_sent(&mut self, silent: bool) {
+        self.frames_sent += 1;
+        if silent {
+            self.silent_frames += 1;
+        }
+    }
+
+    fn record_malformed(&mut self) -> u64 {
+        self.dropped_malformed += 1;
+        self.total_malformed += 1;
+        self.total_malformed
+    }
+
+    fn record_capture_error(&mut self) -> u64 {
+        self.dropped_capture_err += 1;
+        self.total_capture_err += 1;
+        self.total_capture_err
+    }
+
+    fn take_report_if_due(&mut self, now: std::time::Instant) -> Option<PcmPumpReport> {
+        if now.saturating_duration_since(self.window_start) < PCM_PUMP_STATS_INTERVAL {
+            return None;
+        }
+        let report = PcmPumpReport {
+            frames_sent: self.frames_sent,
+            silent_frames: self.silent_frames,
+            dropped_malformed: self.dropped_malformed,
+            dropped_capture_err: self.dropped_capture_err,
+            gaps: self.gaps,
+            max_gap_ms: self.max_gap.as_millis().min(u32::MAX as u128) as u32,
+        };
+        self.window_start = now;
+        self.frames_sent = 0;
+        self.silent_frames = 0;
+        self.dropped_malformed = 0;
+        self.dropped_capture_err = 0;
+        self.gaps = 0;
+        self.max_gap = std::time::Duration::ZERO;
+        Some(report)
+    }
+}
+
+/// Exact interleaved sample count of one 10 ms frame (required by `queue_size_ms = 0`).
+fn expected_10ms_samples(sample_rate: u32, channels: u16) -> Option<usize> {
+    (sample_rate >= 100 && sample_rate % 100 == 0)
+        .then(|| (sample_rate as usize / 100) * channels.max(1) as usize)
+}
+
+fn is_silent_pcm(pcm: &[i16]) -> bool {
+    pcm.iter().all(|&s| s == 0)
+}
+
+fn log_pcm_pump_report(label: &'static str, r: &PcmPumpReport) {
+    macro_rules! emit {
+        ($lvl:ident) => {
+            $lvl!(
+                track = label,
+                frames_sent = r.frames_sent,
+                silent_frames = r.silent_frames,
+                dropped_malformed = r.dropped_malformed,
+                dropped_capture_err = r.dropped_capture_err,
+                gaps = r.gaps,
+                max_gap_ms = r.max_gap_ms,
+                "Audio publish pump stats"
+            )
+        };
+    }
+    if r.is_troubled() {
+        emit!(warn);
+    } else {
+        emit!(info);
+    }
+}
+
+/// Forwards interleaved 10 ms PCM frames into a `NativeAudioSource` (fast-path,
+/// `queue_size_ms = 0`) and tracks silences, drops and arrival stalls (A3).
 async fn run_pcm_pump(
+    label: &'static str,
     mut pcm_rx: mpsc::Receiver<Vec<i16>>,
     source: NativeAudioSource,
     sample_rate: u32,
     channels: u16,
 ) {
     let ch = channels.max(1) as usize;
+    let expected = expected_10ms_samples(sample_rate, channels);
+    let mut stats = PcmPumpStats::new(std::time::Instant::now());
+
     while let Some(pcm) = pcm_rx.recv().await {
-        if pcm.is_empty() {
+        let now = std::time::Instant::now();
+        stats.observe_arrival(now);
+
+        let size_ok = !pcm.is_empty()
+            && pcm.len() % ch == 0
+            && expected.map_or(true, |exp| pcm.len() == exp);
+        if !size_ok {
+            let n = stats.record_malformed();
+            if n % PCM_PUMP_WARN_INTERVAL == 1 {
+                warn!(
+                    track = label,
+                    samples = pcm.len(),
+                    expected = ?expected,
+                    dropped_malformed = n,
+                    "Dropping non-10ms audio frame before fast-path NativeAudioSource"
+                );
+            }
+            if let Some(report) = stats.take_report_if_due(now) {
+                log_pcm_pump_report(label, &report);
+            }
             continue;
         }
+
+        let silent = is_silent_pcm(&pcm);
         let samples_per_channel = (pcm.len() / ch) as u32;
         let frame = AudioFrame {
             data: pcm.into(),
@@ -1082,16 +1328,91 @@ async fn run_pcm_pump(
             num_channels: channels as u32,
             samples_per_channel,
         };
-        if let Err(err) = source.capture_frame(&frame).await {
-            warn!(error = %err, "Failed to push audio frame to NativeAudioSource");
+        match source.capture_frame(&frame).await {
+            Ok(()) => stats.record_sent(silent),
+            Err(err) => {
+                let n = stats.record_capture_error();
+                if n % PCM_PUMP_WARN_INTERVAL == 1 {
+                    warn!(
+                        track = label,
+                        error = %err,
+                        dropped_capture_err = n,
+                        "Failed to push audio frame to NativeAudioSource"
+                    );
+                }
+            }
+        }
+        if let Some(report) = stats.take_report_if_due(now) {
+            log_pcm_pump_report(label, &report);
         }
     }
 }
 
-/// Low simulcast layer added to native screen shares. The desktop UI subscribes to it
-/// (via its viewer session) to preview your own broadcast without pulling the full
-/// bitrate back through the VPN; remote viewers get the full layer as before.
+/// Low simulcast layer added to native screen shares (360p @ 30 fps, 500 kbps). The
+/// desktop UI subscribes to it (via its viewer session) to preview your own broadcast
+/// without pulling the full bitrate back through the VPN, and slow links fall back to it.
 const SCREEN_SHARE_LOW_LAYER: VideoPreset = VideoPreset::new(640, 360, 500_000, 30.0);
+
+/// Mid simulcast layer added to >= 900p native screen shares (720p @ 30 fps, 2.5 Mbps, R1).
+/// Gives viewers with moderate download — or multiple viewers sharing the ~12 Mbps VPN
+/// tunnel — a sharp 720p tier (~0.09 bpp, matching web `720p30`) instead of dropping
+/// straight from 1080p to 360p (total 1080p60 video: 8 + 2.5 + 0.5 = 11 Mbps).
+const SCREEN_SHARE_MID_LAYER: VideoPreset = VideoPreset::new(1280, 720, 2_500_000, 30.0);
+
+/// Minimum shorter side (px) required before adding the 720p mid layer; avoids a
+/// near-duplicate layer on 720p or 1280x800 (Steam Deck) shares.
+const SCREEN_SHARE_MID_MIN_SHORT_SIDE: u32 = 900;
+/// Minimum shorter side (px) required before adding the 360p low layer; avoids
+/// duplicating a 360p share.
+const SCREEN_SHARE_LOW_MIN_SHORT_SIDE: u32 = 480;
+
+/// Computes the lower simulcast presets (ordered low → mid, as expected by
+/// `livekit::options::compute_video_encodings`) for a screen share of `width`×`height`.
+/// Returns `None` when the source is too small for lower layers (disables simulcast to
+/// avoid duplicate layers or `compute_video_encodings` panicking on `Some(vec![])`).
+fn screen_share_simulcast_layers(
+    width: u32,
+    height: u32,
+    bitrate_bps: u64,
+    fps: u32,
+) -> Option<Vec<VideoPreset>> {
+    let short_side = width.min(height);
+    let long_side = width.max(height);
+    if short_side < SCREEN_SHARE_LOW_MIN_SHORT_SIDE || long_side < 480 {
+        return None;
+    }
+    let cap_fps = |preset_fps: f64| preset_fps.min(fps.max(1) as f64);
+    let low_bitrate = SCREEN_SHARE_LOW_LAYER
+        .encoding
+        .max_bitrate
+        .min(bitrate_bps / 2);
+    if low_bitrate == 0 {
+        return None;
+    }
+    let mut layers = vec![VideoPreset::new(
+        SCREEN_SHARE_LOW_LAYER.width,
+        SCREEN_SHARE_LOW_LAYER.height,
+        low_bitrate,
+        cap_fps(SCREEN_SHARE_LOW_LAYER.encoding.max_framerate),
+    )];
+
+    // `compute_video_encodings` only emits 3 layers when `max(w, h) >= 960`.
+    if short_side >= SCREEN_SHARE_MID_MIN_SHORT_SIDE && long_side >= 960 {
+        let mid_bitrate = SCREEN_SHARE_MID_LAYER
+            .encoding
+            .max_bitrate
+            .min(bitrate_bps / 2);
+        if mid_bitrate > low_bitrate {
+            layers.push(VideoPreset::new(
+                SCREEN_SHARE_MID_LAYER.width,
+                SCREEN_SHARE_MID_LAYER.height,
+                mid_bitrate,
+                cap_fps(SCREEN_SHARE_MID_LAYER.encoding.max_framerate),
+            ));
+        }
+    }
+    Some(layers)
+}
 
 /// Default `(width, height, fps)` cap applied when screen share falls back to software VP8.
 const SOFTWARE_SHARE_DEFAULT_LIMIT: (u32, u32, u32) = (1920, 1080, 30);
@@ -1150,15 +1471,20 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
 
 /// Codec + encoder backend for screen shares.
 ///
-/// Software VP8 at 1080p (plus the low layer) costs 1.5-2.5 CPU cores and could not hold
-/// 30 fps while a game was running, so prefer a GPU H.264 encoder (VAAPI on AMD/Intel,
-/// NVENC on NVIDIA) when the runtime reports one. On Windows VAAPI runs on Microsoft's
-/// D3D12 driver (vaon12, any GPU with D3D12 video encode); webrtc-sys only lists `Vaapi`
-/// when the DLLs load and the GPU exposes an H.264 encode entrypoint, and wraps the encoder
-/// in a software fallback if it fails later. Machines without one keep software VP8,
-/// capped by default to 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS`
-/// or `off`/`none`). `DISCORD2_VIDEO_ENCODER=software` forces the software path
-/// (troubleshooting).
+/// Software VP8 at 1080p (plus the lower simulcast layers) costs 1.5-2.5+ CPU cores and
+/// cannot hold 30 fps while a game is running, so prefer a GPU H.264 encoder when the
+/// runtime reports one. The priority list tries `Vaapi` before `Nvenc`:
+/// * On Linux: AMD/Intel expose `Vaapi`; proprietary NVIDIA drivers expose `Nvenc`.
+/// * On Windows: `Vaapi` runs on Microsoft's D3D12 driver (`vaon12`, any GPU with D3D12
+///   video encode — AMD, Intel and NVIDIA alike), so `Vaapi` (vaon12) is selected ahead of
+///   `Nvenc` even on NVIDIA GPUs when `vaon12` is available; `Nvenc` is only used if
+///   `Vaapi` is unavailable. Keeping `Vaapi` first is currently intentional because
+///   `webrtc-sys` wraps `Vaapi` in a software fallback and `vaon12` vs `Nvenc` on NVIDIA
+///   awaits benchmarks once NVENC bitrate reconfiguration is fixed (E1/E8).
+///
+/// Machines without a reported GPU backend keep software VP8, capped by default to
+/// 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS` or `off`/`none`).
+/// `DISCORD2_VIDEO_ENCODER=software` forces the software path (troubleshooting).
 fn choose_screen_share_encoder(
     available: &[VideoEncoderBackend],
     force_software: bool,
@@ -1210,14 +1536,19 @@ fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
 }
 
 /// Publish options for the native screen-share video track: the requested encoding as
-/// the top layer plus [`SCREEN_SHARE_LOW_LAYER`] (the SDK only adds it for >= 480 px).
-/// `motion` content keeps its framerate under pressure; text/UI keeps its resolution.
+/// the top layer plus the applicable lower tiers from [`screen_share_simulcast_layers`]
+/// (360p low and, for >= 900p shares, 720p mid — R1), sharing the `"screen"` stream id
+/// with the system-audio track (S1). `motion` content keeps its framerate under pressure;
+/// text/UI keeps its resolution.
 fn screen_share_publish_options(
+    width: u32,
+    height: u32,
     bitrate_bps: u64,
     fps: u32,
     motion: bool,
     (video_codec, video_encoder): (VideoCodec, VideoEncoderBackend),
 ) -> TrackPublishOptions {
+    let simulcast_layers = screen_share_simulcast_layers(width, height, bitrate_bps, fps);
     TrackPublishOptions {
         video_codec,
         video_encoder,
@@ -1227,12 +1558,13 @@ fn screen_share_publish_options(
             DegradationPreference::MaintainResolution
         }),
         source: TrackSource::Screenshare,
+        stream: SCREEN_STREAM_ID.to_string(),
         video_encoding: Some(VideoEncoding {
             max_bitrate: bitrate_bps,
             max_framerate: fps as f64,
         }),
-        simulcast: true,
-        simulcast_layers: Some(vec![SCREEN_SHARE_LOW_LAYER]),
+        simulcast: simulcast_layers.is_some(),
+        simulcast_layers,
         ..Default::default()
     }
 }
@@ -1487,7 +1819,37 @@ fn copy_plane(src: &[u8], width: usize, rows: usize, dst: &mut [u8], dst_stride:
     }
 }
 
-/// Room event loop: remote audio subscription → mixer, active speakers,
+/// Room options for the native client: disable `auto_subscribe` so the engine only
+/// subscribes to remote audio tracks and never downloads remote video (the WebView's
+/// viewer session handles video, V1).
+fn native_room_options() -> RoomOptions {
+    let mut opts = RoomOptions::default();
+    opts.auto_subscribe = false;
+    opts
+}
+
+/// Whether the native engine should subscribe to a remote publication: audio tracks
+/// (microphone + remote screen-share audio) of non-viewer participants only (V1).
+fn should_subscribe_audio(kind: TrackKind, identity: &str, metadata: &str) -> bool {
+    kind == TrackKind::Audio && !is_viewer_participant(identity, metadata)
+}
+
+fn maybe_subscribe_audio(participant: &RemoteParticipant, publication: &RemoteTrackPublication) {
+    let identity = participant.identity().to_string();
+    if should_subscribe_audio(publication.kind(), &identity, &participant.metadata())
+        && !publication.is_desired()
+    {
+        debug!(
+            %identity,
+            sid = %publication.sid(),
+            source = ?publication.source(),
+            "Subscribing to remote audio track"
+        );
+        publication.set_subscribed(true);
+    }
+}
+
+/// Room event loop: selective remote audio subscription → mixer, active speakers,
 /// participant roster, participant cleanup and disconnect detection.
 async fn run_room_events(
     mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
@@ -1518,6 +1880,32 @@ async fn run_room_events(
                 | RoomEvent::Reconnected
         );
         match event {
+            RoomEvent::Connected {
+                participants_with_tracks,
+            } => {
+                // With `auto_subscribe = false`, tracks published before we joined do not
+                // fire `TrackPublished`; subscribe to existing non-viewer audio tracks now.
+                for (participant, publications) in participants_with_tracks {
+                    for publication in publications {
+                        maybe_subscribe_audio(&participant, &publication);
+                    }
+                }
+            }
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
+            } => {
+                maybe_subscribe_audio(&participant, &publication);
+            }
+            RoomEvent::Reconnected => {
+                // Safety net after resume/full reconnect: ensure every non-viewer audio
+                // publication is desired without touching video publications.
+                for participant in room.remote_participants().into_values() {
+                    for publication in participant.track_publications().into_values() {
+                        maybe_subscribe_audio(&participant, &publication);
+                    }
+                }
+            }
             RoomEvent::TrackSubscribed {
                 track,
                 publication,
@@ -1553,7 +1941,8 @@ async fn run_room_events(
                 }
                 RemoteTrack::Video(_) => {
                     // Remote video is rendered by the WebView's viewer session;
-                    // don't spend bandwidth/decoder time on it here.
+                    // `auto_subscribe = false` avoids subscribing in the first place,
+                    // keep this as defense-in-depth.
                     publication.set_subscribed(false);
                 }
             },
@@ -1782,28 +2171,178 @@ mod tests {
     }
 
     #[test]
-    fn screen_share_publishes_full_layer_plus_low_preview_layer() {
+    fn screen_share_publishes_three_simulcast_layers_at_1080p_and_avoids_duplicates() {
         let vp8 = (VideoCodec::VP8, VideoEncoderBackend::Auto);
-        let opts = screen_share_publish_options(6_000_000, 60, false, vp8);
+        let opts = screen_share_publish_options(1920, 1080, 8_000_000, 60, false, vp8);
         assert!(opts.simulcast);
+        assert_eq!(opts.stream, "screen");
         assert!(matches!(
             opts.degradation_preference,
             Some(DegradationPreference::MaintainResolution)
         ));
         assert!(matches!(
-            screen_share_publish_options(6_000_000, 60, true, vp8).degradation_preference,
+            screen_share_publish_options(1920, 1080, 8_000_000, 60, true, vp8)
+                .degradation_preference,
             Some(DegradationPreference::MaintainFramerate)
         ));
         let encodings = livekit::options::compute_video_encodings(1920, 1080, &opts);
-        assert_eq!(encodings.len(), 2);
-        // Highest layer first: full resolution at the requested bitrate.
+        assert_eq!(encodings.len(), 3);
+        // Highest layer first: full 1080p at the requested bitrate.
+        assert_eq!(encodings[0].rid, "f");
         assert_eq!(encodings[0].scale_resolution_down_by, Some(1.0));
-        assert_eq!(encodings[0].max_bitrate, Some(6_000_000));
+        assert_eq!(encodings[0].max_bitrate, Some(8_000_000));
         assert_eq!(encodings[0].max_framerate, Some(60.0));
-        // Low layer: 1080 / 360 = 3x downscale, 30 fps (smooth for small viewer tiles).
-        assert_eq!(encodings[1].rid, "q");
-        assert_eq!(encodings[1].scale_resolution_down_by, Some(3.0));
+        // Mid layer (R1): 1080 / 720 = 1.5x downscale, 30 fps, 2.5 Mbps.
+        assert_eq!(encodings[1].rid, "h");
+        assert_eq!(encodings[1].scale_resolution_down_by, Some(1.5));
+        assert_eq!(encodings[1].max_bitrate, Some(2_500_000));
         assert_eq!(encodings[1].max_framerate, Some(30.0));
+        // Low layer: 1080 / 360 = 3x downscale, 30 fps, 500 kbps.
+        assert_eq!(encodings[2].rid, "q");
+        assert_eq!(encodings[2].scale_resolution_down_by, Some(3.0));
+        assert_eq!(encodings[2].max_bitrate, Some(500_000));
+        assert_eq!(encodings[2].max_framerate, Some(30.0));
+        // Total 1080p60 video stays within the ~12 Mbps VPN tunnel.
+        let total_bps: u64 = encodings.iter().filter_map(|e| e.max_bitrate).sum();
+        assert_eq!(total_bps, 11_000_000);
+        // SFU VideoLayer dimensions advertised at publish time.
+        let layers = livekit::options::video_layers_from_encodings(1920, 1080, &encodings);
+        let dims: Vec<(u32, u32, u32)> =
+            layers.iter().map(|l| (l.width, l.height, l.bitrate)).collect();
+        assert_eq!(
+            dims,
+            vec![
+                (1920, 1080, 8_000_000),
+                (1280, 720, 2_500_000),
+                (640, 360, 500_000),
+            ]
+        );
+
+        // 720p and Steam Deck 1280x800 omit the 720p mid layer to avoid near-duplicate tiers.
+        let opts_720 = screen_share_publish_options(1280, 720, 6_000_000, 60, true, vp8);
+        let enc_720 = livekit::options::compute_video_encodings(1280, 720, &opts_720);
+        assert_eq!(enc_720.len(), 2);
+        assert_eq!(enc_720[0].rid, "h");
+        assert_eq!(enc_720[0].scale_resolution_down_by, Some(1.0));
+        assert_eq!(enc_720[1].rid, "q");
+        assert_eq!(enc_720[1].scale_resolution_down_by, Some(2.0));
+
+        let opts_deck = screen_share_publish_options(1280, 800, 6_000_000, 60, true, vp8);
+        let enc_deck = livekit::options::compute_video_encodings(1280, 800, &opts_deck);
+        assert_eq!(enc_deck.len(), 2);
+
+        // 360p disables simulcast cleanly (no duplicate 360p layer, no SDK unwrap panic).
+        let opts_360 = screen_share_publish_options(640, 360, 1_000_000, 30, false, vp8);
+        assert!(!opts_360.simulcast);
+        assert!(opts_360.simulcast_layers.is_none());
+        let enc_360 = livekit::options::compute_video_encodings(640, 360, &opts_360);
+        assert_eq!(enc_360.len(), 1);
+
+        // Low-fps / low-bitrate 1080p caps lower layers so bitrates & fps stay monotonic.
+        let opts_low = screen_share_publish_options(1920, 1080, 3_000_000, 15, false, vp8);
+        let enc_low = livekit::options::compute_video_encodings(1920, 1080, &opts_low);
+        assert_eq!(enc_low.len(), 3);
+        assert_eq!(enc_low[1].max_bitrate, Some(1_500_000));
+        assert_eq!(enc_low[1].max_framerate, Some(15.0));
+        assert_eq!(enc_low[2].max_bitrate, Some(500_000));
+        assert_eq!(enc_low[2].max_framerate, Some(15.0));
+    }
+
+    #[test]
+    fn audio_publish_options_match_a5_and_s1() {
+        let speech = mic_publish_options(false);
+        assert_eq!(speech.source, TrackSource::Microphone);
+        assert_eq!(speech.stream, "camera");
+        assert!(speech.audio_encoding.is_none());
+        assert!(speech.dtx);
+        assert!(speech.red);
+
+        let music = mic_publish_options(true);
+        assert_eq!(music.source, TrackSource::Microphone);
+        assert_eq!(music.stream, "camera");
+        assert_eq!(music.audio_encoding.as_ref().map(|e| e.max_bitrate), Some(128_000));
+        assert!(!music.dtx);
+        assert!(!music.red);
+
+        let screen_audio = screen_audio_publish_options();
+        assert_eq!(screen_audio.source, TrackSource::ScreenshareAudio);
+        assert_eq!(screen_audio.stream, "screen");
+        assert_eq!(
+            screen_audio.audio_encoding.as_ref().map(|e| e.max_bitrate),
+            Some(128_000)
+        );
+        assert!(!screen_audio.dtx);
+        assert!(!screen_audio.red);
+        // Video and system audio share the exact same LiveKit stream id (S1).
+        let screen_video = screen_share_publish_options(
+            1920,
+            1080,
+            8_000_000,
+            60,
+            true,
+            (VideoCodec::H264, VideoEncoderBackend::Vaapi),
+        );
+        assert_eq!(screen_video.stream, screen_audio.stream);
+    }
+
+    #[test]
+    fn native_room_disables_auto_subscribe_and_subscribes_only_non_viewer_audio() {
+        assert!(!native_room_options().auto_subscribe);
+        assert!(should_subscribe_audio(TrackKind::Audio, "user-1", ""));
+        assert!(!should_subscribe_audio(TrackKind::Video, "user-1", ""));
+        assert!(!should_subscribe_audio(TrackKind::Audio, "user-1-viewer", ""));
+        assert!(!should_subscribe_audio(
+            TrackKind::Audio,
+            "user-1",
+            r#"{"userId":1,"isViewer":true}"#
+        ));
+    }
+
+    #[test]
+    fn pcm_pump_stats_tracks_silences_drops_and_gaps() {
+        assert_eq!(expected_10ms_samples(48_000, 1), Some(480));
+        assert_eq!(expected_10ms_samples(48_000, 2), Some(960));
+        assert!(is_silent_pcm(&[0; 480]));
+        assert!(!is_silent_pcm(&[0, 12, 0]));
+
+        let t0 = std::time::Instant::now();
+        let mut stats = PcmPumpStats::new(t0);
+        stats.observe_arrival(t0);
+        stats.record_sent(false);
+        stats.observe_arrival(t0 + std::time::Duration::from_millis(10));
+        stats.record_sent(true);
+        // 150 ms stall -> counted as a gap.
+        let t_gap = t0 + std::time::Duration::from_millis(160);
+        stats.observe_arrival(t_gap);
+        assert_eq!(stats.record_malformed(), 1);
+        assert_eq!(stats.record_capture_error(), 1);
+        assert!(stats.take_report_if_due(t_gap).is_none());
+
+        let t_due = t0 + PCM_PUMP_STATS_INTERVAL;
+        let report = stats.take_report_if_due(t_due).expect("report due at 30 s");
+        assert_eq!(
+            report,
+            PcmPumpReport {
+                frames_sent: 2,
+                silent_frames: 1,
+                dropped_malformed: 1,
+                dropped_capture_err: 1,
+                gaps: 1,
+                max_gap_ms: 150,
+            }
+        );
+        assert!(report.is_troubled());
+
+        // Counters reset for the next window.
+        let t_next = t_due + PCM_PUMP_STATS_INTERVAL;
+        stats.record_sent(true);
+        let clean = stats.take_report_if_due(t_next).expect("second report due");
+        assert_eq!(clean.frames_sent, 1);
+        assert_eq!(clean.silent_frames, 1);
+        assert_eq!(clean.dropped_malformed, 0);
+        assert_eq!(clean.dropped_capture_err, 0);
+        assert_eq!(clean.gaps, 0);
+        assert!(!clean.is_troubled());
     }
 
     #[test]
@@ -1852,7 +2391,14 @@ mod tests {
             choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], false),
             (VideoCodec::VP8, Auto)
         ));
-        let opts = screen_share_publish_options(4_000_000, 30, true, (VideoCodec::H264, Vaapi));
+        let opts = screen_share_publish_options(
+            1920,
+            1080,
+            4_000_000,
+            30,
+            true,
+            (VideoCodec::H264, Vaapi),
+        );
         assert!(matches!(opts.video_codec, VideoCodec::H264));
         assert_eq!(opts.video_encoder, Vaapi);
     }
