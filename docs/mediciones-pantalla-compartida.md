@@ -390,3 +390,83 @@ RUST_LOG=discord2_native_client=debug,livekit=info ~/Applications/Discord2-*.App
 
 (La ruta de la AppImage puede variar; en Modo Juego no hay portal de captura de KDE, así que la
 captura se prueba en Modo Escritorio.)
+
+## Steam Deck: `encoded_fps` 37–39 con 50 capturados (2.6.2/2.6.3, 2026-12-09)
+
+Emisor: Steam Deck (Van Gogh, VAAPI radeonsi), 720p60 (`content_hint=motion`), juego 2D.
+
+```
+capture::linux ... source_fps=49.5 sent_fps=49.5 channel_full=0
+rid=h capture_fps=50.6 encoded_fps=37.6 kbps=6005 target_kbps=5978 bwe_kbps=16773 qp=12.8 encode_ms=4.6
+rid=h capture_fps=49.8 encoded_fps=39.0 kbps=6224 target_kbps=5594 qp=11.6
+rid=h capture_fps=41.0 encoded_fps=39.6 kbps=6517 target_kbps=5193 qp=9.8
+rid=q encoded_fps 23-30, kbps 360-690 frente a 355-497 de objetivo, qp 14-24
+```
+
+Descartados: la captura (`channel_full=0`), la GPU (`encode_ms=4.6`, cabe en 16 ms), la red
+(`bwe` 16–19 Mbps para 6) y la adaptación (`limited_by=none`; `degradationPreference` ya era
+`MAINTAIN_FRAMERATE` para `motion`). Lo que queda es el **frame dropper de WebRTC**
+(`VideoStreamEncoder`/`FrameDropper`): tira fotogramas antes del codificador cuando lo que sale
+de él supera el objetivo. Y salía por encima porque el control de tasa VAAPI estaba mal
+configurado (parche 11 de `native-client/vendor/webrtc-sys/DISCORD2_PATCHES.md`):
+
+- **CBR con `min_qp=0`, sin `max_qp` ni HRD, y con relleno de bits.** Las imágenes fáciles se
+  codificaban a QP 5–12 (el `qp` del log) y se rellenaban con *filler data* hasta el
+  presupuesto, así que el flujo nunca quedaba por debajo del objetivo para compensar.
+- La siguiente imagen difícil partía de ese QP bajísimo y salía varias veces mayor que su
+  presupuesto; Mesa deja pasar hasta 1 s de búfer (VBV) por encima de 2 Mbps.
+- Resultado: `kbps > target_kbps` y el *frame dropper* quitaba ~¼ de los fotogramas. El
+  `target_kbps` bajando de 6000 a 4535 con 16 Mbps de red es el ajustador de WebRTC
+  compensando ese exceso.
+
+Corrección: VBR con pico = objetivo de WebRTC y media al 90 %, QP mínimo 20 (18 para texto),
+QP máximo 51, búfer HRD de 500 ms, sin relleno y sin que el driver salte fotogramas; se
+reenvía en cada IDR y en cuanto WebRTC cambia el objetivo. Si el driver no tiene VBR usa CBR
+(antes caía a CQP, que ignora el bitrate). El mismo código va en Windows por vaon12; NVENC no
+cambia.
+
+`screen-share sender stats` lleva ahora, con VAAPI, los contadores del propio codificador:
+
+| Campo | Qué es |
+|---|---|
+| `enc_in_fps` | fotogramas que llegan al codificador |
+| `drop_pre_enc_fps` | `capture_fps − enc_in_fps`: los tira WebRTC antes del codificador (frame dropper). En `q` incluye además el tope de 30 fps |
+| `drop_enc_fps` | entran pero no salen del codificador (debería ser 0) |
+| `enc_kbps` / `enc_target_kbps` | lo que produce el codificador frente al objetivo que recibe |
+| `enc_qp`, `enc_max_frame_kb` | QP medio y el fotograma más grande desde que arrancó |
+| `rc` | modo y rango de QP, p. ej. `vbr/qp20-51` |
+| `enc_failed` | errores del driver |
+
+### Qué repetir en la Deck
+
+Mismo juego, 720p60, ~2 minutos compartiendo, y luego:
+
+```bash
+grep -E "sender stats|native capture stats|VAAPI H264 encoder|RateControl mode" ~/.config/discord2-desktop/logs/native-client.log | tail -n 80
+```
+
+Qué debería verse en `rid=h`:
+
+- `rc=vbr/qp20-51` (o `cbr/...` si el driver no tiene VBR).
+- `encoded_fps` ≈ `capture_fps` (±1–2) y `drop_pre_enc_fps` < 2 casi siempre. Si sigue en
+  10–13 con `enc_kbps` por debajo de `enc_target_kbps`, el descarte no es por tamaño: avisar.
+- `kbps` ≤ `target_kbps` (media ~90 %) y `target_kbps` estable cerca de 6000 con la red sobrada.
+- `qp` ≥ 20 (subirá con escenas complejas: es lo esperado, se cambia nitidez por fluidez).
+- `drop_enc_fps=0.0` y `enc_failed=0`.
+
+Si aún hay descartes, A/B lanzando la AppImage desde Konsole con una variable cada vez:
+
+```bash
+DISCORD2_VAAPI_TRUSTED_RC=1 ~/Applications/Discord2-*.AppImage
+```
+
+```bash
+DISCORD2_VAAPI_RC=cbr ~/Applications/Discord2-*.AppImage
+```
+
+```bash
+DISCORD2_VAAPI_MIN_QP=24 ~/Applications/Discord2-*.AppImage
+```
+
+`TRUSTED_RC=1` apaga el frame dropper de WebRTC (si así va fluido y `kbps` no se dispara, el
+control de tasa ya basta y se puede activar por defecto para `motion`).

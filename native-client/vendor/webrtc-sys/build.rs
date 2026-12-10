@@ -86,6 +86,8 @@ fn main() {
         "src/dmabuf_video_frame_buffer.cpp",
         "src/encoded_video_frame_buffer.cpp",
         "src/video_encoder_factory.cpp",
+        // Discord 2: VAAPI encoder counters for the engine (always built; patch 11).
+        "src/discord2_encoder_stats.cpp",
         "src/passthrough_video_encoder.cpp",
         "src/video_decoder_factory.cpp",
         "src/synthetic_audio_device.cpp",

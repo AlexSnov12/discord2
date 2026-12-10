@@ -77,6 +77,8 @@ class VAAPIH264EncoderWrapper : public VideoEncoder {
   // Discord 2: last SPS/PPS from the driver, re-sent with key frames that lack them
   // (h264_parameter_sets.h).
   std::vector<uint8_t> parameter_sets_;
+  // Discord 2: slot in discord2_encoder_stats (-1: none).
+  int stats_slot_ = -1;
   const SdpVideoFormat format_;
   H264Profile profile_ = H264Profile::kProfileConstrainedBaseline;
   H264Level level_ = H264Level::kLevel1_b;

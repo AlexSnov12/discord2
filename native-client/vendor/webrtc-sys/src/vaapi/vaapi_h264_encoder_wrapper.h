@@ -29,6 +29,8 @@ typedef struct {
   uint32_t bitrate;
   int initial_qp;
   int minimal_qp;
+  // Discord 2: explicit QP ceiling (Mesa needs both bounds once one is set).
+  int maximal_qp;
   int intra_period;
   int intra_idr_period;
   int ip_period;
@@ -81,7 +83,7 @@ typedef struct {
   int poc_lsb_ref;
   // Discord 2: misc parameter buffers rendered for the current picture, destroyed
   // after vaEndPicture() so frequent rate updates do not leak VA buffers.
-  VABufferID misc_bufs[4];
+  VABufferID misc_bufs[6];
   int num_misc_bufs;
 } VA264Context;
 
@@ -101,7 +103,13 @@ class VaapiH264EncoderWrapper {
                   int ip_period,
                   int frame_rate,
                   VAProfile profile,
-                  int rc_mode);
+                  int rc_mode,
+                  int min_qp);
+
+  // Discord 2: rate-control mode actually configured (VA_RC_*), and QP bounds.
+  int rc_mode() const { return context_ ? context_->config.rc_mode : 0; }
+  int min_qp() const { return context_ ? context_->config.minimal_qp : 0; }
+  int max_qp() const { return context_ ? context_->config.maximal_qp : 0; }
 
   // Encode a frame and return the encoded data.
   bool Encode(int fourcc,
