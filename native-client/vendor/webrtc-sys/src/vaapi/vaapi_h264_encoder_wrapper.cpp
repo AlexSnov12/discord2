@@ -8,6 +8,7 @@
 #include <map>
 
 #include "rtc_base/logging.h"
+#include "rate_control_params.h"
 
 #define NAL_REF_IDC_NONE 0
 #define NAL_REF_IDC_LOW 1
@@ -47,10 +48,7 @@ static const uint32_t num_ref_frames = 2;
 static const int srcyuv_fourcc = VA_FOURCC_NV12;
 static const uint32_t frame_slices = 1;
 
-static const int rc_default_modes[] = {
-    VA_RC_VBR, VA_RC_CQP, VA_RC_VBR_CONSTRAINED,
-    VA_RC_CBR, VA_RC_VCM, VA_RC_NONE,
-};
+// Discord 2: rate-control fallback order lives in rate_control_params.h (ChooseMode).
 
 VAImageFormat kImageFormatI420 = {
     .fourcc = VA_FOURCC_I420,
@@ -864,21 +862,17 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
 
     RTC_LOG(LS_INFO) << "Support rate control mode: " << rc_modes;
 
-    if (context->config.rc_mode == -1 || !(context->config.rc_mode & tmp)) {
-      if (context->config.rc_mode != -1) {
-        RTC_LOG(LS_WARNING)
-            << "Warning: Don't support the specified RateControl mode: "
-            << rc_to_string(context->config.rc_mode) << "!!!, switch to ";
+    // Discord 2: fall back to another real rate controller (VBR/CBR) before CQP,
+    // which ignores the bitrate entirely (rate_control_params.h).
+    {
+      const int chosen = livekit_ffi::rate_control::ChooseMode(
+          context->config.rc_mode, static_cast<uint32_t>(tmp));
+      if (chosen != context->config.rc_mode) {
+        RTC_LOG(LS_WARNING) << "RateControl mode "
+                            << rc_to_string(context->config.rc_mode)
+                            << " not supported, using " << rc_to_string(chosen);
       }
-
-      for (i = 0; i < sizeof(rc_default_modes) / sizeof(rc_default_modes[0]);
-           i++) {
-        if (rc_default_modes[i] & tmp) {
-          context->config.rc_mode = rc_default_modes[i];
-          break;
-        }
-      }
-
+      context->config.rc_mode = chosen;
       RTC_LOG(LS_INFO) << "RateControl mode: "
                        << rc_to_string(context->config.rc_mode);
     }
@@ -1276,11 +1270,11 @@ static void destroy_misc_buffers(VA264Context* context) {
   context->num_misc_bufs = 0;
 }
 
+static int render_rate_control(VA264Context* context);
+
 static int render_sequence(VA264Context* context) {
-  VABufferID seq_param_buf, rc_param_buf, misc_param_tmpbuf, render_id[2];
+  VABufferID seq_param_buf, render_id[1];
   VAStatus va_status;
-  VAEncMiscParameterBuffer *misc_param, *misc_param_tmp;
-  VAEncMiscParameterRateControl* misc_rate_ctrl;
 
   // Discord 2: level from the real macroblock rate (Table A-1 MaxMBPS). Upstream
   // always wrote 4.1, which only covers 1080p30; 1080p60 is level 4.2.
@@ -1340,43 +1334,20 @@ static int render_sequence(VA264Context* context) {
     return -1;
   }
 
-  va_status = vaCreateBuffer(
-      context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
-      sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterRateControl),
-      1, NULL, &rc_param_buf);
-  if (va_status != VA_STATUS_SUCCESS) {
-    RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
-    return -1;
-  }
-
-  vaMapBuffer(context->va_dpy, rc_param_buf, (void**)&misc_param);
-  misc_param->type = VAEncMiscParameterTypeRateControl;
-  misc_rate_ctrl = (VAEncMiscParameterRateControl*)misc_param->data;
-  memset(misc_rate_ctrl, 0, sizeof(*misc_rate_ctrl));
-  misc_rate_ctrl->bits_per_second = context->config.bitrate;
-  misc_rate_ctrl->target_percentage = 66;
-  misc_rate_ctrl->window_size = 1000;
-  misc_rate_ctrl->initial_qp = context->config.initial_qp;
-  misc_rate_ctrl->min_qp = context->config.minimal_qp;
-  misc_rate_ctrl->basic_unit_size = 0;
-  vaUnmapBuffer(context->va_dpy, rc_param_buf);
-
   render_id[0] = seq_param_buf;
-  render_id[1] = rc_param_buf;
-
   va_status =
-      vaRenderPicture(context->va_dpy, context->context_id, &render_id[0], 2);
+      vaRenderPicture(context->va_dpy, context->context_id, &render_id[0], 1);
+  track_misc_buffer(context, seq_param_buf);
 
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
     return -1;
   }
 
-  // Discord 2: also send VAEncMiscParameterFrameRate (see render_rate_control).
-  if (render_frame_rate(context) != 0) {
+  // Discord 2: rate control, HRD and frame rate (render_rate_control).
+  if (render_rate_control(context) != 0) {
     return -1;
   }
-  context->rates_dirty = false;
 
   return 0;
 }
@@ -1410,39 +1381,75 @@ static int render_frame_rate(VA264Context* context) {
   return 0;
 }
 
-// Discord 2: re-send rate control + frame rate with a non-IDR picture after
-// WebRTC changed the target (SetRates). Upstream applied new rates only in
-// render_sequence(), i.e. at the next IDR, up to 5 s later, so the encoder kept
-// overshooting a lowered bandwidth estimate in the meantime.
+// Discord 2: rate control (rate_control_params.h), HRD buffer and frame rate.
+// Rendered with every IDR (render_sequence) and with the next picture after
+// WebRTC changed the target (SetRates). Upstream applied new rates only at the
+// next IDR, up to 5 s later, and never sent an HRD buffer.
 static int render_rate_control(VA264Context* context) {
-  VABufferID buf;
-  VAStatus va_status = vaCreateBuffer(
-      context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
-      sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterRateControl),
-      1, NULL, &buf);
-  if (va_status != VA_STATUS_SUCCESS) {
-    RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
-    return -1;
-  }
-  VAEncMiscParameterBuffer* misc_param = nullptr;
-  vaMapBuffer(context->va_dpy, buf, (void**)&misc_param);
-  misc_param->type = VAEncMiscParameterTypeRateControl;
-  auto* rc = (VAEncMiscParameterRateControl*)misc_param->data;
-  memset(rc, 0, sizeof(*rc));
-  rc->bits_per_second = context->config.bitrate;
-  rc->target_percentage = 66;
-  rc->window_size = 1000;
-  rc->initial_qp = context->config.initial_qp;
-  rc->min_qp = context->config.minimal_qp;
-  rc->basic_unit_size = 0;
-  vaUnmapBuffer(context->va_dpy, buf);
+  const livekit_ffi::rate_control::Params p = livekit_ffi::rate_control::Compute(
+      context->config.rc_mode, context->config.bitrate,
+      static_cast<uint32_t>(context->config.minimal_qp));
 
-  va_status = vaRenderPicture(context->va_dpy, context->context_id, &buf, 1);
-  track_misc_buffer(context, buf);
-  if (va_status != VA_STATUS_SUCCESS) {
-    RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
-    return -1;
+  if (context->config.rc_mode != VA_RC_CQP) {
+    VABufferID buf;
+    VAStatus va_status = vaCreateBuffer(
+        context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
+        sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterRateControl),
+        1, NULL, &buf);
+    if (va_status != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
+      return -1;
+    }
+    VAEncMiscParameterBuffer* misc_param = nullptr;
+    vaMapBuffer(context->va_dpy, buf, (void**)&misc_param);
+    misc_param->type = VAEncMiscParameterTypeRateControl;
+    auto* rc = (VAEncMiscParameterRateControl*)misc_param->data;
+    memset(rc, 0, sizeof(*rc));
+    rc->bits_per_second = p.bits_per_second;
+    rc->target_percentage = p.target_percentage;
+    rc->window_size = p.window_size;
+    rc->initial_qp = p.initial_qp;
+    rc->min_qp = p.min_qp;
+    rc->max_qp = p.max_qp;
+    rc->basic_unit_size = 0;
+    rc->rc_flags.bits.disable_bit_stuffing = p.disable_bit_stuffing ? 1 : 0;
+    rc->rc_flags.bits.disable_frame_skip = p.disable_frame_skip ? 1 : 0;
+    vaUnmapBuffer(context->va_dpy, buf);
+
+    va_status = vaRenderPicture(context->va_dpy, context->context_id, &buf, 1);
+    track_misc_buffer(context, buf);
+    if (va_status != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
+      return -1;
+    }
+
+    // HRD after the rate control: Mesa derives a default VBV from the rate
+    // control buffer and lets this one override it.
+    va_status = vaCreateBuffer(
+        context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
+        sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterHRD), 1,
+        NULL, &buf);
+    if (va_status != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
+      return -1;
+    }
+    misc_param = nullptr;
+    vaMapBuffer(context->va_dpy, buf, (void**)&misc_param);
+    misc_param->type = VAEncMiscParameterTypeHRD;
+    auto* hrd = (VAEncMiscParameterHRD*)misc_param->data;
+    memset(hrd, 0, sizeof(*hrd));
+    hrd->buffer_size = p.hrd_buffer_size;
+    hrd->initial_buffer_fullness = p.hrd_initial_fullness;
+    vaUnmapBuffer(context->va_dpy, buf);
+
+    va_status = vaRenderPicture(context->va_dpy, context->context_id, &buf, 1);
+    track_misc_buffer(context, buf);
+    if (va_status != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
+      return -1;
+    }
   }
+
   if (render_frame_rate(context) != 0) {
     return -1;
   }
@@ -1818,14 +1825,17 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
                                          int ip_period,
                                          int frame_rate,
                                          VAProfile profile,
-                                         int rc_mode) {
+                                         int rc_mode,
+                                         int min_qp) {
   context_->config.h264_entropy_mode = 1;  // cabac
   context_->config.frame_width = width;
   context_->config.frame_height = height;
   context_->config.frame_rate = frame_rate;
   context_->config.bitrate = bitrate;
-  context_->config.initial_qp = 26;
-  context_->config.minimal_qp = 0;
+  context_->config.initial_qp = livekit_ffi::rate_control::kInitialQp;
+  // Discord 2: upstream used min_qp 0 (no floor) and no max_qp.
+  context_->config.minimal_qp = min_qp;
+  context_->config.maximal_qp = livekit_ffi::rate_control::kMaxQp;
   context_->config.intra_period = intra_period;
   context_->config.intra_idr_period = idr_period;
   context_->config.ip_period = ip_period;

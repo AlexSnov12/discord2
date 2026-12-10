@@ -23,6 +23,9 @@
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/libyuv/include/libyuv/scale.h"
 
+#include "../discord2_encoder_stats.h"
+#include "rate_control_params.h"
+
 #define VA_FOURCC_I420 0x30323449  // I420
 
 namespace webrtc {
@@ -149,10 +152,31 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
       ReportError();
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     }
-    encoder_->Initialize(codec_.width, codec_.height,
-                         codec_.startBitrate * 1000, keyFrameInterval,
-                         keyFrameInterval, 1, codec_.maxFramerate,
-                         va_profile, VA_RC_CBR);
+    // Discord 2: peak-constrained VBR with a QP floor instead of CBR with
+    // min_qp 0 and filler data (rate_control_params.h, patch 11).
+    // DISCORD2_VAAPI_RC=cbr and DISCORD2_VAAPI_MIN_QP=<0..51> override them.
+    const bool screensharing = codec_.mode == VideoCodecMode::kScreensharing;
+    const int rc_mode = livekit_ffi::rate_control::RequestedMode(
+        std::getenv("DISCORD2_VAAPI_RC"));
+    const uint32_t min_qp = livekit_ffi::rate_control::DefaultMinQp(
+        screensharing, std::getenv("DISCORD2_VAAPI_MIN_QP"));
+    if (!encoder_->Initialize(codec_.width, codec_.height,
+                              codec_.startBitrate * 1000, keyFrameInterval,
+                              keyFrameInterval, 1, codec_.maxFramerate,
+                              va_profile, rc_mode, static_cast<int>(min_qp))) {
+      RTC_LOG(LS_ERROR) << "VAAPI H264 encoder initialization failed";
+      ReportError();
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    }
+    RTC_LOG(LS_INFO) << "VAAPI H264 encoder " << codec_.width << "x"
+                     << codec_.height << " rc_mode=" << encoder_->rc_mode()
+                     << " min_qp=" << encoder_->min_qp()
+                     << " max_qp=" << encoder_->max_qp()
+                     << " screensharing=" << screensharing
+                     << " start_kbps=" << codec_.startBitrate
+                     << " max_kbps=" << codec_.maxBitrate
+                     << " max_fps=" << codec_.maxFramerate;
+    stats_slot_ = discord2::EncoderStatsRegister(codec_.width, codec_.height);
   }
 
   SimulcastRateAllocator init_allocator(env_, codec_);
@@ -173,6 +197,8 @@ int32_t VAAPIH264EncoderWrapper::Release() {
   if (encoder_->IsInitialized()) {
     encoder_->Destroy();
   }
+  discord2::EncoderStatsUnregister(stats_slot_);
+  stats_slot_ = -1;
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -190,6 +216,9 @@ int32_t VAAPIH264EncoderWrapper::Encode(
     ReportError();
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
   }
+
+  // Discord 2: every frame WebRTC hands us (after its frame dropper).
+  discord2::EncoderStatsFrameIn(stats_slot_);
 
   webrtc::scoped_refptr<I420BufferInterface> frame_buffer =
       input_frame.video_frame_buffer()->ToI420();
@@ -236,6 +265,7 @@ int32_t VAAPIH264EncoderWrapper::Encode(
 
   if (output.empty()) {
     RTC_LOG(LS_ERROR) << "Failed to encode frame.";
+    discord2::EncoderStatsFrameFailed(stats_slot_);
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
@@ -288,6 +318,7 @@ int32_t VAAPIH264EncoderWrapper::Encode(
   codec_specific.codecSpecific.H264.base_layer_sync = false;
   codec_specific.codecSpecific.H264.idr_frame = send_key_frame;
   encoded_image_callback_->OnEncodedImage(encoded_image_, &codec_specific);
+  discord2::EncoderStatsFrameOut(stats_slot_, output.size(), encoded_image_.qp_);
 
   return WEBRTC_VIDEO_CODEC_OK;
 }
@@ -337,6 +368,11 @@ void VAAPIH264EncoderWrapper::SetRates(
     // Update max_frame_rate/target_bitrate for vaapi encoder.
     encoder_->UpdateRates(configuration_.max_frame_rate,
                           configuration_.target_bps);
+    discord2::EncoderStatsConfig(
+        stats_slot_, configuration_.target_bps,
+        static_cast<uint32_t>(configuration_.max_frame_rate),
+        encoder_->rc_mode(), static_cast<uint32_t>(encoder_->min_qp()),
+        static_cast<uint32_t>(encoder_->max_qp()));
   } else {
     configuration_.SetStreamState(false);
   }

@@ -73,3 +73,33 @@ from git history.
     Standalone test: `src/vaapi/h264_parameter_sets_test.cpp` (not part of the cargo build;
     build line in the file). `DISCORD2_VAAPI_NAL_LOG=1` prints the NAL types of key frames
     to the sidecar log.
+
+11. **Rate control that respects WebRTC's target (after 2.6.3)** (`rate_control_params.h`,
+    `render_rate_control`, `init_va`, `h264_encoder_impl.cpp`). Upstream asked for CBR with
+    `min_qp = 0`, no `max_qp`, no HRD buffer and bit stuffing on (the misc buffer was zeroed).
+    On a Steam Deck (radeonsi, 720p60, 6 Mbps) easy frames came out at QP 5-12 padded with
+    filler data, the next complex frame started from that QP and overshot the per-frame
+    budget several times (Mesa's default VBV above 2 Mbps is 1 s), so the stream sat above
+    the target (6517 kbps for 5193) and WebRTC's frame dropper threw away a quarter of the
+    frames: 37-39 fps encoded from 50 captured with 16 Mbps of spare bandwidth.
+    Now: peak-constrained **VBR** (`bits_per_second` = WebRTC's target as the peak,
+    `target_percentage = 90`), `min_qp` 20 for motion content (`kRealtimeVideo`) / 18 for
+    text (`kScreensharing`), `max_qp = 51` (Mesa uses both bounds once one is set), a
+    `VAEncMiscParameterHRD` of 500 ms of the target, `disable_bit_stuffing` and
+    `disable_frame_skip`. Rate control, HRD and frame rate are rendered with every IDR and
+    with the next picture after any `SetRates()` change. If the driver lacks VBR it falls back
+    to CBR, then VBR_CONSTRAINED; CQP (which ignores the bitrate) only when nothing else
+    exists — upstream fell back to CQP second. The same code runs on Windows through vaon12
+    (D3D12 maps VBR to `D3D12_VIDEO_ENCODER_RATE_CONTROL_MODE_VBR`; a QP range the GPU cannot
+    honour is ignored by the driver). NVENC (`src/nvidia`) is untouched.
+    `InitEncode` now fails (and the software fallback of patch 7 takes over) when
+    `Initialize()` fails; before, the failure was ignored. The sequence parameter buffer is
+    freed after `vaEndPicture()` like the misc buffers (it leaked once per IDR).
+    Overrides for A/B tests: `DISCORD2_VAAPI_RC=cbr`, `DISCORD2_VAAPI_MIN_QP=<0..51>`
+    (and `DISCORD2_VAAPI_TRUSTED_RC=1` from patch 3).
+    **Counters** (`src/discord2_encoder_stats.{h,cpp}`, always built): every VAAPI encoder
+    registers a slot with frames received / produced / failed, bytes, QP sum, largest frame,
+    target and RC mode; `discord2_encoder_stats_snapshot()` is read by the engine
+    (`native-client/src/encoder_stats.rs`) so `screen-share sender stats` can tell frames
+    dropped by WebRTC before the encoder (`drop_pre_enc_fps`) from frames lost inside it.
+    Standalone test: `src/vaapi/rate_control_params_test.cpp` (build line in the file).
