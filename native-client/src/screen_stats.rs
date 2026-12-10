@@ -262,10 +262,10 @@ pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
                 local_candidates.insert(
                     c.rtc.id.as_str(),
                     CandidateSummary {
-                        protocol: c.candidate.protocol.to_ascii_lowercase(),
-                        address: c.candidate.address.clone(),
-                        port: u16::try_from(c.candidate.port).unwrap_or(0),
-                        candidate_type: format!("{:?}", c.candidate.candidate_type).to_lowercase(),
+                        protocol: c.local_candidate.protocol.to_ascii_lowercase(),
+                        address: c.local_candidate.address.clone(),
+                        port: u16::try_from(c.local_candidate.port).unwrap_or(0),
+                        candidate_type: c.local_candidate.candidate_type.as_ref().map(|t| format!("{t:?}").to_lowercase()).unwrap_or_default(),
                     },
                 );
             }
@@ -273,10 +273,10 @@ pub fn snapshot_from_stats(stats: &[RtcStats]) -> Snapshot {
                 remote_candidates.insert(
                     c.rtc.id.as_str(),
                     CandidateSummary {
-                        protocol: c.candidate.protocol.to_ascii_lowercase(),
-                        address: c.candidate.address.clone(),
-                        port: u16::try_from(c.candidate.port).unwrap_or(0),
-                        candidate_type: format!("{:?}", c.candidate.candidate_type).to_lowercase(),
+                        protocol: c.remote_candidate.protocol.to_ascii_lowercase(),
+                        address: c.remote_candidate.address.clone(),
+                        port: u16::try_from(c.remote_candidate.port).unwrap_or(0),
+                        candidate_type: c.remote_candidate.candidate_type.as_ref().map(|t| format!("{t:?}").to_lowercase()).unwrap_or_default(),
                     },
                 );
             }
