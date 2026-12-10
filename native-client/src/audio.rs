@@ -9,14 +9,21 @@
 //!   LiveKit format, optionally denoises with `nnnoiseless` (480-sample / 10 ms
 //!   frames at 48 kHz mono), applies a speech AGC + soft peak limiter (mono
 //!   speech mode only, see [`SpeechAgc`]) and forwards 10 ms frames on `pcm_tx`.
+//! * Echo: in speech mode the microphone first goes through WebRTC's AEC3
+//!   against what the mixer plays (see [`aec`]).
 //! * Output: opens the selected (or default) speaker and renders
 //!   [`AudioMixer::mix_into`] in the device's native format.
+//! * Devices: a stream that errors, stalls or loses its device is reopened with
+//!   back-off (falling back to the default device), the system default is followed
+//!   on Windows, and the preferred device is taken back when it returns; the UI is
+//!   told through [`set_device_event_sink`] (see [`EndpointMonitor`]).
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -28,6 +35,10 @@ use tracing::{debug, error, info, warn};
 
 use crate::audio_stats::{IoReport, IoStats};
 use crate::mixer::{AudioMixer, StreamingResampler};
+
+#[path = "aec.rs"]
+pub(crate) mod aec;
+use aec::{AecStats, EchoCanceller};
 
 /// Frame size required by `nnnoiseless` (10 ms at 48 kHz, mono).
 pub const RNNOISE_FRAME_SIZE: usize = 480;
@@ -228,6 +239,8 @@ pub(crate) struct MicMeter {
     agc_gain_max: AtomicU32,
     /// Last AGC background estimate (`f32` bits).
     noise_floor: AtomicU32,
+    /// Echo canceller counters (shared with the canceller of each opened input).
+    aec: Arc<AecStats>,
 }
 
 const RAW_CLIP_LEVEL: u16 = 32_400; // −0.1 dBFS
@@ -260,7 +273,12 @@ impl MicMeter {
     }
 
     /// Logs and resets the counters.
-    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool) {
+    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool, aec: bool) {
+        let (echo_reduction, echo_frames) = self.aec.take_echo_reduction();
+        let echo_reduction_db = echo_reduction
+            .map(|d| format!("{d:.1}"))
+            .unwrap_or_else(|| "-".to_string());
+        let aec_delay_ms = self.aec.delay_ms.load(Ordering::Relaxed);
         let frames = self.frames.swap(0, Ordering::Relaxed);
         let raw_samples = self.raw_samples.swap(0, Ordering::Relaxed);
         if frames == 0 && raw_samples == 0 {
@@ -294,6 +312,10 @@ impl MicMeter {
                     noise_floor_dbfs = %db(floor),
                     soft_clipped,
                     frames,
+                    aec,
+                    aec_delay_ms,
+                    echo_frames,
+                    echo_reduction_db = %echo_reduction_db,
                     "Mic stats"
                 )
             };
@@ -408,22 +430,31 @@ fn log_mixer_stats(stats: &crate::mixer::MixerStats) {
             "Playback limiter active (voices/streams above 100 % or too loud)"
         );
     }
-    for (track, r) in &stats.received {
-        if r.active_frames == 0 {
+    for t in &stats.tracks {
+        let (r, p) = (&t.received, &t.playout);
+        // Silent tracks are logged only when playback had trouble with them.
+        if r.active_frames == 0 && p.underruns == 0 && p.trims == 0 {
             continue;
         }
         let level = r.active_dbfs().map(|d| format!("{d:.1}")).unwrap_or_else(|| "-inf".into());
-        let troubled = r.near_clip > 0 || r.dips > 0;
+        let troubled = r.near_clip > 0 || r.dips > 0 || p.trims > 0;
         macro_rules! emit {
             ($lvl:ident) => {
                 $lvl!(
-                    track = %track,
+                    track = %t.key,
                     active_level_dbfs = %level,
                     peak_dbfs = format!("{:.1}", r.peak_dbfs()),
                     near_clip = r.near_clip,
                     dips = r.dips,
                     active_frames = r.active_frames,
                     frames = r.frames,
+                    buffer_avg_ms = format!("{:.1}", p.level_avg_ms()),
+                    buffer_max_ms = format!("{:.1}", p.level_max_ms()),
+                    underruns = p.underruns,
+                    trims = p.trims,
+                    trimmed_ms = format!("{:.0}", p.trimmed_ms()),
+                    speedup = p.speedup_requests,
+                    slowdown = p.slowdown_requests,
                     "Received audio stats"
                 )
             };
@@ -453,46 +484,44 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
         "Starting audio streams"
     );
     let (report_tx, report_rx) = std::sync::mpsc::sync_channel::<IoReport>(8);
+    let mut env = CpalEnv {
+        host: &host,
+        params: &params,
+        report_tx,
+    };
 
-    let input_stream = match open_input_stream(&host, &params, report_tx.clone()) {
-        Ok(stream) => stream,
+    let now = std::time::Instant::now();
+    let mut input = EndpointMonitor::new(Direction::Input, now);
+    let mut output = EndpointMonitor::new(Direction::Output, now);
+    // The microphone must open for the call to start; the caller reports the error.
+    match env.open(Direction::Input) {
+        Ok(opened) => input.attach(opened, now),
         Err(err) => {
             error!(error = %format!("{err:#}"), "Failed to open audio input");
             let _ = ready_tx.send(Err(err));
             return;
         }
-    };
-
-    // Playback failures degrade to capture-only instead of aborting the call.
-    let output_stream = match open_output_stream(&host, &params, report_tx) {
-        Ok(stream) => Some(stream),
-        Err(err) => {
-            warn!(error = %format!("{err:#}"), "Audio output unavailable; continuing capture-only");
-            None
-        }
-    };
-
-    if let Err(err) = input_stream
-        .play()
-        .context("Failed to start cpal input stream")
-    {
-        let _ = ready_tx.send(Err(err));
-        return;
     }
-    let output_stream = output_stream.and_then(|stream| match stream.play() {
-        Ok(()) => Some(stream),
+    // Playback failures no longer degrade to capture-only for good: the monitor retries.
+    match env.open(Direction::Output) {
+        Ok(opened) => output.attach(opened, now),
         Err(err) => {
-            warn!(error = %err, "Failed to start cpal output stream");
-            None
+            warn!(error = %format!("{err:#}"), "Audio output unavailable; retrying in the background");
+            emit_device_event(output.fail_initial(now));
         }
-    });
-
+    }
     let _ = ready_tx.send(Ok(()));
 
     let agc_on = !params.settings.stereo_music_mode && agc_allowed_by_env();
+    let aec_on = input_aec_enabled(&params);
     let mut mic_logged = std::time::Instant::now();
     while params.running.load(Ordering::Relaxed) {
-        thread::sleep(std::time::Duration::from_millis(25));
+        thread::sleep(MONITOR_TICK);
+        let now = std::time::Instant::now();
+        for ev in input.tick(now, &mut env).into_iter().chain(output.tick(now, &mut env)) {
+            emit_device_event(ev);
+        }
+
         let mut mixer_stats = None;
         crate::audio_stats::drain_reports(&report_rx, |r| {
             if r.kind != "output" {
@@ -512,13 +541,448 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
                 params.mixer.input_controls().gain(),
                 params.rnnoise_enabled.load(Ordering::Relaxed) && params.config.channels == 1,
                 agc_on && params.config.channels == 1,
+                aec_on,
             );
+            if !output.is_open() {
+                // Without an output stream the mixer is never drained into the log.
+                log_mixer_stats(&params.mixer.take_stats());
+            }
         }
     }
 
-    drop(output_stream);
-    drop(input_stream);
+    drop(output);
+    drop(input);
     info!("Audio thread stopped");
+}
+
+// ---------------------------------------------------------------------------
+// Device loss, re-opening and default-device following (audit A2)
+// ---------------------------------------------------------------------------
+
+/// How often the audio thread checks the streams.
+const MONITOR_TICK: Duration = Duration::from_millis(25);
+/// A stream that reported an error and has not called back for this long is dead
+/// (WASAPI stops its thread after an error; ALSA keeps polling a gone device).
+const ERROR_STALL: Duration = Duration::from_millis(300);
+/// Errors older than this no longer explain a stall.
+const ERROR_RECENT: Duration = Duration::from_secs(2);
+/// A stream without callbacks for this long is dead even without an error
+/// (a PipeWire node that vanished, a system resume).
+const SILENT_STALL: Duration = Duration::from_secs(2);
+/// Re-open back-off: first attempt at once, then doubling up to the cap.
+const REOPEN_FIRST_DELAY: Duration = Duration::from_millis(250);
+const REOPEN_MAX_DELAY: Duration = Duration::from_secs(4);
+/// How often the system default device is compared with the open one (Windows/macOS).
+const DEFAULT_POLL: Duration = Duration::from_secs(2);
+/// How often a missing preferred device is looked for while on the fallback.
+const PREFERRED_POLL: Duration = Duration::from_secs(3);
+/// Minimum interval between "stream error" warnings of one stream.
+const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Device change reported to the UI (`MediaEvent::AudioDeviceChanged`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AudioDeviceEvent {
+    /// `"input"` or `"output"`.
+    pub kind: &'static str,
+    /// `"lost"` (stream died, re-opening), `"reopened"` (back after a loss) or
+    /// `"switched"` (followed the system default or got the preferred device back).
+    pub state: &'static str,
+    /// UI device id in use (`None` = system default). Unset for `"lost"`.
+    pub device_id: Option<String>,
+}
+
+type DeviceEventSink = Box<dyn Fn(AudioDeviceEvent) + Send + Sync>;
+static DEVICE_EVENT_SINK: std::sync::Mutex<Option<DeviceEventSink>> = std::sync::Mutex::new(None);
+
+/// Installs the receiver of [`AudioDeviceEvent`]s (the LiveKit client forwards them to
+/// the UI). Replaces any previous sink.
+pub fn set_device_event_sink(sink: impl Fn(AudioDeviceEvent) + Send + Sync + 'static) {
+    *DEVICE_EVENT_SINK.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(sink));
+}
+
+fn emit_device_event(event: AudioDeviceEvent) {
+    info!(kind = event.kind, state = event.state, device = ?event.device_id, "Audio device event");
+    if let Some(sink) = DEVICE_EVENT_SINK.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        sink(event);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Input,
+    Output,
+}
+
+impl Direction {
+    fn kind(self) -> &'static str {
+        match self {
+            Direction::Input => "input",
+            Direction::Output => "output",
+        }
+    }
+}
+
+/// Liveness of one cpal stream, written by its callbacks (allocation- and log-free:
+/// ALSA calls the error callback in a loop while a device is gone).
+#[derive(Debug, Default)]
+struct StreamHealth {
+    callbacks: AtomicU64,
+    errors: AtomicU64,
+    device_gone: AtomicBool,
+}
+
+impl StreamHealth {
+    #[inline]
+    fn on_callback(&self) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn on_error(&self, err: &cpal::StreamError) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+        if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+            self.device_gone.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Healthy,
+    /// New errors while the stream keeps running (logged, not fatal).
+    Errors(u64),
+    Dead(&'static str),
+}
+
+/// Decides from the health counters whether a stream is still alive.
+#[derive(Debug)]
+struct Watchdog {
+    last_callbacks: u64,
+    last_progress: Instant,
+    seen_errors: u64,
+    last_error: Option<Instant>,
+}
+
+impl Watchdog {
+    fn new(now: Instant) -> Self {
+        Self {
+            last_callbacks: 0,
+            last_progress: now,
+            seen_errors: 0,
+            last_error: None,
+        }
+    }
+
+    fn check(&mut self, now: Instant, callbacks: u64, errors: u64, device_gone: bool) -> Verdict {
+        if device_gone {
+            return Verdict::Dead("device_not_available");
+        }
+        if callbacks != self.last_callbacks {
+            self.last_callbacks = callbacks;
+            self.last_progress = now;
+        }
+        let new_errors = errors.saturating_sub(self.seen_errors);
+        if new_errors > 0 {
+            self.seen_errors = errors;
+            self.last_error = Some(now);
+        }
+        let stalled = now.saturating_duration_since(self.last_progress);
+        let recent_error = self
+            .last_error
+            .is_some_and(|t| now.saturating_duration_since(t) <= ERROR_RECENT);
+        if recent_error && stalled >= ERROR_STALL {
+            Verdict::Dead("stream_error")
+        } else if stalled >= SILENT_STALL {
+            Verdict::Dead("stalled")
+        } else if new_errors > 0 {
+            Verdict::Errors(new_errors)
+        } else {
+            Verdict::Healthy
+        }
+    }
+}
+
+/// A stream that opened, with what the monitor needs to know about it.
+struct Opened<S> {
+    /// Kept alive here: dropping it closes the stream.
+    #[allow(dead_code)]
+    stream: S,
+    health: Arc<StreamHealth>,
+    /// cpal name of the opened device (compared with the system default).
+    device_name: String,
+    /// `true` when the device the user picked (or the default, if they picked none) opened.
+    on_requested: bool,
+    /// UI id of the opened device (`None` = system default).
+    device_id: Option<String>,
+}
+
+/// What the monitor needs from the platform (cpal in production, a fake in tests).
+trait DeviceEnv<S> {
+    fn open(&mut self, dir: Direction) -> Result<Opened<S>>;
+    /// cpal name of the current system default device.
+    fn default_name(&mut self, dir: Direction) -> Option<String>;
+    /// Whether the user's preferred device is present right now.
+    fn preferred_present(&mut self, dir: Direction) -> bool;
+    /// `true` when the user left the device on "Predeterminado".
+    fn wants_default(&self, dir: Direction) -> bool;
+    /// Whether to follow changes of the system default (not needed with PipeWire).
+    fn follows_default(&self) -> bool;
+}
+
+struct Live<S> {
+    opened: Opened<S>,
+    watchdog: Watchdog,
+}
+
+/// Keeps one direction (microphone or speakers) open: reopens after a loss with
+/// back-off, follows the system default and takes the preferred device back.
+struct EndpointMonitor<S> {
+    dir: Direction,
+    live: Option<Live<S>>,
+    /// Next re-open attempt and the back-off after it.
+    retry_at: Option<Instant>,
+    backoff: Duration,
+    failed_attempts: u32,
+    last_default_poll: Instant,
+    last_preferred_poll: Instant,
+    last_error_log: Option<Instant>,
+}
+
+impl<S> EndpointMonitor<S> {
+    fn new(dir: Direction, now: Instant) -> Self {
+        Self {
+            dir,
+            live: None,
+            retry_at: None,
+            backoff: REOPEN_FIRST_DELAY,
+            failed_attempts: 0,
+            last_default_poll: now,
+            last_preferred_poll: now,
+            last_error_log: None,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.live.is_some()
+    }
+
+    fn attach(&mut self, opened: Opened<S>, now: Instant) {
+        self.live = Some(Live {
+            opened,
+            watchdog: Watchdog::new(now),
+        });
+        self.retry_at = None;
+        self.backoff = REOPEN_FIRST_DELAY;
+        self.failed_attempts = 0;
+        self.last_default_poll = now;
+        self.last_preferred_poll = now;
+    }
+
+    /// The first open failed: retry in the background.
+    fn fail_initial(&mut self, now: Instant) -> AudioDeviceEvent {
+        self.retry_at = Some(now + self.backoff);
+        self.event("lost", None)
+    }
+
+    fn event(&self, state: &'static str, device_id: Option<String>) -> AudioDeviceEvent {
+        AudioDeviceEvent {
+            kind: self.dir.kind(),
+            state,
+            device_id,
+        }
+    }
+
+    /// One monitor step; returns the events to report.
+    fn tick(&mut self, now: Instant, env: &mut impl DeviceEnv<S>) -> Vec<AudioDeviceEvent> {
+        let mut events = Vec::new();
+        let kind = self.dir.kind();
+
+        if let Some(live) = self.live.as_mut() {
+            let h = &live.opened.health;
+            let verdict = live.watchdog.check(
+                now,
+                h.callbacks.load(Ordering::Relaxed),
+                h.errors.load(Ordering::Relaxed),
+                h.device_gone.load(Ordering::Relaxed),
+            );
+            match verdict {
+                Verdict::Healthy => {}
+                Verdict::Errors(n) => {
+                    if self
+                        .last_error_log
+                        .map_or(true, |t| now.saturating_duration_since(t) >= ERROR_LOG_INTERVAL)
+                    {
+                        self.last_error_log = Some(now);
+                        warn!(kind, new_errors = n, "cpal stream error (stream still running)");
+                    }
+                }
+                Verdict::Dead(reason) => {
+                    warn!(kind, reason, device = %live.opened.device_name, "Audio device lost; re-opening");
+                    self.live = None; // drops (closes) the dead stream first
+                    self.retry_at = Some(now);
+                    self.backoff = REOPEN_FIRST_DELAY;
+                    self.failed_attempts = 0;
+                    events.push(self.event("lost", None));
+                }
+            }
+        }
+
+        if self.live.is_none() {
+            if self.retry_at.is_some_and(|t| now >= t) {
+                match env.open(self.dir) {
+                    Ok(opened) => {
+                        info!(kind, device = %opened.device_name, attempts = self.failed_attempts + 1, "Audio device re-opened");
+                        let id = opened.device_id.clone();
+                        self.attach(opened, now);
+                        events.push(self.event("reopened", id));
+                    }
+                    Err(err) => {
+                        self.failed_attempts += 1;
+                        if self.failed_attempts == 1 || self.failed_attempts % 10 == 0 {
+                            warn!(kind, attempts = self.failed_attempts, error = %format!("{err:#}"), "Audio device re-open failed; retrying");
+                        }
+                        self.retry_at = Some(now + self.backoff);
+                        self.backoff = (self.backoff * 2).min(REOPEN_MAX_DELAY);
+                    }
+                }
+            }
+            return events;
+        }
+
+        // Healthy and open: should another device be used?
+        let mut switch_reason = None;
+        if let Some(live) = self.live.as_ref() {
+            let opened = &live.opened;
+            if env.follows_default()
+                && (env.wants_default(self.dir) || !opened.on_requested)
+                && now.saturating_duration_since(self.last_default_poll) >= DEFAULT_POLL
+            {
+                self.last_default_poll = now;
+                if let Some(default) = env.default_name(self.dir) {
+                    if default != opened.device_name {
+                        switch_reason = Some("default_changed");
+                    }
+                }
+            }
+            if switch_reason.is_none()
+                && !opened.on_requested
+                && now.saturating_duration_since(self.last_preferred_poll) >= PREFERRED_POLL
+            {
+                self.last_preferred_poll = now;
+                if env.preferred_present(self.dir) {
+                    switch_reason = Some("preferred_back");
+                }
+            }
+        }
+        if let Some(reason) = switch_reason {
+            info!(kind, reason, "Switching audio device");
+            self.live = None;
+            match env.open(self.dir) {
+                Ok(opened) => {
+                    let id = opened.device_id.clone();
+                    self.attach(opened, now);
+                    events.push(self.event("switched", id));
+                }
+                Err(err) => {
+                    warn!(kind, error = %format!("{err:#}"), "Audio device switch failed; re-opening");
+                    self.retry_at = Some(now + self.backoff);
+                    events.push(self.event("lost", None));
+                }
+            }
+        }
+        events
+    }
+}
+
+/// The real platform: opens cpal streams with the pipeline parameters.
+struct CpalEnv<'a> {
+    host: &'a cpal::Host,
+    params: &'a ThreadParams,
+    report_tx: std::sync::mpsc::SyncSender<IoReport>,
+}
+
+impl CpalEnv<'_> {
+    fn requested(&self, dir: Direction) -> Option<&str> {
+        match dir {
+            Direction::Input => self.params.settings.input_device_id.as_deref(),
+            Direction::Output => self.params.settings.output_device_id.as_deref(),
+        }
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    }
+}
+
+impl DeviceEnv<cpal::Stream> for CpalEnv<'_> {
+    fn open(&mut self, dir: Direction) -> Result<Opened<cpal::Stream>> {
+        let health = Arc::new(StreamHealth::default());
+        let (stream, device_name, found) = match dir {
+            Direction::Input => open_input_stream(self.host, self.params, self.report_tx.clone(), Arc::clone(&health))?,
+            Direction::Output => open_output_stream(self.host, self.params, self.report_tx.clone(), Arc::clone(&health))?,
+        };
+        stream
+            .play()
+            .with_context(|| format!("Failed to start cpal {} stream", dir.kind()))?;
+        let requested = self.requested(dir).map(str::to_string);
+        // A `pw:` node that vanished silently falls back to the default inside PipeWire.
+        let on_requested = match &requested {
+            None => true,
+            Some(id) if crate::devices::pipewire_node(Some(id)).is_some() => self.preferred_present(dir),
+            Some(_) => found,
+        };
+        Ok(Opened {
+            stream,
+            health,
+            device_name,
+            device_id: if on_requested { requested } else { None },
+            on_requested,
+        })
+    }
+
+    fn default_name(&mut self, dir: Direction) -> Option<String> {
+        match dir {
+            Direction::Input => self.host.default_input_device(),
+            Direction::Output => self.host.default_output_device(),
+        }
+        .and_then(|d| d.name().ok())
+    }
+
+    fn preferred_present(&mut self, dir: Direction) -> bool {
+        let Some(id) = self.requested(dir) else {
+            return true;
+        };
+        if id.starts_with(crate::devices::PIPEWIRE_ID_PREFIX) {
+            #[cfg(target_os = "linux")]
+            {
+                return crate::devices::list_pipewire_devices().is_some_and(|(inputs, outputs)| {
+                    let list = if dir == Direction::Input { inputs } else { outputs };
+                    list.iter().any(|d| d.id == id)
+                });
+            }
+            #[cfg(not(target_os = "linux"))]
+            return false;
+        }
+        let names: Vec<String> = match dir {
+            Direction::Input => self.host.input_devices().map(|d| d.filter_map(|d| d.name().ok()).collect()),
+            Direction::Output => self.host.output_devices().map(|d| d.filter_map(|d| d.name().ok()).collect()),
+        }
+        .unwrap_or_default();
+        select_device_index(&names, Some(id)).is_some()
+    }
+
+    fn wants_default(&self, dir: Direction) -> bool {
+        self.requested(dir).is_none()
+    }
+
+    fn follows_default(&self) -> bool {
+        // PipeWire (pipewire-alsa "default") already moves our streams to the new default.
+        cfg!(not(target_os = "linux"))
+    }
+}
+
+/// Echo cancellation runs for mono speech capture unless disabled by the environment.
+fn input_aec_enabled(params: &ThreadParams) -> bool {
+    !params.settings.stereo_music_mode
+        && aec::aec_allowed_by_env()
+        && aec::aec_supported(params.config.sample_rate, params.config.channels)
 }
 
 // ---------------------------------------------------------------------------
@@ -574,12 +1038,14 @@ fn select_device_index(names: &[String], requested: Option<&str>) -> Option<usiz
         .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(requested)))
 }
 
+/// Returns the device and whether it is the requested one (`false` = fell back to the
+/// default because the requested device is missing).
 fn pick_device(
     devices: impl Iterator<Item = cpal::Device>,
     default: Option<cpal::Device>,
     requested: Option<&str>,
     kind: &str,
-) -> Result<cpal::Device> {
+) -> Result<(cpal::Device, bool)> {
     if requested.is_some() {
         let mut devices: Vec<cpal::Device> = devices.collect();
         let names: Vec<String> = devices
@@ -587,11 +1053,13 @@ fn pick_device(
             .map(|d| d.name().unwrap_or_default())
             .collect();
         if let Some(idx) = select_device_index(&names, requested) {
-            return Ok(devices.swap_remove(idx));
+            return Ok((devices.swap_remove(idx), true));
         }
         warn!(requested = ?requested, kind, "Requested audio device not found; using default");
     }
-    default.ok_or_else(|| anyhow!("No default audio {kind} device available"))
+    default
+        .map(|d| (d, requested.is_none()))
+        .ok_or_else(|| anyhow!("No default audio {kind} device available"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -695,16 +1163,19 @@ fn stream_config(neg: &NegotiatedConfig) -> StreamConfig {
 // Input path
 // ---------------------------------------------------------------------------
 
+/// Opens the microphone; returns the stream, the device name and whether the requested
+/// device was found.
 fn open_input_stream(
     host: &cpal::Host,
     params: &ThreadParams,
     report_tx: std::sync::mpsc::SyncSender<IoReport>,
-) -> Result<cpal::Stream> {
+    health: Arc<StreamHealth>,
+) -> Result<(cpal::Stream, String, bool)> {
     let (requested, _route) = route_device(params.settings.input_device_id.as_deref());
     let devices = host
         .input_devices()
         .context("Failed to enumerate audio input devices")?;
-    let device = pick_device(devices, host.default_input_device(), requested, "input")?;
+    let (device, found) = pick_device(devices, host.default_input_device(), requested, "input")?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-input".to_string());
@@ -738,33 +1209,73 @@ fn open_input_stream(
     );
 
     let agc_enabled = !params.settings.stereo_music_mode && agc_allowed_by_env();
-    info!(agc_enabled, "Microphone speech AGC");
-    let processor = CaptureProcessor::new(
-        &params.config,
-        neg.sample_rate,
-        neg.channels,
-        Arc::clone(&params.muted),
-        Arc::clone(&params.rnnoise_enabled),
-        params.pcm_tx.clone(),
-        agc_enabled,
-        params.mixer.input_controls(),
-    );
-    let mut processor = processor;
-    processor.meter = Some(Arc::clone(&params.meter));
-    let cfg = stream_config(&neg);
-    let stats = IoStats::new("input", neg.sample_rate, neg.channels, Some(report_tx));
+    let aec_enabled = input_aec_enabled(params);
+    info!(agc_enabled, aec_enabled, "Microphone speech AGC and echo cancellation");
+    let make_processor = || {
+        let mut processor = CaptureProcessor::new(
+            &params.config,
+            neg.sample_rate,
+            neg.channels,
+            Arc::clone(&params.muted),
+            Arc::clone(&params.rnnoise_enabled),
+            params.pcm_tx.clone(),
+            agc_enabled,
+            params.mixer.input_controls(),
+        );
+        processor.meter = Some(Arc::clone(&params.meter));
+        processor.aec = aec_enabled
+            .then(|| EchoCanceller::new(Arc::clone(&params.mixer), Arc::clone(&params.meter.aec)));
+        processor
+    };
+    let stats = || IoStats::new("input", neg.sample_rate, neg.channels, Some(report_tx.clone()));
+    let build = |cfg: &StreamConfig| match neg.format {
+        SampleFormat::F32 => build_input::<f32>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        SampleFormat::I16 => build_input::<i16>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        SampleFormat::I32 => build_input::<i32>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        SampleFormat::U16 => build_input::<u16>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        SampleFormat::F64 => build_input::<f64>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        SampleFormat::U8 => build_input::<u8>(&device, cfg, make_processor(), stats(), Arc::clone(&health)),
+        other => Err(anyhow!("Unsupported cpal input sample format: {other:?}")),
+    };
 
-    let stream = match neg.format {
-        SampleFormat::F32 => build_input::<f32>(&device, &cfg, processor, stats),
-        SampleFormat::I16 => build_input::<i16>(&device, &cfg, processor, stats),
-        SampleFormat::I32 => build_input::<i32>(&device, &cfg, processor, stats),
-        SampleFormat::U16 => build_input::<u16>(&device, &cfg, processor, stats),
-        SampleFormat::F64 => build_input::<f64>(&device, &cfg, processor, stats),
-        SampleFormat::U8 => build_input::<u8>(&device, &cfg, processor, stats),
-        other => bail!("Unsupported cpal input sample format: {other:?}"),
+    // A3 (second part): ask for ~10 ms capture periods instead of the 25-43 ms default,
+    // so `NativeAudioSource` gets its 10 ms frames evenly (and ~30 ms sooner).
+    let mut cfg = stream_config(&neg);
+    if let Some(frames) = mic_buffer_frames(neg.sample_rate) {
+        cfg.buffer_size = cpal::BufferSize::Fixed(frames);
+        match build(&cfg) {
+            Ok(stream) => {
+                info!(buffer_frames = frames, "Microphone opened with a short capture period");
+                return Ok((stream, name, found));
+            }
+            Err(err) => {
+                warn!(buffer_frames = frames, error = %format!("{err:#}"), "Short capture period refused; using the device default");
+                cfg.buffer_size = cpal::BufferSize::Default;
+            }
+        }
     }
-    .context("Failed to build cpal input stream")?;
-    Ok(stream)
+    let stream = build(&cfg).context("Failed to build cpal input stream")?;
+    Ok((stream, name, found))
+}
+
+/// Environment variable with the microphone period in ms (`0` = device default).
+const MIC_PERIOD_ENV: &str = "DISCORD2_MIC_PERIOD_MS";
+const MIC_PERIOD_DEFAULT_MS: u32 = 10;
+
+/// cpal buffer size that yields ~10 ms capture callbacks, or `None` for the default.
+/// Only on Linux: cpal's ALSA backend uses a quarter of a fixed buffer as the period
+/// (WASAPI in shared mode already calls back every 10 ms).
+fn mic_buffer_frames(rate: u32) -> Option<u32> {
+    let period_ms = std::env::var(MIC_PERIOD_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(MIC_PERIOD_DEFAULT_MS)
+        .min(100);
+    alsa_buffer_for_period(rate, period_ms).filter(|_| cfg!(target_os = "linux"))
+}
+
+fn alsa_buffer_for_period(rate: u32, period_ms: u32) -> Option<u32> {
+    (period_ms > 0 && rate > 0).then(|| rate * period_ms / 1000 * 4)
 }
 
 fn build_input<T>(
@@ -772,21 +1283,34 @@ fn build_input<T>(
     config: &StreamConfig,
     mut processor: CaptureProcessor,
     mut stats: IoStats,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
+    health: Arc<StreamHealth>,
+) -> Result<cpal::Stream>
 where
     T: SizedSample,
     i16: FromSample<T>,
 {
-    device.build_input_stream(
+    let err_health = Arc::clone(&health);
+    let rate = config.sample_rate.0.max(1) as u64;
+    let channels = config.channels.max(1) as u64;
+    Ok(device.build_input_stream(
         config,
-        move |data: &[T], _: &cpal::InputCallbackInfo| {
+        move |data: &[T], info: &cpal::InputCallbackInfo| {
             crate::gpu::register_audio_thread();
+            health.on_callback();
             stats.on_callback(data.len());
+            let ts = info.timestamp();
+            let latency_us = ts
+                .callback
+                .duration_since(&ts.capture)
+                .map(|d| d.as_micros().min(u32::MAX as u128) as u32)
+                // No timestamp: assume the block was captured over one period.
+                .unwrap_or((data.len() as u64 / channels * 1_000_000 / rate) as u32);
+            processor.set_capture_latency_us(latency_us);
             processor.process(data)
         },
-        |err| error!(error = %err, "cpal input stream error"),
+        move |err| err_health.on_error(&err),
         None,
-    )
+    )?)
 }
 
 /// Applies the user's input gain (soft-limited above unity) and feeds the meter
@@ -1066,6 +1590,9 @@ struct CaptureProcessor {
     agc: Option<SpeechAgc>,
     input: Arc<InputControls>,
     meter: Option<Arc<MicMeter>>,
+    /// Echo canceller (speech mode), first stage after resampling.
+    aec: Option<EchoCanceller>,
+    aec_out: Vec<i16>,
 }
 
 impl CaptureProcessor {
@@ -1108,6 +1635,14 @@ impl CaptureProcessor {
             agc: (agc_enabled && target.channels == 1).then(SpeechAgc::new),
             input,
             meter: None,
+            aec: None,
+            aec_out: Vec::with_capacity(frame_len * 4),
+        }
+    }
+
+    fn set_capture_latency_us(&mut self, us: u32) {
+        if let Some(aec) = self.aec.as_mut() {
+            aec.set_capture_latency_us(us);
         }
     }
 
@@ -1129,6 +1664,12 @@ impl CaptureProcessor {
         }
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
+        if let Some(aec) = self.aec.as_mut() {
+            // Runs even while muted so it stays converged; emits whole 10 ms frames.
+            self.aec_out.clear();
+            aec.process(&self.resampled, &mut self.aec_out);
+            std::mem::swap(&mut self.resampled, &mut self.aec_out);
+        }
         apply_input_gain(&mut self.resampled, &self.input);
 
         if self.muted.load(Ordering::Relaxed) {
@@ -1174,16 +1715,19 @@ impl CaptureProcessor {
 // Output path
 // ---------------------------------------------------------------------------
 
+/// Opens the speakers; returns the stream, the device name and whether the requested
+/// device was found.
 fn open_output_stream(
     host: &cpal::Host,
     params: &ThreadParams,
     report_tx: std::sync::mpsc::SyncSender<IoReport>,
-) -> Result<cpal::Stream> {
+    health: Arc<StreamHealth>,
+) -> Result<(cpal::Stream, String, bool)> {
     let (requested, _route) = route_device(params.settings.output_device_id.as_deref());
     let devices = host
         .output_devices()
         .context("Failed to enumerate audio output devices")?;
-    let device = pick_device(devices, host.default_output_device(), requested, "output")?;
+    let (device, found) = pick_device(devices, host.default_output_device(), requested, "output")?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-output".to_string());
@@ -1225,17 +1769,18 @@ fn open_output_stream(
     let cfg = stream_config(&neg);
     let stats = IoStats::new("output", neg.sample_rate, neg.channels, Some(report_tx));
 
+    let h = health;
     let stream = match neg.format {
-        SampleFormat::F32 => build_output::<f32>(&device, &cfg, renderer, stats),
-        SampleFormat::I16 => build_output::<i16>(&device, &cfg, renderer, stats),
-        SampleFormat::I32 => build_output::<i32>(&device, &cfg, renderer, stats),
-        SampleFormat::U16 => build_output::<u16>(&device, &cfg, renderer, stats),
-        SampleFormat::F64 => build_output::<f64>(&device, &cfg, renderer, stats),
-        SampleFormat::U8 => build_output::<u8>(&device, &cfg, renderer, stats),
+        SampleFormat::F32 => build_output::<f32>(&device, &cfg, renderer, stats, h),
+        SampleFormat::I16 => build_output::<i16>(&device, &cfg, renderer, stats, h),
+        SampleFormat::I32 => build_output::<i32>(&device, &cfg, renderer, stats, h),
+        SampleFormat::U16 => build_output::<u16>(&device, &cfg, renderer, stats, h),
+        SampleFormat::F64 => build_output::<f64>(&device, &cfg, renderer, stats, h),
+        SampleFormat::U8 => build_output::<u8>(&device, &cfg, renderer, stats, h),
         other => bail!("Unsupported cpal output sample format: {other:?}"),
     }
     .context("Failed to build cpal output stream")?;
-    Ok(stream)
+    Ok((stream, name, found))
 }
 
 fn build_output<T>(
@@ -1243,18 +1788,26 @@ fn build_output<T>(
     config: &StreamConfig,
     mut renderer: PlaybackRenderer,
     mut stats: IoStats,
+    health: Arc<StreamHealth>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample + FromSample<i16>,
 {
+    let err_health = Arc::clone(&health);
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             crate::gpu::register_audio_thread();
+            health.on_callback();
             stats.on_callback(data.len());
-            renderer.render(data)
+            let ts = info.timestamp();
+            let latency_us = ts
+                .playback
+                .duration_since(&ts.callback)
+                .map(|d| d.as_micros().min(u32::MAX as u128) as u32);
+            renderer.render(data, latency_us)
         },
-        |err| error!(error = %err, "cpal output stream error"),
+        move |err| err_health.on_error(&err),
         None,
     )
 }
@@ -1268,10 +1821,15 @@ struct PlaybackRenderer {
 }
 
 impl PlaybackRenderer {
-    fn render<T>(&mut self, data: &mut [T])
+    /// Renders one callback; `latency_us` is cpal's callback → DAC estimate (the echo
+    /// canceller's delay hint; one buffer when unknown).
+    fn render<T>(&mut self, data: &mut [T], latency_us: Option<u32>)
     where
         T: FromSample<i16>,
     {
+        let frames = data.len() as u64 / self.channels.max(1) as u64;
+        let fallback = (frames * 1_000_000 / self.sample_rate.max(1) as u64) as u32;
+        self.mixer.set_output_latency_us(latency_us.unwrap_or(fallback));
         // Grows only on the first callbacks; steady state is allocation-free.
         self.scratch.resize(data.len(), 0);
         self.mixer
@@ -1775,13 +2333,237 @@ mod tests {
             scratch: Vec::new(),
         };
         let mut out = vec![0.0f32; 960];
-        r.render(&mut out);
+        r.render(&mut out, Some(12_000));
         // Full scale is limited just below the ceiling instead of clipping.
         assert!(
             out.iter().all(|&s| s > 0.7 && s <= LIMITER_CEILING + 1e-3),
             "{:?}",
             &out[..4]
         );
+    }
+
+    // --- Device loss / re-opening (A2) ---------------------------------------
+
+    /// Fake platform: scripted open results, a settable default and preferred device.
+    struct FakeEnv {
+        /// Results of the next `open` calls: `Some((device_name, on_requested))` or a failure.
+        script: std::collections::VecDeque<Option<(String, bool)>>,
+        opens: usize,
+        default: String,
+        preferred: bool,
+        wants_default: bool,
+        follows: bool,
+        last_health: Option<Arc<StreamHealth>>,
+    }
+
+    impl FakeEnv {
+        fn new() -> Self {
+            Self {
+                script: Default::default(),
+                opens: 0,
+                default: "Altavoces".into(),
+                preferred: false,
+                wants_default: true,
+                follows: true,
+                last_health: None,
+            }
+        }
+
+        fn opened(&mut self, name: &str, on_requested: bool) -> Opened<()> {
+            let health = Arc::new(StreamHealth::default());
+            self.last_health = Some(Arc::clone(&health));
+            Opened {
+                stream: (),
+                health,
+                device_name: name.into(),
+                on_requested,
+                device_id: (!self.wants_default && on_requested).then(|| format!("id:{name}")),
+            }
+        }
+    }
+
+    impl DeviceEnv<()> for FakeEnv {
+        fn open(&mut self, _dir: Direction) -> Result<Opened<()>> {
+            self.opens += 1;
+            match self.script.pop_front().flatten() {
+                Some((name, on_requested)) => Ok(self.opened(&name, on_requested)),
+                None => Err(anyhow!("device busy")),
+            }
+        }
+        fn default_name(&mut self, _dir: Direction) -> Option<String> {
+            Some(self.default.clone())
+        }
+        fn preferred_present(&mut self, _dir: Direction) -> bool {
+            self.preferred
+        }
+        fn wants_default(&self, _dir: Direction) -> bool {
+            self.wants_default
+        }
+        fn follows_default(&self) -> bool {
+            self.follows
+        }
+    }
+
+    fn states(events: &[AudioDeviceEvent]) -> Vec<&'static str> {
+        events.iter().map(|e| e.state).collect()
+    }
+
+    /// Ticks every 25 ms for `ms`, feeding callbacks unless `dead`; returns all events.
+    fn tick_for(m: &mut EndpointMonitor<()>, env: &mut FakeEnv, t: &mut Instant, ms: u64, dead: bool) -> Vec<AudioDeviceEvent> {
+        let mut events = Vec::new();
+        for _ in 0..ms / 25 {
+            *t += Duration::from_millis(25);
+            if !dead {
+                if let Some(h) = &env.last_health {
+                    h.on_callback();
+                }
+            }
+            events.extend(m.tick(*t, env));
+        }
+        events
+    }
+
+    fn attached(env: &mut FakeEnv, t: Instant) -> EndpointMonitor<()> {
+        let mut m = EndpointMonitor::new(Direction::Output, t);
+        let opened = env.opened("Auriculares BT", true);
+        m.attach(opened, t);
+        m
+    }
+
+    #[test]
+    fn device_gone_is_reopened_on_the_same_tick() {
+        let mut env = FakeEnv::new();
+        let mut t = Instant::now();
+        let mut m = attached(&mut env, t);
+        assert!(tick_for(&mut m, &mut env, &mut t, 500, false).is_empty());
+        env.last_health.as_ref().unwrap().on_error(&cpal::StreamError::DeviceNotAvailable);
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        let ev = tick_for(&mut m, &mut env, &mut t, 25, false);
+        assert_eq!(states(&ev), ["lost", "reopened"]);
+        assert_eq!(ev[0].kind, "output");
+        assert!(m.is_open());
+        assert_eq!(env.opens, 1);
+    }
+
+    #[test]
+    fn reopen_retries_with_backoff_until_the_device_opens() {
+        let mut env = FakeEnv::new();
+        let mut t = Instant::now();
+        let mut m = attached(&mut env, t);
+        tick_for(&mut m, &mut env, &mut t, 100, false);
+        env.last_health.as_ref().unwrap().on_error(&cpal::StreamError::DeviceNotAvailable);
+        // Fails for ~6 s: attempts at 0, 0.25, 0.75, 1.75, 3.75 s (back-off 250 ms → 4 s).
+        let ev = tick_for(&mut m, &mut env, &mut t, 6000, true);
+        assert_eq!(states(&ev), ["lost"]);
+        assert_eq!(env.opens, 5);
+        assert!(!m.is_open());
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        let ev = tick_for(&mut m, &mut env, &mut t, 4000, false);
+        assert_eq!(states(&ev), ["reopened"]);
+        assert!(m.is_open());
+    }
+
+    #[test]
+    fn stalled_or_erroring_streams_die_but_transient_errors_do_not() {
+        let mut env = FakeEnv::new();
+        let mut t = Instant::now();
+        let mut m = attached(&mut env, t);
+        // An error while callbacks continue is only logged.
+        env.last_health.as_ref().unwrap().on_error(&cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError { description: "xrun".into() },
+        });
+        assert!(tick_for(&mut m, &mut env, &mut t, 1000, false).is_empty());
+        // Error + callbacks stop for 300 ms: dead.
+        env.last_health.as_ref().unwrap().on_error(&cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError { description: "gone".into() },
+        });
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        let ev = tick_for(&mut m, &mut env, &mut t, 400, true);
+        assert_eq!(states(&ev), ["lost", "reopened"]);
+        assert!(tick_for(&mut m, &mut env, &mut t, 100, false).is_empty());
+        // Silent stall without errors: dead after 2 s, not before.
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        assert!(tick_for(&mut m, &mut env, &mut t, 1900, true).is_empty());
+        let ev = tick_for(&mut m, &mut env, &mut t, 200, true);
+        assert_eq!(states(&ev), ["lost", "reopened"]);
+    }
+
+    #[test]
+    fn follows_the_system_default_only_when_asked() {
+        let mut env = FakeEnv::new();
+        env.default = "Auriculares BT".into();
+        let mut t = Instant::now();
+        let mut m = attached(&mut env, t);
+        assert!(tick_for(&mut m, &mut env, &mut t, 3000, false).is_empty());
+        // Windows: the user plugs in headphones that become the default.
+        env.default = "Cascos USB".into();
+        env.script.push_back(Some(("Cascos USB".into(), true)));
+        let ev = tick_for(&mut m, &mut env, &mut t, 2100, false);
+        assert_eq!(states(&ev), ["switched"]);
+        // With a device picked by hand (and present) the default is ignored.
+        env.wants_default = false;
+        env.default = "Altavoces".into();
+        assert!(tick_for(&mut m, &mut env, &mut t, 5000, false).is_empty());
+        // With PipeWire (follows = false) nothing is polled either.
+        env.wants_default = true;
+        env.follows = false;
+        assert!(tick_for(&mut m, &mut env, &mut t, 5000, false).is_empty());
+    }
+
+    #[test]
+    fn preferred_device_is_taken_back_when_it_returns() {
+        let mut env = FakeEnv::new();
+        env.wants_default = false;
+        env.follows = false;
+        let mut t = Instant::now();
+        let mut m = EndpointMonitor::new(Direction::Input, t);
+        let opened = env.opened("default", false); // preferred missing: on the fallback
+        m.attach(opened, t);
+        assert!(tick_for(&mut m, &mut env, &mut t, 4000, false).is_empty());
+        env.preferred = true;
+        env.script.push_back(Some(("Micro USB".into(), true)));
+        let ev = tick_for(&mut m, &mut env, &mut t, 3100, false);
+        assert_eq!(states(&ev), ["switched"]);
+        assert_eq!(ev[0].device_id.as_deref(), Some("id:Micro USB"));
+        assert_eq!(ev[0].kind, "input");
+        // Back on the preferred device: no more polling switches.
+        assert!(tick_for(&mut m, &mut env, &mut t, 10_000, false).is_empty());
+    }
+
+    #[test]
+    fn device_event_sink_receives_events() {
+        // Other tests (LiveKitClient::new) install their own sink in parallel: retry.
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for _ in 0..100 {
+            let sink = Arc::clone(&got);
+            set_device_event_sink(move |e| sink.lock().unwrap().push(e));
+            emit_device_event(AudioDeviceEvent { kind: "input", state: "lost", device_id: None });
+            if !got.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        assert!(got.lock().unwrap().iter().any(|e| e.kind == "input" && e.state == "lost"));
+    }
+
+    #[test]
+    fn short_capture_period_maps_to_an_alsa_buffer_of_four_periods() {
+        assert_eq!(alsa_buffer_for_period(48_000, 10), Some(1920));
+        assert_eq!(alsa_buffer_for_period(44_100, 10), Some(1764));
+        assert_eq!(alsa_buffer_for_period(48_000, 0), None);
+    }
+
+    /// The echo canceller sits first in the chain and keeps the 10 ms framing.
+    #[test]
+    fn capture_with_echo_canceller_keeps_10ms_frames() {
+        let (mut p, _m, _rn, mut rx) = processor(AudioConfig::default(), 48_000, 1, false);
+        let mixer = AudioMixer::new(48_000, 2);
+        p.aec = Some(EchoCanceller::new(mixer, Arc::default()));
+        p.set_capture_latency_us(10_000);
+        p.process_i16(&vec![1000i16; 2048]);
+        p.process_i16(&vec![1000i16; 352]);
+        let frames = drain(&mut rx);
+        assert_eq!(frames.len(), 5);
+        assert!(frames.iter().all(|f| f.len() == 480));
     }
 
     #[test]

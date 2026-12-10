@@ -62,6 +62,9 @@ pub enum MediaEvent {
     /// Full roster (local participant first), sent on join and whenever a
     /// participant joins/leaves, (un)mutes or (un)publishes a track.
     ParticipantsChanged { participants: Vec<ParticipantInfo> },
+    /// The engine lost, re-opened or switched an audio device (`kind`: input/output;
+    /// `state`: lost/reopened/switched; `device_id`: UI id in use, `None` = default).
+    AudioDeviceChanged { kind: String, state: String, device_id: Option<String> },
     Error { message: String },
 }
 
@@ -317,6 +320,14 @@ impl LiveKitClient {
             share_generation: AtomicU64::new(0),
             events_tx,
             weak_self: weak_self.clone(),
+        });
+        let device_events = client.events_tx.clone();
+        crate::audio::set_device_event_sink(move |e| {
+            let _ = device_events.send(MediaEvent::AudioDeviceChanged {
+                kind: e.kind.to_string(),
+                state: e.state.to_string(),
+                device_id: e.device_id,
+            });
         });
         (client, events_rx)
     }
@@ -1526,11 +1537,15 @@ async fn run_room_events(
                         REMOTE_AUDIO_SAMPLE_RATE as i32,
                         REMOTE_AUDIO_CHANNELS as i32,
                     );
-                    let task = tokio::spawn(run_remote_audio_pump(
-                        stream,
-                        Arc::clone(&mixer),
-                        key.clone(),
-                    ));
+                    let pump = run_remote_audio_pump(stream, Arc::clone(&mixer), key.clone());
+                    // NetEq statistics of this track (audit O1), for as long as it plays.
+                    let neteq = crate::audio_stats::run_inbound_audio_stats(audio_track.clone(), key.clone());
+                    let task = tokio::spawn(async move {
+                        tokio::select! {
+                            _ = pump => {}
+                            _ = neteq => {}
+                        }
+                    });
                     if let Some((old_key, old_task)) = remote_audio.insert(sid, (key, task)) {
                         old_task.abort();
                         mixer.remove_participant(&old_key);

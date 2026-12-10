@@ -12,11 +12,17 @@
 //! The RT callbacks never log: [`IoStats::on_callback`] is allocation-free and
 //! hands a finished [`IoReport`] to a bounded channel that a normal thread
 //! drains with [`log_report`].
+//!
+//! Remote tracks also get their WebRTC jitter-buffer (NetEq) statistics logged as
+//! "Received audio NetEq stats" ([`run_inbound_audio_stats`], audit O1): packet loss,
+//! jitter, buffer delay, concealment (PLC) and time-stretching.
 
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use livekit::prelude::RemoteAudioTrack;
+use livekit::webrtc::stats::RtcStats;
+use tracing::{debug, info, warn};
 
 /// How often each stream publishes a report.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(30);
@@ -208,9 +214,199 @@ pub fn drain_reports(rx: &Receiver<IoReport>, mut underruns: impl FnMut(&IoRepor
     }
 }
 
+// ---------------------------------------------------------------------------
+// NetEq (receiver jitter buffer) statistics
+// ---------------------------------------------------------------------------
+
+/// Cumulative counters of one remote audio track (`inbound-rtp`, kind audio).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct NetEqSnapshot {
+    packets_received: u64,
+    packets_lost: i64,
+    jitter_s: f64,
+    jitter_buffer_delay_s: f64,
+    jitter_buffer_target_delay_s: f64,
+    emitted: u64,
+    samples_received: u64,
+    concealed: u64,
+    silent_concealed: u64,
+    concealment_events: u64,
+    inserted_for_deceleration: u64,
+    removed_for_acceleration: u64,
+}
+
+impl NetEqSnapshot {
+    /// The audio `inbound-rtp` entry of a track's stats, if any.
+    pub fn from_stats(stats: &[RtcStats]) -> Option<Self> {
+        stats.iter().find_map(|s| match s {
+            RtcStats::InboundRtp(r) if r.stream.kind == "audio" => Some(Self {
+                packets_received: r.received.packets_received,
+                packets_lost: r.received.packets_lost,
+                jitter_s: r.received.jitter,
+                jitter_buffer_delay_s: r.inbound.jitter_buffer_delay,
+                jitter_buffer_target_delay_s: r.inbound.jitter_buffer_target_delay,
+                emitted: r.inbound.jitter_buffer_emitted_count,
+                samples_received: r.inbound.total_samples_received,
+                concealed: r.inbound.concealed_samples,
+                silent_concealed: r.inbound.silent_concealed_samples,
+                concealment_events: r.inbound.concealment_events,
+                inserted_for_deceleration: r.inbound.inserted_samples_for_deceleration,
+                removed_for_acceleration: r.inbound.removed_samples_for_acceleration,
+            }),
+            _ => None,
+        })
+    }
+}
+
+/// What happened to a track between two snapshots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetEqReport {
+    pub packets: u64,
+    pub lost: i64,
+    pub jitter_ms: f64,
+    /// Average time a sample waited in the jitter buffer, and NetEq's target.
+    pub buffer_delay_ms: f64,
+    pub target_delay_ms: f64,
+    /// Share of the played samples that NetEq invented (loss/late packets), excluding
+    /// concealment of silence (DTX).
+    pub concealed_pct: f64,
+    pub concealment_events: u64,
+    /// Share of samples stretched (buffer too low) or squeezed out (buffer too high).
+    pub decelerated_pct: f64,
+    pub accelerated_pct: f64,
+}
+
+impl NetEqReport {
+    pub fn between(prev: &NetEqSnapshot, cur: &NetEqSnapshot) -> Option<Self> {
+        let packets = cur.packets_received.saturating_sub(prev.packets_received);
+        let samples = cur.samples_received.saturating_sub(prev.samples_received);
+        if packets == 0 || samples == 0 {
+            return None;
+        }
+        let emitted = cur.emitted.saturating_sub(prev.emitted);
+        let per_emitted = |a: f64, b: f64| {
+            if emitted == 0 { 0.0 } else { (a - b).max(0.0) / emitted as f64 * 1000.0 }
+        };
+        let pct = |a: u64, b: u64| a.saturating_sub(b) as f64 * 100.0 / samples as f64;
+        let concealed = cur.concealed.saturating_sub(prev.concealed);
+        let silent = cur.silent_concealed.saturating_sub(prev.silent_concealed);
+        Some(Self {
+            packets,
+            lost: cur.packets_lost - prev.packets_lost,
+            jitter_ms: cur.jitter_s * 1000.0,
+            buffer_delay_ms: per_emitted(cur.jitter_buffer_delay_s, prev.jitter_buffer_delay_s),
+            target_delay_ms: per_emitted(cur.jitter_buffer_target_delay_s, prev.jitter_buffer_target_delay_s),
+            concealed_pct: concealed.saturating_sub(silent) as f64 * 100.0 / samples as f64,
+            concealment_events: cur.concealment_events.saturating_sub(prev.concealment_events),
+            decelerated_pct: pct(cur.inserted_for_deceleration, prev.inserted_for_deceleration),
+            accelerated_pct: pct(cur.removed_for_acceleration, prev.removed_for_acceleration),
+        })
+    }
+
+    /// Worth a warning: audible concealment or loss.
+    pub fn troubled(&self) -> bool {
+        let loss_pct = self.lost.max(0) as f64 * 100.0 / (self.packets as f64 + self.lost.max(0) as f64);
+        self.concealed_pct >= 2.0 || loss_pct >= 2.0
+    }
+}
+
+/// Logs the NetEq statistics of a remote audio track every [`REPORT_INTERVAL`]. Never
+/// returns (run it next to the track's PCM pump and drop both together).
+pub async fn run_inbound_audio_stats(track: RemoteAudioTrack, key: String) {
+    let mut prev: Option<NetEqSnapshot> = None;
+    let mut interval = tokio::time::interval(REPORT_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let stats = match track.get_stats().await {
+            Ok(stats) => stats,
+            Err(err) => {
+                debug!(track = %key, error = %err, "Remote audio stats unavailable");
+                continue;
+            }
+        };
+        let Some(cur) = NetEqSnapshot::from_stats(&stats) else {
+            continue;
+        };
+        if let Some(r) = prev.as_ref().and_then(|p| NetEqReport::between(p, &cur)) {
+            log_neteq(&key, &r);
+        }
+        prev = Some(cur);
+    }
+}
+
+fn log_neteq(key: &str, r: &NetEqReport) {
+    macro_rules! emit {
+        ($lvl:ident) => {
+            $lvl!(
+                track = %key,
+                packets = r.packets,
+                lost = r.lost,
+                jitter_ms = format!("{:.1}", r.jitter_ms),
+                buffer_delay_ms = format!("{:.0}", r.buffer_delay_ms),
+                target_delay_ms = format!("{:.0}", r.target_delay_ms),
+                concealed_pct = format!("{:.2}", r.concealed_pct),
+                concealment_events = r.concealment_events,
+                decelerated_pct = format!("{:.2}", r.decelerated_pct),
+                accelerated_pct = format!("{:.2}", r.accelerated_pct),
+                "Received audio NetEq stats"
+            )
+        };
+    }
+    if r.troubled() {
+        emit!(warn);
+    } else {
+        emit!(info);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inbound(packets: u64, lost: i64, samples: u64, concealed: u64, silent: u64, delay_s: f64, emitted: u64, removed: u64) -> RtcStats {
+        let mut r = livekit::webrtc::stats::InboundRtpStats::default();
+        r.stream.kind = "audio".into();
+        r.received.packets_received = packets;
+        r.received.packets_lost = lost;
+        r.received.jitter = 0.004;
+        r.inbound.total_samples_received = samples;
+        r.inbound.concealed_samples = concealed;
+        r.inbound.silent_concealed_samples = silent;
+        r.inbound.jitter_buffer_delay = delay_s;
+        r.inbound.jitter_buffer_target_delay = delay_s * 0.8;
+        r.inbound.jitter_buffer_emitted_count = emitted;
+        r.inbound.removed_samples_for_acceleration = removed;
+        RtcStats::InboundRtp(r)
+    }
+
+    #[test]
+    fn neteq_report_is_the_delta_between_snapshots() {
+        let a = NetEqSnapshot::from_stats(&[inbound(100, 0, 48_000, 0, 0, 60.0, 1000, 0)]).unwrap();
+        // 30 s later: 1500 packets, 15 lost, 1.44 M samples, 1 % concealed (+0.5 % silent).
+        let b = NetEqSnapshot::from_stats(&[inbound(1600, 15, 1_488_000, 14_400 + 7_200, 7_200, 60.0 + 60.0, 1000 + 1000, 4_800)]).unwrap();
+        let r = NetEqReport::between(&a, &b).unwrap();
+        assert_eq!(r.packets, 1500);
+        assert_eq!(r.lost, 15);
+        assert!((r.jitter_ms - 4.0).abs() < 1e-9);
+        assert!((r.buffer_delay_ms - 60.0).abs() < 1e-6, "{}", r.buffer_delay_ms);
+        assert!((r.target_delay_ms - 48.0).abs() < 1e-6);
+        assert!((r.concealed_pct - 1.0).abs() < 1e-6, "{}", r.concealed_pct);
+        assert!((r.accelerated_pct - 0.333).abs() < 0.01);
+        assert!(!r.troubled());
+        // No new packets (nobody talking, DTX): nothing to report.
+        assert!(NetEqReport::between(&b, &b).is_none());
+    }
+
+    #[test]
+    fn neteq_ignores_video_and_flags_heavy_concealment() {
+        let mut video = livekit::webrtc::stats::InboundRtpStats::default();
+        video.stream.kind = "video".into();
+        assert!(NetEqSnapshot::from_stats(&[RtcStats::InboundRtp(video)]).is_none());
+        let a = NetEqSnapshot::from_stats(&[inbound(0, 0, 0, 0, 0, 0.0, 0, 0)]).unwrap();
+        let b = NetEqSnapshot::from_stats(&[inbound(1000, 0, 480_000, 24_000, 0, 10.0, 500, 0)]).unwrap();
+        assert!(NetEqReport::between(&a, &b).unwrap().troubled());
+    }
 
     const RATE: u32 = 48_000;
 
