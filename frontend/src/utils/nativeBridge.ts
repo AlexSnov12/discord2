@@ -218,6 +218,10 @@ export function isDesktopApp(): boolean {
   return getDesktopApi() !== null || getTauriInternals() !== null;
 }
 
+export function isWindowsDesktop(): boolean {
+  return getDesktopApi()?.platform === 'win32';
+}
+
 /**
  * Fetches screen/window thumbnails from the Electron shell (`desktopCapturer`) when
  * available. Resolves `[]` on older shells or external browsers.

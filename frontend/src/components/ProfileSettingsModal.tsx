@@ -11,7 +11,7 @@ import {
   resolveSavedDevice,
   type DeviceOption,
 } from '../utils/audioDevices.js';
-import { nativeBridge } from '../utils/nativeBridge.js';
+import { isWindowsDesktop, nativeBridge } from '../utils/nativeBridge.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
@@ -103,13 +103,13 @@ export function ProfileSettingsModal({
       );
     };
 
-    // A saved device that no longer exists shows (and is applied) as the system default.
+    // Windows waits for an explicitly selected microphone, even when enumeration fails.
     const applyLists = (inputs: DeviceOption[], outputs: DeviceOption[]) => {
       setAudioInputs(inputs);
       setAudioOutputs(outputs);
       setDraftAudio((prev) => ({
         ...prev,
-        inputDeviceId: resolveSavedDevice(prev.inputDeviceId, inputs),
+        inputDeviceId: isWindowsDesktop() ? prev.inputDeviceId : resolveSavedDevice(prev.inputDeviceId, inputs),
         outputDeviceId: resolveSavedDevice(prev.outputDeviceId, outputs),
       }));
     };
@@ -397,6 +397,10 @@ export function ProfileSettingsModal({
                 }
               >
                 <option value="">Predeterminado del sistema</option>
+                {isWindowsDesktop() && draftAudio.inputDeviceId &&
+                  !audioInputs.some((d) => d.id === draftAudio.inputDeviceId) && (
+                    <option value={draftAudio.inputDeviceId}>{draftAudio.inputDeviceId} (no disponible)</option>
+                  )}
                 {audioInputs.map((d, i) => (
                   <option key={d.id || i} value={d.id}>
                     {d.label}

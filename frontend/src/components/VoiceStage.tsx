@@ -669,6 +669,9 @@ export function VoiceStage({
   const [connState, setConnState] = useState<ConnectionState>(ConnectionState.Connecting);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [micWarning, setMicWarning] = useState<string | null>(null);
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  const [gainFailed, setGainFailed] = useState(false);
+  const [waitingForMic, setWaitingForMic] = useState(false);
 
   const [micEnabled, setMicEnabled] = useState(true);
   const [deafened, setDeafened] = useState(false);
@@ -878,6 +881,12 @@ export function VoiceStage({
       if (cancelled) return;
       const data = ev.data ?? {};
       switch (ev.event) {
+        case 'audio_device_changed':
+          if (data.kind === 'input') {
+            if (data.state === 'lost') setWaitingForMic(true);
+            if (data.state === 'reopened' || data.state === 'switched') setWaitingForMic(false);
+          }
+          break;
         case 'mic_muted_changed':
           if (typeof data.muted === 'boolean') setMicEnabled(!data.muted);
           break;
@@ -1005,6 +1014,9 @@ export function VoiceStage({
       try {
         setErrorMsg(null);
         setMicWarning(null);
+        setSettingsFailed(false);
+        setGainFailed(false);
+        setWaitingForMic(false);
         setConnState(ConnectionState.Connecting);
 
         const bridgeAvailable = await nativeBridge.connect();
@@ -1023,12 +1035,14 @@ export function VoiceStage({
             unsubscribeBridge = nativeBridge.onEvent(handleBridgeEvent);
             // The engine publishes the microphone inside join_room: hand it the saved device,
             // filters and input gain first so the right mic goes out from the first packet.
-            await nativeBridge
-              .setAudioSettings(toNativeAudioSettings(audioSettingsRef.current))
-              .catch(() => undefined);
-            await nativeBridge
-              .setInputGain(sliderToGain(micGainPosRef.current))
-              .catch(() => undefined);
+            try {
+              await nativeBridge.setAudioSettings(toNativeAudioSettings(audioSettingsRef.current));
+              if (cancelled) return;
+              await nativeBridge.setInputGain(sliderToGain(micGainPosRef.current));
+            } catch (err) {
+              console.error('Error al configurar el micrófono antes de entrar', err);
+              throw new Error('No se pudo configurar el micrófono. Revisa Ajustes › Audio y vuelve a entrar en la sala.');
+            }
             if (cancelled) return;
             try {
               await nativeBridge.joinRoom(serverUrl, res.token);
@@ -1164,7 +1178,12 @@ export function VoiceStage({
   const micGain = sliderToGain(listening.micGain);
   useEffect(() => {
     if (!nativeMode || connState !== ConnectionState.Connected) return;
-    void nativeBridge.setInputGain(micGain).catch(() => undefined);
+    let current = true;
+    void nativeBridge.setInputGain(micGain).then(
+      () => { if (current) setGainFailed(false); },
+      () => { if (current) setGainFailed(true); },
+    );
+    return () => { current = false; };
   }, [nativeMode, connState, micGain]);
 
   // Microphone level for the meter in Settings / the mixer: native engine or the published
@@ -1249,10 +1268,12 @@ export function VoiceStage({
     if (!room || connState !== ConnectionState.Connected) return;
 
     if (nativeMode) {
-      void nativeBridge
-        .setAudioSettings(toNativeAudioSettings(audioSettings))
-        .catch(() => undefined);
-      return;
+      let current = true;
+      void nativeBridge.setAudioSettings(toNativeAudioSettings(audioSettings)).then(
+        () => { if (current) setSettingsFailed(false); },
+        () => { if (current) setSettingsFailed(true); },
+      );
+      return () => { current = false; };
     }
 
     void (async () => {
@@ -1701,6 +1722,8 @@ export function VoiceStage({
   const statusLabel = useMemo(() => {
     switch (connState) {
       case ConnectionState.Connected:
+        if (nativeMode && waitingForMic) return 'Esperando el micrófono';
+        if (nativeMode && (settingsFailed || gainFailed)) return 'Revisa Ajustes › Audio';
         return nativeMode ? 'Motor nativo · Opus HQ' : 'Opus HQ · Simulcast + Dynacast';
       case ConnectionState.Reconnecting:
         return 'Reconectando WebRTC...';
@@ -1709,7 +1732,7 @@ export function VoiceStage({
       default:
         return 'Conectando a LiveKit...';
     }
-  }, [connState, nativeMode]);
+  }, [connState, nativeMode, waitingForMic, settingsFailed, gainFailed]);
 
   const isLinking =
     connState === ConnectionState.Connecting || connState === ConnectionState.Reconnecting;
@@ -1885,6 +1908,13 @@ export function VoiceStage({
           {errorMsg && (
             <div className="alert-banner" role="alert">
               {errorMsg}
+            </div>
+          )}
+          {nativeMode && connState === ConnectionState.Connected && (waitingForMic || settingsFailed || gainFailed) && (
+            <div className="warn-banner" role="alert">
+              {waitingForMic && 'Micrófono sin conexión. Vuelve a conectarlo o elige otro en Ajustes › Audio. '}
+              {settingsFailed && 'No se pudieron aplicar los cambios de audio. Revisa el micrófono activo en Ajustes › Audio. '}
+              {gainFailed && 'No se pudo ajustar la ganancia del micrófono. Vuelve a mover el control de ganancia.'}
             </div>
           )}
           {micWarning && (

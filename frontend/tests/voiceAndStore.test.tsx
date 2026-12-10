@@ -801,6 +801,57 @@ describe('VoiceStage and useRoomStore integration', () => {
     );
   });
 
+  it.each(['setAudioSettings', 'setInputGain'] as const)(
+    'VoiceStage stops before publishing when %s fails',
+    async (method) => {
+      resetBridgeMocks(true);
+      bridgeMocks[method].mockRejectedValueOnce(new Error('RPC failed'));
+      vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+        token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+      });
+      const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+      render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo configurar el micrófono');
+      expect(bridgeMocks.joinRoom).not.toHaveBeenCalled();
+    },
+  );
+
+  it('VoiceStage shows a missing microphone until input recovers, independently of output', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    const notify = bridgeMocks.onEvent.mock.calls[0]![0];
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'lost' } }));
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'output', state: 'reopened' } }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Micrófono sin conexión');
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'reopened' } }));
+    expect(screen.queryByText(/Micrófono sin conexión/)).toBeNull();
+    expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('VoiceStage reports a failed live microphone change until the next successful change', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const stage = (inputDeviceId: string) => (
+      <VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()}
+        audioSettings={{ ...DEFAULT_AUDIO_SETTINGS, inputDeviceId }} />
+    );
+    const { rerender } = render(stage('Mic A'));
+    await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalledTimes(2));
+    bridgeMocks.setAudioSettings.mockRejectedValueOnce(new Error('RPC failed'));
+    rerender(stage('Mic B'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Revisa el micrófono activo');
+    rerender(stage(''));
+    await waitFor(() => expect(screen.queryByText(/Revisa el micrófono activo/)).toBeNull());
+  });
+
   it('VoiceStage hands the saved microphone to the native engine before join_room and resets it with ""', async () => {
     resetBridgeMocks(true);
     roomFixture.localIdentity = 'user-1-viewer';

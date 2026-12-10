@@ -14,8 +14,8 @@
 //! * Output: opens the selected (or default) speaker and renders
 //!   [`AudioMixer::mix_into`] in the device's native format.
 //! * Devices: a stream that errors, stalls or loses its device is reopened with
-//!   back-off (falling back to the default device), the system default is followed
-//!   on Windows, and the preferred device is taken back when it returns; the UI is
+//!   back-off. Windows waits for a named microphone and follows the system default
+//!   only for an automatic input selection. The UI is
 //!   told through [`set_device_event_sink`] (see [`EndpointMonitor`]).
 
 use std::sync::{
@@ -493,9 +493,19 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
     let now = std::time::Instant::now();
     let mut input = EndpointMonitor::new(Direction::Input, now);
     let mut output = EndpointMonitor::new(Direction::Output, now);
-    // The microphone must open for the call to start; the caller reports the error.
+    // A named Windows input can be unplugged at startup. Keep playback alive while
+    // the monitor retries that same endpoint, including after a settings change.
     match env.open(Direction::Input) {
-        Ok(opened) => input.attach(opened, now),
+        Ok(opened) => {
+            #[cfg(target_os = "windows")]
+            emit_device_event(input.event("switched", opened.device_id.clone()));
+            input.attach(opened, now);
+        }
+        #[cfg(target_os = "windows")]
+        Err(err) if params.settings.input_device_id.is_some() => {
+            warn!(error = %err, "Selected microphone unavailable; waiting for it to return");
+            emit_device_event(input.fail_initial(now));
+        }
         Err(err) => {
             error!(error = %format!("{err:#}"), "Failed to open audio input");
             let _ = ready_tx.send(Err(err));
@@ -1055,6 +1065,11 @@ fn pick_device(
         if let Some(idx) = select_device_index(&names, requested) {
             return Ok((devices.swap_remove(idx), true));
         }
+        // A missing Windows microphone must never open a different input.
+        #[cfg(target_os = "windows")]
+        if kind == "input" {
+            return Err(anyhow!("Selected microphone unavailable"));
+        }
         warn!(requested = ?requested, kind, "Requested audio device not found; using default");
     }
     default
@@ -1171,7 +1186,10 @@ fn open_input_stream(
     report_tx: std::sync::mpsc::SyncSender<IoReport>,
     health: Arc<StreamHealth>,
 ) -> Result<(cpal::Stream, String, bool)> {
+    #[cfg(not(target_os = "windows"))]
     let (requested, _route) = route_device(params.settings.input_device_id.as_deref());
+    #[cfg(target_os = "windows")]
+    let requested = params.settings.input_device_id.as_deref();
     let devices = host
         .input_devices()
         .context("Failed to enumerate audio input devices")?;
@@ -2421,6 +2439,25 @@ mod tests {
             events.extend(m.tick(*t, env));
         }
         events
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn missing_selected_input_stays_closed_until_reconnected() {
+        let result = pick_device(std::iter::empty(), None, Some("USB"), "input");
+        assert_eq!(result.err().unwrap().to_string(), "Selected microphone unavailable");
+
+        let mut env = FakeEnv::new();
+        env.wants_default = false;
+        let mut now = Instant::now();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        assert_eq!(mic.fail_initial(now).state, "lost");
+        assert!(tick_for(&mut mic, &mut env, &mut now, 500, false).is_empty());
+        assert!(!mic.is_open());
+        env.script.push_back(Some(("USB".into(), true)));
+        let events = tick_for(&mut mic, &mut env, &mut now, 500, false);
+        assert_eq!(states(&events), ["reopened"]);
+        assert_eq!(events[0].device_id.as_deref(), Some("id:USB"));
     }
 
     fn attached(env: &mut FakeEnv, t: Instant) -> EndpointMonitor<()> {
