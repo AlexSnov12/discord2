@@ -16,6 +16,8 @@ export interface AppConfig {
   cookieSecure: boolean;
   /** Code required to register (SERVER_INVITE_CODE). */
   inviteCode: string;
+  /** Origin used to build the invite link shown to admins (INVITE_BASE_URL, else the public origin). */
+  inviteBaseUrl: string | null;
   /** Username granted admin on registration while no admin exists yet (besides the first user). */
   adminUsername: string | null;
   livekitApiKey: string;
@@ -212,6 +214,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const backupChatFilesMaxMb = parseIntInRange('BACKUP_CHAT_FILES_MAX_MB', env.BACKUP_CHAT_FILES_MAX_MB, 2048, 0, 10_000_000, errors);
   const backupMinFreeMb = parseIntInRange('BACKUP_MIN_FREE_MB', env.BACKUP_MIN_FREE_MB, 1024, 0, 10_000_000, errors);
 
+  const inviteBaseUrlEnv = nonEmpty(env.INVITE_BASE_URL)?.replace(/\/+$/, '') ?? null;
+  if (inviteBaseUrlEnv && !/^https?:\/\/[^/]+$/i.test(inviteBaseUrlEnv)) {
+    errors.push(`INVITE_BASE_URL must be an http(s) origin such as https://d2.example.com (got "${inviteBaseUrlEnv}")`);
+  }
+
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
   }
@@ -239,6 +246,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlSec,
     cookieSecure: parseBool(env.COOKIE_SECURE, isProduction),
     inviteCode,
+    inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? null,
     adminUsername: nonEmpty(env.ADMIN_USERNAME),
     livekitApiKey,
     livekitApiSecret,

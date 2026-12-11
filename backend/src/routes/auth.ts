@@ -365,6 +365,6 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   );
 
   app.get('/api/auth/invite-info', { preHandler: requireAdmin(db, config) }, async () => {
-    return { inviteCode: config.inviteCode };
+    return { inviteCode: config.inviteCode, inviteBaseUrl: config.inviteBaseUrl };
   });
 }

@@ -274,7 +274,8 @@ describe('auth routes', () => {
       headers: { cookie: sessionCookie(adminReg) },
     });
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ inviteCode: 'codigo-secreto' });
+    expect(ok.json()).toMatchObject({ inviteCode: 'codigo-secreto' });
+    expect(ok.json()).toHaveProperty('inviteBaseUrl');
   });
 });
 
