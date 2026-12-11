@@ -50,6 +50,20 @@ export interface ChatMessage {
   reactions?: ChatReaction[];
 }
 
+export interface ChannelReadState {
+  channelId: number;
+  /** Last message this user has read in the channel. */
+  lastReadId: number;
+  /** Messages from others after it (capped by the server at 100). */
+  unread: number;
+}
+
+/** Someone writing in a text channel right now ("X está escribiendo…"). */
+export interface TypingUser {
+  userId: number;
+  username: string;
+}
+
 export interface PresenceUser {
   userId: number;
   username: string;
@@ -161,6 +175,7 @@ export type ClientWsMessage =
   | { type: 'chat:react'; messageId: number; emoji?: string; stickerId?: string }
   | { type: 'chat:pin'; messageId: number; pinned: boolean }
   | { type: 'chat:delete'; messageId: number }
+  | { type: 'chat:typing'; channelId: number }
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
@@ -184,6 +199,7 @@ export type ServerWsMessage =
   | { type: 'hello'; user: User; serverNowMs?: number; brand?: unknown }
   | { type: 'chat:message'; message?: Record<string, unknown>; [key: string]: unknown }
   | { type: 'chat:deleted'; channelId: number; messageId: number }
+  | { type: 'chat:typing'; channelId: number; userId: number; username: string }
   | { type: 'presence:state'; users?: unknown[]; onlineUsers?: unknown[] }
   | { type: 'channels:updated'; channels?: unknown[] }
   | { type: 'brand:updated'; brand?: unknown }

@@ -1,5 +1,6 @@
 import type {
   Channel,
+  ChannelReadState,
   ChannelType,
   ChatMessage,
   ChatReaction,
@@ -244,13 +245,36 @@ export const api = {
     });
   },
 
+  /** Last read message and unread count of every text channel, for the signed-in user. */
+  async getReadStates(): Promise<ChannelReadState[]> {
+    const data = await requestJson<{ reads?: unknown[] }>('/api/channels/reads');
+    return (data.reads ?? []).flatMap((r) => {
+      const rec = asRecord(r);
+      const channelId = Number(rec.channelId);
+      if (!Number.isInteger(channelId)) return [];
+      return [{ channelId, lastReadId: Number(rec.lastReadId) || 0, unread: Number(rec.unread) || 0 }];
+    });
+  },
+
+  /** Moves the read marker of a channel forward; resolves with the marker the server keeps. */
+  async markChannelRead(channelId: number, messageId: number): Promise<number> {
+    const data = await requestJson<{ lastReadId?: number }>(`/api/channels/${channelId}/read`, {
+      method: 'PUT',
+      body: JSON.stringify({ messageId }),
+    });
+    return Number(data.lastReadId) || messageId;
+  },
+
   async getChannelPins(channelId: number): Promise<ChatMessage[]> {
     const data = await requestJson<{ messages?: unknown[] }>(`/api/channels/${channelId}/pins`);
     return (data.messages ?? []).map(normalizeMessage);
   },
 
-  async getChannelMessages(channelId: number): Promise<ChatMessage[]> {
-    const data = await requestJson<unknown>(`/api/channels/${channelId}/messages`);
+  /** Latest page of a channel, or the page just before message `before` (oldest first). */
+  async getChannelMessages(channelId: number, before?: number): Promise<ChatMessage[]> {
+    const data = await requestJson<unknown>(
+      `/api/channels/${channelId}/messages${before ? `?before=${before}` : ''}`,
+    );
     const rawList = Array.isArray(data)
       ? data
       : Array.isArray(asRecord(data).messages)
@@ -380,6 +404,15 @@ export const api = {
       body: JSON.stringify(input),
     });
     return normalizeUser(data);
+  },
+
+  /** Changes the signed-in user's password; the server closes every other session of the account. */
+  async changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ revokedSessions: number }> {
+    const data = await requestJson<{ revokedSessions?: unknown }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return { revokedSessions: Number(data?.revokedSessions) || 0 };
   },
 
   async getBrand(): Promise<{ word: string; tagline: string }> {

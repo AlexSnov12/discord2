@@ -31,6 +31,7 @@
   --mx-sobre-acido: #121208;
   --mx-directo: #f2558f; /* en directo, transmitiendo, menciones */
   --mx-sobre-directo: #1a0510;
+  --mx-directo-suave: rgba(242, 85, 143, 0.1); /* fondo tenue: mensaje que te menciona */
   --mx-neon: #5cd0ec; /* información, enlaces, foco secundario */
   --mx-en-linea: #6fd39a; /* conectado, en línea */
   --mx-aviso: #f0b45a;

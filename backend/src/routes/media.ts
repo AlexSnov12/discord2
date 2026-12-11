@@ -9,7 +9,7 @@ import { AccessToken } from 'livekit-server-sdk';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef } from '../avatar.js';
-import { requireAuth } from '../auth.js';
+import { requireAuth, visibleName } from '../auth.js';
 import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
@@ -82,7 +82,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       const identity = `user-${user.id}`;
       const at = new AccessToken(config.livekitApiKey, config.livekitApiSecret, {
         identity,
-        name: user.username,
+        name: visibleName(user),
         ttl: '6h',
         metadata: JSON.stringify({ userId: user.id, role: user.role }),
       });
@@ -92,7 +92,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       if (request.body.includeViewer) {
         const viewerAt = new AccessToken(config.livekitApiKey, config.livekitApiSecret, {
           identity: `${identity}-viewer`,
-          name: user.username,
+          name: visibleName(user),
           ttl: '6h',
           metadata: JSON.stringify({ userId: user.id, role: user.role, isViewer: true }),
         });

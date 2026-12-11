@@ -4,6 +4,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { loadConfig, type AppConfig } from './config.js';
 import { createDatabase, type DB } from './db.js';
+import { visibleName } from './auth.js';
+import { renameLivekitParticipant } from './livekitNames.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerChannelRoutes } from './routes/channels.js';
 import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
@@ -43,7 +45,16 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   let hub: RoomHub | null = null;
 
   app.get('/api/health', async () => ({ ok: true }));
-  registerAuthRoutes(app, db, config, { onSessionRevoked: (sessionId) => hub?.closeSession(sessionId) });
+  registerAuthRoutes(app, db, config, {
+    onSessionRevoked: (sessionId) => hub?.closeSession(sessionId),
+    onOtherSessionsRevoked: (userId, keepSessionId) => hub?.closeUserSessions(userId, keepSessionId),
+    onProfileUpdated: (user) => {
+      hub?.updateUser(user);
+      void renameLivekitParticipant(config, db, user.id, visibleName(user)).catch((err) =>
+        app.log.warn({ err }, 'could not rename the LiveKit participant'),
+      );
+    },
+  });
   registerChannelRoutes(app, db, config, { onChannelsChanged: () => hub?.broadcastChannels() });
   registerMediaRoutes(app, db, config);
   registerPlaylistRoutes(app, db, config);

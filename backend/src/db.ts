@@ -5,6 +5,14 @@ import { dirname } from 'node:path';
 export type { Database } from 'better-sqlite3';
 export type DB = Database.Database;
 
+/**
+ * SQL expression for the name shown to others: the display name when set, else the username.
+ * `alias` is the `users` table alias of the query (a fixed identifier, never user input).
+ */
+export function userNameSql(alias: string): string {
+  return `COALESCE(NULLIF(TRIM(${alias}.display_name), ''), ${alias}.username)`;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +152,14 @@ CREATE TABLE IF NOT EXISTS saved_playlist_items (
   source_duration_sec INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_saved_items_playlist ON saved_playlist_items(playlist_id, position);
+-- Last message each user has read per text channel ("Nuevos mensajes" marker, unread badges).
+CREATE TABLE IF NOT EXISTS channel_reads (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id   INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (user_id, channel_id)
+);
 CREATE TABLE IF NOT EXISTS app_settings (
   key        TEXT    PRIMARY KEY,
   value      TEXT    NOT NULL,

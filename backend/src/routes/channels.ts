@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import { avatarRef } from '../avatar.js';
-import type { DB } from '../db.js';
+import { type DB, userNameSql } from '../db.js';
 import { requireAdmin, requireAuth } from '../auth.js';
-import { MAX_PINS_PER_CHANNEL, getReactions, getReplyPreview, type ReactionGroup, type ReplyPreview } from '../chatExtras.js';
+import { MAX_PINS_PER_CHANNEL, getReactions, getReadStates, markChannelRead, getReplyPreview, type ReactionGroup, type ReplyPreview } from '../chatExtras.js';
 
 export type ChannelType = 'text' | 'voice';
 
@@ -43,7 +43,7 @@ const idParamSchema = {
 } as const;
 
 // Control characters are not allowed in channel names.
-export const MSG_COLUMNS = `m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt, m.edited_at AS editedAt, m.pinned_at AS pinnedAt, m.reply_to AS replyToId`;
+export const MSG_COLUMNS = `m.id, m.channel_id AS channelId, m.user_id AS userId, ${userNameSql('u')} AS username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt, m.edited_at AS editedAt, m.pinned_at AS pinnedAt, m.reply_to AS replyToId`;
 
 type MessageRow = ChatMessage & { avatarData?: string | null };
 
@@ -164,6 +164,36 @@ export function registerChannelRoutes(
       const { limit, before } = request.query;
       const rows = messagesPage.all(channel.id, before ?? Number.MAX_SAFE_INTEGER, limit) as MessageRow[];
       return { messages: hydrateMessages(db, rows).reverse() };
+    },
+  );
+
+  app.get('/api/channels/reads', { preHandler: auth }, async (request) => ({
+    reads: getReadStates(db, request.user!.id),
+  }));
+
+  const latestMessageId = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE channel_id = ?');
+  app.put<{ Params: { id: number }; Body: { messageId: number } }>(
+    '/api/channels/:id/read',
+    {
+      preHandler: auth,
+      schema: {
+        params: idParamSchema,
+        body: {
+          type: 'object',
+          required: ['messageId'],
+          properties: { messageId: { type: 'integer', minimum: 1 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const channel = getChannel.get(request.params.id) as Channel | undefined;
+      if (!channel || channel.type !== 'text') return reply.code(404).send({ error: 'Channel not found' });
+      // Any id up to the channel's latest message will do (the one read may have been deleted since).
+      const { messageId } = request.body;
+      const latest = (latestMessageId.get(channel.id) as { id: number }).id;
+      if (messageId > latest) return reply.code(400).send({ error: 'Unknown message' });
+      const lastReadId = markChannelRead(db, request.user!.id, channel.id, messageId);
+      return { channelId: channel.id, lastReadId };
     },
   );
 

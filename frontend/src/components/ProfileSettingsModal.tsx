@@ -17,6 +17,7 @@ import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
+import { PasswordChangeForm } from './PasswordChangeForm.js';
 
 
 interface ProfileSettingsModalProps {
@@ -277,103 +278,108 @@ export function ProfileSettingsModal({
         </div>
 
         {tab === 'profile' ? (
-          <form className="modal-form" onSubmit={(e) => void handleSubmitProfile(e)}>
-            <div className="profile-avatar-row">
-              <Avatar src={avatarUrl} name={displayName.trim() || username.trim() || '?'} className="avatar-lg" />
-              <div className="profile-avatar-actions">
-                <label className="btn-ghost btn-sm file-upload-btn">
-                  <Camera size={14} />
-                  Subir foto
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={(e) => void handleFileChange(e)}
-                    hidden
-                  />
-                </label>
-                {avatarUrl && (
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => setAvatarUrl(null)}
-                  >
-                    <Trash2 size={14} />
-                    Quitar foto
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <label className="field-label">
-              Nombre visible
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Ej. Alex"
-                maxLength={40}
-                disabled={saving}
-              />
-            </label>
-
-            <label className="field-label">
-              Usuario (para iniciar sesión)
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="tu_usuario"
-                maxLength={32}
-                disabled={saving}
-              />
-            </label>
-
-            {user.role === 'admin' && inviteCode && (
-              <div className="invite-admin-box">
-                <div className="invite-admin-title">
-                  <Link2 size={14} />
-                  <span>Invitar amigos (solo Admin)</span>
-                </div>
-                <div className="invite-copy-row">
-                  <input type="text" readOnly value={inviteUrl} aria-label="Enlace de invitación" />
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => void copyText(inviteUrl, 'link')}
-                  >
-                    {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedLink ? 'Copiado' : 'Copiar enlace'}
-                  </button>
-                </div>
-                <div className="invite-copy-row">
-                  <input type="text" readOnly value={inviteCode} aria-label="Código de invitación" />
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => void copyText(inviteCode, 'code')}
-                  >
-                    {copiedCode ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedCode ? 'Copiado' : 'Copiar código'}
-                  </button>
+          <div className="modal-form">
+            <form id="profile-form" className="modal-form" onSubmit={(e) => void handleSubmitProfile(e)}>
+              <div className="profile-avatar-row">
+                <Avatar src={avatarUrl} name={displayName.trim() || username.trim() || '?'} className="avatar-lg" />
+                <div className="profile-avatar-actions">
+                  <label className="btn-ghost btn-sm file-upload-btn">
+                    <Camera size={14} />
+                    Subir foto
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={(e) => void handleFileChange(e)}
+                      hidden
+                    />
+                  </label>
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => setAvatarUrl(null)}
+                    >
+                      <Trash2 size={14} />
+                      Quitar foto
+                    </button>
+                  )}
                 </div>
               </div>
-            )}
 
-            {error && (
-              <div className="alert-banner" role="alert">
-                {error}
-              </div>
-            )}
+              <label className="field-label">
+                Nombre visible
+                <input
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Ej. Alex"
+                  maxLength={40}
+                  disabled={saving}
+                />
+              </label>
+
+              <label className="field-label">
+                Usuario (para iniciar sesión)
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="tu_usuario"
+                  maxLength={32}
+                  disabled={saving}
+                />
+              </label>
+
+              {user.role === 'admin' && inviteCode && (
+                <div className="invite-admin-box">
+                  <div className="invite-admin-title">
+                    <Link2 size={14} />
+                    <span>Invitar amigos (solo Admin)</span>
+                  </div>
+                  <div className="invite-copy-row">
+                    <input type="text" readOnly value={inviteUrl} aria-label="Enlace de invitación" />
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => void copyText(inviteUrl, 'link')}
+                    >
+                      {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedLink ? 'Copiado' : 'Copiar enlace'}
+                    </button>
+                  </div>
+                  <div className="invite-copy-row">
+                    <input type="text" readOnly value={inviteCode} aria-label="Código de invitación" />
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => void copyText(inviteCode, 'code')}
+                    >
+                      {copiedCode ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedCode ? 'Copiado' : 'Copiar código'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {error && (
+                <div className="alert-banner" role="alert">
+                  {error}
+                </div>
+              )}
+            </form>
+
+            {/* Its own form (forms cannot nest); the profile actions stay last, tied by `form`. */}
+            <PasswordChangeForm />
 
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={onClose} disabled={saving}>
                 Cancelar
               </button>
-              <button type="submit" className="btn-primary" disabled={saving}>
+              <button type="submit" form="profile-form" className="btn-primary" disabled={saving}>
                 {saving ? 'Guardando...' : 'Guardar cambios'}
               </button>
             </div>
-          </form>
+          </div>
         ) : tab === 'sounds' ? (
           <SoundSettingsPanel />
         ) : tab === 'overlay' && showOverlayTab ? (

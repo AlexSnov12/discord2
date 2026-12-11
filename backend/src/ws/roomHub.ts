@@ -4,14 +4,15 @@ import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { fetchMediaTitle, fileTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
-import type { DB } from '../db.js';
+import { type DB, userNameSql } from '../db.js';
 import { avatarRef } from '../avatar.js';
-import { type AuthUser, isSessionActive, resolveSession, SESSION_COOKIE } from '../auth.js';
+import { type AuthUser, isSessionActive, resolveSession, SESSION_COOKIE, visibleName } from '../auth.js';
 import { hydrateMessages, listChannels, MSG_COLUMNS, type ChatMessage } from '../routes/channels.js';
 import {
   getReactions,
   getReplyPreview,
   isValidEmoji,
+  markChannelRead,
   MAX_DISTINCT_REACTIONS,
   MAX_PINS_PER_CHANNEL,
   MAX_REACTIONS_PER_USER,
@@ -130,6 +131,8 @@ export function shuffleInPlace<T>(list: T[], random: () => number = Math.random)
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** How many recent client ids are remembered per user (oldest forgotten first). */
 const CLIENT_ID_MEMORY = 200;
+/** "Escribiendo…" pings: at most one relayed per user every this many ms (clients send every ~3 s). */
+const TYPING_MIN_INTERVAL_MS = 1500;
 
 class HubError extends Error {
   constructor(
@@ -151,6 +154,16 @@ export interface RoomHub {
   selectJellyfin(item: JellyfinItem, username: string): void;
   /** Closes every WebSocket opened with this login session (after logout). Returns how many. */
   closeSession(sessionId: string): number;
+  /**
+   * Closes every WebSocket of `userId` except those of `keepSessionId` (after a password change
+   * revoked the other sessions). Returns how many.
+   */
+  closeUserSessions(userId: number, keepSessionId: string | null): number;
+  /**
+   * The user changed their profile: open sockets take the new name/avatar, everyone gets fresh
+   * presence and a `user:updated` event so already rendered messages can be renamed in place.
+   */
+  updateUser(user: AuthUser): void;
   close(): Promise<void>;
 }
 
@@ -289,6 +302,8 @@ export function attachWebSocketHub(
   const clients = new Set<Client>();
   /** userId → (clientId → message id) of recent chat sends, so a retry is acked, not re-inserted. */
   const recentClientIds = new Map<number, Map<string, { id: number; channelId: number }>>();
+  /** userId → last relayed `chat:typing` time. */
+  const lastTypingAt = new Map<number, number>();
 
   // ---- prepared statements -------------------------------------------------
   const getAvatar = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
@@ -339,7 +354,7 @@ export function attachWebSocketHub(
   );
   const lastChatReactAt = new Map<number, number>();
   const loadQueue = db.prepare(`
-    SELECT p.id, p.url, p.title, u.username AS addedBy, p.created_at AS addedAt
+    SELECT p.id, p.url, p.title, ${userNameSql('u')} AS addedBy, p.created_at AS addedAt
     FROM playlist_items p LEFT JOIN users u ON u.id = p.added_by
     ORDER BY p.position, p.id
   `);
@@ -443,7 +458,7 @@ export function attachWebSocketHub(
       } else {
         byUser.set(c.user.id, {
           id: c.user.id,
-          username: c.user.username,
+          username: visibleName(c.user),
           role: c.user.role,
           avatarUrl: avatarOfUser(c.user.id),
           voiceChannelId: c.voiceChannelId,
@@ -466,7 +481,7 @@ export function attachWebSocketHub(
     const users = new Map<number, { id: number; username: string; avatarUrl: string | null }>();
     for (const c of clients) {
       if (c.whiteboard && !users.has(c.user.id)) {
-        users.set(c.user.id, { id: c.user.id, username: c.user.username, avatarUrl: avatarOfUser(c.user.id) });
+        users.set(c.user.id, { id: c.user.id, username: visibleName(c.user), avatarUrl: avatarOfUser(c.user.id) });
       }
     }
     sendToWhiteboard({ type: 'whiteboard:peers', users: [...users.values()] });
@@ -539,7 +554,7 @@ export function attachWebSocketHub(
         id,
         channelId: channel.id,
         userId: client.user.id,
-        username: client.user.username,
+        username: visibleName(client.user),
         avatarUrl: avatarOfUser(client.user.id),
         content,
         attachmentUrl,
@@ -554,7 +569,31 @@ export function attachWebSocketHub(
         mine.set(clientId, { id, channelId: channel.id });
         if (mine.size > CLIENT_ID_MEMORY) mine.delete(mine.keys().next().value!);
       }
+      // Writing in a channel means having read it up to your own message.
+      markChannelRead(db, client.user.id, channel.id, id);
+      lastTypingAt.delete(client.user.id);
       broadcast({ type: 'chat:message', message, ...ack });
+    },
+
+    // Ephemeral "X está escribiendo…": relayed to everyone else, never stored.
+    'chat:typing': (client, msg) => {
+      const channelId = msg.channelId;
+      const channel = Number.isInteger(channelId)
+        ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
+        : undefined;
+      if (!channel || channel.type !== 'text') return;
+      const now = Date.now();
+      if (now - (lastTypingAt.get(client.user.id) ?? 0) < TYPING_MIN_INTERVAL_MS) return;
+      lastTypingAt.set(client.user.id, now);
+      const data = JSON.stringify({
+        type: 'chat:typing',
+        channelId: channel.id,
+        userId: client.user.id,
+        username: client.user.username,
+      });
+      for (const c of clients) {
+        if (c.user.id !== client.user.id && c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
+      }
     },
 
     'chat:delete': (client, msg) => {
@@ -709,7 +748,7 @@ export function attachWebSocketHub(
         reactionId: `${now}-${++reactionSeq}`,
         voiceChannelId: client.voiceChannelId,
         userId: client.user.id,
-        username: client.user.displayName || client.user.username,
+        username: visibleName(client.user),
         stickerId: sticker.id,
         streamId,
         animated: sticker.animated === 1,
@@ -734,7 +773,7 @@ export function attachWebSocketHub(
         channelId: channel.id,
         channelName: channel.name,
         fromUserId: client.user.id,
-        fromUsername: client.user.displayName || client.user.username,
+        fromUsername: visibleName(client.user),
         audioUrl: `/api/media/audio-proxy?url=${encodeURIComponent('https://www.youtube.com/watch?v=Oul16InkxWg')}`,
       };
       for (const peer of clients) {
@@ -753,7 +792,7 @@ export function attachWebSocketHub(
       const addedAt = Date.now();
       const { p } = nextQueuePosition.get() as { p: number };
       const id = Number(insertItem.run(url.href, title, client.user.id, p, addedAt).lastInsertRowid);
-      playlist.queue.push({ id, url: url.href, title, addedBy: client.user.username, addedAt });
+      playlist.queue.push({ id, url: url.href, title, addedBy: visibleName(client.user), addedAt });
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
       broadcastPlaylist();
       // Pasted link without a title: look it up in the background and rename the item.
@@ -782,7 +821,7 @@ export function attachWebSocketHub(
         let { p } = nextQueuePosition.get() as { p: number };
         for (const item of valid) {
           const id = Number(insertItem.run(item.url, item.title, client.user.id, p++, addedAt).lastInsertRowid);
-          playlist.queue.push({ id, url: item.url, title: item.title, addedBy: client.user.username, addedAt });
+          playlist.queue.push({ id, url: item.url, title: item.title, addedBy: visibleName(client.user), addedAt });
         }
       });
       insertAll();
@@ -973,7 +1012,7 @@ export function attachWebSocketHub(
       const button = msg.button === 'down' ? 'down' : 'up';
       const tool = msg.tool === 'laser' ? 'laser' : 'pointer';
       sendToWhiteboard(
-        { type: 'whiteboard:cursor', userId: client.user.id, username: client.user.username, x, y, button, tool },
+        { type: 'whiteboard:cursor', userId: client.user.id, username: visibleName(client.user), x, y, button, tool },
         client,
       );
     },
@@ -1130,6 +1169,39 @@ export function attachWebSocketHub(
     return n;
   };
 
+  const closeUserSessions = (userId: number, keepSessionId: string | null) => {
+    let n = 0;
+    for (const c of clients) {
+      if (c.user.id !== userId || c.sessionId === keepSessionId) continue;
+      c.ws.close(CLOSE_SESSION_ENDED, 'Session ended');
+      n++;
+    }
+    return n;
+  };
+
+  const updateUser = (user: AuthUser) => {
+    let online = false;
+    for (const c of clients) {
+      if (c.user.id !== user.id) continue;
+      c.user = { ...c.user, username: user.username, displayName: user.displayName ?? null, avatarUrl: user.avatarUrl ?? null };
+      online = true;
+    }
+    const name = visibleName(user);
+    broadcast({ type: 'user:updated', user: { id: user.id, username: name, avatarUrl: avatarOfUser(user.id) } });
+    if (online) broadcastPresence();
+    // The shared queue keeps the adder's name as text: refresh it from the database.
+    const names = new Map((loadQueue.all() as Array<{ id: number; addedBy: string | null }>).map((r) => [r.id, r.addedBy]));
+    let renamed = false;
+    for (const item of playlist.queue) {
+      const next = names.get(item.id);
+      if (next && next !== item.addedBy) {
+        item.addedBy = next;
+        renamed = true;
+      }
+    }
+    if (renamed) broadcastPlaylist();
+  };
+
   const heartbeat = setInterval(() => {
     for (const c of clients) {
       if (!c.alive) {
@@ -1175,6 +1247,8 @@ export function attachWebSocketHub(
       broadcastJellyfin();
     },
     closeSession,
+    closeUserSessions,
+    updateUser,
     close: async () => {
       titleQueue.close();
       clearInterval(heartbeat);

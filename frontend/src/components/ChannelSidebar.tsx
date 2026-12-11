@@ -280,7 +280,7 @@ export function ChannelSidebar({
                     ) : (
                       <div className="voice-peer-chip">
                         <Avatar src={user.avatarUrl} name={user.displayName || user.username} className="xs" />
-                        <span>{user.username}</span>
+                        <span>{user.displayName || user.username}</span>
                       </div>
                     )}
                   </div>

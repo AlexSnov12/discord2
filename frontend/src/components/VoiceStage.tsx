@@ -1017,6 +1017,8 @@ export function VoiceStage({
         }
       })
       .on(RoomEvent.Reconnected, handleRefresh)
+      // The server renames participants when someone changes their display name.
+      .on(RoomEvent.ParticipantNameChanged, handleRefresh)
       .on(RoomEvent.Disconnected, () => {
         viewerLive = false;
         if (cancelled) return;
