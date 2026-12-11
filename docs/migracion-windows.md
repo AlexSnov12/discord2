@@ -15,7 +15,7 @@ configuración de Windows**, y verifica cada paso antes de pasar al siguiente.
 | Archivo | Qué es |
 |---|---|
 | `discord2.bundle` | `git bundle` del repo con todo el historial. La rama `feat/windows-migration` ya trae `docker-compose.windows.yml` y `.gitattributes`. |
-| `secrets/.env` | Variables del stack: claves WireGuard de AirVPN, token de DuckDNS, secretos de LiveKit y JWT, contraseñas de Neko. **Es secreto: no lo muestres en el chat, no lo subas a ningún sitio ni lo commitees.** |
+| `secrets/.env` | Variables del stack: claves WireGuard de AirVPN, tokens de Cloudflare y DuckDNS, secretos de LiveKit y JWT, contraseñas de Neko. **Es secreto: no lo muestres en el chat, no lo subas a ningún sitio ni lo commitees.** |
 | `secrets/cookies/youtube-cookies.txt` | Cookies para yt-dlp (también secretas). |
 | `volumes/*.tar.gz` | Respaldos de los volúmenes Docker: `discord2_backend_data` (base SQLite: usuarios, salas, mensajes), `discord2_caddy_data` y `discord2_caddy_config` (certificados TLS) y `discord2_gluetun_data`. |
 | `docs/migracion-windows.md` | Este mismo prompt. |
@@ -27,9 +27,9 @@ este PC. En Linux estaba montado en `/mnt/media`. Averigua qué letra tiene en W
 ## Arquitectura (resumen)
 
 `docker-compose.yml` levanta: `gluetun` (VPN AirVPN por WireGuard; todos los demás servicios usan su
-red con `network_mode: service:gluetun`), `caddy` (HTTPS con reto DNS de DuckDNS y `/releases`),
+red con `network_mode: service:gluetun`), `caddy` (HTTPS con reto DNS de Cloudflare y DuckDNS, y `/releases`),
 `livekit` (SFU WebRTC), `neko` (`m1k1o/neko:chromium`, navegador compartido), `backend` (Node 22,
-SQLite y yt-dlp), `frontend` (React/Vite servido con nginx) y `duckdns` (actualiza la IP del dominio
+SQLite y yt-dlp), `frontend` (React/Vite servido con nginx) y `ddns` (actualiza la IP de los dominios
 cuando cambia la de la VPN). No hace falta abrir puertos en el router: todo entra por los puertos
 reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; léelas.
 
@@ -93,10 +93,10 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
    - `./estado.sh`: todo `Up`, con gluetun `healthy`.
    - `docker logs discord2-gluetun`: conecta a AirVPN (servidor fijo `SERVER_NAMES`, hoy `Unurgunite`)
      y aparece `local-rtc-rules: eth0:<puerto> -> <ip>`.
-   - `docker logs discord2-duckdns`: actualiza o confirma la IP.
+   - `docker logs discord2-ddns`: actualiza o confirma la IP.
    - `docker logs discord2-caddy`: sin errores de certificado.
    - `docker logs discord2-backend` y `curl -sk https://localhost:<AIRVPN_PORT_HTTPS>/api/health`.
-   - Abrir `https://disc2.duckdns.org:<AIRVPN_PORT_HTTPS>` desde otra red (por ejemplo el móvil con
+   - Abrir `https://yo.jsnov.com:<AIRVPN_PORT_HTTPS>` desde otra red (por ejemplo el móvil con
      datos): iniciar sesión, ver que siguen los mensajes y que cargan los archivos y stickers subidos.
      Probar una sala de voz y el navegador compartido (Neko).
    - Subir un archivo de prueba y comprobar que aparece en `D:\Discord2\general\` (así sabemos que el
@@ -105,11 +105,11 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
 ## Problemas conocidos y cuidados
 
 - **No dejar corriendo a la vez el servidor de Linux y el de Windows**: comparten la clave WireGuard
-  y el dominio DuckDNS, y se pelearían por la IP. En Linux el stack quedó detenido.
+  y los dominios, y se pelearían por la IP. En Linux el stack quedó detenido.
 - Si gluetun se reinicia con `docker restart` directo, los demás contenedores quedan caídos con el
   código 128: usa `./iniciar.sh` o `docker compose up -d`.
 - Si gluetun no conecta, puede que el servidor `SERVER_NAMES` esté caído: cambia el valor en `.env`.
-  Pero entonces cambia la IP pública (la seguirá DuckDNS).
+  Pero entonces cambia la IP pública (la seguirá el contenedor `ddns`).
 - Si `/dev/net/tun` o `NET_ADMIN` fallan en Docker Desktop, avísame antes de improvisar.
 - Neko sin GPU usa la CPU: si va lento, se puede bajar `NEKO_SCREEN` o `NEKO_VIDEO_BITRATE` en
   `docker-compose.windows.yml`.
@@ -142,7 +142,7 @@ montada (`infra/*`).
    - Solo Docker: `./rearmar.sh --push` (admite `--skip-tests`).
    - Docker + AppImage Linux: `./publicar.sh --push` (admite `--skip-tests` y `--force-appimage`).
    - Con `--push` **no se levanta el stack local** para no chocar con el servidor de Windows por la
-     clave WireGuard y DuckDNS. Si quieres levantarlo también en Linux, añade `--up`.
+     clave WireGuard y los tokens de DNS. Si quieres levantarlo también en Linux, añade `--up`.
 3. **Comprobar visibilidad privada:** al primer push los paquetes de GHCR se crean privados por
    defecto; confírmalo en **GitHub → tu perfil → Packages** para los tres paquetes
    (`discord2-caddy`, `discord2-backend`, `discord2-frontend`).

@@ -76,4 +76,20 @@ describe('loadConfig', () => {
     expect(config.allowedOrigins).toEqual(['https://misamigos.duckdns.org:44321']);
     expect(config.livekitPublicUrl).toBe('wss://misamigos.duckdns.org:44321/livekit');
   });
+
+  it('puts the own domain first and keeps DuckDNS allowed during the move', () => {
+    const config = loadConfig({
+      ...baseEnv,
+      SITE_DOMAIN: 'Yo.Jsnov.com.',
+      DUCKDNS_DOMAIN: 'misamigos.duckdns.org',
+      AIRVPN_PORT_HTTPS: '44321',
+    });
+    expect(config.allowedOrigins).toEqual(['https://yo.jsnov.com:44321', 'https://misamigos.duckdns.org:44321']);
+    expect(config.livekitPublicUrl).toBe('wss://yo.jsnov.com:44321/livekit');
+  });
+
+  it('uses only the own domain when DuckDNS is gone', () => {
+    const config = loadConfig({ ...baseEnv, SITE_DOMAIN: 'yo.jsnov.com', AIRVPN_PORT_HTTPS: '443' });
+    expect(config.allowedOrigins).toEqual(['https://yo.jsnov.com']);
+  });
 });

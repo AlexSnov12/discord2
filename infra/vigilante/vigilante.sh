@@ -1,7 +1,7 @@
 #!/bin/sh
 # Vigilante de gluetun (servicio `vigilante` de docker-compose.yml).
 #
-# caddy, livekit, neko, backend, frontend y duckdns comparten la red de gluetun
+# caddy, livekit, neko, backend, frontend y ddns comparten la red de gluetun
 # (network_mode: service:gluetun). Si Docker reinicia gluetun por su cuenta (crash, healthcheck,
 # reinicio del daemon), esos contenedores pierden la red y salen con código 128. Su política
 # `restart` no los recupera, porque intenta arrancarlos mientras gluetun aún no está, y

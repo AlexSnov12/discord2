@@ -92,7 +92,7 @@ Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`
    ```
 
 **Compartir la app con alguien:** el enlace estable es
-`https://disc2.duckdns.org:18178/download/discord2.AppImage` (siempre la última). Que la guarde
+`https://yo.jsnov.com:18178/download/discord2.AppImage` (siempre la última). Que la guarde
 en una carpeta suya (p. ej. `~/Aplicaciones`), le dé permiso de ejecución
 (`chmod +x discord2.AppImage`) y la abra; a partir de ahí se actualiza sola.
 
