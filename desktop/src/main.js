@@ -372,6 +372,15 @@ function createWindow() {
 
   const wc = mainWindow.webContents;
   mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  // The page cannot see a minimized or tray-hidden window (`backgroundThrottling: false`
+  // keeps it 'visible'): tell it, so it can drop video nobody can see (own share preview).
+  const reportVisibility = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    sendToRenderer(IPC.windowVisibility, {
+      visible: mainWindow.isVisible() && !mainWindow.isMinimized(),
+    });
+  };
+  for (const evt of ['show', 'hide', 'minimize', 'restore']) mainWindow.on(evt, reportVisibility);
   // The window title follows the page's document.title («Yo y los X — …», set from the
   // server's brand, live); the tray tooltip and updater dialogs use just the name.
   mainWindow.on('page-title-updated', (_event, title) => {

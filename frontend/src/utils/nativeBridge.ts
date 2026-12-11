@@ -175,6 +175,7 @@ export interface DesktopShellApi {
   getCaptureThumbnails?: () => Promise<DesktopCaptureThumbnail[]>;
   openServerSetup?: () => void;
   getDeviceInfo?: () => Promise<DesktopDeviceInfo | null>;
+  onWindowVisibility?: (cb: (payload: unknown) => void) => () => void;
 }
 
 /** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */
@@ -236,6 +237,21 @@ export async function getDesktopCaptureThumbnails(): Promise<DesktopCaptureThumb
   } catch {
     return [];
   }
+}
+
+/**
+ * Calls `cb(visible)` whenever the desktop window is hidden (tray), minimized or shown
+ * again. The page's own `document.visibilityState` cannot tell: the shell disables
+ * background throttling. Returns an unsubscribe function (a no-op in browsers and older
+ * shells, where the window counts as always visible).
+ */
+export function onDesktopWindowVisibility(cb: (visible: boolean) => void): () => void {
+  const desktop = getDesktopApi();
+  if (!desktop || typeof desktop.onWindowVisibility !== 'function') return () => undefined;
+  return desktop.onWindowVisibility((payload) => {
+    const visible = (payload as { visible?: unknown } | null)?.visible;
+    if (typeof visible === 'boolean') cb(visible);
+  });
 }
 
 /**
@@ -474,6 +490,14 @@ export class NativeBridgeClient {
 
   setParticipantMuted(identity: string, muted: boolean): Promise<unknown> {
     return this.request('set_participant_muted', { identity, muted });
+  }
+
+  /**
+   * Identities whose screen share is hidden (closed) in the UI: the engine does not
+   * download their stream audio, like Discord, which only plays a stream you watch.
+   */
+  setHiddenScreenShares(identities: string[]): Promise<unknown> {
+    return this.request('set_hidden_screen_shares', { identities });
   }
 
   startScreenShare(opts: NativeScreenShareOptions = {}): Promise<{ audio_active?: boolean } | undefined> {

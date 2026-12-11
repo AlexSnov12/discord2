@@ -8,7 +8,7 @@
 //!
 //! Methods: `get_status` (includes the participant roster), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
-//! `set_stream_volume`, `set_voice_volume`, `set_voice_leveling`,
+//! `set_stream_volume`, `set_hidden_screen_shares`, `set_voice_volume`, `set_voice_leveling`,
 //! `set_input_gain`, `get_input_level`,
 //! `list_devices`, `set_audio_settings`, `list_capture_sources`,
 //! `start_screen_share`, `stop_screen_share`.
@@ -101,6 +101,11 @@ struct SetParticipantMutedParams {
     muted: bool,
 }
 
+#[derive(Debug, Deserialize)]
+struct SetHiddenScreenSharesParams {
+    identities: Vec<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct SetAudioSettingsParams {
     #[serde(default)]
@@ -183,6 +188,7 @@ impl StartScreenShareParams {
                 .unwrap_or(d.motion),
             preview_frames: self.preview_frames.unwrap_or(d.preview_frames),
             resolution_cap: Default::default(),
+            rest: Default::default(),
         };
         let audio_mode = if self.include_application_audio {
             ScreenShareAudioMode::Application
@@ -441,6 +447,15 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
                 ok()
             })
         }
+        "set_hidden_screen_shares" => {
+            match parse_required::<SetHiddenScreenSharesParams>(method, params) {
+                Ok(p) => {
+                    client.set_hidden_screen_shares(p.identities).await;
+                    Ok(ok())
+                }
+                Err(e) => Err(e),
+            }
+        }
         "list_devices" => {
             run_blocking(|| {
                 let devices = list_audio_devices()?;
@@ -588,6 +603,7 @@ mod tests {
                 motion: true,
                 preview_frames: false,
                 resolution_cap: Default::default(),
+                rest: Default::default(),
             }
         );
     }
@@ -741,6 +757,11 @@ mod tests {
         assert_eq!(r["error"]["code"], json!(-32000));
         let r = call(&c, json!({ "id": 14, "method": "get_input_level" })).await;
         assert_eq!(r["result"], json!({ "level": 0.0 }));
+        // T7: hidden screen shares (no room: only stored).
+        let r = call(&c, json!({ "id": 15, "method": "set_hidden_screen_shares", "params": { "identities": ["user-2"] } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 16, "method": "set_hidden_screen_shares", "params": {} })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
     }
 
     #[tokio::test]

@@ -53,7 +53,7 @@ use super::pacing::{
 };
 use super::{
     fit_target_dimensions, packed_rgb_to_i420_scaled, packed_rgb_to_i420_scaled_simd, CaptureConfig,
-    CapturedI420Frame, PixelLayout,
+    CaptureRestMode, CapturedI420Frame, PixelLayout,
 };
 
 const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -396,6 +396,14 @@ struct StreamData {
     framerate: (u32, u32),
     max_framerate: (u32, u32),
     dims: Option<(u32, u32, u32, u32)>,
+    /// Set by the main loop while no simulcast layer is active (T2): buffers that still
+    /// arrive are returned unconverted.
+    resting: Rc<Cell<bool>>,
+    /// Set by the main loop when a rest ends: the next buffer restarts the stats window
+    /// and the pacer instead of averaging the rest into them.
+    resumed: Rc<Cell<bool>>,
+    /// Buffers returned unconverted while resting (stats line `rested=`).
+    rested: u64,
     stats_at: Instant,
     consumer_gone: Rc<Cell<bool>>,
     repeats: crate::capture::FrameRepeatDetector,
@@ -498,6 +506,8 @@ fn run_pipewire(
     let phase = Rc::new(Cell::new(Phase::Connecting));
     let error_msg: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let consumer_gone = Rc::new(Cell::new(false));
+    let resting = Rc::new(Cell::new(false));
+    let resumed = Rc::new(Cell::new(false));
 
     let _core_listener = {
         let phase = Rc::clone(&phase);
@@ -545,6 +555,9 @@ fn run_pipewire(
         framerate: (0, 1),
         max_framerate: (0, 1),
         dims: None,
+        resting: Rc::clone(&resting),
+        resumed: Rc::clone(&resumed),
+        rested: 0,
         stats_at: Instant::now(),
         repeats: Default::default(),
         consumer_gone: Rc::clone(&consumer_gone),
@@ -638,8 +651,45 @@ fn run_pipewire(
     );
     let _ = ready_tx.send(Ok(()));
 
+    // Rest while nobody watches (T2): with no simulcast layer active nothing is encoded,
+    // so converting frames is wasted work. `Pause` also deactivates the stream, so the
+    // compositor stops capturing and copying the screen to shared memory.
+    let rest_mode = CaptureRestMode::from_env();
+    let mut rest_started: Option<Instant> = None;
+    let mut stream_paused = false;
+
     while running.load(Ordering::Relaxed) {
         pw_loop.iterate(LOOP_TICK);
+        let want_rest = rest_mode != CaptureRestMode::Off && config.rest.is_resting();
+        match (want_rest, rest_started) {
+            (true, None) => {
+                rest_started = Some(Instant::now());
+                resting.set(true);
+                if rest_mode == CaptureRestMode::Pause {
+                    match stream.set_active(false) {
+                        Ok(()) => stream_paused = true,
+                        Err(e) => warn!(error = %e, "capture rest: could not pause the PipeWire stream; only skipping conversion"),
+                    }
+                }
+                info!(mode = ?rest_mode, stream_paused, "capture rest: on (no simulcast layer active)");
+            }
+            (false, Some(since)) => {
+                rest_started = None;
+                if stream_paused {
+                    if let Err(e) = stream.set_active(true) {
+                        warn!(error = %e, "capture rest: could not resume the PipeWire stream");
+                    }
+                    stream_paused = false;
+                }
+                resting.set(false);
+                resumed.set(true);
+                info!(
+                    rested_s = format!("{:.1}", since.elapsed().as_secs_f64()),
+                    "capture rest: off (a viewer needs frames again)"
+                );
+            }
+            _ => {}
+        }
         if consumer_gone.get() {
             info!("Video frame consumer dropped; stopping capture");
             break;
@@ -978,6 +1028,20 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
     data.delivery
         .record_delivery(now, frame_bytes, pts_ns, mono_now_ns, seq, header_discont);
     data.counters.delivered.fetch_add(1, Ordering::Relaxed);
+    if data.resting.get() {
+        data.rested += 1;
+        return;
+    }
+    if data.resumed.replace(false) {
+        // Start a fresh stats window and schedule after a rest (T2).
+        let _ = data.counters.take_report(now.duration_since(data.stats_at));
+        let _ = data.delivery.take_summary(now.duration_since(data.stats_at));
+        let _ = data.repeats.take();
+        data.rested = 0;
+        data.unreadable = 0;
+        data.stats_at = now;
+        data.pacer = FramePacer::new(data.target_fps);
+    }
     if !data.pacer.admit(now) {
         data.counters.paced_out.fetch_add(1, Ordering::Relaxed);
         return;
@@ -1120,7 +1184,8 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
          unreadable={} convert_ms_avg={:.1} convert_ms_max={:.1} scalar_conversions={} \
          src={}x{} dst={}x{} static={}/{} back={} buffer={} framerate={}/{} max_framerate={}/{} \
          convert_ms_p95={:.1} deliver_ms={:.1}/{:.1}/{:.1} slow_gaps={} seq_gaps={} \
-         bw_mbs={:.1} busy_pct={:.1} pts={}/{} pts_age_ms={} pts_jitter_ms={} resizes={}/{}",
+         bw_mbs={:.1} busy_pct={:.1} pts={}/{} pts_age_ms={} pts_jitter_ms={} resizes={}/{} \
+         rest={} rested={}",
         report.source_fps,
         report.sent_fps,
         data.target_fps,
@@ -1156,6 +1221,8 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
         pts_jitter,
         d.resizes_applied,
         d.resizes_deferred,
+        if data.resting.get() { "on" } else { "off" },
+        data.rested,
     );
     if report.converter_overloaded {
         warn!(
@@ -1167,6 +1234,7 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
         info!(stats = %line, "native capture stats");
     }
     data.unreadable = 0;
+    data.rested = 0;
     data.stats_at = now;
 }
 
