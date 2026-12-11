@@ -171,12 +171,26 @@ services:
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - JELLYFIN_USER=${JELLYFIN_USER:-}
       - JELLYFIN_MAX_BITRATE=${JELLYFIN_MAX_BITRATE:-8000000}
+      # Copias de seguridad automáticas (backend/src/backup.ts): base de datos + stickers, pizarrón y
+      # archivos del chat, al arrancar y cada día a BACKUP_HOUR (hora de TZ). Restaurar:
+      # scripts/restaurar-backup.sh. BACKUP_DIR vacío las desactiva.
+      - TZ=${TZ:-UTC}
+      - BACKUP_DIR=${BACKUP_DIR-/backups}
+      - BACKUP_KEEP_DAILY=${BACKUP_KEEP_DAILY:-7}
+      - BACKUP_KEEP_WEEKLY=${BACKUP_KEEP_WEEKLY:-4}
+      - BACKUP_HOUR=${BACKUP_HOUR:-4}
+      - BACKUP_CHAT_FILES_MAX_MB=${BACKUP_CHAT_FILES_MAX_MB:-2048}
+      - BACKUP_MIN_FREE_MB=${BACKUP_MIN_FREE_MB:-1024}
     volumes:
       - backend_data:/data
       - ./cookies:/cookies
       # Archivos subidos al chat (persistentes, en el disco del anfitrión). El usuario del
       # contenedor (node, uid 1000) debe poder escribir; ':z' reetiqueta para SELinux.
       - ${FILES_HOST_DIR:-/mnt/media/Discord2}:/media/Discord2:z
+      # Destino de las copias de seguridad: fuera del volumen de Docker y FUERA de FILES_HOST_DIR
+      # (esa carpeta la lista el explorador de archivos y la sirve Caddy). Debe existir y ser
+      # escribible por el uid 1000 (si no existe, Docker la crea como root y las copias fallan).
+      - ${BACKUP_HOST_DIR:-/mnt/media/Discord2-backups}:/backups:z
 
   frontend:
     image: ghcr.io/alexsnov12/discord2-frontend:${DISCORD2_TAG:-latest}

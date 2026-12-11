@@ -75,6 +75,25 @@ export interface AppConfig {
   /** Bitrate cap (bps) for direct play and transcodes (JELLYFIN_MAX_BITRATE). */
   jellyfinMaxBitrate: number;
   trustProxy: boolean;
+  /** Automatic backups (BACKUP_*). `dir` null = disabled. */
+  backup: BackupConfig;
+}
+
+export interface BackupConfig {
+  /** Destination folder (inside the container: the host folder mounted at /backups). Null = disabled. */
+  dir: string | null;
+  /** How many daily snapshots to keep (newest per day). */
+  keepDaily: number;
+  /** How many weekly snapshots to keep (newest per ISO week), besides the daily ones. */
+  keepWeekly: number;
+  /** Local hour (0-23, TZ) of the daily backup. Another one runs shortly after start. */
+  hour: number;
+  /** Delay before the backup made at start. */
+  startDelayMs: number;
+  /** Chat files are copied only while their total size stays under this; above it they are skipped. */
+  chatFilesMaxBytes: number;
+  /** Free space that must remain on the destination after a backup. */
+  minFreeBytes: number;
 }
 
 const MIN_JWT_SECRET_LENGTH = 16;
@@ -168,6 +187,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     errors.push(`JELLYFIN_URL must be an http(s) origin such as http://192.168.1.50:8096 (got "${jellyfinUrl}")`);
   }
 
+  const backupKeepDaily = parseIntInRange('BACKUP_KEEP_DAILY', env.BACKUP_KEEP_DAILY, 7, 1, 365, errors);
+  const backupKeepWeekly = parseIntInRange('BACKUP_KEEP_WEEKLY', env.BACKUP_KEEP_WEEKLY, 4, 0, 520, errors);
+  const backupHour = parseIntInRange('BACKUP_HOUR', env.BACKUP_HOUR, 4, 0, 23, errors);
+  const backupStartDelaySec = parseIntInRange('BACKUP_START_DELAY_SEC', env.BACKUP_START_DELAY_SEC, 120, 0, 86_400, errors);
+  const backupChatFilesMaxMb = parseIntInRange('BACKUP_CHAT_FILES_MAX_MB', env.BACKUP_CHAT_FILES_MAX_MB, 2048, 0, 10_000_000, errors);
+  const backupMinFreeMb = parseIntInRange('BACKUP_MIN_FREE_MB', env.BACKUP_MIN_FREE_MB, 1024, 0, 10_000_000, errors);
+
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
   }
@@ -234,5 +260,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jellyfinUser: nonEmpty(env.JELLYFIN_USER),
     jellyfinMaxBitrate,
     trustProxy: parseBool(env.TRUST_PROXY, true),
+    backup: {
+      dir: nonEmpty(env.BACKUP_DIR),
+      keepDaily: backupKeepDaily,
+      keepWeekly: backupKeepWeekly,
+      hour: backupHour,
+      startDelayMs: backupStartDelaySec * 1000,
+      chatFilesMaxBytes: backupChatFilesMaxMb * 1024 * 1024,
+      minFreeBytes: backupMinFreeMb * 1024 * 1024,
+    },
   };
 }
