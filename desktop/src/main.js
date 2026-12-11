@@ -39,6 +39,7 @@ const { probeEngine, resolveSecret } = require('./ipcAuth');
 const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
+const { detectLocalServer, hostResolverRule } = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
@@ -128,6 +129,15 @@ if (
   process.env.DISCORD2_OVERLAY_RELAUNCHED = '1'; // inherited by the relaunch: never loop
   relaunchApp(overlaySettings);
   app.exit(0);
+}
+
+// When the saved server runs on this PC, talk to it over loopback instead of through the VPN
+// tunnel that hides it (`src/localServer.js`): its upload is what limits screen-share viewers.
+// Must be decided before `ready`. RTC media has its own shortcut (`src/localRtc.js`).
+const localServerHost = detectLocalServer(desktopState.serverUrl);
+if (localServerHost) {
+  app.commandLine.appendSwitch('host-resolver-rules', hostResolverRule(localServerHost));
+  console.log(`[desktop] ${localServerHost} is served on this PC: using 127.0.0.1 (no VPN round trip)`);
 }
 
 function hasExecutable(name) {

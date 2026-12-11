@@ -30,6 +30,35 @@ Estado: **opción A implementada** (rama `feat/publicar-local`, OK del usuario e
   loopback, se mantiene su TCP como respaldo y el cliente **no envía** sus propios candidatos (los
   retiene hasta 2 s mientras decide). Verificado en producción: 0 cambios de par.
 
+### HTTP y WebSocket del cliente de escritorio (2026-12-11)
+
+El atajo anterior solo cubre el RTC. Todo lo demás iba por el dominio, que resuelve a la IP pública de
+AirVPN: el navegador del AppImage salía por la conexión de casa, entraba en AirVPN y bajaba por el
+túnel, y las respuestas subían por él. Medido con los contadores de `tun0` de gluetun:
+
+| Prueba | Por el dominio (antes) | Por 127.0.0.1 |
+|---|---|---|
+| `curl` 20 MB de `/download/` | 58,6 s, `tun0` tx +38 MB | 0,07 s, +0 |
+| Electron `net.fetch` 10 MB, sin caché | 19–28 s, `tun0` tx +17–21 MB | 0,18 s, ~0 (ruido de fondo) |
+
+Eso afecta a la página, el chat, la señalización de LiveKit del visor y, sobre todo, a lo pesado: el
+proxy de audio de la lista, el Cine (HLS de Jellyfin) y los ficheros.
+
+- Arreglo: `desktop/src/localServer.js`. Antes de `ready`, si el servidor guardado es un dominio
+  `https`, un proceso hijo (Electron como Node, ~130 ms) abre TLS contra `127.0.0.1:<puerto>` con ese
+  nombre y exige un **certificado válido para el dominio**. Solo si lo es se añade
+  `--host-resolver-rules=MAP <dominio> 127.0.0.1`. En el PC de un amigo no hay nada en ese puerto (o el
+  certificado no coincide) y no cambia nada. `DISCORD2_LOCAL_SERVER=0` lo desactiva.
+- Límites:
+  - Se decide al arrancar. Si la app arranca antes que el stack de Docker, esa sesión sigue por el
+    túnel hasta reiniciar la app.
+  - El motor nativo resuelve el dominio por su cuenta para la **señalización** (WebSocket de la
+    crate `livekit-api`, no vendorizada): pocos kbps por el túnel. Sus medios (voz y pantalla) ya van
+    por loopback (`local_rtc=true` en `screen-share sender stats`).
+  - Un **navegador** normal en el PC del servidor no puede usar esto. Para su HTTP bastaría
+    `127.0.0.1 <dominio>` en `/etc/hosts` (cambio del sistema), pero sus medios WebRTC seguirían por
+    el túnel: `localRtcShortcut.ts` solo se activa en el escritorio.
+
 ### Windows (Docker Desktop), 2026-12-09
 
 En Windows el atajo se decidía (`local RTC shortcut: LiveKit is on this PC`) pero nunca se usaba:
