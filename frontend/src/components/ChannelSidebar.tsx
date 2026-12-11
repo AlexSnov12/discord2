@@ -12,6 +12,7 @@ import {
   PenTool,
   RefreshCw,
   Settings,
+  Clapperboard,
 } from 'lucide-react';
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
@@ -31,6 +32,8 @@ interface ChannelSidebarProps {
   onlineUsers?: PresenceUser[];
   playlistPlaying: boolean;
   playlistCount: number;
+  /** Something is on in the «Cine compartido» (Jellyfin) activity. */
+  jellyfinPlaying?: boolean;
   onSelectTextChannel: (channelId: number) => void;
   onJoinVoiceChannel: (channelId: number) => void;
   onLeaveVoiceChannel?: () => void;
@@ -52,6 +55,7 @@ export function ChannelSidebar({
   onlineUsers = [],
   playlistPlaying,
   playlistCount,
+  jellyfinPlaying = false,
   onSelectTextChannel,
   onJoinVoiceChannel,
   onLeaveVoiceChannel,
@@ -139,6 +143,21 @@ export function ChannelSidebar({
           >
             <PenTool size={17} />
             <span className="channel-name">Pizarrón</span>
+          </button>
+
+          <button
+            type="button"
+            className={`channel-item ${activeView === 'jellyfin' ? 'active' : ''}`}
+            onClick={() => onSelectView('jellyfin')}
+            aria-label={jellyfinPlaying ? 'Cine (Jellyfin), en reproducción' : undefined}
+          >
+            <Clapperboard size={17} />
+            <span className="channel-name">Cine (Jellyfin)</span>
+            {jellyfinPlaying && (
+              <span className="badge badge-live" aria-hidden="true">
+                ▶
+              </span>
+            )}
           </button>
         </div>
 

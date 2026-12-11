@@ -15,6 +15,7 @@ import type {
   FavoriteSticker,
   User,
 } from '../types/discord.js';
+import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
 
 export class ApiError extends Error {
   status: number;
@@ -159,6 +160,30 @@ export const stickerImageUrl = (id: string) => `/api/stickers/${id}/image`;
 export const stickerSoundUrl = (id: string) => `/api/stickers/${id}/sound`;
 
 export const api = {
+  jellyfinStatus: () => requestJson<JellyfinStatus>('/api/jellyfin/status'),
+  jellyfinViews: () => requestJson<{ items: JellyfinItem[] }>('/api/jellyfin/views'),
+  jellyfinItems: (q: { parentId?: string; search?: string; start?: number; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (q.parentId) params.set('parentId', q.parentId);
+    if (q.search) params.set('search', q.search);
+    if (q.start) params.set('start', String(q.start));
+    if (q.limit) params.set('limit', String(q.limit));
+    return requestJson<{ items: JellyfinItem[]; total: number }>(`/api/jellyfin/items?${params}`);
+  },
+  jellyfinWatch: (itemId: string) =>
+    requestJson<{ ok: true }>('/api/jellyfin/watch', { method: 'POST', body: JSON.stringify({ itemId }) }),
+  jellyfinPlayback: (itemId: string, audioStreamIndex?: number) =>
+    requestJson<JellyfinPlayback>('/api/jellyfin/playback', {
+      method: 'POST',
+      body: JSON.stringify(audioStreamIndex === undefined ? { itemId } : { itemId, audioStreamIndex }),
+    }),
+  /** Ends this viewer's transcode; uses sendBeacon so it also works while the page unloads. */
+  jellyfinStop: (playSessionId: string) => {
+    const body = JSON.stringify({ playSessionId });
+    if (typeof navigator !== 'undefined' && navigator.sendBeacon?.('/api/jellyfin/playback/stop', new Blob([body], { type: 'text/plain' }))) return;
+    void fetch('/api/jellyfin/playback/stop', { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, credentials: 'include', keepalive: true }).catch(() => {});
+  },
+
   async register(input: {
     username: string;
     password: string;

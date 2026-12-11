@@ -18,11 +18,12 @@ import type {
   StickerReaction,
 } from '../types/discord.js';
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
+import { INITIAL_JELLYFIN, normalizeJellyfinState, type JellyfinState } from '../types/jellyfin.js';
 import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
 
-export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard';
+export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard' | 'jellyfin';
 
 /** Raw `whiteboard:*` server message (and errors answering one), handled by the Pizarrón panel. */
 export type WhiteboardWsMessage = Record<string, unknown> & { type: string };
@@ -189,6 +190,8 @@ export function useRoomStore() {
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
   const [playlistJoined, setPlaylistJoined] = useState(false);
+  const [jellyfin, setJellyfin] = useState<JellyfinState>(INITIAL_JELLYFIN);
+  const [jellyfinError, setJellyfinError] = useState<string | null>(null);
 
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
@@ -475,6 +478,9 @@ export function useRoomStore() {
           } else if (type === 'playlist:state') {
             setPlaylist(normalizePlaylistState(data));
             setPlaylistError(null);
+          } else if (type === 'jellyfin:state') {
+            setJellyfin(normalizeJellyfinState(data));
+            setJellyfinError(null);
           } else if (type === 'sticker:reaction') {
             const reaction = normalizeStickerReaction(data);
             if (reaction) for (const listener of stickerListenersRef.current) listener(reaction);
@@ -531,6 +537,10 @@ export function useRoomStore() {
                   ? 'URL inválida: solo se permiten enlaces http:// o https://'
                   : 'Error en tiempo real';
             if (requestType === 'sticker:react' && code !== 'COOLDOWN') setStickerCooldownUntil(0);
+            if (requestType.startsWith('jellyfin:')) {
+              setJellyfinError(errMsg);
+              return;
+            }
             if (requestType === 'chat:send' && typeof data.clientId === 'string') {
               // Shown by the composer, which keeps the draft.
               settleSend(data.clientId, new Error(errMsg));
@@ -873,6 +883,14 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  /** Shared play/pause/seek/stop of the Jellyfin activity (the title itself is picked over REST). */
+  const controlJellyfin = useCallback(
+    (action: 'play' | 'pause' | 'seek' | 'stop', positionSec?: number) => {
+      sendWs({ type: 'jellyfin:control', action, ...(positionSec !== undefined ? { positionSec } : {}) });
+    },
+    [sendWs],
+  );
+
   const removePlaylistItem = useCallback(
     (itemId: string | number) => {
       if (sendWs({ type: 'playlist:remove', itemId })) feedback('queueRemove');
@@ -963,6 +981,10 @@ export function useRoomStore() {
     onlineUsers,
     playlist,
     playlistJoined,
+    jellyfin,
+    jellyfinError,
+    clearJellyfinError: () => setJellyfinError(null),
+    controlJellyfin,
     joinPlaylist,
     leavePlaylist,
     wsStatus,

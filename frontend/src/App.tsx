@@ -5,6 +5,7 @@ import { ChannelSidebar } from './components/ChannelSidebar.js';
 import { TextChat } from './components/TextChat.js';
 import { VoiceStage } from './components/VoiceStage.js';
 import { NekoPanel } from './components/NekoPanel.js';
+import { JellyfinPanel } from './components/JellyfinPanel.js';
 import { PlaylistPanel } from './components/PlaylistPanel.js';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
@@ -150,6 +151,7 @@ export function App() {
         onlineUsers={store.onlineUsers}
         playlistPlaying={store.playlist.isPlaying}
         playlistCount={store.playlist.queue.length}
+        jellyfinPlaying={store.jellyfin.item !== null && store.jellyfin.isPlaying}
         onSelectTextChannel={store.selectTextChannel}
         onJoinVoiceChannel={store.joinVoiceChannel}
         onLeaveVoiceChannel={store.leaveVoiceChannel}
@@ -302,6 +304,16 @@ export function App() {
                   scatter
                 />
               }
+            />
+          )}
+
+          {store.activeView === 'jellyfin' && (
+            <JellyfinPanel
+              state={store.jellyfin}
+              clockOffsetMs={store.serverClockOffsetMs}
+              error={store.jellyfinError}
+              onClearError={store.clearJellyfinError}
+              onControl={store.controlJellyfin}
             />
           )}
 
