@@ -215,7 +215,7 @@ export function StickerPicker({
   layout = "popover",
 }: StickerPickerProps) {
   const isBar = layout === "bar";
-  const gridSize = useStickerGridSize();
+  const gridSize = useStickerGridSize(layout);
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
   const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
@@ -633,7 +633,7 @@ export function StickerPicker({
                 aria-label={label}
                 aria-pressed={gridSize === value}
                 title={isBar ? GRID_BAR_TITLES[value] : label}
-                onClick={() => setStickerGridSize(value)}
+                onClick={() => setStickerGridSize(layout, value)}
               >
                 <Icon size={14} />
               </button>

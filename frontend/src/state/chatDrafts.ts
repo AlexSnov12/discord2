@@ -42,8 +42,26 @@ export function setChatDraft(channelId: number, draft: ChatDraft): void {
   else drafts.set(channelId, draft);
 }
 
+/**
+ * Newest message id of the channels the user left while looking at the bottom of the chat.
+ * Coming back counts it as read, so the channel opens exactly at the bottom again even when the
+ * read marker on the server is behind (it is moved after a short pause at the bottom).
+ */
+const leftAtBottom = new Map<number, number>();
+
+export function getChatLeftAtBottom(channelId: number): number | undefined {
+  return leftAtBottom.get(channelId);
+}
+
+export function setChatLeftAtBottom(channelId: number, lastId: number | null): void {
+  if (lastId === null) leftAtBottom.delete(channelId);
+  else leftAtBottom.set(channelId, lastId);
+}
+
+/** Forgets drafts and remembered positions (logout). */
 export function clearChatDrafts(): void {
   drafts.clear();
+  leftAtBottom.clear();
 }
 
 /** Random id accepted by the server as `clientId` (crypto.randomUUID is missing on plain http). */

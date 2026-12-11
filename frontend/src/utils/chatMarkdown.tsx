@@ -3,7 +3,8 @@ import { useState, type ReactNode } from 'react';
 /**
  * Small, safe subset of Discord's markdown for chat messages, rendered as React nodes (never
  * innerHTML): ```code blocks```, `code`, **bold**, __underline__, *italic* / _italic_,
- * ~~strike~~, ||spoiler||, "> " quotes, clickable http(s) links and @mentions.
+ * ~~strike~~, ||spoiler||, "> " quotes, clickable http(s) links (also bare domains such as
+ * `ejemplo.com/ruta`, opened as https) and @mentions.
  */
 
 export interface ChatTextOptions {
@@ -14,6 +15,39 @@ export interface ChatTextOptions {
 }
 
 const URL_RE = /^https?:\/\/[^\s<]+[^\s<.,:;"')\]!?]/;
+/**
+ * Bare domain without scheme: `ejemplo.com`, `sub.dominio.es/ruta`, `www.x.org:8080/a?b`.
+ * Group 1 is the host, group 2 its TLD (checked against `BARE_TLDS`). The lookahead keeps it
+ * from ending in the middle of a word, an e-mail (`ana.es@x.com`) or a file name (`a.com.txt`).
+ */
+const BARE_DOMAIN_RE =
+  /^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}))(?::\d{2,5})?(?:[/?#][^\s<]*[^\s<.,:;"')\]!?]|\/)?(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}])/iu;
+
+/**
+ * TLDs linked without `www.`. A short list on purpose: no TLD that is also a common file
+ * extension (`.py`, `.rs`, `.md`, `.sh`, `.pl`, `.zip`, `.mov`…) so `main.py` stays text.
+ */
+const BARE_TLDS = new Set(
+  (
+    'com net org edu gov int info biz io dev app ai co me tv gg fm ly xyz site online store shop tech ' +
+    'blog page cloud club live news wiki social games music art design studio email link zone space ' +
+    'world today es eu uk de fr it pt nl be ch at se dk fi ie ru ua cn jp kr in br mx ar cl pe uy ve ec ' +
+    'bo cr gt us ca au nz cat gal eus'
+  ).split(' '),
+);
+
+/** Characters that, right before a bare domain, mean it is part of something else (mail, path…). */
+const NOT_BEFORE_BARE = /[@.\-/\\:#]/;
+
+/** Matches a bare domain at the start of `text`; null when it is not one worth linking. */
+export function matchBareDomain(text: string): string | null {
+  const m = BARE_DOMAIN_RE.exec(text);
+  if (!m) return null;
+  const host = m[1]!.toLowerCase();
+  if (!host.startsWith('www.') && !BARE_TLDS.has(m[2]!.toLowerCase())) return null;
+  return m[0];
+}
+
 const MENTION_RE = /^@([\p{L}\p{N}_.-]{1,32})/u;
 
 /** Inline delimiters, longest first so `**` wins over `*`. */
@@ -91,6 +125,20 @@ function renderInline(text: string, opts: ChatTextOptions, keyPrefix: string): R
           </a>,
         );
         i += m[0].length;
+        continue;
+      }
+    }
+
+    if (/[a-z0-9]/i.test(ch) && atBoundary(text, i) && !(i > 0 && NOT_BEFORE_BARE.test(text[i - 1]!))) {
+      const bare = matchBareDomain(rest);
+      if (bare) {
+        flush();
+        out.push(
+          <a key={key()} href={`https://${bare}`} target="_blank" rel="noopener noreferrer" className="md-link">
+            {bare}
+          </a>,
+        );
+        i += bare.length;
         continue;
       }
     }

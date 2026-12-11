@@ -24,7 +24,7 @@ Leyenda de esfuerzo: **B** bajo (horas), **M** medio (un día), **A** alto (vari
 
 | Función | Estado | Esf. | Cómo |
 | --- | --- | --- | --- |
-| Abrir en el último mensaje leído | **Hecho** | M | Tabla nueva `channel_reads` (usuario, canal, último leído). Al entrar se salta al primer no leído |
+| Abrir en el último mensaje leído | **Hecho** | M | Tabla nueva `channel_reads` (usuario, canal, último leído). Al entrar se salta al primer no leído. Si se salió del canal estando al fondo, al volver abre exactamente al fondo (se recuerda en el cliente y se marca leído al salir); mientras se está al fondo, un `ResizeObserver` mantiene la vista pegada aunque carguen imágenes, stickers o previsualizaciones |
 | Marcador «Nuevos mensajes» | **Hecho** | B | Línea magenta antes del primer no leído, se queda mientras estás en el canal |
 | Botón «ir al final» con contador | **Hecho** | B | Aparece al subir; cuenta los mensajes nuevos que hay debajo; también Esc |
 | No leídos persistentes | **Hecho** | B | Al iniciar sesión, la barra lateral muestra lo que llegó mientras no estabas |
@@ -39,7 +39,7 @@ Leyenda de esfuerzo: **B** bajo (horas), **M** medio (un día), **A** alto (vari
 | Separadores de fecha | **Hecho** | B | «Hoy», «Ayer» o fecha larga |
 | Fecha completa al pasar por la hora | **Hecho** | B | `title` + `<time dateTime>` |
 | Markdown básico | **Hecho** | B | `**negrita**`, `*cursiva*`, `__subrayado__`, `~~tachado~~`, `` `código` ``, bloques ```` ``` ````, `> cita`, `||spoiler||`. Sin `innerHTML` |
-| Enlaces clicables | **Hecho** | B | URLs http(s) abren en el navegador (`noopener`) |
+| Enlaces clicables | **Hecho** | B | URLs http(s) abren en el navegador (`noopener`); también dominios sin esquema (`jsnov.com`, `sub.dominio.es/ruta`, `www.x.org`) con una lista corta de TLD para no enlazar `archivo.txt`, `main.py` ni versiones |
 | Menciones `@usuario` | **Hecho** | B/M | Resaltado; el mensaje que te menciona se marca en magenta; autocompletado con Tab/Enter/flechas |
 | «X está escribiendo…» | **Hecho** | B | Evento WS `chat:typing` efímero (no se guarda), caduca a los 6 s |
 | Editar el último con ↑ | **Hecho** | B | Con el cuadro vacío |
