@@ -4,7 +4,7 @@ import { StickerPicker, StickerThumb } from '../src/components/StickerPicker.js'
 import { PasswordChangeForm } from '../src/components/PasswordChangeForm.js';
 import { api } from '../src/api/client.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
-import { resetStickerGridSize, STICKER_GRID_STORAGE_KEY } from '../src/utils/stickerGridSize.js';
+import { resetStickerGridSize, STICKER_GRID_STORAGE_KEY, stickerGridStorageKey } from '../src/utils/stickerGridSize.js';
 import type { StickerPack, User } from '../src/types/discord.js';
 
 const json = (body: unknown, status = 200) =>
@@ -27,6 +27,8 @@ afterEach(() => {
 describe('sticker grid size', () => {
   beforeEach(() => {
     window.localStorage.removeItem(STICKER_GRID_STORAGE_KEY);
+    window.localStorage.removeItem(stickerGridStorageKey('popover'));
+    window.localStorage.removeItem(stickerGridStorageKey('bar'));
     resetStickerGridSize();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(url === '/api/stickers' ? json({ packs }) : json({ ids: [], stickers: [] }))));
@@ -44,15 +46,39 @@ describe('sticker grid size', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Grandes (1 por fila)' }));
     expect(dialog).toHaveAttribute('data-grid', 'large');
     expect(screen.getByRole('button', { name: 'Grandes (1 por fila)' })).toHaveAttribute('aria-pressed', 'true');
-    expect(window.localStorage.getItem(STICKER_GRID_STORAGE_KEY)).toBe('large');
+    expect(window.localStorage.getItem(stickerGridStorageKey('popover'))).toBe('large');
     unmount();
 
     // A fresh session (module state forgotten) reads it back from storage.
     resetStickerGridSize();
-    render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} layout="bar" />);
+    const again = render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} />);
     expect(await screen.findByRole('dialog', { name: 'Stickers' })).toHaveAttribute('data-grid', 'large');
+    again.unmount();
+  });
+
+  it('keeps a separate size for the call bar and the chat popover', async () => {
+    const bar = render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} layout="bar" />);
+    const barDialog = await screen.findByRole('dialog', { name: 'Stickers' });
+    expect(barDialog).toHaveAttribute('data-grid', 'normal');
     // In the call bar the size counts rows.
     expect(screen.getByRole('button', { name: 'Grandes (1 por fila)' })).toHaveAttribute('title', 'Grandes (1 fila)');
+    fireEvent.click(screen.getByRole('button', { name: 'Medianos (2 por fila)' }));
+    expect(barDialog).toHaveAttribute('data-grid', 'medium');
+    expect(window.localStorage.getItem(stickerGridStorageKey('bar'))).toBe('medium');
+    bar.unmount();
+
+    render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} />);
+    expect(await screen.findByRole('dialog', { name: 'Stickers' })).toHaveAttribute('data-grid', 'normal');
+    expect(window.localStorage.getItem(stickerGridStorageKey('popover'))).toBeNull();
+  });
+
+  it('migrates the old shared value to both presentations', async () => {
+    window.localStorage.setItem(STICKER_GRID_STORAGE_KEY, 'large');
+    const pop = render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} />);
+    expect(await screen.findByRole('dialog', { name: 'Stickers' })).toHaveAttribute('data-grid', 'large');
+    pop.unmount();
+    render(<StickerPicker user={ana} onPick={() => undefined} onClose={() => undefined} layout="bar" />);
+    expect(await screen.findByRole('dialog', { name: 'Stickers' })).toHaveAttribute('data-grid', 'large');
   });
 
   it('ignores garbage in storage', async () => {

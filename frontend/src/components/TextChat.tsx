@@ -32,6 +32,8 @@ import {
   newClientId,
   setChatDraft,
   textAfterSend,
+  getChatLeftAtBottom,
+  setChatLeftAtBottom,
   type ChatDraft,
 } from '../state/chatDrafts.js';
 
@@ -323,6 +325,8 @@ export function TextChat({
   const firstIdRef = useRef<number | undefined>(undefined);
   const lastIdRef = useRef<number | undefined>(undefined);
   const pendingJumpRef = useRef<number | null>(null);
+  /** Channel just left (switch or unmount): a pending "mark as read" is sent right away. */
+  const leftChannelRef = useRef<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadingOlderRef = useRef(false);
   const [pageVisible, setPageVisible] = useState(
@@ -385,12 +389,26 @@ export function TextChat({
   const setDraft = (text: string) => setComposer((c) => ({ ...c, text, textClientId: undefined }));
   const setReplyTo = (msg: ChatMessage | null) => setComposer((c) => ({ ...c, replyTo: msg }));
 
+  /**
+   * Leaving a channel (refs still describe it): remember whether it was left at the bottom, so it
+   * reopens exactly there, and let a pending "mark as read" go out now instead of being lost.
+   */
+  const rememberBottom = (id: number) => {
+    const positionedHere = entryRef.current !== id;
+    const last = lastIdRef.current;
+    setChatLeftAtBottom(id, positionedHere && atBottomRef.current && last !== undefined ? last : null);
+    if (positionedHere) leftChannelRef.current = id;
+  };
+
   // Switching channel: park this channel's draft and bring back the other one's. Layout effect,
   // so a send finishing in between already sees the new channel in shownChannelRef.
   useLayoutEffect(() => {
     const prev = shownChannelRef.current;
     if (prev === channelId) return;
-    if (prev !== null) setChatDraft(prev, composerRef.current);
+    if (prev !== null) {
+      setChatDraft(prev, composerRef.current);
+      rememberBottom(prev);
+    }
     shownChannelRef.current = channelId;
     setComposer(channelId !== null ? getChatDraft(channelId) : EMPTY_DRAFT);
     setEditing(null);
@@ -412,7 +430,10 @@ export function TextChat({
 
   useLayoutEffect(
     () => () => {
-      if (shownChannelRef.current !== null) setChatDraft(shownChannelRef.current, composerRef.current);
+      if (shownChannelRef.current !== null) {
+        setChatDraft(shownChannelRef.current, composerRef.current);
+        rememberBottom(shownChannelRef.current);
+      }
       shownChannelRef.current = null;
     },
     [],
@@ -486,7 +507,8 @@ export function TextChat({
 
     if (entryRef.current === channelId) {
       if (!historyLoaded || waitForReadState) return;
-      const marker = lastReadId ?? 0;
+      // Left at the bottom last time: what was on screen then counts as read too.
+      const marker = Math.max(lastReadId ?? 0, getChatLeftAtBottom(channelId) ?? 0);
       const firstUnread = messages.find((m) => m.id > marker && m.userId !== currentUserId);
       // The last read message is older than what is loaded: fetch a few pages first.
       if (
@@ -521,15 +543,40 @@ export function TextChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, channelId, historyLoaded, waitForReadState, lastReadId, hasMoreHistory, divider]);
 
-  // Images and files that finish loading grow the list: stay glued to the bottom if there.
+  // Content that grows after positioning (images, stickers, link previews, fonts, the composer
+  // shrinking the list…) must not leave the view a bit above the end: while at the bottom, stay
+  // glued to it. A ResizeObserver watches the list and every row; `load` covers old browsers.
   useEffect(() => {
     const feed = feedRef.current;
     if (!feed) return;
-    const onLoad = () => {
-      if (atBottomRef.current && entryRef.current === null) feed.scrollTop = feed.scrollHeight;
+    const stick = () => {
+      if (atBottomRef.current && entryRef.current === null && restoreRef.current === null && pendingJumpRef.current === null) {
+        feed.scrollTop = feed.scrollHeight;
+      }
     };
-    feed.addEventListener('load', onLoad, true);
-    return () => feed.removeEventListener('load', onLoad, true);
+    feed.addEventListener('load', stick, true);
+    let resize: ResizeObserver | null = null;
+    let rows: MutationObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(stick);
+      resize = ro;
+      ro.observe(feed);
+      for (const child of Array.from(feed.children)) ro.observe(child);
+      if (typeof MutationObserver !== 'undefined') {
+        rows = new MutationObserver((records) => {
+          for (const r of records) {
+            r.addedNodes.forEach((n) => n instanceof Element && ro.observe(n));
+            r.removedNodes.forEach((n) => n instanceof Element && ro.unobserve(n));
+          }
+        });
+        rows.observe(feed, { childList: true });
+      }
+    }
+    return () => {
+      feed.removeEventListener('load', stick, true);
+      resize?.disconnect();
+      rows?.disconnect();
+    };
   }, [channelId]);
 
   useEffect(() => {
@@ -546,11 +593,26 @@ export function TextChat({
   const canMarkRead = !!onMarkRead;
   const newestId = messages[messages.length - 1]?.id;
   useEffect(() => {
+    // Cleanups (and their flush of the channel just left) ran already: forget it.
+    leftChannelRef.current = null;
     if (!canMarkRead || channelId === null || newestId === undefined) return;
     if (!atBottom || !pageVisible || positioned !== channelId) return;
     if (lastReadId !== null && newestId <= lastReadId) return;
-    const timer = window.setTimeout(() => onMarkReadRef.current?.(newestId), MARK_READ_DELAY_MS);
-    return () => window.clearTimeout(timer);
+    // Bound to this channel: the parent's callback marks whichever channel is active.
+    const markHere = onMarkReadRef.current;
+    let pending = true;
+    const timer = window.setTimeout(() => {
+      pending = false;
+      onMarkReadRef.current?.(newestId);
+    }, MARK_READ_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      // Left the channel while sitting at the bottom: it was seen, mark it now.
+      if (pending && leftChannelRef.current === channelId) {
+        leftChannelRef.current = null;
+        markHere?.(newestId);
+      }
+    };
   }, [canMarkRead, channelId, newestId, atBottom, pageVisible, lastReadId, positioned]);
 
   // Grow the composer with its text (Shift+Enter adds lines), up to a limit.

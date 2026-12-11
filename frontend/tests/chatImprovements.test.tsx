@@ -55,6 +55,7 @@ function renderChat(messages: ChatMessage[], props: Partial<Parameters<typeof Te
 }
 
 beforeEach(() => {
+  clearChatDrafts();
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => {
@@ -87,6 +88,28 @@ describe('chat markdown', () => {
     expect(out).toContain('<span class="md-mention me">@ana</span>');
     expect(out).toContain('<span class="md-mention">@beto</span>');
     expect(out).toContain('@nadie');
+  });
+
+  it('links bare domains as https and leaves look-alikes as text', () => {
+    const links = (text: string) =>
+      Array.from(
+        render(<div>{renderChatText(text)}</div>).container.querySelectorAll('a.md-link'),
+        (a) => [a.textContent, a.getAttribute('href')],
+      );
+    expect(links('jsnov.com')).toEqual([['jsnov.com', 'https://jsnov.com']]);
+    expect(links('mira sub.dominio.es/ruta?x=1.')).toEqual([['sub.dominio.es/ruta?x=1', 'https://sub.dominio.es/ruta?x=1']]);
+    expect(links('(www.x.org)')).toEqual([['www.x.org', 'https://www.x.org']]);
+    expect(links('www.raro.tld:8080/')).toEqual([['www.raro.tld:8080/', 'https://www.raro.tld:8080/']]);
+    expect(links('Ve a **yo.jsnov.com**, ¿vale?')).toEqual([['yo.jsnov.com', 'https://yo.jsnov.com']]);
+    expect(links('http://a.com y b.net')).toEqual([
+      ['http://a.com', 'http://a.com'],
+      ['b.net', 'https://b.net'],
+    ]);
+    // Not links: versions, files, numbers, e-mails, code, words glued to the domain.
+    expect(links('v2.6.16 archivo.txt main.py 3.14 192.168.1.1')).toEqual([]);
+    expect(links('ana@ejemplo.com ana.es@x.com')).toEqual([]);
+    expect(links('`jsnov.com` y\n```\njsnov.com\n```')).toEqual([]);
+    expect(links('foo.comx informe.com.txt /ruta/a.com x-y.com')).toEqual([['x-y.com', 'https://x-y.com']]);
   });
 
   it('detects mentions of a user outside code', () => {
@@ -133,6 +156,56 @@ describe('opening a channel at the last read message', () => {
     );
     act(() => vi.advanceTimersByTime(1000));
     expect(onMarkRead).toHaveBeenCalledWith(6);
+  });
+
+  it('reopens exactly at the bottom a channel left at the bottom, and marks it read on leaving', () => {
+    const { feed } = fakeScrollGeometry();
+    const other = { id: 2, name: 'random', type: 'text' as const };
+    const otherMsgs = [msg({ id: 50, channelId: 2, content: 'otro canal' })];
+    const { onMarkRead, rerender } = renderChat(history, { lastReadId: 3 });
+    const props = { onlineUsers: [], wsConnected: true, currentUserId: 7, onSendMessage: vi.fn(), onMarkRead };
+    // Read down to the bottom and leave before the "mark as read" pause ends.
+    fireEvent.click(screen.getByRole('button', { name: 'Ir al final, 2 mensajes nuevos' }));
+    expect(onMarkRead).not.toHaveBeenCalled();
+    rerender(<TextChat {...props} channel={other} messages={otherMsgs} lastReadId={50} />);
+    expect(onMarkRead).toHaveBeenCalledWith(5);
+    // Back (the read marker may still be behind): no divider, right at the bottom.
+    rerender(<TextChat {...props} channel={channel} messages={history} lastReadId={3} />);
+    expect(screen.queryByRole('separator', { name: 'Nuevos mensajes' })).not.toBeInTheDocument();
+    expect(feed().scrollTop).toBe(700);
+
+    // Leaving again and getting new messages meanwhile: they still open under "Nuevos".
+    rerender(<TextChat {...props} channel={other} messages={otherMsgs} lastReadId={50} />);
+    const more = [...history, msg({ id: 6, createdAt: T0 + 70 * 60_000 })];
+    rerender(<TextChat {...props} channel={channel} messages={more} lastReadId={5} />);
+    expect(screen.getByRole('separator', { name: 'Nuevos mensajes' }).nextElementSibling).toHaveAttribute('data-message-id', '6');
+  });
+
+  it('stays glued to the bottom when content grows after positioning (images, stickers, previews)', () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          observers.push(cb);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const { feed } = fakeScrollGeometry();
+    renderChat(history, { lastReadId: 5 });
+    expect(feed().scrollTop).toBe(700);
+    // A sticker below finished loading: the list grew 40px under the view.
+    feed().scrollTop = 660;
+    act(() => observers.forEach((cb) => cb()));
+    expect(feed().scrollTop).toBe(700);
+    // Scrolled up on purpose: growth no longer pulls the view down.
+    feed().scrollTop = 200;
+    fireEvent.scroll(feed());
+    act(() => observers.forEach((cb) => cb()));
+    expect(feed().scrollTop).toBe(200);
   });
 
   it('waits for the read state and the history before positioning', () => {
