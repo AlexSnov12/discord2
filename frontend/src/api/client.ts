@@ -406,6 +406,15 @@ export const api = {
     return normalizeUser(data);
   },
 
+  /** Changes the signed-in user's password; the server closes every other session of the account. */
+  async changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ revokedSessions: number }> {
+    const data = await requestJson<{ revokedSessions?: unknown }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return { revokedSessions: Number(data?.revokedSessions) || 0 };
+  },
+
   async getBrand(): Promise<{ word: string; tagline: string }> {
     return requestJson<{ word: string; tagline: string }>('/api/brand');
   },

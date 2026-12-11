@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
-import type { DB } from '../db.js';
+import { type DB, userNameSql } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { randomUUID } from 'node:crypto';
 import { youTubeVideoId } from '../urls.js';
@@ -31,7 +31,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   const findBySource = db.prepare('SELECT id FROM saved_playlists WHERE source_url = ?');
   const countPlaylists = db.prepare('SELECT COUNT(*) AS n FROM saved_playlists');
   const getPlaylist = db.prepare(
-    `SELECT p.id, p.name, p.source, p.source_url AS sourceUrl, p.created_by AS createdById, u.username AS createdBy,
+    `SELECT p.id, p.name, p.source, p.source_url AS sourceUrl, p.created_by AS createdById, ${userNameSql('u')} AS createdBy,
             p.created_at AS createdAt, p.updated_at AS updatedAt,
             (SELECT COUNT(*) FROM saved_playlist_items i WHERE i.playlist_id = p.id) AS trackCount,
             (SELECT COALESCE(SUM(duration_sec), 0) FROM saved_playlist_items i WHERE i.playlist_id = p.id) AS totalDurationSec,

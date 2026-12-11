@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import { avatarRef } from '../avatar.js';
-import type { DB } from '../db.js';
+import { type DB, userNameSql } from '../db.js';
 import { requireAdmin, requireAuth } from '../auth.js';
 import { MAX_PINS_PER_CHANNEL, getReactions, getReadStates, markChannelRead, getReplyPreview, type ReactionGroup, type ReplyPreview } from '../chatExtras.js';
 
@@ -43,7 +43,7 @@ const idParamSchema = {
 } as const;
 
 // Control characters are not allowed in channel names.
-export const MSG_COLUMNS = `m.id, m.channel_id AS channelId, m.user_id AS userId, u.username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt, m.edited_at AS editedAt, m.pinned_at AS pinnedAt, m.reply_to AS replyToId`;
+export const MSG_COLUMNS = `m.id, m.channel_id AS channelId, m.user_id AS userId, ${userNameSql('u')} AS username, u.avatar_url AS avatarData, m.content, m.attachment_url AS attachmentUrl, m.created_at AS createdAt, m.edited_at AS editedAt, m.pinned_at AS pinnedAt, m.reply_to AS replyToId`;
 
 type MessageRow = ChatMessage & { avatarData?: string | null };
 

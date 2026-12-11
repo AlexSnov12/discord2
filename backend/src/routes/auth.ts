@@ -44,6 +44,18 @@ const credentialsProps = {
 export interface AuthRouteHooks {
   /** Called after a session is revoked (logout) so open WebSockets of that session are closed. */
   onSessionRevoked?: (sessionId: string) => void;
+  /** Called after a profile change (name, username or avatar) so it reaches chat, presence and calls. */
+  onProfileUpdated?: (user: AuthUser) => void;
+  /**
+   * Called after a password change revoked every other session of `userId`, so their open
+   * WebSockets are closed (`keepSessionId` is the session that made the change).
+   */
+  onOtherSessionsRevoked?: (userId: number, keepSessionId: string) => void;
+}
+
+interface PasswordBody {
+  currentPassword: string;
+  newPassword: string;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConfig, hooks: AuthRouteHooks = {}): void {
@@ -73,6 +85,12 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const countUsers = db.prepare('SELECT COUNT(*) AS n FROM users');
   const countAdmins = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
   const insertUser = db.prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)');
+  const passwordHashOf = db.prepare('SELECT password_hash FROM users WHERE id = ?');
+  const updatePasswordStmt = db.prepare('UPDATE users SET password_hash = ? WHERE id = ?');
+  const revokeOtherSessions = db.prepare('DELETE FROM auth_sessions WHERE user_id = ? AND id != ?');
+  // Wrong "current password" attempts per account and per IP: a stolen session cannot be used
+  // to brute-force the password (same limits as the login).
+  const passwordFailures = new FailureCounter(config.loginMaxFailuresPerUser, windowMs);
 
   /** Opens a new login session and returns its token. */
   const issueSession = (user: AuthUser) => {
@@ -279,7 +297,70 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
       extendSession(db, sessionId, config.sessionTtlSec);
       const token = signToken(updated, config.jwtSecret, config.sessionTtlSec, sessionId);
       setSessionCookie(reply, token, config);
+      try {
+        hooks.onProfileUpdated?.(updated);
+      } catch (err) {
+        request.log.error({ err }, 'failed to propagate a profile change');
+      }
       return reply.send({ user: updated });
+    },
+  );
+
+  /**
+   * Changes the password of the signed-in user. The current password is required (and its
+   * failures are rate limited like logins); the new one follows the sign-up rules and gets the
+   * same scrypt hash. Every other login session of the account is closed, the current one stays
+   * open with a fresh token.
+   */
+  app.post<{ Body: PasswordBody }>(
+    '/api/auth/password',
+    {
+      preHandler: requireAuth(db, config),
+      schema: {
+        body: {
+          type: 'object',
+          required: ['currentPassword', 'newPassword'],
+          properties: {
+            currentPassword: { type: 'string', maxLength: 256 },
+            newPassword: credentialsProps.password,
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const user = request.user!;
+      const sessionId = request.sessionId!;
+      const { currentPassword, newPassword } = request.body;
+      const ipKey = `ip:${request.ip}`;
+      const userKey = `pwd:${user.id}`;
+      const wait = Math.max(ipFailures.blockedFor(ipKey), passwordFailures.blockedFor(userKey));
+      if (wait > 0) return tooMany(reply, wait);
+
+      const row = passwordHashOf.get(user.id) as { password_hash: string } | undefined;
+      if (!row || !(await verifyPassword(currentPassword, row.password_hash))) {
+        ipFailures.fail(ipKey);
+        passwordFailures.fail(userKey);
+        // 403, not 401: the session is fine, only the confirmation failed.
+        return reply.code(403).send({ error: 'Current password is incorrect' });
+      }
+      passwordFailures.clear(userKey);
+      if (newPassword === currentPassword) {
+        return reply.code(400).send({ error: 'The new password must be different' });
+      }
+
+      const passwordHash = await hashPassword(newPassword);
+      const revoked = db.transaction(() => {
+        updatePasswordStmt.run(passwordHash, user.id);
+        return revokeOtherSessions.run(user.id, sessionId).changes;
+      })();
+      extendSession(db, sessionId, config.sessionTtlSec);
+      setSessionCookie(reply, signToken(user, config.jwtSecret, config.sessionTtlSec, sessionId), config);
+      try {
+        hooks.onOtherSessionsRevoked?.(user.id, sessionId);
+      } catch (err) {
+        request.log.error({ err }, 'failed to close the WebSockets of revoked sessions');
+      }
+      return reply.send({ ok: true, revokedSessions: revoked });
     },
   );
 
