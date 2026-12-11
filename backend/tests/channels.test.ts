@@ -38,6 +38,39 @@ describe('channel & media routes', () => {
     );
   });
 
+  it('keeps a read marker per user and channel and counts unread messages from others', async () => {
+    const channelId = textChannelId();
+    const userId = (name: string) => (db.prepare('SELECT id FROM users WHERE username = ?').get(name) as { id: number }).id;
+    const insert = db.prepare('INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, ?, ?)');
+    const post = (name: string, text: string) => Number(insert.run(channelId, userId(name), text, Date.now()).lastInsertRowid);
+    const reads = async (cookie: string) => {
+      const res = await app.inject({ method: 'GET', url: '/api/channels/reads', headers: { cookie } });
+      expect(res.statusCode).toBe(200);
+      return (res.json() as { reads: { channelId: number; lastReadId: number; unread: number }[] }).reads.find(
+        (r) => r.channelId === channelId,
+      )!;
+    };
+    const old = post('admin1', 'historial viejo');
+    // First look: the existing history counts as read.
+    expect(await reads(memberCookie)).toEqual({ channelId, lastReadId: old, unread: 0 });
+    const a = post('admin1', 'uno');
+    post('member1', 'mío, no cuenta');
+    const b = post('admin1', 'dos');
+    expect((await reads(memberCookie)).unread).toBe(2);
+
+    const put = (messageId: number, cookie = memberCookie) =>
+      app.inject({ method: 'PUT', url: `/api/channels/${channelId}/read`, headers: { cookie }, payload: { messageId } });
+    expect((await put(a)).json()).toEqual({ channelId, lastReadId: a });
+    expect((await reads(memberCookie)).unread).toBe(1);
+    // Never moves back; ids past the latest message are rejected.
+    expect((await put(old)).json()).toEqual({ channelId, lastReadId: a });
+    expect((await put(b + 50)).statusCode).toBe(400);
+    expect((await put(b)).json()).toEqual({ channelId, lastReadId: b });
+    expect(await reads(memberCookie)).toEqual({ channelId, lastReadId: b, unread: 0 });
+    expect((await app.inject({ method: 'PUT', url: `/api/channels/${voiceChannelId()}/read`, headers: { cookie: memberCookie }, payload: { messageId: 1 } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/channels/reads' })).statusCode).toBe(401);
+  });
+
   it('forbids non-admins from creating or deleting channels (403)', async () => {
     const create = await app.inject({
       method: 'POST',

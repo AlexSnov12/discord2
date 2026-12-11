@@ -129,6 +129,14 @@ export function App() {
   const activeMessages = activeTextChannel
     ? store.messagesByChannel[activeTextChannel.id] ?? []
     : [];
+  const activeTextId = activeTextChannel?.id ?? null;
+  const markActiveChannelRead = (messageId: number) => {
+    if (activeTextId !== null) store.markChannelRead(activeTextId, messageId);
+  };
+  const loadOlderActive = () => (activeTextId !== null ? store.loadOlderMessages(activeTextId) : Promise.resolve([]));
+  const typingActive = () => {
+    if (activeTextId !== null) store.sendTyping(activeTextId);
+  };
 
   return (
     <div className={`app-shell${navOpen ? ' nav-open' : ''}`}>
@@ -245,6 +253,14 @@ export function App() {
               onReact={store.reactToMessage}
               onPinMessage={store.pinChatMessage}
               pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
+              lastReadId={store.lastReadByChannel[activeTextChannel?.id ?? -1] ?? null}
+              waitForReadState={!store.readStatesLoaded}
+              onMarkRead={markActiveChannelRead}
+              historyLoaded={store.historyByChannel[activeTextChannel?.id ?? -1]?.loaded ?? false}
+              hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
+              onLoadOlder={loadOlderActive}
+              typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
+              onTyping={typingActive}
             />
           )}
 

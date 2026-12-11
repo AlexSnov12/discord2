@@ -11,6 +11,7 @@ import type {
   ChannelType,
   ChatMessage,
   ClientWsMessage,
+  TypingUser,
   PlaylistItem,
   PlaylistState,
   PresenceUser,
@@ -163,6 +164,18 @@ export function mergeHistory(cached: ChatMessage[] | undefined, fresh: ChatMessa
   ];
 }
 
+/** Messages per history page (the server's default `limit`). */
+export const HISTORY_PAGE = 50;
+/** How long a "X está escribiendo…" ping lasts without a new one. */
+export const TYPING_TTL_MS = 6000;
+
+export interface ChannelHistory {
+  /** The latest page has been loaded at least once. */
+  loaded: boolean;
+  /** There are older messages on the server than the oldest one loaded. */
+  hasMore: boolean;
+}
+
 /** Login/register error text; 429 = too many failed attempts (backend rate limit). */
 function authErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.status === 429) {
@@ -186,6 +199,17 @@ export function useRoomStore() {
 
   const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
   const [pinsByChannel, setPinsByChannel] = useState<Record<number, ChatMessage[]>>({});
+  const [historyByChannel, setHistoryByChannel] = useState<Record<number, ChannelHistory>>({});
+  /** Last message read per text channel (persisted on the server, per user). */
+  const [lastReadByChannel, setLastReadByChannel] = useState<Record<number, number>>({});
+  /** The first read-state request has finished (successfully or not). */
+  const [readStatesLoaded, setReadStatesLoaded] = useState(false);
+  const [typingByChannel, setTypingByChannel] = useState<Record<number, Array<TypingUser & { until: number }>>>({});
+  const messagesRef = useRef(messagesByChannel);
+  messagesRef.current = messagesByChannel;
+  const lastReadRef = useRef(lastReadByChannel);
+  lastReadRef.current = lastReadByChannel;
+  const loadingOlderRef = useRef<Map<number, Promise<ChatMessage[]>>>(new Map());
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
   const [playlistJoined, setPlaylistJoined] = useState(false);
@@ -244,6 +268,15 @@ export function useRoomStore() {
     try {
       const history = await api.getChannelMessages(channelId);
       loadedChannelsRef.current.add(channelId);
+      const cached = messagesRef.current[channelId] ?? [];
+      const keepsOlder = history.length > 0 && cached.some((m) => m.id < history[0]!.id);
+      setHistoryByChannel((prev) => ({
+        ...prev,
+        [channelId]: {
+          loaded: true,
+          hasMore: keepsOlder ? (prev[channelId]?.hasMore ?? true) : history.length >= HISTORY_PAGE,
+        },
+      }));
       setMessagesByChannel((prev) => ({
         ...prev,
         [channelId]: mergeHistory(prev[channelId], history),
@@ -256,6 +289,73 @@ export function useRoomStore() {
       const msg = err instanceof Error ? err.message : 'No se pudo cargar el historial del canal';
       setAppError(msg);
     }
+  }, []);
+
+  /** Loads the page of history before the oldest loaded message; resolves with that page. */
+  const loadOlderMessages = useCallback((channelId: number): Promise<ChatMessage[]> => {
+    const running = loadingOlderRef.current.get(channelId);
+    if (running) return running;
+    const oldest = messagesRef.current[channelId]?.[0]?.id;
+    if (oldest === undefined) return Promise.resolve([]);
+    const job = api
+      .getChannelMessages(channelId, oldest)
+      .then((page) => {
+        setHistoryByChannel((prev) => ({
+          ...prev,
+          [channelId]: { loaded: true, hasMore: page.length >= HISTORY_PAGE },
+        }));
+        if (page.length > 0) {
+          setMessagesByChannel((prev) => {
+            const existing = prev[channelId] ?? [];
+            const known = new Set(existing.map((m) => m.id));
+            return { ...prev, [channelId]: [...page.filter((m) => !known.has(m.id)), ...existing] };
+          });
+        }
+        return page;
+      })
+      .catch((err: unknown) => {
+        setAppError(err instanceof Error ? err.message : 'No se pudo cargar el historial anterior');
+        return [] as ChatMessage[];
+      })
+      .finally(() => loadingOlderRef.current.delete(channelId));
+    loadingOlderRef.current.set(channelId, job);
+    return job;
+  }, []);
+
+  /** Read markers and unread counts from the server (what arrived while this user was away). */
+  const refreshReadStates = useCallback(async () => {
+    try {
+      const reads = await api.getReadStates();
+      setLastReadByChannel((prev) => {
+        const next = { ...prev };
+        for (const r of reads) next[r.channelId] = Math.max(next[r.channelId] ?? 0, r.lastReadId);
+        return next;
+      });
+      setUnreadByChannel((prev) => {
+        const next = { ...prev };
+        for (const r of reads) {
+          const looking =
+            viewingChannelRef.current === r.channelId &&
+            (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+          if (r.unread > 0 && !looking) next[r.channelId] = Math.max(next[r.channelId] ?? 0, r.unread);
+        }
+        return next;
+      });
+    } catch {
+      // Without read states the chat still works: it just opens at the bottom.
+    } finally {
+      setReadStatesLoaded(true);
+    }
+  }, []);
+
+  /** Moves this user's read marker in a channel forward (local at once, then on the server). */
+  const markChannelRead = useCallback((channelId: number, messageId: number) => {
+    if ((lastReadRef.current[channelId] ?? 0) >= messageId) return;
+    lastReadRef.current = { ...lastReadRef.current, [channelId]: messageId };
+    setLastReadByChannel((prev) =>
+      (prev[channelId] ?? 0) >= messageId ? prev : { ...prev, [channelId]: messageId },
+    );
+    api.markChannelRead(channelId, messageId).catch(() => undefined);
   }, []);
 
   const refreshChannels = useCallback(async () => {
@@ -305,6 +405,10 @@ export function useRoomStore() {
       setPlaylist(INITIAL_PLAYLIST);
       setPlaylistJoined(false);
       setPinsByChannel({});
+      setHistoryByChannel({});
+      setLastReadByChannel({});
+      setReadStatesLoaded(false);
+      setTypingByChannel({});
       setUnreadByChannel({});
       loadedChannelsRef.current.clear();
       clearChatDrafts();
@@ -314,7 +418,8 @@ export function useRoomStore() {
     refreshChannels().catch((err) => {
       setAppError(err instanceof Error ? err.message : 'Error cargando canales');
     });
-  }, [user, refreshChannels]);
+    void refreshReadStates();
+  }, [user, refreshChannels, refreshReadStates]);
 
   // Load message history when activeChannelId changes
   useEffect(() => {
@@ -360,6 +465,7 @@ export function useRoomStore() {
           const current = activeChannelRef.current;
           loadedChannelsRef.current = new Set();
           if (current !== null) void loadMessages(current);
+          void refreshReadStates();
         }
         if (activeVoiceRef.current !== null) {
           socket.send(JSON.stringify({ type: 'voice:join', channelId: activeVoiceRef.current }));
@@ -400,6 +506,11 @@ export function useRoomStore() {
               setUnreadByChannel((prev) => ({ ...prev, [msg.channelId]: (prev[msg.channelId] ?? 0) + 1 }));
               feedback('message');
             }
+            setTypingByChannel((prev) => {
+              const list = prev[msg.channelId];
+              if (!list?.some((t) => t.userId === msg.userId)) return prev;
+              return { ...prev, [msg.channelId]: list.filter((t) => t.userId !== msg.userId) };
+            });
             setMessagesByChannel((prev) => {
               const existing = prev[msg.channelId] ?? [];
               if (existing.some((m) => m.id === msg.id)) {
@@ -410,6 +521,16 @@ export function useRoomStore() {
                 [msg.channelId]: [...existing, msg],
               };
             });
+          } else if (type === 'chat:typing') {
+            const channelId = Number(data.channelId);
+            const userId = Number(data.userId);
+            if (Number.isInteger(channelId) && Number.isInteger(userId) && userId !== userIdRef.current) {
+              const entry = { userId, username: String(data.username ?? ''), until: Date.now() + TYPING_TTL_MS };
+              setTypingByChannel((prev) => ({
+                ...prev,
+                [channelId]: [...(prev[channelId] ?? []).filter((t) => t.userId !== userId), entry],
+              }));
+            }
           } else if (type === 'chat:edited') {
             const channelId = Number(data.channelId);
             const messageId = Number(data.messageId);
@@ -598,7 +719,7 @@ export function useRoomStore() {
         wsRef.current = null;
       }
     };
-  }, [user, loadMessages, settleSend, failAllSends]);
+  }, [user, loadMessages, settleSend, failAllSends, refreshReadStates]);
 
   const sendWs = useCallback((payload: ClientWsMessage): boolean => {
     const socket = wsRef.current;
@@ -608,6 +729,33 @@ export function useRoomStore() {
     }
     socket.send(JSON.stringify(payload));
     return true;
+  }, []);
+
+  // "Escribiendo…" entries expire on their own: wake up at the next expiry and drop them.
+  useEffect(() => {
+    const all = Object.values(typingByChannel).flat();
+    if (all.length === 0) return;
+    const next = Math.min(...all.map((t) => t.until));
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      setTypingByChannel((prev) => {
+        const out: typeof prev = {};
+        for (const [id, list] of Object.entries(prev)) {
+          const alive = list.filter((t) => t.until > now);
+          if (alive.length > 0) out[Number(id)] = alive;
+        }
+        return out;
+      });
+    }, Math.max(50, next - Date.now() + 20));
+    return () => window.clearTimeout(timer);
+  }, [typingByChannel]);
+
+  /** Tells the others this user is writing in a channel (silently skipped while offline). */
+  const sendTyping = useCallback((channelId: number) => {
+    const socket = wsRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'chat:typing', channelId } satisfies ClientWsMessage));
+    }
   }, []);
 
   const login = useCallback(async (username: string, password: string) => {
@@ -958,6 +1106,13 @@ export function useRoomStore() {
     setActiveView,
     messagesByChannel,
     pinsByChannel,
+    historyByChannel,
+    loadOlderMessages,
+    lastReadByChannel,
+    readStatesLoaded,
+    markChannelRead,
+    typingByChannel,
+    sendTyping,
     unreadByChannel,
     setViewingTextChannel,
     onlineUsers,

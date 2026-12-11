@@ -80,3 +80,56 @@ export function getReplyPreview(db: DB, id: number | null | undefined): ReplyPre
     hasAttachment: row.hasAttachment === 1,
   };
 }
+
+/** Unread counts stop here: the badge shows "99+" anyway. */
+export const MAX_UNREAD_COUNT = 100;
+
+/**
+ * Moves a user's read marker in a channel forward (never back) to `messageId`.
+ * Returns the marker now stored.
+ */
+export function markChannelRead(db: DB, userId: number, channelId: number, messageId: number): number {
+  db.prepare(
+    `INSERT INTO channel_reads (user_id, channel_id, last_read_id, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id, channel_id) DO UPDATE SET
+       last_read_id = MAX(last_read_id, excluded.last_read_id),
+       updated_at = excluded.updated_at`,
+  ).run(userId, channelId, messageId, Date.now());
+  const row = db
+    .prepare('SELECT last_read_id AS id FROM channel_reads WHERE user_id = ? AND channel_id = ?')
+    .get(userId, channelId) as { id: number };
+  return row.id;
+}
+
+export interface ChannelReadState {
+  channelId: number;
+  lastReadId: number;
+  /** Messages from others after the marker, capped at MAX_UNREAD_COUNT. */
+  unread: number;
+}
+
+/**
+ * Read state of every text channel for a user. A channel without a marker yet counts as read
+ * up to its latest message (and that marker is stored), so nobody starts with old history unread.
+ */
+export function getReadStates(db: DB, userId: number): ChannelReadState[] {
+  const channels = db.prepare("SELECT id FROM channels WHERE type = 'text'").all() as Array<{ id: number }>;
+  const getMarker = db.prepare('SELECT last_read_id AS id FROM channel_reads WHERE user_id = ? AND channel_id = ?');
+  const lastId = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE channel_id = ?');
+  const countUnread = db.prepare(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT 1 FROM messages WHERE channel_id = ? AND id > ? AND user_id != ? LIMIT ${MAX_UNREAD_COUNT}
+     )`,
+  );
+  return db.transaction(() =>
+    channels.map(({ id }) => {
+      const marker = getMarker.get(userId, id) as { id: number } | undefined;
+      if (!marker) {
+        const latest = (lastId.get(id) as { id: number }).id;
+        return { channelId: id, lastReadId: markChannelRead(db, userId, id, latest), unread: 0 };
+      }
+      const { n } = countUnread.get(id, marker.id, userId) as { n: number };
+      return { channelId: id, lastReadId: marker.id, unread: n };
+    }),
+  )();
+}
