@@ -1867,12 +1867,29 @@ fn copy_plane(src: &[u8], width: usize, rows: usize, dst: &mut [u8], dst_stride:
     }
 }
 
+/// Environment variable that turns dynacast off (`1`/`true`), as an emergency switch.
+const NO_DYNACAST_ENV: &str = "DISCORD2_NO_DYNACAST";
+
+/// Whether dynacast is enabled, given the value of [`NO_DYNACAST_ENV`].
+fn dynacast_enabled(no_dynacast: Option<&str>) -> bool {
+    !matches!(
+        no_dynacast.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1") | Some("true")
+    )
+}
+
 /// Room options for the native client: disable `auto_subscribe` so the engine only
 /// subscribes to remote audio tracks and never downloads remote video (the WebView's
 /// viewer session handles video, V1).
+///
+/// Dynacast (audit 2, T1): the Rust SDK ships it disabled, so the engine ignored the SFU's
+/// `SubscribedQualityUpdate` and kept encoding and uploading every simulcast layer even
+/// with nobody watching (~11 Mbps and 2-3 VAAPI sessions at 1080p). With it, layers no
+/// subscriber needs are paused (`encoding.active = false`).
 fn native_room_options() -> RoomOptions {
     let mut opts = RoomOptions::default();
     opts.auto_subscribe = false;
+    opts.dynacast = dynacast_enabled(std::env::var(NO_DYNACAST_ENV).ok().as_deref());
     opts
 }
 
@@ -2331,6 +2348,15 @@ mod tests {
             (VideoCodec::H264, VideoEncoderBackend::Vaapi),
         );
         assert_eq!(screen_video.stream, screen_audio.stream);
+    }
+
+    #[test]
+    fn dynacast_is_on_unless_disabled_by_env() {
+        assert!(dynacast_enabled(None));
+        assert!(dynacast_enabled(Some("")));
+        assert!(dynacast_enabled(Some("0")));
+        assert!(!dynacast_enabled(Some("1")));
+        assert!(!dynacast_enabled(Some(" TRUE ")));
     }
 
     #[test]
