@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex, MutexGuard,
 };
 
@@ -83,14 +83,10 @@ impl Default for ParticipantSettings {
 #[derive(Debug)]
 struct ParticipantState {
     buffer: VecDeque<i16>,
-    /// Per-voice leveling ("igualar volumen de voces"), used only when enabled.
-    leveler: SpeechAgc,
     /// `false` after running dry: waits for the prebuffer before playing again.
     playing: bool,
     /// Fade the first samples in (set when playback resumes after a gap).
     fade_in: bool,
-    /// What arrived from the network for this track (diagnosis).
-    received: ReceivedStats,
     /// Playback speed correction (1.0 = none) and fractional read position.
     ratio: f64,
     frac: f64,
@@ -235,15 +231,28 @@ pub struct MixerStats {
     pub tracks: Vec<TrackStats>,
 }
 
+/// Per-track state touched only by the producer (the LiveKit pump), behind its own lock
+/// so leveling and measurements never hold the lock the output callback needs (T10).
+#[derive(Debug, Default)]
+struct ProducerState {
+    /// Per-voice leveling ("igualar volumen de voces"), used only when enabled.
+    leveler: SpeechAgc,
+    /// What arrived from the network for this track (diagnosis).
+    received: ReceivedStats,
+}
+
+thread_local! {
+    /// Conversion / leveling scratch of the producer threads (no allocation per frame).
+    static PUSH_SCRATCH: std::cell::RefCell<Vec<i16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Default for ParticipantState {
     fn default() -> Self {
         Self {
             buffer: VecDeque::new(),
-            leveler: SpeechAgc::default(),
             // A new track starts right away; the cushion is rebuilt only after a gap.
             playing: true,
             fade_in: false,
-            received: ReceivedStats::default(),
             ratio: 1.0,
             frac: 0.0,
             window_min_margin: usize::MAX,
@@ -308,6 +317,12 @@ pub struct AudioMixer {
     /// Latency from the mixer to the DAC (µs), published by the output callback;
     /// the echo canceller uses it as its delay hint.
     output_latency_us: AtomicU32,
+    /// Absolute end of the mixed output and end of its last non-silent block (internal
+    /// frames), so the echo canceller can skip copying a silent reference (T12).
+    out_total: AtomicU64,
+    out_audible_end: AtomicU64,
+    /// Producer-side state per mixer key (see [`ProducerState`]).
+    producers: Mutex<HashMap<String, ProducerState>>,
     state: Mutex<MixerState>,
 }
 
@@ -328,6 +343,9 @@ impl AudioMixer {
             input: Arc::new(InputControls::default()),
             voice_leveling: AtomicBool::new(false),
             output_latency_us: AtomicU32::new(0),
+            out_total: AtomicU64::new(0),
+            out_audible_end: AtomicU64::new(0),
+            producers: Mutex::new(HashMap::new()),
             state: Mutex::new(MixerState::default()),
         })
     }
@@ -357,7 +375,17 @@ impl AudioMixer {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    fn lock_producers(&self) -> MutexGuard<'_, HashMap<String, ProducerState>> {
+        self.producers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// Queues interleaved PCM from a remote participant.
+    ///
+    /// Mono input at the mixer rate (remote microphones, T13) is up-mixed while it is
+    /// queued; anything else is converted first. Measurements and per-voice leveling run
+    /// before the playback lock is taken, so the output callback never waits on them.
     pub fn push_remote_samples(
         &self,
         participant_id: &str,
@@ -368,45 +396,72 @@ impl AudioMixer {
         if samples.is_empty() || sample_rate == 0 || channels == 0 {
             return;
         }
+        PUSH_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            self.push_with_scratch(participant_id, samples, sample_rate, channels, &mut scratch);
+        });
+    }
 
-        // Convert outside the lock.
-        let converted;
-        let data: &[i16] = if sample_rate == self.sample_rate && channels == self.channels {
-            let usable = samples.len() - samples.len() % channels as usize;
-            &samples[..usable]
-        } else {
-            converted = resample_linear_i16(
-                samples,
-                sample_rate,
-                channels,
-                self.sample_rate,
-                self.channels,
-            );
-            &converted
-        };
-        if data.is_empty() {
+    fn push_with_scratch(
+        &self,
+        participant_id: &str,
+        samples: &[i16],
+        sample_rate: u32,
+        channels: u16,
+        scratch: &mut Vec<i16>,
+    ) {
+        let ch = self.channels as usize;
+        let in_ch = channels as usize;
+        // Leveling applies to microphones only (stream audio keys look like `identity#sid`).
+        let level = self.voice_leveling() && !participant_id.contains('#');
+
+        // The queued audio is in `data_ch` channels at the mixer rate (1 or `ch`): the
+        // input itself, or `scratch` when it had to be converted or will be leveled.
+        let direct = sample_rate == self.sample_rate && (in_ch == ch || in_ch == 1);
+        let usable = samples.len() - samples.len() % in_ch;
+        let data_ch = if direct { in_ch } else { ch };
+        let use_scratch = !direct || level;
+        if !direct {
+            resample_linear_into(samples, sample_rate, channels, self.sample_rate, self.channels, scratch);
+        } else if level {
+            scratch.clear();
+            scratch.extend_from_slice(&samples[..usable]);
+        }
+        if (use_scratch && scratch.is_empty()) || (!use_scratch && usable == 0) {
             return;
         }
 
-        let ch = self.channels as usize;
-        // Leveling applies to microphones only (stream audio keys look like `identity#sid`).
-        let level = self.voice_leveling() && !participant_id.contains('#');
-        let mut leveled = Vec::new();
-        let mut state = self.lock();
-        let participant = state
-            .participants
-            .entry(participant_id.to_string())
-            .or_default();
-        let frame_len = (self.sample_rate as usize / 100 * ch).max(ch);
-        for frame in data.chunks(frame_len) {
-            participant.received.observe(frame);
+        {
+            let mut producers = self.lock_producers();
+            let producer = match producers.get_mut(participant_id) {
+                Some(p) => p,
+                None => producers.entry(participant_id.to_string()).or_default(),
+            };
+            let data: &[i16] = if use_scratch { scratch } else { &samples[..usable] };
+            let frame_len = (self.sample_rate as usize / 100 * data_ch).max(data_ch);
+            for frame in data.chunks(frame_len) {
+                producer.received.observe(frame);
+            }
+            if level {
+                producer.leveler.process(scratch);
+            }
         }
-        if level {
-            leveled.extend_from_slice(data);
-            participant.leveler.process(&mut leveled);
-            participant.buffer.extend(leveled.iter().copied());
-        } else {
+        let data: &[i16] = if use_scratch { scratch } else { &samples[..usable] };
+
+        let mut state = self.lock();
+        let participant = match state.participants.get_mut(participant_id) {
+            Some(p) => p,
+            None => state.participants.entry(participant_id.to_string()).or_default(),
+        };
+        if data_ch == ch {
             participant.buffer.extend(data.iter().copied());
+        } else {
+            // Mono → `ch` channels: duplicate each sample.
+            for &v in data {
+                for _ in 0..ch {
+                    participant.buffer.push_back(v);
+                }
+            }
         }
 
         let len = participant.buffer.len();
@@ -432,6 +487,7 @@ impl AudioMixer {
 
     /// Forgets a participant's buffered audio (their local volume and mute stay).
     pub fn remove_participant(&self, participant_id: &str) {
+        self.lock_producers().remove(participant_id);
         self.lock().participants.remove(participant_id);
     }
 
@@ -469,8 +525,8 @@ impl AudioMixer {
     /// are raised, loud ones tamed). Resets each voice's leveler on change.
     pub fn set_voice_leveling(&self, enabled: bool) {
         if self.voice_leveling.swap(enabled, Ordering::Relaxed) != enabled {
-            for participant in self.lock().participants.values_mut() {
-                participant.leveler = SpeechAgc::new();
+            for producer in self.lock_producers().values_mut() {
+                producer.leveler = SpeechAgc::new();
             }
         }
     }
@@ -563,6 +619,8 @@ impl AudioMixer {
             block,
             ..
         } = &mut *state;
+        let mut audible_flag = false;
+        let audible = &mut audible_flag;
         for (key, participant) in participants.iter_mut() {
             let avail_frames = participant.buffer.len() / ch;
             participant.playout.per_ms = per_ms;
@@ -601,18 +659,6 @@ impl AudioMixer {
             if n == 0 {
                 continue;
             }
-            block.clear();
-            if starving || (participant.ratio == 1.0 && participant.frac == 0.0) {
-                block.extend(participant.buffer.drain(..n));
-            } else {
-                read_stretched(&participant.buffer, ch, participant.frac, participant.ratio, in_frames, block);
-                let exact = participant.frac + in_frames as f64 * participant.ratio;
-                participant.buffer.drain(..consume * ch);
-                participant.frac = exact - consume as f64;
-            }
-            if !starving {
-                drift_step(participant, avail_frames - consume.min(avail_frames), in_frames, window_frames, per_ms);
-            }
             // Voices and stream audio are summed apart: streams get their own volume
             // (by identity) and their own limiter below.
             let stream_identity = key.split_once('#').map(|(identity, _)| identity);
@@ -624,6 +670,26 @@ impl AudioMixer {
             } else {
                 local.volume * voice_volume
             };
+            let exact_path = starving || (participant.ratio == 1.0 && participant.frac == 0.0);
+            block.clear();
+            if exact_path {
+                if gain > 0.0 {
+                    block.extend(participant.buffer.drain(..n));
+                } else {
+                    // T12: silenced (deafened, muted, volume 0): consume without copying.
+                    participant.buffer.drain(..n);
+                }
+            } else {
+                if gain > 0.0 {
+                    read_stretched(&participant.buffer, ch, participant.frac, participant.ratio, in_frames, block);
+                }
+                let exact = participant.frac + in_frames as f64 * participant.ratio;
+                participant.buffer.drain(..consume * ch);
+                participant.frac = exact - consume as f64;
+            }
+            if !starving {
+                drift_step(participant, avail_frames - consume.min(avail_frames), in_frames, window_frames, per_ms);
+            }
             let target = if stream_identity.is_some() {
                 has_stream = true;
                 &mut *stream_accum
@@ -631,6 +697,7 @@ impl AudioMixer {
                 &mut *accum
             };
             if gain > 0.0 {
+                *audible = true;
                 let unity = (gain - 1.0).abs() < f32::EPSILON;
                 let fade_out_from = if starving {
                     n_frames.saturating_sub(fade_frames)
@@ -675,10 +742,16 @@ impl AudioMixer {
         // Output stage: a peak limiter (instant attack, smooth
         // release, gain ramped across the block) and a soft clipper, so boosted
         // voices or several loud people at once never hard-clip.
-        let peak = state
-            .accum
-            .iter()
-            .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE).abs()));
+        // T12: nothing audible this block (silence, deafened, everyone muted): the
+        // limiter only recovers and the output is zeros, without per-sample work.
+        let peak = if audible_flag {
+            state
+                .accum
+                .iter()
+                .fold(0.0f32, |m, &v| m.max((v as f32 * SCALE).abs()))
+        } else {
+            0.0
+        };
         let (prev_gain, next_gain) = limiter_step(
             1.0 - state.limiter_reduction,
             peak,
@@ -692,6 +765,10 @@ impl AudioMixer {
 
         let MixerState { accum, mixed, soft_clipped, .. } = &mut *state;
         mixed.clear();
+        // Also true for decoded silence (DTX): a zero peak means an all-zero mix.
+        if peak == 0.0 {
+            mixed.resize(in_len, 0);
+        } else {
         mixed.extend(accum.iter().enumerate().map(|(i, &v)| {
             let g = gain_ramp(prev_gain, next_gain, i / ch, in_frames);
             let x = v as f32 * SCALE * g;
@@ -703,10 +780,15 @@ impl AudioMixer {
                 .round()
                 .clamp(i16::MIN as f32, i16::MAX as f32) as i16
         }));
+        }
 
         // Keep the recent-output history (zeros while deafened).
         state.recent.extend(state.mixed.iter().copied());
         state.total_frames += in_frames as u64;
+        if peak > 0.0 {
+            self.out_audible_end.store(state.total_frames, Ordering::Relaxed);
+        }
+        self.out_total.store(state.total_frames, Ordering::Release);
         if state.recent.len() > self.snapshot_capacity {
             let excess = state.recent.len() - self.snapshot_capacity;
             state.recent.drain(..excess);
@@ -729,17 +811,28 @@ impl AudioMixer {
 
     /// Returns (and resets) the playback and per-track reception counters.
     pub fn take_stats(&self) -> MixerStats {
+        // Producer side first (never both locks at once).
+        let mut received: HashMap<String, ReceivedStats> = self
+            .lock_producers()
+            .iter_mut()
+            .map(|(k, p)| (k.clone(), p.received.take()))
+            .collect();
         let mut state = self.lock();
         let mut tracks: Vec<TrackStats> = state
             .participants
             .iter_mut()
             .map(|(k, p)| TrackStats {
                 key: k.clone(),
-                received: p.received.take(),
+                received: received.remove(k).unwrap_or_default(),
                 playout: p.playout.take(),
             })
-            .filter(|t| t.received.frames > 0 || t.playout.requests > 0 || t.playout.trims > 0)
             .collect();
+        tracks.extend(received.into_iter().map(|(key, received)| TrackStats {
+            key,
+            received,
+            playout: PlayoutStats::default(),
+        }));
+        tracks.retain(|t| t.received.frames > 0 || t.playout.requests > 0 || t.playout.trims > 0);
         tracks.sort_by(|a, b| a.key.cmp(&b.key));
         MixerStats {
             underruns: std::mem::take(&mut state.underruns),
@@ -770,10 +863,19 @@ impl AudioMixer {
     /// from absolute frame `from_frame` up to the newest mixed frame. When
     /// `from_frame` is older than the retained history, `start_frame` is the
     /// oldest frame still available (callers detect the gap by comparing).
+    #[cfg(test)]
     pub fn output_since(&self, from_frame: u64) -> (u64, Vec<i16>) {
         let mut out = Vec::new();
         let start = self.output_since_into(from_frame, &mut out);
         (start, out)
+    }
+
+    /// `Some(end)` when everything mixed from absolute frame `from_frame` up to `end`
+    /// (the newest frame) is digital silence; lock-free, so the echo canceller can feed
+    /// zeros without copying the history.
+    pub fn silent_output_until(&self, from_frame: u64) -> Option<u64> {
+        let end = self.out_total.load(Ordering::Acquire);
+        (self.out_audible_end.load(Ordering::Relaxed) <= from_frame && from_frame <= end).then_some(end)
     }
 
     /// Same as [`Self::output_since`], writing into `out` (cleared first) so a real-time
@@ -931,6 +1033,7 @@ fn stretch_frames_into(input: &[i16], in_ch: usize, out: &mut [i16], out_ch: usi
 }
 
 /// Stateless linear resampler + channel adapter for a self-contained buffer.
+#[cfg(test)]
 pub fn resample_linear_i16(
     input: &[i16],
     in_rate: u32,
@@ -938,17 +1041,32 @@ pub fn resample_linear_i16(
     out_rate: u32,
     out_ch: u16,
 ) -> Vec<i16> {
+    let mut out = Vec::new();
+    resample_linear_into(input, in_rate, in_ch, out_rate, out_ch, &mut out);
+    out
+}
+
+/// [`resample_linear_i16`] into a reused buffer (cleared first).
+pub fn resample_linear_into(
+    input: &[i16],
+    in_rate: u32,
+    in_ch: u16,
+    out_rate: u32,
+    out_ch: u16,
+    out: &mut Vec<i16>,
+) {
+    out.clear();
     if in_rate == 0 || out_rate == 0 || in_ch == 0 || out_ch == 0 {
-        return Vec::new();
+        return;
     }
     let (in_ch, out_ch) = (in_ch as usize, out_ch as usize);
     let in_frames = input.len() / in_ch;
     if in_frames == 0 {
-        return Vec::new();
+        return;
     }
     let out_frames = ((in_frames as u64 * out_rate as u64) / in_rate as u64) as usize;
     let step = in_rate as f64 / out_rate as f64;
-    let mut out = Vec::with_capacity(out_frames * out_ch);
+    out.reserve(out_frames * out_ch);
     for i in 0..out_frames {
         let pos = i as f64 * step;
         let i0 = (pos as usize).min(in_frames - 1);
@@ -960,7 +1078,6 @@ pub fn resample_linear_i16(
             out.push(lerp_i16(a, b, frac));
         }
     }
-    out
 }
 
 /// Stateful linear resampler for continuous streams (e.g. a `cpal` input

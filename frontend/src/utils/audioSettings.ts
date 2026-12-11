@@ -6,6 +6,10 @@ export interface AudioSettings {
   echoCancellation: boolean;
   autoGainControl: boolean;
   stereoMusicMode: boolean;
+  /** Native engine voice filters (speech mode): 80 Hz high-pass, noise gate, clarity EQ. */
+  voiceHighPass: boolean;
+  voiceGate: boolean;
+  voiceClarity: boolean;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
@@ -16,6 +20,9 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   echoCancellation: true,
   autoGainControl: true,
   stereoMusicMode: false,
+  voiceHighPass: true,
+  voiceGate: true,
+  voiceClarity: false,
 };
 
 const STORAGE_KEY = 'discord2.audioSettings';
@@ -51,6 +58,11 @@ export function loadAudioSettings(): AudioSettings {
         typeof parsed.stereoMusicMode === 'boolean'
           ? parsed.stereoMusicMode
           : DEFAULT_AUDIO_SETTINGS.stereoMusicMode,
+      voiceHighPass:
+        typeof parsed.voiceHighPass === 'boolean' ? parsed.voiceHighPass : DEFAULT_AUDIO_SETTINGS.voiceHighPass,
+      voiceGate: typeof parsed.voiceGate === 'boolean' ? parsed.voiceGate : DEFAULT_AUDIO_SETTINGS.voiceGate,
+      voiceClarity:
+        typeof parsed.voiceClarity === 'boolean' ? parsed.voiceClarity : DEFAULT_AUDIO_SETTINGS.voiceClarity,
     };
   } catch {
     return { ...DEFAULT_AUDIO_SETTINGS };

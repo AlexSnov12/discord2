@@ -474,6 +474,7 @@ pub(crate) struct EchoCanceller {
     /// Smoothed estimated-echo / residual power ratio (drives the NLMS step).
     echo_dominance: f32,
     // Scratch buffers (reused, no per-frame allocation in steady state).
+    pulled: Vec<i16>,
     resampled: Vec<i16>,
     segment: Vec<f32>,
     echo: Vec<f32>,
@@ -502,6 +503,7 @@ impl EchoCanceller {
             suppress_gain: 1.0,
             residual_ratio: INITIAL_RESIDUAL_RATIO,
             echo_dominance: 1.0,
+            pulled: Vec::new(),
             resampled: Vec::new(),
             segment: Vec::new(),
             echo: Vec::new(),
@@ -564,7 +566,9 @@ impl EchoCanceller {
         let rate = self.mixer.sample_rate().max(1) as u64;
         let ch = self.mixer.channels().max(1) as usize;
         let from = self.next_mixer_frame.unwrap_or(0);
-        let (start, samples) = self.mixer.output_since(from);
+        // T10: reuses `pulled` instead of a new `Vec` every 10 ms.
+        let mut samples = std::mem::take(&mut self.pulled);
+        let start = self.mixer.output_since_into(from, &mut samples);
 
         if self.next_mixer_frame.is_some() && start > from {
             // History was lost (capture thread stalled > 1 s): keep positions
@@ -581,6 +585,7 @@ impl EchoCanceller {
 
         self.resampled.clear();
         self.ref_resampler.process(&samples, &mut self.resampled);
+        self.pulled = samples;
         self.reference
             .extend(self.resampled.iter().map(|&s| s as f32));
 
@@ -1425,7 +1430,9 @@ mod windows_impl {
     /// 100-ns units: 200 ms shared-mode buffer.
     const BUFFER_DURATION_HNS: i64 = 2_000_000;
     const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
-    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+    /// Endpoint loopback without an event (old Windows): 20 ms polls (T11: was 10 ms,
+    /// 100 wake-ups/s) are far inside the 200 ms buffer and under `SILENCE_GAP`.
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
     /// Without packets for this long, emit silence so the track keeps its clock.
     const SILENCE_GAP: Duration = Duration::from_millis(40);
 
