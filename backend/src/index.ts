@@ -56,6 +56,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   });
   registerJellyfinRoutes(app, db, config, {
     onSelect: (item, username) => hub?.selectJellyfin(item, username),
+    onEnqueue: (items, actor) => hub?.enqueueJellyfin(items, actor) ?? 0,
   });
   const whiteboard = new Whiteboard(db, config);
   registerWhiteboardRoutes(app, db, config, whiteboard);

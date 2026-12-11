@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type HlsType from 'hls.js';
 import {
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
+  ListPlus,
+  SkipForward,
+  Trash2,
   Clapperboard,
   Film,
   Folder,
@@ -23,7 +28,10 @@ import {
   type JellyfinPlayback,
   type JellyfinState,
   type JellyfinStatus,
+  type JellyfinWsMessage,
 } from '../types/jellyfin.js';
+import type { User } from '../types/discord.js';
+import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { computeExpectedPosition, formatTimeSec, shouldCorrectDrift } from '../utils/playlistSync.js';
 import { sliderToGain } from '../utils/volumeCurve.js';
 import { EmptyState } from './ui/EmptyState.js';
@@ -32,13 +40,19 @@ import { VolumeSlider } from './ui/VolumeSlider.js';
 const PAGE = 100;
 const VOLUME_KEY = 'd2.jellyfin.volume';
 const DRIFT_SEC = 2;
+/** Folders whose episodes/videos can be queued all at once. */
+const QUEUEABLE_FOLDERS = new Set(['Series', 'Season', 'BoxSet']);
+const ERROR_TEXT_QUEUE: Record<string, string> = { QUEUE_FULL: 'La cola está llena.' };
 
 interface JellyfinPanelProps {
   state: JellyfinState;
   clockOffsetMs: number;
   error: string | null;
   onClearError: () => void;
-  onControl: (action: 'play' | 'pause' | 'seek' | 'stop', positionSec?: number) => void;
+  onControl: (action: 'play' | 'pause' | 'seek' | 'stop' | 'next', positionSec?: number) => void;
+  /** Queue edits and end-of-title reports over the room WebSocket. */
+  onSend: (message: JellyfinWsMessage) => void;
+  currentUser: Pick<User, 'username' | 'role'>;
 }
 
 interface Crumb {
@@ -82,7 +96,7 @@ function loadVolume(): number {
  * pause, position) lives on the server like the playlist's; each viewer gets its own stream from
  * the backend proxy (direct file or HLS transcode) and keeps its own audio/subtitle choice.
  */
-export function JellyfinPanel({ state, clockOffsetMs, error, onClearError, onControl }: JellyfinPanelProps) {
+export function JellyfinPanel({ state, clockOffsetMs, error, onClearError, onControl, onSend, currentUser }: JellyfinPanelProps) {
   const [status, setStatus] = useState<JellyfinStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
 
@@ -164,8 +178,11 @@ export function JellyfinPanel({ state, clockOffsetMs, error, onClearError, onCon
         </div>
       ) : (
         <div className="playlist-body jellyfin-body">
-          <JellyfinPlayer state={state} clockOffsetMs={clockOffsetMs} onControl={onControl} />
-          <JellyfinLibrary />
+          <JellyfinPlayer state={state} clockOffsetMs={clockOffsetMs} onControl={onControl} onSend={onSend} />
+          <aside className="queue-column jellyfin-side" aria-label="Biblioteca y cola">
+            <JellyfinLibrary />
+            <JellyfinQueue state={state} onSend={onSend} currentUser={currentUser} />
+          </aside>
         </div>
       )}
     </section>
@@ -176,10 +193,20 @@ function JellyfinPlayer({
   state,
   clockOffsetMs,
   onControl,
-}: Pick<JellyfinPanelProps, 'state' | 'clockOffsetMs' | 'onControl'>) {
+  onSend,
+}: Pick<JellyfinPanelProps, 'state' | 'clockOffsetMs' | 'onControl' | 'onSend'>) {
   const item = state.item;
   const itemId = item?.id ?? null;
   const columnRef = useRef<HTMLDivElement | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  // Fullscreen behaves like a normal player: controls and cursor hide while the mouse rests.
+  const autoHide = useAutoHideControls({ disabled: !isFullscreen, initialMs: 3000, idleMs: 2500 });
+
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(document.fullscreenElement !== null && document.fullscreenElement === columnRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playback, setPlayback] = useState<JellyfinPlayback | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -358,7 +385,11 @@ function JellyfinPlayer({
   const textSubs = playback?.subtitles.filter((s) => s.url) ?? [];
 
   return (
-    <div ref={columnRef} className="player-column jellyfin-player">
+    <div
+      ref={columnRef}
+      className={`player-column jellyfin-player${isFullscreen ? ' is-fs' : ''}${isFullscreen && !autoHide.visible ? ' controls-hidden' : ''}`}
+      {...(isFullscreen ? autoHide.handlers : {})}
+    >
       <div className="player-frame">
         {!item ? (
           <EmptyState
@@ -393,7 +424,7 @@ function JellyfinPlayer({
               onWaiting={() => setBuffering(true)}
               onPlaying={() => setBuffering(false)}
               onCanPlay={() => setBuffering(false)}
-              onEnded={() => state.isPlaying && onControl('pause', duration || undefined)}
+              onEnded={() => itemId && onSend({ type: 'jellyfin:ended', itemId })}
               onDoubleClick={toggleFullscreen}
             >
               {textSubs.map((s) => (
@@ -424,7 +455,11 @@ function JellyfinPlayer({
         )}
       </div>
 
-      <div className="transport-bar">
+      <div
+        className="transport-bar"
+        onPointerEnter={() => autoHide.hold(true)}
+        onPointerLeave={() => autoHide.hold(false)}
+      >
         <div className="transport-buttons">
           <button
             type="button"
@@ -435,6 +470,16 @@ function JellyfinPlayer({
           >
             {state.isPlaying ? <Pause size={16} /> : <Play size={16} />}
             {state.isPlaying ? 'Pausar' : 'Reproducir'}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Siguiente de la cola"
+            title={state.queue[0] ? `Siguiente: ${jellyfinTitle(state.queue[0])}` : 'La cola está vacía'}
+            disabled={state.queue.length === 0}
+            onClick={() => onControl('next')}
+          >
+            <SkipForward size={16} />
           </button>
           <button
             type="button"
@@ -535,7 +580,14 @@ function JellyfinLibrary() {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState<string | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const current = trail[trail.length - 1]!;
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   const load = useCallback(
     async (start = 0) => {
@@ -587,8 +639,25 @@ function JellyfinLibrary() {
     }
   };
 
+  const enqueue = async (item: JellyfinItem) => {
+    setWatching(item.id);
+    setError(null);
+    try {
+      const res = await api.jellyfinQueue(item.id);
+      setNotice(
+        res.added === 1
+          ? `«${item.name}» va a la cola`
+          : `${res.added} títulos a la cola${res.added < res.requested ? ` (no cabían ${res.requested - res.added})` : ''}`,
+      );
+    } catch (err) {
+      setError(ERROR_TEXT_QUEUE[(err as Error).message] ?? errorText(err));
+    } finally {
+      setWatching(null);
+    }
+  };
+
   return (
-    <aside className="queue-column jellyfin-library" aria-label="Biblioteca de Jellyfin">
+    <section className="jellyfin-library" aria-label="Biblioteca de Jellyfin">
       <form className="jellyfin-search" role="search" onSubmit={submitSearch}>
         <input
           type="search"
@@ -672,16 +741,31 @@ function JellyfinLibrary() {
                   <div className="search-sub">{itemSubtitle(item)}</div>
                 </div>
               )}
-              {item.playable && (
-                <button
-                  type="button"
-                  className="btn-ghost btn-xs"
-                  aria-label={`Ver ${item.name} con el grupo`}
-                  disabled={watching !== null}
-                  onClick={() => void watch(item)}
-                >
-                  <Play size={13} /> Ver
-                </button>
+              {(item.playable || QUEUEABLE_FOLDERS.has(item.type)) && (
+                <span className="jellyfin-row-actions">
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    aria-label={item.playable ? `Añadir ${item.name} a la cola` : `Añadir todo ${item.name} a la cola`}
+                    title={item.playable ? 'Añadir a la cola' : 'Añadir todos los episodios a la cola'}
+                    disabled={watching !== null}
+                    onClick={() => void enqueue(item)}
+                  >
+                    <ListPlus size={15} />
+                  </button>
+                  {item.playable && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      aria-label={`Ver ${item.name} con el grupo`}
+                      title="Empezar ya para todos"
+                      disabled={watching !== null}
+                      onClick={() => void watch(item)}
+                    >
+                      <Play size={13} /> Ver
+                    </button>
+                  )}
+                </span>
               )}
             </li>
           ))}
@@ -694,6 +778,92 @@ function JellyfinLibrary() {
           )}
         </ul>
       )}
-    </aside>
+      <span className="jellyfin-notice" role="status" aria-live="polite">
+        {notice}
+      </span>
+    </section>
+  );
+}
+
+/** Shared «A continuación» queue: when a title ends, the first entry starts for everyone. */
+function JellyfinQueue({ state, onSend, currentUser }: Pick<JellyfinPanelProps, 'state' | 'onSend' | 'currentUser'>) {
+  const isAdmin = currentUser.role === 'admin';
+  const { queue } = state;
+  return (
+    <section className="jellyfin-queue" aria-label="Cola del cine">
+      <div className="section-header">
+        <span className="section-label">A continuación ({queue.length})</span>
+        {isAdmin && queue.length > 0 && (
+          <button type="button" className="btn-ghost btn-xs" onClick={() => onSend({ type: 'jellyfin:queueClear' })}>
+            Vaciar
+          </button>
+        )}
+      </div>
+      {queue.length === 0 ? (
+        <EmptyState
+          art="blank-tape"
+          compact
+          title="Cola vacía"
+          description="Añade títulos con + desde la biblioteca: al terminar uno empieza el siguiente."
+        />
+      ) : (
+        <ol className="queue-list jellyfin-queue-list">
+          {queue.map((q, i) => (
+            <li key={q.queueId} className="queue-item jellyfin-queue-item">
+              <span className="jellyfin-queue-n" aria-hidden="true">
+                {i + 1}
+              </span>
+              <div className="search-meta">
+                <div className="search-title" title={jellyfinTitle(q)}>
+                  {jellyfinTitle(q)}
+                </div>
+                <div className="search-sub">
+                  {q.runtimeSec ? `${formatTimeSec(q.runtimeSec)} · ` : ''}de {q.addedBy}
+                </div>
+              </div>
+              <span className="jellyfin-row-actions">
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  aria-label={`Ver ${q.name} ahora`}
+                  title="Ver ahora"
+                  onClick={() => onSend({ type: 'jellyfin:queuePlay', queueId: q.queueId })}
+                >
+                  <Play size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  aria-label={`Subir ${q.name}`}
+                  disabled={i === 0}
+                  onClick={() => onSend({ type: 'jellyfin:queueMove', queueId: q.queueId, toIndex: i - 1 })}
+                >
+                  <ChevronUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  aria-label={`Bajar ${q.name}`}
+                  disabled={i === queue.length - 1}
+                  onClick={() => onSend({ type: 'jellyfin:queueMove', queueId: q.queueId, toIndex: i + 1 })}
+                >
+                  <ChevronDown size={14} />
+                </button>
+                {(isAdmin || q.addedBy === currentUser.username) && (
+                  <button
+                    type="button"
+                    className="icon-btn-sm danger"
+                    aria-label={`Quitar ${q.name} de la cola`}
+                    onClick={() => onSend({ type: 'jellyfin:queueRemove', queueId: q.queueId })}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }

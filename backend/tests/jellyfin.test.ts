@@ -12,6 +12,7 @@ const MOVIE = 'a'.repeat(32);
 const VIEW = 'b'.repeat(32);
 const SOURCE = 'c'.repeat(32);
 const FOLDER = 'd'.repeat(32);
+const SERIES = 'e'.repeat(32);
 const FILE = Buffer.from('0123456789abcdefghij');
 
 interface FakeJellyfin {
@@ -53,6 +54,22 @@ async function startFakeJellyfin(): Promise<FakeJellyfin> {
     const p = url.pathname.toLowerCase();
     if (p === '/users') return json([{ Name: 'alex', Id: 'u1', Policy: { IsAdministrator: true } }]);
     if (p === '/userviews') return json({ Items: [{ Id: VIEW, Name: 'Películas', Type: 'CollectionFolder', IsFolder: true, CollectionType: 'movies' }] });
+    if (p === '/items' && url.searchParams.get('parentId') === SERIES && url.searchParams.get('recursive') === 'true') {
+      return json({
+        Items: [1, 2, 3].map((n) => ({
+          Id: String(n).repeat(32),
+          Name: `Ep ${n}`,
+          Type: 'Episode',
+          IsFolder: false,
+          SeriesName: 'Serie',
+          ParentIndexNumber: 1,
+          IndexNumber: n,
+          RunTimeTicks: 30 * 10_000_000,
+        })),
+      });
+    }
+    if (p === '/items' && url.searchParams.get('parentId') === FOLDER) return json({ Items: [] });
+    if (p === `/items/${SERIES}`) return json({ Id: SERIES, Name: 'Serie', Type: 'Series', IsFolder: true });
     if (p === '/items') {
       return json({
         Items: [{ Id: MOVIE, Name: 'Peli', Type: 'Movie', IsFolder: false, MediaType: 'Video', RunTimeTicks: 60 * 10_000_000, ImageTags: { Primary: 't' } }],
@@ -249,7 +266,7 @@ describe('jellyfin routes', () => {
     expect(bad.statusCode).toBe(400);
     const ok = await app.inject({ method: 'POST', url: '/api/jellyfin/watch', headers: { cookie }, payload: { itemId: MOVIE } });
     expect(ok.statusCode).toBe(200);
-    expect(app.hub.getJellyfinState()).toMatchObject({ item: { id: MOVIE, name: 'Peli', runtimeSec: 60 }, isPlaying: false, startedBy: 'ana' });
+    expect(app.hub.getJellyfinState()).toMatchObject({ item: { id: MOVIE, name: 'Peli', runtimeSec: 60 }, isPlaying: true, positionSec: 0, startedBy: 'ana' });
   });
 
   it('answers 502 when Jellyfin is down', async () => {
@@ -265,6 +282,41 @@ describe('jellyfin routes', () => {
     const status = await app2.inject({ method: 'GET', url: '/api/jellyfin/status', headers: { cookie: c } });
     expect(status.json()).toMatchObject({ configured: true, reachable: false });
     await app2.close();
+  });
+});
+
+describe('jellyfin queue route', () => {
+  let fake: FakeJellyfin;
+  let app: FastifyInstance;
+  let cookie: string;
+
+  beforeEach(async () => {
+    fake = await startFakeJellyfin();
+    app = buildApp(testConfig({ jellyfinUrl: fake.url, jellyfinApiKey: KEY, allowedOrigins: [] }), ':memory:');
+    await app.ready();
+    cookie = await registerAndGetCookie(app, 'ana');
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+  });
+
+  const queue = (itemId: string) => app.inject({ method: 'POST', url: '/api/jellyfin/queue', headers: { cookie }, payload: { itemId } });
+
+  it('starts the first queued title when nothing is on, then queues the rest', async () => {
+    expect((await queue(MOVIE)).json()).toMatchObject({ added: 1 });
+    expect(app.hub.getJellyfinState()).toMatchObject({ item: { id: MOVIE }, isPlaying: true, queue: [] });
+    const res = await queue(SERIES);
+    expect(res.json()).toMatchObject({ added: 3, requested: 3 });
+    const state = app.hub.getJellyfinState();
+    expect(state.queue.map((q) => q.name)).toEqual(['Ep 1', 'Ep 2', 'Ep 3']);
+    expect(state.queue[0]).toMatchObject({ addedBy: 'ana', seriesName: 'Serie' });
+  });
+
+  it('rejects ids that point at nothing playable', async () => {
+    expect((await queue(FOLDER)).statusCode).toBe(400);
+    expect((await queue('../x')).statusCode).toBe(400);
   });
 });
 
@@ -304,7 +356,7 @@ describe('jellyfin shared playback over WebSocket', () => {
 
     let s = nextState();
     await app.inject({ method: 'POST', url: '/api/jellyfin/watch', headers: { cookie }, payload: { itemId: MOVIE } });
-    expect(await s).toMatchObject({ item: { id: MOVIE }, isPlaying: false, positionSec: 0 });
+    expect(await s).toMatchObject({ item: { id: MOVIE }, isPlaying: true, positionSec: 0 });
 
     s = nextState();
     ws.send(JSON.stringify({ type: 'jellyfin:control', action: 'play', positionSec: 10 }));

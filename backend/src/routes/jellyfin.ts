@@ -3,6 +3,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
+import { JellyfinRoomError, MAX_JELLYFIN_QUEUE, type JellyfinActor } from '../jellyfinRoom.js';
 import { requireAuth } from '../auth.js';
 import {
   JELLYFIN_ID_RE,
@@ -18,6 +19,8 @@ import {
 export interface JellyfinRouteHooks {
   /** The group picked something to watch: the hub stores it and broadcasts `jellyfin:state`. */
   onSelect?: (item: JellyfinItem, username: string) => void;
+  /** Titles appended to the shared queue; returns how many fit. */
+  onEnqueue?: (items: JellyfinItem[], actor: JellyfinActor) => number;
 }
 
 const ERROR_STATUS: Record<JellyfinError['code'], number> = {
@@ -177,6 +180,29 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
       hooks.onSelect?.(item, request.user!.username);
       return { ok: true, item };
     } catch (err) {
+      return sendJellyfinError(reply, err, request);
+    }
+  });
+
+  /**
+   * Appends to the shared queue: one title, or every episode/video under a series, season or
+   * folder (in viewing order, up to the queue capacity).
+   */
+  app.post<{ Body: { itemId?: unknown } }>('/api/jellyfin/queue', { preHandler: auth }, async (request, reply) => {
+    if (!ensureEnabled(reply)) return reply;
+    const itemId = request.body?.itemId;
+    if (typeof itemId !== 'string' || !JELLYFIN_ID_RE.test(itemId)) {
+      return reply.code(400).send({ error: 'BAD_REQUEST', message: 'itemId inválido' });
+    }
+    try {
+      const item = await client.item(itemId);
+      const items = item.playable ? [item] : item.isFolder ? await client.playableChildren(itemId, MAX_JELLYFIN_QUEUE) : [];
+      if (items.length === 0) return reply.code(400).send({ error: 'NOT_PLAYABLE', message: 'No hay nada que reproducir ahí' });
+      const user = request.user!;
+      const added = hooks.onEnqueue?.(items, { id: user.id, username: user.username, isAdmin: user.role === 'admin' }) ?? 0;
+      return { ok: true, added, requested: items.length };
+    } catch (err) {
+      if (err instanceof JellyfinRoomError) return reply.code(409).send({ error: 'QUEUE_FULL', message: err.message });
       return sendJellyfinError(reply, err, request);
     }
   });

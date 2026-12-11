@@ -314,6 +314,8 @@ export function App() {
               error={store.jellyfinError}
               onClearError={store.clearJellyfinError}
               onControl={store.controlJellyfin}
+              onSend={store.sendJellyfin}
+              currentUser={store.user}
             />
           )}
 

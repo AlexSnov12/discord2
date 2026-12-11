@@ -172,6 +172,12 @@ export const api = {
   },
   jellyfinWatch: (itemId: string) =>
     requestJson<{ ok: true }>('/api/jellyfin/watch', { method: 'POST', body: JSON.stringify({ itemId }) }),
+  /** Appends a title (or every episode of a series/season) to the shared queue. */
+  jellyfinQueue: (itemId: string) =>
+    requestJson<{ ok: true; added: number; requested: number }>('/api/jellyfin/queue', {
+      method: 'POST',
+      body: JSON.stringify({ itemId }),
+    }),
   jellyfinPlayback: (itemId: string, audioStreamIndex?: number) =>
     requestJson<JellyfinPlayback>('/api/jellyfin/playback', {
       method: 'POST',

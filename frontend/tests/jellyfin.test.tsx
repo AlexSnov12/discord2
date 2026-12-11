@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { JellyfinPanel } from '../src/components/JellyfinPanel.js';
 import { api } from '../src/api/client.js';
 import { INITIAL_JELLYFIN, jellyfinTitle, normalizeJellyfinState, type JellyfinState } from '../src/types/jellyfin.js';
@@ -43,7 +43,14 @@ describe('jellyfin helpers', () => {
 describe('JellyfinPanel', () => {
   beforeEach(() => vi.restoreAllMocks());
 
-  const base = { clockOffsetMs: 0, error: null, onClearError: vi.fn(), onControl: vi.fn() };
+  const base = {
+    clockOffsetMs: 0,
+    error: null,
+    onClearError: vi.fn(),
+    onControl: vi.fn(),
+    onSend: vi.fn(),
+    currentUser: { username: 'ana', role: 'member' as const },
+  };
 
   it('explains when Jellyfin is not configured', async () => {
     vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: false, reachable: false });
@@ -83,12 +90,90 @@ describe('JellyfinPanel', () => {
     vi.spyOn(api, 'jellyfinViews').mockResolvedValue({ items: [] });
     vi.spyOn(api, 'jellyfinPlayback').mockReturnValue(new Promise(() => {}));
     const onControl = vi.fn();
-    const state: JellyfinState = { item: item(), isPlaying: false, positionSec: 30, updatedAtMs: Date.now(), startedBy: 'ana' };
+    const state: JellyfinState = { item: item(), isPlaying: false, positionSec: 30, updatedAtMs: Date.now(), startedBy: 'ana', queue: [] };
     render(<JellyfinPanel {...base} onControl={onControl} state={state} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Reproducir para todos' }));
     expect(onControl).toHaveBeenCalledWith('play', 30);
     expect(screen.getByText('Peli (2019)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Parar para todos' }));
     expect(onControl).toHaveBeenCalledWith('stop');
+    expect(screen.getByRole('button', { name: 'Siguiente de la cola' })).toBeDisabled();
+    expect(screen.getByText('Cola vacía')).toBeInTheDocument();
+  });
+
+  it('adds titles and whole series to the shared queue', async () => {
+    vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: true, reachable: true });
+    vi.spyOn(api, 'jellyfinViews').mockResolvedValue({
+      items: [item(), item({ id: VIEW, name: 'Serie', type: 'Series', isFolder: true, playable: false })],
+    });
+    const queue = vi.spyOn(api, 'jellyfinQueue').mockResolvedValueOnce({ ok: true, added: 1, requested: 1 }).mockResolvedValueOnce({ ok: true, added: 8, requested: 8 });
+    render(<JellyfinPanel {...base} state={INITIAL_JELLYFIN} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Añadir Peli a la cola' }));
+    expect(await screen.findByText('«Peli» va a la cola')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir todo Serie a la cola' }));
+    expect(await screen.findByText('8 títulos a la cola')).toBeInTheDocument();
+    expect(queue).toHaveBeenNthCalledWith(1, MOVIE);
+    expect(queue).toHaveBeenNthCalledWith(2, VIEW);
+  });
+
+  it('hides the controls and cursor in fullscreen until the mouse moves', async () => {
+    vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: true, reachable: true });
+    vi.spyOn(api, 'jellyfinViews').mockResolvedValue({ items: [] });
+    vi.spyOn(api, 'jellyfinPlayback').mockReturnValue(new Promise(() => {}));
+    const state: JellyfinState = { item: item(), isPlaying: true, positionSec: 0, updatedAtMs: Date.now(), startedBy: 'ana', queue: [] };
+    const { container } = render(<JellyfinPanel {...base} state={state} />);
+    await screen.findByRole('button', { name: 'Pausar para todos' });
+    const column = container.querySelector('.jellyfin-player') as HTMLElement;
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => column });
+      act(() => {
+        document.dispatchEvent(new Event('fullscreenchange'));
+      });
+      expect(column).toHaveClass('is-fs');
+      expect(column).not.toHaveClass('controls-hidden');
+      act(() => {
+        vi.advanceTimersByTime(3100);
+      });
+      expect(column).toHaveClass('controls-hidden');
+      act(() => {
+        fireEvent.mouseMove(column);
+      });
+      expect(column).not.toHaveClass('controls-hidden');
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => null });
+    }
+  });
+
+  it('edits the queue: play now, reorder and remove only own entries', async () => {
+    vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: true, reachable: true });
+    vi.spyOn(api, 'jellyfinViews').mockResolvedValue({ items: [] });
+    vi.spyOn(api, 'jellyfinPlayback').mockReturnValue(new Promise(() => {}));
+    const onSend = vi.fn();
+    const onControl = vi.fn();
+    const state: JellyfinState = {
+      item: item(),
+      isPlaying: true,
+      positionSec: 0,
+      updatedAtMs: Date.now(),
+      startedBy: 'ana',
+      queue: [
+        { ...item({ id: 'c'.repeat(32), name: 'Dos' }), queueId: 1, addedBy: 'ana' },
+        { ...item({ id: 'd'.repeat(32), name: 'Tres' }), queueId: 2, addedBy: 'beto' },
+      ],
+    };
+    render(<JellyfinPanel {...base} onSend={onSend} onControl={onControl} state={state} />);
+    expect(await screen.findByText('A continuación (2)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente de la cola' }));
+    expect(onControl).toHaveBeenCalledWith('next');
+    fireEvent.click(screen.getByRole('button', { name: 'Ver Tres ahora' }));
+    expect(onSend).toHaveBeenCalledWith({ type: 'jellyfin:queuePlay', queueId: 2 });
+    fireEvent.click(screen.getByRole('button', { name: 'Subir Tres' }));
+    expect(onSend).toHaveBeenCalledWith({ type: 'jellyfin:queueMove', queueId: 2, toIndex: 0 });
+    expect(screen.getByRole('button', { name: 'Subir Dos' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar Dos de la cola' }));
+    expect(onSend).toHaveBeenCalledWith({ type: 'jellyfin:queueRemove', queueId: 1 });
+    expect(screen.queryByRole('button', { name: 'Quitar Tres de la cola' })).toBeNull();
   });
 });

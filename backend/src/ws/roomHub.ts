@@ -23,6 +23,9 @@ import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
 import type { JellyfinItem } from '../jellyfin.js';
+import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
+
+export type { JellyfinState };
 
 export { validateMediaUrl };
 
@@ -64,19 +67,6 @@ export interface PlaylistState {
   positionSec: number;
   /** Server clock when the state last changed; clients extrapolate from it. */
   updatedAtMs: number;
-}
-
-/** What the group is watching in the «Jellyfin» activity (in memory: a restart clears it). */
-export interface JellyfinState {
-  item: Pick<
-    JellyfinItem,
-    'id' | 'name' | 'type' | 'seriesName' | 'seasonName' | 'indexNumber' | 'parentIndexNumber' | 'productionYear' | 'runtimeSec' | 'hasImage'
-  > | null;
-  isPlaying: boolean;
-  positionSec: number;
-  updatedAtMs: number;
-  /** Who picked the current title. */
-  startedBy: string | null;
 }
 
 export interface PresenceUser {
@@ -147,8 +137,10 @@ export interface RoomHub {
   getPlaylistState(): PlaylistState;
   getPresence(): PresenceUser[];
   getJellyfinState(): JellyfinState;
-  /** Starts a new title in the Jellyfin activity (paused at 0) and broadcasts it. */
+  /** Starts a title in the Jellyfin activity for everyone (playing from 0) and broadcasts it. */
   selectJellyfin(item: JellyfinItem, username: string): void;
+  /** Appends titles to the Jellyfin queue (starts the first one if nothing is on). Returns how many fit. */
+  enqueueJellyfin(items: JellyfinItem[], actor: JellyfinActor): number;
   /** Closes every WebSocket opened with this login session (after logout). Returns how many. */
   closeSession(sessionId: string): number;
   close(): Promise<void>;
@@ -401,12 +393,26 @@ export function attachWebSocketHub(
   };
 
   // ---- jellyfin state ------------------------------------------------------
-  const jellyfin: JellyfinState = { item: null, isPlaying: false, positionSec: 0, updatedAtMs: Date.now(), startedBy: null };
-  const jellyfinPosition = (now: number) =>
-    jellyfin.isPlaying ? jellyfin.positionSec + (now - jellyfin.updatedAtMs) / 1000 : jellyfin.positionSec;
-  const clampJellyfin = (sec: number) => {
-    const max = jellyfin.item?.runtimeSec;
-    return max ? Math.min(sec, max) : sec;
+  const cinema = new JellyfinRoom();
+  const jellyfin = cinema.state;
+  const actorOf = (client: Client): JellyfinActor => ({
+    id: client.user.id,
+    username: client.user.username,
+    isAdmin: client.user.role === 'admin',
+  });
+  /** Runs a JellyfinRoom change, maps its errors to hub errors and broadcasts the new state. */
+  const cinemaDo = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (err) {
+      if (err instanceof JellyfinRoomError) throw new HubError(err.code, err.message);
+      throw err;
+    }
+    broadcastJellyfin();
+  };
+  const queueIdOf = (msg: Record<string, unknown>) => {
+    if (!Number.isInteger(msg.queueId)) throw new HubError('INVALID_ACTION', 'queueId must be an integer');
+    return msg.queueId as number;
   };
 
   // ---- messaging helpers ---------------------------------------------------
@@ -903,34 +909,41 @@ export function attachWebSocketHub(
 
     // ---- jellyfin --------------------------------------------------------------
     /** Shared play/pause/seek/stop of the title the group is watching; any member may do it. */
-    'jellyfin:control': (_client, msg) => {
+    'jellyfin:control': (client, msg) => {
       const position = msg.positionSec;
       if (position !== undefined && !isFiniteNonNegative(position)) {
         throw new HubError('INVALID_ACTION', 'positionSec must be a non-negative number');
       }
-      if (msg.action === 'stop') {
-        Object.assign(jellyfin, { item: null, isPlaying: false, positionSec: 0, updatedAtMs: Date.now(), startedBy: null });
-        broadcastJellyfin();
-        return;
-      }
-      if (!jellyfin.item) throw new HubError('INVALID_ACTION', 'Nothing is playing');
-      const now = Date.now();
-      const at = clampJellyfin(position !== undefined ? position : jellyfinPosition(now));
       switch (msg.action) {
+        case 'stop':
+          return cinemaDo(() => cinema.stop());
         case 'play':
-          Object.assign(jellyfin, { isPlaying: true, positionSec: at, updatedAtMs: now });
-          break;
+          return cinemaDo(() => cinema.play(position as number | undefined));
         case 'pause':
-          Object.assign(jellyfin, { isPlaying: false, positionSec: at, updatedAtMs: now });
-          break;
+          return cinemaDo(() => cinema.pause(position as number | undefined));
         case 'seek':
           if (position === undefined) throw new HubError('INVALID_ACTION', 'seek requires positionSec');
-          Object.assign(jellyfin, { positionSec: at, updatedAtMs: now });
-          break;
+          return cinemaDo(() => cinema.seek(position as number));
+        case 'next':
+          return cinemaDo(() => cinema.next(client.user.username));
         default:
           throw new HubError('INVALID_ACTION', 'Unknown jellyfin action');
       }
-      broadcastJellyfin();
+    },
+
+    /** A viewer's player reached the end: the first report moves on to the next queued title. */
+    'jellyfin:ended': (client, msg) => {
+      if (typeof msg.itemId !== 'string') throw new HubError('INVALID_ACTION', 'itemId must be a string');
+      if (cinema.ended(msg.itemId, client.user.username)) broadcastJellyfin();
+    },
+
+    /** Queue edits: any member reorders or plays an entry; removing is for whoever added it or an admin. */
+    'jellyfin:queueRemove': (client, msg) => cinemaDo(() => cinema.remove(queueIdOf(msg), actorOf(client))),
+    'jellyfin:queueMove': (_client, msg) => cinemaDo(() => cinema.move(queueIdOf(msg), msg.toIndex as number)),
+    'jellyfin:queuePlay': (client, msg) => cinemaDo(() => cinema.playQueued(queueIdOf(msg), client.user.username)),
+    'jellyfin:queueClear': (client) => {
+      if (client.user.role !== 'admin') throw new HubError('FORBIDDEN', 'Admin only');
+      cinemaDo(() => cinema.clear());
     },
 
     // ---- whiteboard ("Pizarrón") -------------------------------------------
@@ -1164,15 +1177,14 @@ export function attachWebSocketHub(
     getPresence,
     getJellyfinState: () => jellyfin,
     selectJellyfin: (item, username) => {
-      const { id, name, type, seriesName, seasonName, indexNumber, parentIndexNumber, productionYear, runtimeSec, hasImage } = item;
-      Object.assign(jellyfin, {
-        item: { id, name, type, seriesName, seasonName, indexNumber, parentIndexNumber, productionYear, runtimeSec, hasImage },
-        isPlaying: false,
-        positionSec: 0,
-        updatedAtMs: Date.now(),
-        startedBy: username,
-      });
+      cinema.start(item, username);
       broadcastJellyfin();
+    },
+    enqueueJellyfin: (items, actor) => {
+      // JellyfinRoomError (queue full) reaches the REST route, which answers 409.
+      const added = cinema.enqueue(items, actor);
+      broadcastJellyfin();
+      return added;
     },
     closeSession,
     close: async () => {

@@ -2032,6 +2032,36 @@ h4 {
   background: var(--mx-asfalto);
 }
 
+/* Pantalla completa: el vídeo ocupa todo y la barra flota abajo; se oculta (con el cursor) tras
+   unos segundos sin mover el ratón y vuelve al moverlo. */
+.jellyfin-player:fullscreen .player-frame {
+  border: 0;
+}
+
+.jellyfin-player:fullscreen .transport-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  box-shadow: none;
+  border-width: 2px 0 0;
+  transition:
+    opacity var(--mx-base),
+    transform var(--mx-base);
+}
+
+.jellyfin-player.controls-hidden .transport-bar {
+  opacity: 0;
+  transform: translateY(100%);
+  pointer-events: none;
+}
+
+.jellyfin-player.controls-hidden,
+.jellyfin-player.controls-hidden video {
+  cursor: none;
+}
+
 .jellyfin-player:fullscreen .jellyfin-now {
   display: none;
 }
@@ -2080,8 +2110,85 @@ h4 {
   white-space: nowrap;
 }
 
-.jellyfin-library {
+.jellyfin-side {
   padding: 0;
+  overflow: hidden;
+}
+
+/* El lateral se divide en dos: biblioteca arriba (con búsqueda) y cola abajo. */
+.jellyfin-library {
+  flex: 1 1 60%;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.jellyfin-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--mx-persiana);
+}
+
+.jellyfin-queue {
+  flex: 0 1 40%;
+  min-height: 9rem;
+  overflow-y: auto;
+  border-top: var(--mx-border);
+}
+
+.jellyfin-queue .section-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.5rem 0.65rem;
+  background: var(--mx-persiana);
+}
+
+.jellyfin-queue-list {
+  margin: 0;
+  padding: 0 0.4rem 0.5rem;
+}
+
+.jellyfin-queue-item {
+  gap: 0.5rem;
+  padding: 0.3rem 0.25rem;
+}
+
+.jellyfin-queue-item:first-child {
+  background: var(--mx-acido-suave);
+  box-shadow: inset 3px 0 0 var(--mx-acido);
+}
+
+.jellyfin-queue-n {
+  font-family: var(--mx-font-display);
+  font-size: var(--mx-text-md);
+  color: var(--mx-polvo);
+  min-width: 1.4rem;
+  text-align: center;
+}
+
+.jellyfin-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.jellyfin-notice:empty {
+  display: none;
+}
+
+.jellyfin-notice {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding: 0.45rem 0.65rem;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-tiza);
+  background: var(--mx-cinta-alta);
+  border-top: 1px solid var(--mx-linea-fuerte);
 }
 
 .jellyfin-library .section-header {
