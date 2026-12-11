@@ -111,6 +111,8 @@ struct SetAudioSettingsParams {
     rnnoise_enabled: Option<bool>,
     #[serde(default)]
     stereo_music_mode: Option<bool>,
+    #[serde(default)]
+    voice_filters: Option<crate::audio::VoiceFilterSettings>,
 }
 
 impl From<SetAudioSettingsParams> for AudioSettingsUpdate {
@@ -120,6 +122,7 @@ impl From<SetAudioSettingsParams> for AudioSettingsUpdate {
             output_device_id: p.output_device_id,
             rnnoise_enabled: p.rnnoise_enabled,
             stereo_music_mode: p.stereo_music_mode,
+            voice_filters: p.voice_filters,
         }
     }
 }
@@ -631,6 +634,13 @@ mod tests {
         assert_eq!(u.rnnoise_enabled, Some(true));
         assert_eq!(u.input_device_id, None);
         assert_eq!(u.stereo_music_mode, None);
+        assert_eq!(u.voice_filters, None);
+        let p: SetAudioSettingsParams = serde_json::from_value(
+            json!({ "voice_filters": { "gate": false, "clarity": true } }),
+        )
+        .unwrap();
+        let f = AudioSettingsUpdate::from(p).voice_filters.unwrap();
+        assert!(!f.gate && f.clarity && f.high_pass && f.noise_suppression);
     }
 
     #[test]

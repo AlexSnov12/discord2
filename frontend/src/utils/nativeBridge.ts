@@ -74,6 +74,7 @@ export interface NativeAudioSettings {
   output_device_id?: string;
   rnnoise_enabled?: boolean;
   stereo_music_mode?: boolean;
+  voice_filters?: { noise_suppression: boolean; high_pass: boolean; gate: boolean; clarity: boolean };
 }
 
 /** `start_screen_share` failed because the chosen window/screen no longer exists. */
@@ -91,12 +92,22 @@ export function toNativeAudioSettings(settings: {
   outputDeviceId: string;
   rnnoiseEnabled: boolean;
   stereoMusicMode: boolean;
+  noiseSuppression?: boolean;
+  voiceHighPass?: boolean;
+  voiceGate?: boolean;
+  voiceClarity?: boolean;
 }): Required<NativeAudioSettings> {
   return {
     input_device_id: settings.inputDeviceId || '',
     output_device_id: settings.outputDeviceId || '',
     rnnoise_enabled: settings.rnnoiseEnabled,
     stereo_music_mode: settings.stereoMusicMode,
+    voice_filters: {
+      noise_suppression: settings.noiseSuppression ?? true,
+      high_pass: settings.voiceHighPass ?? true,
+      gate: settings.voiceGate ?? true,
+      clarity: settings.voiceClarity ?? false,
+    },
   };
 }
 

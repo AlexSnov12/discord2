@@ -45,6 +45,21 @@ use crate::system_audio::{
 /// Format requested from `NativeAudioStream` for remote tracks (matches the mixer).
 pub const REMOTE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const REMOTE_AUDIO_CHANNELS: u16 = 2;
+
+/// Channels requested from NetEq for a remote track (T13, audit 2): microphones are
+/// mono, so decoding them in stereo only doubled the mixing work; the mixer up-mixes.
+/// Stereo for stream audio and for music-mode microphones (web: `TF_STEREO`; both web
+/// and native music mode disable DTX: `TF_NO_DTX`).
+fn remote_audio_channels(source: TrackSource, features: &[AudioTrackFeature]) -> u16 {
+    let stereo = features
+        .iter()
+        .any(|f| matches!(f, AudioTrackFeature::TfStereo | AudioTrackFeature::TfNoDtx));
+    if source == TrackSource::Microphone && !stereo {
+        1
+    } else {
+        REMOTE_AUDIO_CHANNELS
+    }
+}
 /// Opus bitrate for the system-audio track (music quality, stereo).
 const SCREEN_AUDIO_BITRATE_BPS: u64 = 128_000;
 /// Opus bitrate for stereo music mode on the microphone track (matches web
@@ -117,6 +132,7 @@ pub struct AudioSettingsUpdate {
     pub output_device_id: Option<String>,
     pub rnnoise_enabled: Option<bool>,
     pub stereo_music_mode: Option<bool>,
+    pub voice_filters: Option<crate::audio::VoiceFilterSettings>,
 }
 
 impl AudioSettingsUpdate {
@@ -133,6 +149,9 @@ impl AudioSettingsUpdate {
         }
         if let Some(v) = self.stereo_music_mode {
             settings.stereo_music_mode = v;
+        }
+        if let Some(v) = self.voice_filters {
+            settings.voice_filters = v;
         }
     }
 }
@@ -617,6 +636,9 @@ impl LiveKitClient {
         let mut next = previous.clone();
         update.apply_to(&mut next);
         *lock_std(&self.settings) = next.clone();
+        // Voice filters live in the mixer's input controls: applied at once, also before
+        // joining, and kept across pipeline restarts.
+        self.mixer.input_controls().set_voice_filters(next.voice_filters);
 
         let Some(active) = guard.as_mut() else {
             return Ok(next);
@@ -1988,7 +2010,7 @@ async fn run_room_events(
                     let stream = NativeAudioStream::new(
                         audio_track.rtc_track(),
                         REMOTE_AUDIO_SAMPLE_RATE as i32,
-                        REMOTE_AUDIO_CHANNELS as i32,
+                        remote_audio_channels(publication.source(), &publication.audio_features()) as i32,
                     );
                     let pump = run_remote_audio_pump(stream, Arc::clone(&mixer), key.clone());
                     // NetEq statistics of this track (audit O1), for as long as it plays.
@@ -2087,6 +2109,18 @@ async fn run_remote_audio_pump(mut stream: NativeAudioStream, mixer: Arc<AudioMi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_microphones_decode_in_mono_unless_stereo() {
+        assert_eq!(remote_audio_channels(TrackSource::Microphone, &[]), 1);
+        assert_eq!(
+            remote_audio_channels(TrackSource::Microphone, &[AudioTrackFeature::TfEchoCancellation]),
+            1
+        );
+        assert_eq!(remote_audio_channels(TrackSource::Microphone, &[AudioTrackFeature::TfStereo]), 2);
+        assert_eq!(remote_audio_channels(TrackSource::Microphone, &[AudioTrackFeature::TfNoDtx]), 2);
+        assert_eq!(remote_audio_channels(TrackSource::ScreenshareAudio, &[]), 2);
+    }
 
     #[test]
     fn viewer_detection_by_identity_and_metadata() {
@@ -2201,6 +2235,7 @@ mod tests {
             output_device_id: Some("spk".into()),
             rnnoise_enabled: false,
             stereo_music_mode: false,
+            ..Default::default()
         };
         AudioSettingsUpdate {
             input_device_id: Some(String::new()),

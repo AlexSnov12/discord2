@@ -448,6 +448,79 @@ export function ProfileSettingsModal({
               />
             </label>
 
+            {nativeAudio && (
+              <fieldset className="listening-settings" aria-label="Filtros de voz">
+
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Supresión de ruido estándar (WebRTC)</strong>
+                    <small>Quita ruido constante (ventiladores, zumbidos). Si activas RNNoise, este se apaga solo</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ui-switch"
+                    checked={draftAudio.noiseSuppression}
+                    disabled={draftAudio.stereoMusicMode}
+                    onChange={(e) =>
+                      setDraftAudio((prev) => ({ ...prev, noiseSuppression: e.target.checked }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Filtro de graves (paso alto 80 Hz)</strong>
+                    <small>Elimina retumbes, golpes en la mesa y zumbido eléctrico sin adelgazar la voz</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ui-switch"
+                    checked={draftAudio.voiceHighPass}
+                    disabled={draftAudio.stereoMusicMode}
+                    onChange={(e) =>
+                      setDraftAudio((prev) => ({ ...prev, voiceHighPass: e.target.checked }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Puerta de ruido automática</strong>
+                    <small>Silencia el fondo entre frases y se abre en cuanto hablas</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ui-switch"
+                    checked={draftAudio.voiceGate}
+                    disabled={draftAudio.stereoMusicMode}
+                    onChange={(e) =>
+                      setDraftAudio((prev) => ({ ...prev, voiceGate: e.target.checked }))
+                    }
+                  />
+                </label>
+
+                <label className="settings-toggle-row">
+                  <div>
+                    <strong>Voz más clara</strong>
+                    <small>Ecualizador de presencia con de-esser: más inteligible, sin «eses» ásperas</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="ui-switch"
+                    checked={draftAudio.voiceClarity}
+                    disabled={draftAudio.stereoMusicMode}
+                    onChange={(e) =>
+                      setDraftAudio((prev) => ({ ...prev, voiceClarity: e.target.checked }))
+                    }
+                  />
+                </label>
+              </fieldset>
+            )}
+
             {!nativeAudio && (
               <>
                 <label className="settings-toggle-row">

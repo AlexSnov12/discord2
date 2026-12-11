@@ -15,9 +15,11 @@
 //!   (mixer → DAC, published by the output callback). AEC3 estimates the real
 //!   delay itself; the hint only seeds it.
 //!
-//! The APM's own noise suppression and gain control stay off: RNNoise and our
-//! speech AGC follow. Disabled in music mode (stereo) and with
-//! `DISCORD2_NATIVE_AEC=0`.
+//! The APM's noise suppression (WebRTC NS, "moderate") runs when the user keeps the
+//! standard noise suppression on and RNNoise off; toggling it rebuilds the APM inside
+//! the capture callback (AEC3 re-converges in about a second). Its gain control stays
+//! off: our speech AGC follows. Echo cancellation is disabled in music mode (stereo)
+//! and with `DISCORD2_NATIVE_AEC=0`; the APM then runs only for noise suppression.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -83,9 +85,12 @@ impl AecStats {
     }
 }
 
-/// Echo canceller owned by the capture callback.
+/// Echo canceller (and WebRTC noise suppression) owned by the capture callback.
 pub struct EchoCanceller {
     apm: AudioProcessingModule,
+    /// AEC3 on (otherwise only the noise suppressor runs) / noise suppression on.
+    echo: bool,
+    ns: bool,
     mixer: Arc<AudioMixer>,
     /// Next absolute mixer frame to read as reference (`None` until the first pull).
     next_mixer_frame: Option<u64>,
@@ -105,12 +110,19 @@ pub struct EchoCanceller {
 
 impl EchoCanceller {
     pub fn new(mixer: Arc<AudioMixer>, stats: Arc<AecStats>) -> Self {
-        // AEC on, high-pass on (removes DC/rumble AEC3 dislikes), AGC/NS off.
-        let apm = AudioProcessingModule::new(true, false, true, false);
+        Self::with_stages(mixer, stats, true, false)
+    }
+
+    /// `echo`: AEC3 against the mixer output; `ns`: WebRTC noise suppression.
+    pub fn with_stages(mixer: Arc<AudioMixer>, stats: Arc<AecStats>, echo: bool, ns: bool) -> Self {
+        // High-pass on (removes DC/rumble AEC3 dislikes), AGC off.
+        let apm = AudioProcessingModule::new(echo, false, true, ns);
         let ref_resampler =
             StreamingResampler::new(mixer.sample_rate(), mixer.channels(), AEC_SAMPLE_RATE, 1);
         Self {
             apm,
+            echo,
+            ns,
             mixer,
             next_mixer_frame: None,
             ref_resampler,
@@ -122,6 +134,25 @@ impl EchoCanceller {
             failed: false,
             stats,
         }
+    }
+
+    /// Whether the WebRTC noise suppressor runs.
+    pub fn noise_suppression(&self) -> bool {
+        self.ns
+    }
+
+    /// Switches the WebRTC noise suppressor by rebuilding the APM (the FFI has no live
+    /// reconfiguration). Rare (a settings change): the allocation is acceptable here.
+    pub fn set_noise_suppression(&mut self, ns: bool) {
+        if ns == self.ns {
+            return;
+        }
+        self.apm = AudioProcessingModule::new(self.echo, false, true, ns);
+        self.ns = ns;
+        self.failed = false;
+        self.next_mixer_frame = None;
+        self.reverse.clear();
+        tracing::info!(ns, echo = self.echo, "Microphone noise suppression (WebRTC) switched");
     }
 
     /// Records the capture latency reported by cpal for the current callback.
@@ -151,7 +182,9 @@ impl EchoCanceller {
     }
 
     fn process_frame(&mut self, frame: &mut [i16]) {
-        self.feed_reference();
+        if self.echo {
+            self.feed_reference();
+        }
         if self.failed {
             return;
         }
@@ -179,13 +212,27 @@ impl EchoCanceller {
 
     /// Pulls everything the mixer produced since the last call and feeds it in 10 ms frames.
     fn feed_reference(&mut self) {
-        let from = self.next_mixer_frame.unwrap_or(u64::MAX);
-        let start = self.mixer.output_since_into(from, &mut self.mixer_scratch);
-        let ch = self.mixer.channels().max(1) as usize;
-        self.next_mixer_frame = Some(start + (self.mixer_scratch.len() / ch) as u64);
-        if !self.mixer_scratch.is_empty() {
-            self.ref_resampler
-                .process(&self.mixer_scratch, &mut self.reverse);
+        let silent_end = match self.next_mixer_frame {
+            // T12: nothing has played since the last pull: append zeros directly instead of
+            // copying and down-mixing the history (same rate: the resampler is stateless).
+            Some(from) if self.mixer.sample_rate() == AEC_SAMPLE_RATE => {
+                self.mixer.silent_output_until(from).map(|end| (from, end))
+            }
+            _ => None,
+        };
+        if let Some((from, end)) = silent_end {
+            let frames = ((end - from) as usize).min(MAX_REVERSE_BACKLOG + AEC_FRAME);
+            self.reverse.resize(self.reverse.len() + frames, 0);
+            self.next_mixer_frame = Some(end);
+        } else {
+            let from = self.next_mixer_frame.unwrap_or(u64::MAX);
+            let start = self.mixer.output_since_into(from, &mut self.mixer_scratch);
+            let ch = self.mixer.channels().max(1) as usize;
+            self.next_mixer_frame = Some(start + (self.mixer_scratch.len() / ch) as u64);
+            if !self.mixer_scratch.is_empty() {
+                self.ref_resampler
+                    .process(&self.mixer_scratch, &mut self.reverse);
+            }
         }
         if self.reverse.len() > MAX_REVERSE_BACKLOG {
             let excess = (self.reverse.len() - MAX_REVERSE_BACKLOG).div_ceil(AEC_FRAME) * AEC_FRAME;

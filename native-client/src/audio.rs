@@ -39,6 +39,10 @@ use crate::mixer::{AudioMixer, StreamingResampler};
 #[path = "aec.rs"]
 pub(crate) mod aec;
 use aec::{AecStats, EchoCanceller};
+#[path = "voice_filters.rs"]
+pub(crate) mod voice_filters;
+use voice_filters::{VoiceFilterControls, VoiceFilters};
+pub use voice_filters::VoiceFilterSettings;
 
 /// Frame size required by `nnnoiseless` (10 ms at 48 kHz, mono).
 pub const RNNOISE_FRAME_SIZE: usize = 480;
@@ -101,6 +105,9 @@ pub struct RuntimeAudioSettings {
     /// Capture in stereo and bypass noise suppression (music/instrument mode).
     #[serde(default)]
     pub stereo_music_mode: bool,
+    /// Voice filters of the microphone (speech mode only; applied live).
+    #[serde(default)]
+    pub voice_filters: VoiceFilterSettings,
 }
 
 /// Enumerates the real input and output devices with readable names.
@@ -160,6 +167,8 @@ pub struct InputControls {
     gain: AtomicU32,
     /// Highest peak (`f32` bits, 0..1, after the gain) since the last read.
     peak: AtomicU32,
+    /// Voice filter settings, read by the capture callback every frame.
+    filters: VoiceFilterControls,
 }
 
 /// Upper bound of the microphone input gain (+12 dB).
@@ -170,6 +179,7 @@ impl Default for InputControls {
         Self {
             gain: AtomicU32::new(1.0f32.to_bits()),
             peak: AtomicU32::new(0.0f32.to_bits()),
+            filters: VoiceFilterControls::default(),
         }
     }
 }
@@ -186,6 +196,15 @@ impl InputControls {
 
     pub fn gain(&self) -> f32 {
         f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    /// Applies new voice filter settings (live, from the next 10 ms frame).
+    pub fn set_voice_filters(&self, settings: VoiceFilterSettings) {
+        self.filters.set(settings);
+    }
+
+    pub fn voice_filters(&self) -> VoiceFilterSettings {
+        self.filters.get()
     }
 
     /// Records a block peak (non-negative floats keep their order as bits).
@@ -273,7 +292,7 @@ impl MicMeter {
     }
 
     /// Logs and resets the counters.
-    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool, aec: bool) {
+    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool, aec: bool, filters: VoiceFilterSettings) {
         let (echo_reduction, echo_frames) = self.aec.take_echo_reduction();
         let echo_reduction_db = echo_reduction
             .map(|d| format!("{d:.1}"))
@@ -316,6 +335,10 @@ impl MicMeter {
                     aec_delay_ms,
                     echo_frames,
                     echo_reduction_db = %echo_reduction_db,
+                    webrtc_ns = filters.noise_suppression && !denoise,
+                    high_pass = filters.high_pass,
+                    gate = filters.gate,
+                    clarity = filters.clarity,
                     "Mic stats"
                 )
             };
@@ -410,6 +433,7 @@ impl AudioPipeline {
     fn shutdown(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.worker.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -526,7 +550,12 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
     let aec_on = input_aec_enabled(&params);
     let mut mic_logged = std::time::Instant::now();
     while params.running.load(Ordering::Relaxed) {
-        thread::sleep(MONITOR_TICK);
+        // T11: parks instead of sleeping in 25 ms steps (40 wake-ups/s for timers of
+        // 300 ms and more); `shutdown` unparks the thread so stopping stays immediate.
+        thread::park_timeout(MONITOR_TICK);
+        if !params.running.load(Ordering::Relaxed) {
+            break;
+        }
         let now = std::time::Instant::now();
         for ev in input.tick(now, &mut env).into_iter().chain(output.tick(now, &mut env)) {
             emit_device_event(ev);
@@ -537,6 +566,10 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
             if r.kind != "output" {
                 return None;
             }
+            info!(
+                latency_ms = format!("{:.1}", params.mixer.output_latency_us() as f64 / 1000.0),
+                "Playback latency (mixer to speaker)"
+            );
             let stats = params.mixer.take_stats();
             let underruns = stats.underruns;
             mixer_stats = Some(stats);
@@ -552,6 +585,7 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
                 params.rnnoise_enabled.load(Ordering::Relaxed) && params.config.channels == 1,
                 agc_on && params.config.channels == 1,
                 aec_on,
+                params.mixer.input_controls().voice_filters(),
             );
             if !output.is_open() {
                 // Without an output stream the mixer is never drained into the log.
@@ -569,8 +603,9 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
 // Device loss, re-opening and default-device following (audit A2)
 // ---------------------------------------------------------------------------
 
-/// How often the audio thread checks the streams.
-const MONITOR_TICK: Duration = Duration::from_millis(25);
+/// How often the audio thread checks the streams (the shortest watchdog timer is
+/// 250-300 ms, so a finer tick only cost wake-ups).
+const MONITOR_TICK: Duration = Duration::from_millis(100);
 /// A stream that reported an error and has not called back for this long is dead
 /// (WASAPI stops its thread after an error; ALSA keeps polling a gone device).
 const ERROR_STALL: Duration = Duration::from_millis(300);
@@ -1241,8 +1276,18 @@ fn open_input_stream(
             params.mixer.input_controls(),
         );
         processor.meter = Some(Arc::clone(&params.meter));
-        processor.aec = aec_enabled
-            .then(|| EchoCanceller::new(Arc::clone(&params.mixer), Arc::clone(&params.meter.aec)));
+        // The APM also runs without AEC (env opt-out) for its noise suppression.
+        let speech = !params.settings.stereo_music_mode
+            && aec::aec_supported(params.config.sample_rate, params.config.channels);
+        processor.aec = speech.then(|| {
+            EchoCanceller::with_stages(
+                Arc::clone(&params.mixer),
+                Arc::clone(&params.meter.aec),
+                aec_enabled,
+                params.mixer.input_controls().voice_filters().noise_suppression
+                    && !params.rnnoise_enabled.load(Ordering::Relaxed),
+            )
+        });
         processor
     };
     let stats = || IoStats::new("input", neg.sample_rate, neg.channels, Some(report_tx.clone()));
@@ -1566,13 +1611,15 @@ impl Denoiser {
     }
 
     /// Denoises `input` (48 kHz mono), appending complete frames to `out`.
-    /// Leftover samples (< 480) stay pending until the next call.
-    fn process(&mut self, input: &[i16], out: &mut Vec<i16>) {
+    /// Leftover samples (< 480) stay pending until the next call. Returns RNNoise's voice
+    /// probability of the last complete frame, if any.
+    fn process(&mut self, input: &[i16], out: &mut Vec<i16>) -> Option<f32> {
+        let mut vad = None;
         for &s in input {
             // nnnoiseless expects f32 samples in i16 range.
             self.pending.push(s as f32);
             if self.pending.len() == RNNOISE_FRAME_SIZE {
-                self.state.process_frame(&mut self.frame_out, &self.pending);
+                vad = Some(self.state.process_frame(&mut self.frame_out, &self.pending));
                 out.extend(
                     self.frame_out
                         .iter()
@@ -1581,6 +1628,7 @@ impl Denoiser {
                 self.pending.clear();
             }
         }
+        vad
     }
 
     /// Emits pending samples unprocessed (used when suppression is switched off).
@@ -1611,6 +1659,10 @@ struct CaptureProcessor {
     /// Echo canceller (speech mode), first stage after resampling.
     aec: Option<EchoCanceller>,
     aec_out: Vec<i16>,
+    /// High-pass, clarity and noise gate (speech mode).
+    filters: Option<VoiceFilters>,
+    /// RNNoise voice probability of the latest frame (`None` while it is off).
+    vad: Option<f32>,
 }
 
 impl CaptureProcessor {
@@ -1655,6 +1707,8 @@ impl CaptureProcessor {
             meter: None,
             aec: None,
             aec_out: Vec::with_capacity(frame_len * 4),
+            filters: denoise_capable.then(VoiceFilters::new),
+            vad: None,
         }
     }
 
@@ -1682,7 +1736,11 @@ impl CaptureProcessor {
         }
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
+        let filters = self.input.voice_filters();
+        let rnnoise_on = self.rnnoise_enabled.load(Ordering::Relaxed) && self.denoiser.is_some();
         if let Some(aec) = self.aec.as_mut() {
+            // WebRTC noise suppression unless RNNoise replaces it (both would over-process).
+            aec.set_noise_suppression(filters.noise_suppression && !rnnoise_on);
             // Runs even while muted so it stays converged; emits whole 10 ms frames.
             self.aec_out.clear();
             aec.process(&self.resampled, &mut self.aec_out);
@@ -1690,17 +1748,23 @@ impl CaptureProcessor {
         }
         apply_input_gain(&mut self.resampled, &self.input);
 
-        if self.muted.load(Ordering::Relaxed) {
+        let muted = self.muted.load(Ordering::Relaxed);
+        if muted {
             if let Some(d) = self.denoiser.as_mut() {
                 d.discard_pending();
             }
+            self.vad = None;
             self.staged
                 .extend(std::iter::repeat(0i16).take(self.resampled.len()));
         } else {
-            let enabled = self.rnnoise_enabled.load(Ordering::Relaxed);
             match self.denoiser.as_mut() {
-                Some(d) if enabled => d.process(&self.resampled, &mut self.staged),
+                Some(d) if rnnoise_on => {
+                    if let Some(v) = d.process(&self.resampled, &mut self.staged) {
+                        self.vad = Some(v);
+                    }
+                }
                 Some(d) => {
+                    self.vad = None;
                     d.flush_raw(&mut self.staged);
                     self.staged.extend_from_slice(&self.resampled);
                 }
@@ -1710,8 +1774,17 @@ impl CaptureProcessor {
 
         while self.staged.len() >= self.frame_len {
             let mut frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
-            if let Some(agc) = self.agc.as_mut() {
-                agc.process(&mut frame);
+            // T12: muted frames are zeros and the publication is muted: no AGC/filters.
+            if !muted {
+                if let Some(f) = self.filters.as_mut() {
+                    f.pre_agc(&mut frame, filters);
+                }
+                if let Some(agc) = self.agc.as_mut() {
+                    agc.process(&mut frame);
+                }
+                if let Some(f) = self.filters.as_mut() {
+                    f.post_agc(&mut frame, filters, self.vad);
+                }
             }
             if let Some(meter) = &self.meter {
                 meter.observe_sent(&frame, self.agc.as_ref());
@@ -1778,27 +1851,60 @@ fn open_output_stream(
         "Opening audio output device"
     );
 
-    let renderer = PlaybackRenderer {
+    let renderer = || PlaybackRenderer {
         mixer: Arc::clone(&params.mixer),
         sample_rate: neg.sample_rate,
         channels: neg.channels,
         scratch: Vec::new(),
     };
-    let cfg = stream_config(&neg);
-    let stats = IoStats::new("output", neg.sample_rate, neg.channels, Some(report_tx));
+    let stats = || IoStats::new("output", neg.sample_rate, neg.channels, Some(report_tx.clone()));
+    let build = |cfg: &StreamConfig| -> Result<cpal::Stream> {
+        let h = Arc::clone(&health);
+        Ok(match neg.format {
+            SampleFormat::F32 => build_output::<f32>(&device, cfg, renderer(), stats(), h),
+            SampleFormat::I16 => build_output::<i16>(&device, cfg, renderer(), stats(), h),
+            SampleFormat::I32 => build_output::<i32>(&device, cfg, renderer(), stats(), h),
+            SampleFormat::U16 => build_output::<u16>(&device, cfg, renderer(), stats(), h),
+            SampleFormat::F64 => build_output::<f64>(&device, cfg, renderer(), stats(), h),
+            SampleFormat::U8 => build_output::<u8>(&device, cfg, renderer(), stats(), h),
+            other => bail!("Unsupported cpal output sample format: {other:?}"),
+        }?)
+    };
 
-    let h = health;
-    let stream = match neg.format {
-        SampleFormat::F32 => build_output::<f32>(&device, &cfg, renderer, stats, h),
-        SampleFormat::I16 => build_output::<i16>(&device, &cfg, renderer, stats, h),
-        SampleFormat::I32 => build_output::<i32>(&device, &cfg, renderer, stats, h),
-        SampleFormat::U16 => build_output::<u16>(&device, &cfg, renderer, stats, h),
-        SampleFormat::F64 => build_output::<f64>(&device, &cfg, renderer, stats, h),
-        SampleFormat::U8 => build_output::<u8>(&device, &cfg, renderer, stats, h),
-        other => bail!("Unsupported cpal output sample format: {other:?}"),
+    // T6 (audit 2): the default output period was 26.7 ms (1280 frames), which the
+    // mixer cushion (request + 20 ms) turned into ~48 ms of extra playback delay. Ask
+    // for ~10 ms periods like the microphone; refused (Bluetooth, some cards) → default.
+    let mut cfg = stream_config(&neg);
+    if let Some(frames) = out_buffer_frames(neg.sample_rate) {
+        cfg.buffer_size = cpal::BufferSize::Fixed(frames);
+        match build(&cfg) {
+            Ok(stream) => {
+                info!(buffer_frames = frames, "Speakers opened with a short output period");
+                return Ok((stream, name, found));
+            }
+            Err(err) => {
+                warn!(buffer_frames = frames, error = %format!("{err:#}"), "Short output period refused; using the device default");
+                cfg.buffer_size = cpal::BufferSize::Default;
+            }
+        }
     }
-    .context("Failed to build cpal output stream")?;
+    let stream = build(&cfg).context("Failed to build cpal output stream")?;
     Ok((stream, name, found))
+}
+
+/// Environment variable with the speaker period in ms (`0` = device default).
+const OUT_PERIOD_ENV: &str = "DISCORD2_OUT_PERIOD_MS";
+const OUT_PERIOD_DEFAULT_MS: u32 = 10;
+
+/// cpal buffer size for ~10 ms output callbacks on Linux (ALSA: period = buffer / 4),
+/// or `None` for the device default (other platforms: WASAPI shared mode is already 10 ms).
+fn out_buffer_frames(rate: u32) -> Option<u32> {
+    let period_ms = std::env::var(OUT_PERIOD_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(OUT_PERIOD_DEFAULT_MS)
+        .min(100);
+    alsa_buffer_for_period(rate, period_ms).filter(|_| cfg!(target_os = "linux"))
 }
 
 fn build_output<T>(
