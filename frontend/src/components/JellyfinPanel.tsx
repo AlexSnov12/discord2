@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type HlsType from 'hls.js';
 import {
   ChevronDown,
@@ -32,14 +32,15 @@ import {
 } from '../types/jellyfin.js';
 import type { User } from '../types/discord.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
-import { computeExpectedPosition, formatTimeSec, shouldCorrectDrift } from '../utils/playlistSync.js';
+import { computeExpectedPosition, formatTimeSec } from '../utils/playlistSync.js';
+import { planCinemaSync } from '../utils/cinemaSync.js';
 import { sliderToGain } from '../utils/volumeCurve.js';
 import { EmptyState } from './ui/EmptyState.js';
+import { PanelReactButton, type PanelReactions } from './NekoPanel.js';
 import { VolumeSlider } from './ui/VolumeSlider.js';
 
 const PAGE = 100;
 const VOLUME_KEY = 'd2.jellyfin.volume';
-const DRIFT_SEC = 2;
 /** Folders whose episodes/videos can be queued all at once. */
 const QUEUEABLE_FOLDERS = new Set(['Series', 'Season', 'BoxSet']);
 const ERROR_TEXT_QUEUE: Record<string, string> = { QUEUE_FULL: 'La cola está llena.' };
@@ -53,6 +54,9 @@ interface JellyfinPanelProps {
   /** Queue edits and end-of-title reports over the room WebSocket. */
   onSend: (message: JellyfinWsMessage) => void;
   currentUser: Pick<User, 'username' | 'role'>;
+  /** Sticker reactions over the video, shared by everyone (no call needed). */
+  reactions?: PanelReactions;
+  reactionLayer?: ReactNode;
 }
 
 interface Crumb {
@@ -96,7 +100,17 @@ function loadVolume(): number {
  * pause, position) lives on the server like the playlist's; each viewer gets its own stream from
  * the backend proxy (direct file or HLS transcode) and keeps its own audio/subtitle choice.
  */
-export function JellyfinPanel({ state, clockOffsetMs, error, onClearError, onControl, onSend, currentUser }: JellyfinPanelProps) {
+export function JellyfinPanel({
+  state,
+  clockOffsetMs,
+  error,
+  onClearError,
+  onControl,
+  onSend,
+  currentUser,
+  reactions,
+  reactionLayer,
+}: JellyfinPanelProps) {
   const [status, setStatus] = useState<JellyfinStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
 
@@ -178,7 +192,14 @@ export function JellyfinPanel({ state, clockOffsetMs, error, onClearError, onCon
         </div>
       ) : (
         <div className="playlist-body jellyfin-body">
-          <JellyfinPlayer state={state} clockOffsetMs={clockOffsetMs} onControl={onControl} onSend={onSend} />
+          <JellyfinPlayer
+            state={state}
+            clockOffsetMs={clockOffsetMs}
+            onControl={onControl}
+            onSend={onSend}
+            reactions={reactions}
+            reactionLayer={reactionLayer}
+          />
           <aside className="queue-column jellyfin-side" aria-label="Biblioteca y cola">
             <JellyfinLibrary />
             <JellyfinQueue state={state} onSend={onSend} currentUser={currentUser} />
@@ -194,7 +215,9 @@ function JellyfinPlayer({
   clockOffsetMs,
   onControl,
   onSend,
-}: Pick<JellyfinPanelProps, 'state' | 'clockOffsetMs' | 'onControl' | 'onSend'>) {
+  reactions,
+  reactionLayer,
+}: Pick<JellyfinPanelProps, 'state' | 'clockOffsetMs' | 'onControl' | 'onSend' | 'reactions' | 'reactionLayer'>) {
   const item = state.item;
   const itemId = item?.id ?? null;
   const columnRef = useRef<HTMLDivElement | null>(null);
@@ -278,7 +301,9 @@ function JellyfinPlayer({
       void import('hls.js').then(({ default: Hls }) => {
         if (disposed) return;
         if (Hls.isSupported()) {
-          hls = new Hls({ maxBufferLength: 30, backBufferLength: 30 });
+          // A deeper forward buffer rides out the bursts of a ~12 Mbps VPN uplink shared by
+          // every viewer; the back buffer stays small to save memory.
+          hls = new Hls({ maxBufferLength: 60, maxMaxBufferLength: 120, backBufferLength: 20, maxBufferHole: 1 });
           hls.on(Hls.Events.ERROR, (_e, data) => {
             if (data.fatal) setLoadError('Se cortó la transcodificación de Jellyfin. Pulsa «Resincronizar».');
           });
@@ -321,18 +346,32 @@ function JellyfinPlayer({
     return () => video.textTracks.removeEventListener?.('addtrack', apply);
   }, [subtitleIndex, playback]);
 
+  const lastSeekAt = useRef(0);
+  const bufferingRef = useRef(false);
+  bufferingRef.current = buffering;
+
   const sync = useCallback(
     (force = false) => {
       const video = videoRef.current;
       if (!video || !playback || video.readyState < 1) return;
-      const expected = expectedNow();
-      if (force || shouldCorrectDrift(video.currentTime || 0, expected, DRIFT_SEC)) {
+      const now = Date.now();
+      const plan = planCinemaSync({
+        actualSec: video.currentTime || 0,
+        expectedSec: expectedNow(),
+        buffering: bufferingRef.current || video.readyState < 3 || video.seeking,
+        sinceLastSeekMs: now - lastSeekAt.current,
+        force,
+      });
+      if (plan.seekTo !== null) {
+        lastSeekAt.current = now;
         try {
-          video.currentTime = expected;
+          video.currentTime = plan.seekTo;
         } catch {
           /* not seekable yet */
         }
       }
+      const rate = state.isPlaying ? plan.rate : 1;
+      if (video.playbackRate !== rate) video.playbackRate = rate;
       if (state.isPlaying && video.paused && !video.ended) {
         video.play()?.catch(() => setAutoplayBlocked(true));
       } else if (!state.isPlaying && !video.paused) {
@@ -391,6 +430,7 @@ function JellyfinPlayer({
       {...(isFullscreen ? autoHide.handlers : {})}
     >
       <div className="player-frame">
+        {item && reactionLayer}
         {!item ? (
           <EmptyState
             art="blank-tape"
@@ -557,6 +597,10 @@ function JellyfinPlayer({
             <Maximize2 size={15} />
           </button>
         </div>
+        {reactions && (
+          // In the transport bar so it also works in fullscreen; the bar stays up while the picker is open.
+          <PanelReactButton reactions={reactions} opens="up" onOpenChange={(open) => autoHide.hold(open)} />
+        )}
       </div>
 
       {item && (
@@ -564,7 +608,12 @@ function JellyfinPlayer({
           <span className="section-label">En pantalla</span>
           <span className="jellyfin-now-title">{jellyfinTitle(item)}</span>
           {state.startedBy && <span className="search-sub">puesto por {state.startedBy}</span>}
-          {playback && <span className="pill-quality">{playback.kind === 'hls' ? 'Transcodificado' : 'Original'}</span>}
+          {playback && (
+            <span className="pill-quality" title={playback.kind === 'hls' ? 'Jellyfin convierte el vídeo para este dispositivo' : 'El archivo tal cual, sin convertir'}>
+              {playback.kind === 'hls' ? 'Transcodificado' : 'Original'}
+              {playback.bitrateBps ? ` · ${(playback.bitrateBps / 1_000_000).toFixed(1)} Mbps` : ''}
+            </span>
+          )}
         </div>
       )}
     </div>

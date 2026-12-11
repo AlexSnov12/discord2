@@ -45,6 +45,8 @@ const MAX_CHAT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 200;
 const MAX_QUEUE_LENGTH = 1000;
 const HEARTBEAT_MS = 30_000;
+/** How often the playing position of the Jellyfin cinema is written to SQLite. */
+const JELLYFIN_SAVE_EVERY_MS = 5_000;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX_MESSAGES = 40;
 /** Whiteboard traffic (strokes + cursors) has its own, larger budget per connection. */
@@ -395,6 +397,31 @@ export function attachWebSocketHub(
   // ---- jellyfin state ------------------------------------------------------
   const cinema = new JellyfinRoom();
   const jellyfin = cinema.state;
+  // The cinema survives restarts: title, queue and position are saved in app_settings and come
+  // back paused (see JellyfinRoom.restore).
+  const loadCinema = db.prepare("SELECT value FROM app_settings WHERE key = 'jellyfin_state'");
+  const saveCinemaStmt = db.prepare(
+    "INSERT INTO app_settings (key, value, updated_at) VALUES ('jellyfin_state', ?, ?) " +
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+  );
+  try {
+    const row = loadCinema.get() as { value: string } | undefined;
+    if (row) cinema.restore(JSON.parse(row.value));
+  } catch (err) {
+    server.log.warn({ err }, 'could not restore the saved Jellyfin state');
+  }
+  const saveCinema = () => {
+    try {
+      saveCinemaStmt.run(JSON.stringify(cinema.snapshot()), Date.now());
+    } catch (err) {
+      server.log.warn({ err }, 'could not save the Jellyfin state');
+    }
+  };
+  /** While a title plays, the position is saved every few seconds (changes save right away). */
+  const cinemaSaver = setInterval(() => {
+    if (jellyfin.isPlaying) saveCinema();
+  }, JELLYFIN_SAVE_EVERY_MS);
+  cinemaSaver.unref();
   const actorOf = (client: Client): JellyfinActor => ({
     id: client.user.id,
     username: client.user.username,
@@ -428,7 +455,10 @@ export function attachWebSocketHub(
   const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
   const broadcastPlaylist = () => broadcast(playlistMessage());
   const jellyfinMessage = () => ({ type: 'jellyfin:state', state: jellyfin, serverNowMs: Date.now() });
-  const broadcastJellyfin = () => broadcast(jellyfinMessage());
+  const broadcastJellyfin = () => {
+    saveCinema();
+    broadcast(jellyfinMessage());
+  };
   const titleQueue = createPlaylistTitleQueue(
     playlist,
     config,
@@ -681,10 +711,10 @@ export function attachWebSocketHub(
      * and the per-user cooldown is enforced by the server clock.
      */
     'sticker:react': (client, msg) => {
-      // The playlist and the Neko browser are shared by everyone (one of each per server), so
+      // The playlist, the Neko browser and the Jellyfin cinema are shared by everyone (one of each per server), so
       // their reactions need no call and reach every connected client. Anything else (the call,
       // a screen share) stays inside the reacting user's voice channel.
-      const sharedSpace = msg.streamId === 'playlist' || msg.streamId === 'neko';
+      const sharedSpace = msg.streamId === 'playlist' || msg.streamId === 'neko' || msg.streamId === 'cine';
       if (!sharedSpace && client.voiceChannelId === null) {
         throw new HubError('INVALID_ACTION', 'Join a voice channel to react with stickers');
       }
@@ -1190,6 +1220,8 @@ export function attachWebSocketHub(
     close: async () => {
       titleQueue.close();
       clearInterval(heartbeat);
+      clearInterval(cinemaSaver);
+      saveCinema();
       server.server.off('upgrade', onUpgrade);
       for (const c of clients) c.ws.close(1001, 'Server shutting down');
       clients.clear();

@@ -70,6 +70,7 @@ export interface JellyfinPlayback {
   playSessionId: string;
   mediaSourceId: string;
   runtimeSec: number | null;
+  bitrateBps?: number | null;
   audioTracks: JellyfinTrack[];
   subtitles: Array<JellyfinTrack & { url: string | null }>;
 }

@@ -701,6 +701,15 @@ describe('WebSocket hub', () => {
       expect(playlist).toMatchObject({ type: 'sticker:reaction', streamId: 'playlist' });
     });
 
+    it('cinema (Jellyfin) reactions are shared like the playlist ones', async () => {
+      seedSticker();
+      const ana = await connectReady(anaCookie);
+      const beto = await connectReady(betoCookie);
+      const mine = await ana.request({ type: 'sticker:react', stickerId: 'aaaaaaaa-0001', streamId: 'cine' }, reactOrError);
+      expect(mine).toMatchObject({ type: 'sticker:reaction', streamId: 'cine' });
+      expect((await beto.next(isReaction)).reactionId).toBe(mine.reactionId);
+    });
+
     it('requires being in a voice channel and a valid sticker', async () => {
       seedSticker();
       const ana = await connectReady(anaCookie);

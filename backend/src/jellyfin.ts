@@ -65,6 +65,8 @@ export interface JellyfinPlayback {
   playSessionId: string;
   mediaSourceId: string;
   runtimeSec: number | null;
+  /** Average bitrate of what this viewer receives (file bitrate when direct), if Jellyfin knows it. */
+  bitrateBps: number | null;
   audioTracks: JellyfinTrack[];
   subtitles: JellyfinSubtitle[];
 }
@@ -420,7 +422,9 @@ export class JellyfinClient {
       kind = 'hls';
       url = rewritePlaylistUrl(transcodingUrl, '/api/jellyfin/hls/');
     }
-    return { kind, url, playSessionId, mediaSourceId, runtimeSec: ticksToSec(source.RunTimeTicks), audioTracks, subtitles };
+    const transcodeBitrate = kind === 'hls' ? num(Number(new URLSearchParams(transcodingUrl!.split('?')[1] ?? '').get('VideoBitrate'))) : null;
+    const bitrateBps = transcodeBitrate && transcodeBitrate > 0 ? transcodeBitrate : num(source.Bitrate);
+    return { kind, url, playSessionId, mediaSourceId, runtimeSec: ticksToSec(source.RunTimeTicks), bitrateBps, audioTracks, subtitles };
   }
 
   /** Stops the transcode of one play session (best effort). */

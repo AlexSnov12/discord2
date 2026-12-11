@@ -79,4 +79,34 @@ describe('JellyfinRoom', () => {
     expect(r.enqueue(many, ana)).toBe(MAX_JELLYFIN_QUEUE);
     expect(() => r.enqueue([title(9)], ana)).toThrow(/llena/);
   });
+
+  it('snapshots and restores title, queue and position, paused', () => {
+    const { r, advance } = room();
+    r.start(title(1), 'ana');
+    r.enqueue([title(2), title(3)], beto);
+    advance(42);
+    const snap = JSON.parse(JSON.stringify(r.snapshot()));
+    expect(snap).toMatchObject({ v: 1, positionSec: 42, item: { name: 'T1' } });
+
+    const { r: fresh } = room();
+    expect(fresh.restore(snap)).toBe(true);
+    expect(fresh.state).toMatchObject({ item: { name: 'T1' }, isPlaying: false, positionSec: 42, startedBy: 'ana' });
+    expect(fresh.state.queue.map((q) => q.name)).toEqual(['T2', 'T3']);
+    // Owners survive: beto may still remove his entries, ana may not.
+    const [q2] = fresh.state.queue.map((q) => q.queueId);
+    expect(() => fresh.remove(q2!, ana)).toThrow(JellyfinRoomError);
+    fresh.remove(q2!, beto);
+    // New entries never reuse a restored queueId.
+    fresh.enqueue([title(4)], ana);
+    const ids = fresh.state.queue.map((q) => q.queueId);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('ignores malformed snapshots', () => {
+    const { r } = room();
+    expect(r.restore(null)).toBe(false);
+    expect(r.restore({ v: 2 })).toBe(false);
+    expect(r.restore({ v: 1, item: { id: 5 }, queue: [{ nope: true }], positionSec: 'x' })).toBe(true);
+    expect(r.state).toMatchObject({ item: null, queue: [], positionSec: 0, isPlaying: false });
+  });
 });

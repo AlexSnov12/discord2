@@ -30,6 +30,19 @@ export interface JellyfinState {
   queue: JellyfinQueueItem[];
 }
 
+/** What survives a backend restart (stored as JSON in `app_settings`). */
+export interface JellyfinSnapshot {
+  v: 1;
+  item: JellyfinNowPlaying | null;
+  positionSec: number;
+  startedBy: string | null;
+  queue: Array<JellyfinQueueItem & { ownerId: number | null }>;
+  savedAtMs: number;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isTitle = (v: unknown): v is JellyfinNowPlaying => isObj(v) && typeof v.id === 'string' && typeof v.name === 'string';
+
 export interface JellyfinActor {
   id: number;
   username: string;
@@ -173,6 +186,49 @@ export class JellyfinRoom {
     } else {
       Object.assign(s, { isPlaying: false, positionSec: runtime ?? this.position(), updatedAtMs: this.now() });
     }
+    return true;
+  }
+
+  /** Current state for persistence; the position is the live one. */
+  snapshot(): JellyfinSnapshot {
+    const s = this.state;
+    return {
+      v: 1,
+      item: s.item,
+      positionSec: this.position(),
+      startedBy: s.startedBy,
+      queue: s.queue.map((q) => ({ ...q, ownerId: this.owners.get(q.queueId) ?? null })),
+      savedAtMs: this.now(),
+    };
+  }
+
+  /**
+   * Brings back a saved state after a restart: same title, queue and position, but **paused**,
+   * so nobody finds the film running on its own. Malformed data is ignored (returns false).
+   */
+  restore(raw: unknown): boolean {
+    if (!isObj(raw) || raw.v !== 1) return false;
+    const item = isTitle(raw.item) ? nowPlaying(raw.item) : null;
+    const queue = Array.isArray(raw.queue)
+      ? raw.queue.filter((q): q is JellyfinQueueItem & { ownerId: unknown } => isTitle(q) && Number.isInteger((q as { queueId?: unknown }).queueId))
+      : [];
+    const position = typeof raw.positionSec === 'number' && Number.isFinite(raw.positionSec) ? raw.positionSec : 0;
+    Object.assign(this.state, {
+      item,
+      isPlaying: false,
+      positionSec: 0,
+      updatedAtMs: this.now(),
+      startedBy: item && typeof raw.startedBy === 'string' ? raw.startedBy : null,
+      queue: queue.slice(0, MAX_JELLYFIN_QUEUE).map((q) => ({
+        ...nowPlaying(q),
+        queueId: q.queueId,
+        addedBy: typeof q.addedBy === 'string' ? q.addedBy : '',
+      })),
+    });
+    this.state.positionSec = item ? this.clamp(position) : 0;
+    this.owners.clear();
+    for (const q of queue) if (Number.isInteger(q.ownerId)) this.owners.set(q.queueId, q.ownerId as number);
+    this.seq = this.state.queue.reduce((max, q) => Math.max(max, q.queueId), 0);
     return true;
   }
 

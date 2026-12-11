@@ -11,7 +11,7 @@ import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
 import { preloadStickers, resetStickerPacksCache } from './components/StickerPicker.js';
 import { StickerReactionLayer } from './components/StickerReactionLayer.js';
-import { NEKO_STREAM_ID, PLAYLIST_STREAM_ID, SHARED_REACTION_SPACES } from './utils/streamId.js';
+import { CINEMA_STREAM_ID, NEKO_STREAM_ID, PLAYLIST_STREAM_ID, SHARED_REACTION_SPACES } from './utils/streamId.js';
 import { useRoomStore } from './state/useRoomStore.js';
 import {
   loadAudioSettings,
@@ -316,6 +316,19 @@ export function App() {
               onControl={store.controlJellyfin}
               onSend={store.sendJellyfin}
               currentUser={store.user}
+              reactions={{
+                user: store.user,
+                cooldownUntil: store.stickerCooldownUntil,
+                onReact: (stickerId) => store.sendStickerReaction(stickerId, CINEMA_STREAM_ID),
+              }}
+              reactionLayer={
+                <StickerReactionLayer
+                  subscribe={store.subscribeStickerReactions}
+                  soundsEnabled={!voiceDeafened}
+                  accept={(r) => r.streamId === CINEMA_STREAM_ID}
+                  scatter
+                />
+              }
             />
           )}
 
@@ -362,8 +375,10 @@ export function App() {
                   ? PLAYLIST_STREAM_ID
                   : store.activeView === 'neko'
                     ? NEKO_STREAM_ID
-                    : null,
-                // Playlist and Neko reactions belong to their own tab, never to the call.
+                    : store.activeView === 'jellyfin'
+                      ? CINEMA_STREAM_ID
+                      : null,
+                // Playlist, Neko and cinema reactions belong to their own tab, never to the call.
                 shownElsewhere: SHARED_REACTION_SPACES,
                 onDeafenedChange: setVoiceDeafened,
               }}

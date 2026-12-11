@@ -101,6 +101,23 @@ describe('JellyfinPanel', () => {
     expect(screen.getByText('Cola vacía')).toBeInTheDocument();
   });
 
+  it('shows the reaction button and layer over the video', async () => {
+    vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: true, reachable: true });
+    vi.spyOn(api, 'jellyfinViews').mockResolvedValue({ items: [] });
+    vi.spyOn(api, 'jellyfinPlayback').mockReturnValue(new Promise(() => {}));
+    const state: JellyfinState = { item: item(), isPlaying: false, positionSec: 0, updatedAtMs: Date.now(), startedBy: 'ana', queue: [] };
+    render(
+      <JellyfinPanel
+        {...base}
+        state={state}
+        reactions={{ user: null, cooldownUntil: 0, onReact: vi.fn() }}
+        reactionLayer={<div data-testid="capa-reacciones" />}
+      />,
+    );
+    expect(await screen.findByTestId('capa-reacciones')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reaccionar/i })).toBeInTheDocument();
+  });
+
   it('adds titles and whole series to the shared queue', async () => {
     vi.spyOn(api, 'jellyfinStatus').mockResolvedValue({ configured: true, reachable: true });
     vi.spyOn(api, 'jellyfinViews').mockResolvedValue({

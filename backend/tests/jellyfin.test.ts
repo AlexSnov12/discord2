@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { buildApp } from '../src/index.js';
@@ -86,6 +89,7 @@ async function startFakeJellyfin(): Promise<FakeJellyfin> {
         MediaSources: [
           {
             Id: SOURCE,
+            Bitrate: 3_000_000,
             RunTimeTicks: 60 * 10_000_000,
             SupportsDirectPlay: fake.mode === 'direct',
             SupportsDirectStream: fake.mode === 'direct',
@@ -223,7 +227,7 @@ describe('jellyfin routes', () => {
   it('gives a direct, seekable stream when the codecs fit', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/jellyfin/playback', headers: { cookie }, payload: { itemId: MOVIE } });
     const body = res.json();
-    expect(body).toMatchObject({ kind: 'direct', playSessionId: 'sesion1', mediaSourceId: SOURCE, runtimeSec: 60 });
+    expect(body).toMatchObject({ kind: 'direct', playSessionId: 'sesion1', mediaSourceId: SOURCE, runtimeSec: 60, bitrateBps: 3_000_000 });
     expect(body.audioTracks).toEqual([{ index: 1, label: 'Español AAC', language: 'spa', isDefault: true }]);
     expect(body.subtitles[0].url).toBe(`/api/jellyfin/subtitles/${MOVIE}/${SOURCE}/2.vtt`);
     expect(body.subtitles[1].url).toBeNull();
@@ -317,6 +321,36 @@ describe('jellyfin queue route', () => {
   it('rejects ids that point at nothing playable', async () => {
     expect((await queue(FOLDER)).statusCode).toBe(400);
     expect((await queue('../x')).statusCode).toBe(400);
+  });
+});
+
+describe('jellyfin state survives a backend restart', () => {
+  it('comes back paused at the saved position with its queue', async () => {
+    const fake = await startFakeJellyfin();
+    const dir = mkdtempSync(join(tmpdir(), 'd2-cine-'));
+    const dbPath = join(dir, 'd2.db');
+    const config = testConfig({ jellyfinUrl: fake.url, jellyfinApiKey: KEY, allowedOrigins: [] });
+    try {
+      const app = buildApp(config, dbPath);
+      await app.ready();
+      const cookie = await registerAndGetCookie(app, 'ana');
+      await app.inject({ method: 'POST', url: '/api/jellyfin/watch', headers: { cookie }, payload: { itemId: MOVIE } });
+      await app.inject({ method: 'POST', url: '/api/jellyfin/queue', headers: { cookie }, payload: { itemId: SERIES } });
+      expect(app.hub.getJellyfinState()).toMatchObject({ isPlaying: true, queue: [{}, {}, {}] });
+      await app.close();
+
+      const again = buildApp(config, dbPath);
+      await again.ready();
+      const state = again.hub.getJellyfinState();
+      expect(state).toMatchObject({ item: { id: MOVIE }, isPlaying: false, startedBy: 'ana' });
+      expect(state.positionSec).toBeGreaterThanOrEqual(0);
+      expect(state.positionSec).toBeLessThan(5);
+      expect(state.queue.map((q) => q.name)).toEqual(['Ep 1', 'Ep 2', 'Ep 3']);
+      await again.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+    }
   });
 });
 
