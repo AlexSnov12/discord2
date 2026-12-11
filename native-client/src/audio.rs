@@ -1982,6 +1982,15 @@ mod tests {
         let muted = Arc::new(AtomicBool::new(false));
         let rn = Arc::new(AtomicBool::new(rnnoise));
         let (tx, rx) = mpsc::channel(64);
+        // Framing/resampling tests run with the voice filters off (the high-pass removes
+        // the DC they feed); `capture_applies_default_voice_filters` covers the defaults.
+        let input = Arc::new(InputControls::default());
+        input.set_voice_filters(VoiceFilterSettings {
+            noise_suppression: false,
+            high_pass: false,
+            gate: false,
+            clarity: false,
+        });
         let p = CaptureProcessor::new(
             &target,
             device_rate,
@@ -1990,9 +1999,32 @@ mod tests {
             Arc::clone(&rn),
             tx,
             false,
-            Arc::new(InputControls::default()),
+            input,
         );
         (p, muted, rn, rx)
+    }
+
+    #[test]
+    fn capture_applies_default_voice_filters() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut p = CaptureProcessor::new(
+            &AudioConfig::default(),
+            48_000,
+            1,
+            Arc::default(),
+            Arc::default(),
+            tx,
+            false,
+            Arc::new(InputControls::default()),
+        );
+        // Default: high-pass on, so a DC offset fades out instead of passing through.
+        for _ in 0..50 {
+            p.process_i16(&[3_000; 480]);
+        }
+        let frames = drain(&mut rx);
+        assert_eq!(frames.len(), 50);
+        let last = frames.last().unwrap();
+        assert!(last.iter().all(|&s| s.abs() < 100), "DC removed: {:?}", &last[..4]);
     }
 
     /// 10 ms frame of a 440 Hz sine with the given peak amplitude (0..1), starting at `offset`.

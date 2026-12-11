@@ -10,14 +10,15 @@
 //! Everything here is allocation-free, works on whole 10 ms frames and adds no latency
 //! (no look-ahead: a frame is measured before it is processed, so the gate opens at the
 //! start of the frame that carries the onset). Cost, measured by
-//! `voice_filters_cost_per_frame` in release: a few µs per 10 ms frame in total.
+//! `voice_filters_cost_per_frame` in release: ~11 µs per 10 ms frame with every stage on
+//! (0.11 % of one core).
 //!
 //! * **High-pass** (2nd-order Butterworth, 80 Hz): rumble, desk thumps, plosive pops and
 //!   most mains hum, without thinning deep voices. The APM high-pass only removes DC.
 //! * **Clarity**: −2.5 dB around 300 Hz (boxiness of laptop and headset mics), +3 dB
 //!   shelf from 3.5 kHz (presence / intelligibility through Opus) and a de-esser that
 //!   pulls the band above 5 kHz down (up to −8 dB) only while sibilance dominates, so the
-//!   presence boost never makes "s" sounds harsh.
+//!   presence boost never makes "s" sounds harsh (a dynamic high shelf from 4 kHz).
 //! * **Noise gate** with hysteresis: opens 9 dB above the measured background (or when
 //!   RNNoise's voice activity says speech), closes 4 dB lower after a 220 ms hold, and
 //!   fades to −40 dB (not hard zero) over ~80 ms, so word endings are not chopped.
@@ -202,8 +203,10 @@ impl Biquad {
 // Clarity: EQ + de-esser
 // ---------------------------------------------------------------------------
 
-/// De-esser band split frequency.
+/// De-esser detection band (above 5 kHz) and corner of its dynamic shelf (4 kHz, so the
+/// whole sibilance band, 5-9 kHz, gets the full reduction).
 const DEESS_SPLIT_HZ: f64 = 5_000.0;
+const DEESS_SHELF_HZ: f64 = 4_000.0;
 /// The high band must carry at least this share of the energy to count as sibilance…
 const DEESS_RATIO: f32 = 0.35;
 /// …and be louder than this (≈ −34 dBFS RMS).
@@ -221,6 +224,9 @@ struct Clarity {
     presence: Biquad,
     split_a: Biquad,
     split_b: Biquad,
+    /// Dynamic high shelf at the split frequency applying the de-esser gain.
+    deess: Biquad,
+    deess_db: f32,
     deess_gain: f32,
 }
 
@@ -233,6 +239,8 @@ impl Clarity {
             // 4th-order (two 2nd-order Butterworth) high-pass for the sibilance band.
             split_a: Biquad::highpass(DEESS_SPLIT_HZ, q),
             split_b: Biquad::highpass(DEESS_SPLIT_HZ, q),
+            deess: Biquad::high_shelf(DEESS_SHELF_HZ, 0.0),
+            deess_db: 0.0,
             deess_gain: 1.0,
         }
     }
@@ -242,41 +250,52 @@ impl Clarity {
     }
 
     fn process(&mut self, frame: &mut [f32]) {
-        let mut high = [0.0f32; DEESS_BLOCK];
         for block in frame.chunks_mut(DEESS_BLOCK) {
+            // EQ; the split high-pass only measures the sibilance band.
             let (mut e_full, mut e_high) = (0.0f32, 0.0f32);
-            // EQ, then split: high = HPF(y), low = y − high (exact reconstruction at gain 1).
-            for (x, h) in block.iter_mut().zip(high.iter_mut()) {
+            for x in block.iter_mut() {
                 let y = self.presence.run(self.mud.run(*x));
-                *h = self.split_b.run(self.split_a.run(y));
+                let h = self.split_b.run(self.split_a.run(y));
                 e_full += y * y;
-                e_high += *h * *h;
+                e_high += h * h;
                 *x = y;
             }
-            let n = block.len();
-            let rms_high = (e_high / n.max(1) as f32).sqrt();
+            let rms_high = (e_high / block.len().max(1) as f32).sqrt();
             let target = if rms_high > DEESS_MIN_RMS && e_high > DEESS_RATIO * e_full {
-                // Pull the high band back to the ratio (bounded).
-                (DEESS_RATIO * e_full / e_high).sqrt().max(DEESS_MIN_GAIN)
+                // Amplitude cut equal to the excess energy share (≈ 2:1 on the band's
+                // share): mild sibilance −1 dB, pure hiss −5 dB, bounded at −8 dB.
+                (DEESS_RATIO * e_full / e_high).max(DEESS_MIN_GAIN)
             } else {
                 1.0
             };
             let prev = self.deess_gain;
             let coeff = if target < prev { DEESS_ATTACK } else { DEESS_RELEASE };
             let next = prev + (target - prev) * coeff;
-            self.deess_gain = if (next - 1.0).abs() < 1e-4 { 1.0 } else { next };
-            if prev < 1.0 || self.deess_gain < 1.0 {
-                // y − (1 − g)·high, with g ramped across the block (no zipper noise).
-                for (i, (x, &h)) in block.iter_mut().zip(high.iter()).enumerate() {
-                    let g = prev + (self.deess_gain - prev) * (i + 1) as f32 / n as f32;
-                    *x -= (1.0 - g) * h;
+            self.deess_gain = if (next - 1.0).abs() < 1e-3 { 1.0 } else { next };
+            // A dynamic shelf, not "x − (1−g)·highpass": the high-pass is phase-shifted, so
+            // subtracting it boosted instead of cutting. Coefficients follow the gain in
+            // ≥ 0.1 dB steps once per 1 ms block, keeping the filter state (no clicks).
+            let db = 20.0 * self.deess_gain.log10();
+            if (db - self.deess_db).abs() >= 0.1 || (db == 0.0 && self.deess_db != 0.0) {
+                let (z1, z2) = (self.deess.z1, self.deess.z2);
+                self.deess = Biquad::high_shelf(DEESS_SHELF_HZ, db as f64);
+                self.deess.z1 = z1;
+                self.deess.z2 = z2;
+                self.deess_db = db;
+            }
+            if self.deess_db != 0.0 {
+                for x in block.iter_mut() {
+                    *x = self.deess.run(*x);
                 }
+            } else {
+                self.deess.reset();
             }
         }
         self.mud.flush();
         self.presence.flush();
         self.split_a.flush();
         self.split_b.flush();
+        self.deess.flush();
     }
 }
 
