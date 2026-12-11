@@ -66,6 +66,14 @@ export interface AppConfig {
   loginFailureWindowSec: number;
   /** Lifetime of the one-time Neko auto-login password handed to the browser (NEKO_LOGIN_TTL_SEC). */
   nekoLoginTtlSec: number;
+  /** Jellyfin base URL reachable from the backend (JELLYFIN_URL); null disables the activity. */
+  jellyfinUrl: string | null;
+  /** Jellyfin API key: server-side only, never sent to the browser. */
+  jellyfinApiKey: string | null;
+  /** Jellyfin user whose libraries are browsed (JELLYFIN_USER); null = first administrator. */
+  jellyfinUser: string | null;
+  /** Bitrate cap (bps) for direct play and transcodes (JELLYFIN_MAX_BITRATE). */
+  jellyfinMaxBitrate: number;
   trustProxy: boolean;
 }
 
@@ -154,6 +162,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const loginFailureWindowSec = parseIntInRange('LOGIN_FAILURE_WINDOW_SEC', env.LOGIN_FAILURE_WINDOW_SEC, 15 * 60, 10, 24 * 60 * 60, errors);
   const nekoLoginTtlSec = parseIntInRange('NEKO_LOGIN_TTL_SEC', env.NEKO_LOGIN_TTL_SEC, 60, 10, 3600, errors);
   const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
+  const jellyfinMaxBitrate = parseIntInRange('JELLYFIN_MAX_BITRATE', env.JELLYFIN_MAX_BITRATE, 8_000_000, 500_000, 200_000_000, errors);
+  const jellyfinUrl = nonEmpty(env.JELLYFIN_URL)?.replace(/\/+$/, '') ?? null;
+  if (jellyfinUrl && !/^https?:\/\/[^/]+$/i.test(jellyfinUrl)) {
+    errors.push(`JELLYFIN_URL must be an http(s) origin such as http://192.168.1.50:8096 (got "${jellyfinUrl}")`);
+  }
 
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
@@ -216,6 +229,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     loginMaxFailuresPerUser,
     loginFailureWindowSec,
     nekoLoginTtlSec,
+    jellyfinUrl,
+    jellyfinApiKey: nonEmpty(env.JELLYFIN_API_KEY),
+    jellyfinUser: nonEmpty(env.JELLYFIN_USER),
+    jellyfinMaxBitrate,
     trustProxy: parseBool(env.TRUST_PROXY, true),
   };
 }

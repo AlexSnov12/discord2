@@ -37,6 +37,9 @@ services:
       - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT},${AIRVPN_PORT_NEKO}
       - AIRVPN_PORT_LIVEKIT=${AIRVPN_PORT_LIVEKIT}
       - DISCORD2_LOCAL_RTC=${DISCORD2_LOCAL_RTC:-1}
+      # Destinos de la LAN que los contenedores de esta red pueden alcanzar fuera de la VPN
+      # (p. ej. 192.168.1.50/32 para Jellyfin). Vacío = ninguno, como hasta ahora.
+      - FIREWALL_OUTBOUND_SUBNETS=${JELLYFIN_OUTBOUND_SUBNET:-}
       - TZ=${TZ:-UTC}
     volumes:
       - gluetun_data:/gluetun
@@ -163,6 +166,11 @@ services:
       - WHITEBOARD_MAX_IMAGE_BYTES=${WHITEBOARD_MAX_IMAGE_BYTES:-5242880}
       - WHITEBOARD_MAX_IMAGES=${WHITEBOARD_MAX_IMAGES:-200}
       - WHITEBOARD_MAX_ELEMENTS=${WHITEBOARD_MAX_ELEMENTS:-5000}
+      # Actividad «Cine (Jellyfin)». Vacío JELLYFIN_URL = desactivada. La clave solo la usa el backend.
+      - JELLYFIN_URL=${JELLYFIN_URL:-}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
+      - JELLYFIN_USER=${JELLYFIN_USER:-}
+      - JELLYFIN_MAX_BITRATE=${JELLYFIN_MAX_BITRATE:-8000000}
     volumes:
       - backend_data:/data
       - ./cookies:/cookies
