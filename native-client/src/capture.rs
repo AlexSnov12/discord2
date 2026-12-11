@@ -207,6 +207,9 @@ pub struct CaptureConfig {
     pub preview_frames: bool,
     /// Live height cap set by the bandwidth adapter (`resolution_adapt.rs`); read per frame.
     pub resolution_cap: ResolutionCap,
+    /// Set while no simulcast layer is being encoded (nobody watches, audit 2, T2): the
+    /// capture stops converting frames (and, on Linux, pauses the PipeWire stream).
+    pub rest: CaptureRest,
 }
 
 /// Height cap shared between the capture converter and the resolution adapter. `0` = none
@@ -232,6 +235,76 @@ impl ResolutionCap {
     }
 }
 
+/// How the capture rests while no simulcast layer is active (`DISCORD2_CAPTURE_REST`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRestMode {
+    /// Linux: pause the PipeWire stream, so the compositor stops capturing and copying
+    /// frames. Windows/macOS: keep only the newest frame, unconverted. Default.
+    Pause,
+    /// Keep receiving frames but do not convert them (Linux fallback if a compositor
+    /// misbehaves after a pause). Same as `Pause` on Windows/macOS.
+    Convert,
+    /// Never rest: capture and convert every frame, as before.
+    Off,
+}
+
+impl CaptureRestMode {
+    pub const ENV: &'static str = "DISCORD2_CAPTURE_REST";
+
+    /// Parses [`Self::ENV`]: `off`/`0`/`false` = [`Self::Off`], `convert` = [`Self::Convert`],
+    /// anything else (unset included) = [`Self::Pause`].
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("off") | Some("0") | Some("false") | Some("no") => Self::Off,
+            Some("convert") | Some("skip") => Self::Convert,
+            _ => Self::Pause,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        Self::parse(std::env::var(Self::ENV).ok().as_deref())
+    }
+}
+
+/// Shared "nobody needs frames" flag between the dynacast monitor (`livekit_client.rs`),
+/// the video pump and the capture threads. `true` = resting. Ignored by `PartialEq`.
+#[derive(Debug, Clone)]
+pub struct CaptureRest(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Default for CaptureRest {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(false)))
+    }
+}
+
+impl CaptureRest {
+    /// Whether the capture should rest now (cheap: readable from any thread).
+    pub fn is_resting(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Sets the state; returns `true` if it changed.
+    pub fn set_resting(&self, resting: bool) -> bool {
+        self.0.send_if_modified(|current| {
+            let changed = *current != resting;
+            *current = resting;
+            changed
+        })
+    }
+
+    /// Receiver that wakes on every change (for async consumers such as the video pump).
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.subscribe()
+    }
+}
+
+impl PartialEq for CaptureRest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for CaptureRest {}
+
 impl PartialEq for ResolutionCap {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -252,6 +325,7 @@ impl Default for CaptureConfig {
             motion: false,
             preview_frames: true,
             resolution_cap: ResolutionCap::default(),
+            rest: CaptureRest::default(),
         }
     }
 }
@@ -442,14 +516,20 @@ fn run_capture_thread(
 
     let slot: Arc<pacing::LatestSlot<PendingBgraFrame>> = Arc::new(pacing::LatestSlot::new());
     let counters = Arc::new(pacing::CaptureCounters::default());
+    // Frames replaced in the slot while resting (T2): not "stale drops", nobody wanted them.
+    let rested = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rest_mode = CaptureRestMode::from_env();
     let converter = {
         let slot = Arc::clone(&slot);
         let counters = Arc::clone(&counters);
+        let rested = Arc::clone(&rested);
         let running = Arc::clone(&running);
         let config = config.clone();
         thread::Builder::new()
             .name("native-screen-convert".to_string())
-            .spawn(move || run_convert_thread(config, slot, counters, frame_tx, running))
+            .spawn(move || {
+                run_convert_thread(config, slot, counters, rested, rest_mode, frame_tx, running)
+            })
             .context("Failed to spawn screen conversion thread")?
     };
 
@@ -480,7 +560,11 @@ fn run_capture_thread(
                     continue;
                 }
                 if slot.put(PendingBgraFrame { frame, received }) {
-                    counters.stale_dropped.fetch_add(1, Relaxed);
+                    if rest_mode != CaptureRestMode::Off && config.rest.is_resting() {
+                        rested.fetch_add(1, Relaxed);
+                    } else {
+                        counters.stale_dropped.fetch_add(1, Relaxed);
+                    }
                 }
             }
             Ok(_) => {
@@ -545,11 +629,18 @@ impl FailureStreak {
 
 /// Converter half of [`run_capture_thread`]: newest BGRA frame -> I420 (libyuv, scalar
 /// fallback) -> video pump, plus the periodic `native capture stats` log line.
+///
+/// While resting (no simulcast layer active, T2) it converts nothing: the drain thread
+/// keeps replacing the newest frame in the slot, so the first conversion after the rest
+/// is the current screen, without waiting for the next change. (`scap` still reads every
+/// WGC frame back to the CPU; only the conversion and everything after it rest.)
 #[cfg(not(target_os = "linux"))]
 fn run_convert_thread(
     config: CaptureConfig,
     slot: Arc<pacing::LatestSlot<PendingBgraFrame>>,
     counters: Arc<pacing::CaptureCounters>,
+    rested: Arc<std::sync::atomic::AtomicU64>,
+    rest_mode: CaptureRestMode,
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     running: Arc<AtomicBool>,
 ) {
@@ -561,6 +652,7 @@ fn run_convert_thread(
     let mut repeats = FrameRepeatDetector::default();
     let mut last_report = Instant::now();
     let mut dims: Option<(u32, u32, u32, u32)> = None;
+    let mut rest_started: Option<Instant> = None;
 
     loop {
         if last_report.elapsed() >= pacing::CAPTURE_STATS_INTERVAL {
@@ -571,7 +663,7 @@ fn run_convert_thread(
                 "source_fps={:.1} sent_fps={:.1} target_fps={} paced_out={} stale_dropped={} \
                  channel_full={} convert_ms_avg={:.1} convert_ms_max={:.1} latency_ms_avg={:.1} \
                  latency_ms_max={:.1} scalar_conversions={} src={}x{} dst={}x{} static={}/{} \
-                 back={}",
+                 back={} rest={} rested={}",
                 report.source_fps,
                 report.sent_fps,
                 config.fps,
@@ -590,6 +682,8 @@ fn run_convert_thread(
                 same,
                 frames,
                 back,
+                if rest_started.is_some() { "on" } else { "off" },
+                rested.swap(0, Relaxed),
             );
             if report.converter_overloaded {
                 warn!(
@@ -601,6 +695,29 @@ fn run_convert_thread(
                 info!(stats = %line, "native capture stats");
             }
             last_report = Instant::now();
+        }
+
+        let want_rest = rest_mode != CaptureRestMode::Off && config.rest.is_resting();
+        match (want_rest, rest_started) {
+            (true, None) => {
+                rest_started = Some(Instant::now());
+                info!("capture rest: on (no simulcast layer active; frames are not converted)");
+            }
+            (false, Some(since)) => {
+                rest_started = None;
+                info!(
+                    rested_s = format!("{:.1}", since.elapsed().as_secs_f64()),
+                    "capture rest: off (a viewer needs frames again)"
+                );
+            }
+            _ => {}
+        }
+        if want_rest {
+            if slot.is_closed() || !running.load(Relaxed) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+            continue;
         }
 
         let Some(PendingBgraFrame { frame, received }) = slot.take(Duration::from_millis(100))

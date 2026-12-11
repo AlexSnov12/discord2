@@ -25,6 +25,9 @@ const IPC = Object.freeze({
   probeLocalRtc: 'discord2:probe-local-rtc',
   localRtcHosts: 'discord2:local-rtc-hosts',
   deviceInfo: 'discord2:device-info',
+  // Main window shown and not minimized (`{ visible }`): with `backgroundThrottling: false`
+  // the page's own visibility API never reports a minimized or tray-hidden window.
+  windowVisibility: 'discord2:window-visibility',
   // Overlay (docs/overlay.md). Main window ⇄ shell:
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',

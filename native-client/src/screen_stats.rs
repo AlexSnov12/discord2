@@ -637,7 +637,10 @@ pub async fn run_screen_share_stats(
                     "screen-share sender stats"
                 );
             }
-            if let Some((adapter, cap)) = adapt.as_mut() {
+            // With every layer paused by dynacast (nobody watches, T2) nothing is sent and
+            // the estimate is meaningless: do not let it lower the resolution meanwhile.
+            let all_paused = !snap.layers.is_empty() && snap.layers.iter().all(|l| !l.active);
+            if let Some((adapter, cap)) = adapt.as_mut().filter(|_| !all_paused) {
                 let from = adapter.current_height();
                 if let Some(change) = adapter.on_stats(snap.available_outgoing_bitrate) {
                     cap.set(change.cap);

@@ -13,7 +13,7 @@
 //!   name, mic / screen-share state), ignoring `*-viewer` sessions, so the UI
 //!   can render participant cards even when its WebView has no WebRTC.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
@@ -36,7 +36,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
 use crate::audio::{AudioConfig, AudioPipeline, RuntimeAudioSettings};
-use crate::capture::{CaptureConfig, CapturedI420Frame, ScreenCaptureSession};
+use crate::capture::{CaptureConfig, CaptureRest, CapturedI420Frame, ScreenCaptureSession};
 use crate::mixer::AudioMixer;
 use crate::system_audio::{
     SystemAudioCapture, SYSTEM_AUDIO_CHANNELS, SYSTEM_AUDIO_FRAME_SAMPLES, SYSTEM_AUDIO_SAMPLE_RATE,
@@ -296,6 +296,8 @@ struct ActiveScreenShare {
     video_pump_task: JoinHandle<()>,
     /// Logs sender-side encoder/bitrate stats (see `screen_stats`).
     stats_task: JoinHandle<()>,
+    /// Watches the dynacast layers and rests the capture while none is active (T2).
+    dynacast_task: JoinHandle<()>,
     track_sid: TrackSid,
     audio: Option<ScreenShareAudio>,
 }
@@ -317,6 +319,10 @@ pub struct LiveKitClient {
     /// Source of [`ActiveScreenShare::generation`].
     share_generation: AtomicU64,
     events_tx: broadcast::Sender<MediaEvent>,
+    /// Identities whose screen share the UI has hidden (audit 2, T7): their
+    /// `screen_share_audio` is not subscribed, like Discord, which only plays a
+    /// stream's audio while you watch it. Kept across rooms; the UI resends it.
+    hidden_screen_audio: HiddenScreenAudio,
     /// Lets background tasks (room events, video pump) run end-of-session
     /// cleanup on the client without keeping it alive.
     weak_self: Weak<Self>,
@@ -335,6 +341,7 @@ impl LiveKitClient {
             screen_share_starting: AtomicBool::new(false),
             share_generation: AtomicU64::new(0),
             events_tx,
+            hidden_screen_audio: HiddenScreenAudio::default(),
             weak_self: weak_self.clone(),
         });
         let device_events = client.events_tx.clone();
@@ -434,6 +441,7 @@ impl LiveKitClient {
             Arc::clone(&self.status),
             Arc::clone(&alive),
             self.weak_self.clone(),
+            self.hidden_screen_audio.clone(),
         ));
 
         let settings = self.audio_settings();
@@ -582,6 +590,32 @@ impl LiveKitClient {
     /// separate from their voice (`1.0` = 100 %).
     pub fn set_stream_volume(&self, identity: &str, volume: f32) {
         self.mixer.set_stream_volume(identity, volume);
+    }
+
+    /// Sets the identities whose screen share is hidden in the UI (T7) and
+    /// (un)subscribes their `screen_share_audio` in the current room to match.
+    pub async fn set_hidden_screen_shares(&self, identities: Vec<String>) {
+        let next: HashSet<String> = identities
+            .into_iter()
+            .map(|i| i.trim().to_string())
+            .filter(|i| !i.is_empty())
+            .collect();
+        {
+            let mut hidden = lock_std(&self.hidden_screen_audio.0);
+            if *hidden == next {
+                return;
+            }
+            info!(hidden = ?next, "Screen-share audio follows watched streams (T7)");
+            *hidden = next;
+        }
+        let guard = self.state.lock().await;
+        if let Some(active) = guard.as_ref() {
+            for participant in active.room.remote_participants().into_values() {
+                for publication in participant.track_publications().into_values() {
+                    maybe_subscribe_audio(&participant, &publication, &self.hidden_screen_audio);
+                }
+            }
+        }
     }
 
     /// General gain of all voices (`1.0` = 100 %, limited so boosts never clip).
@@ -821,6 +855,7 @@ impl LiveKitClient {
             video_source.clone(),
             self.events_tx.clone(),
             config.preview_frames,
+            config.rest.clone(),
         );
         let weak_client = self.weak_self.clone();
         let video_pump_task = tokio::spawn(async move {
@@ -907,6 +942,12 @@ impl LiveKitClient {
         } else {
             None
         };
+        // The local BMP preview (UIs without WebRTC) needs every frame, so it never rests.
+        let dynacast_task = tokio::spawn(run_dynacast_monitor(
+            local_video_track.clone(),
+            config.rest.clone(),
+            !config.preview_frames,
+        ));
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
             adapt,
@@ -953,6 +994,7 @@ impl LiveKitClient {
             capture_session,
             video_pump_task,
             stats_task,
+            dynacast_task,
             track_sid,
             audio,
         });
@@ -1166,6 +1208,7 @@ async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     crate::gpu::set_sharing_priority(false);
     share.video_pump_task.abort();
     share.stats_task.abort();
+    share.dynacast_task.abort();
     share.capture_session.stop();
     if let Err(err) = room
         .local_participant()
@@ -1654,11 +1697,16 @@ impl FrameClock {
 
 /// Forwards captured frames to the LiveKit video source and, optionally, emits throttled
 /// downscaled local preview frames for UIs that cannot receive WebRTC video.
+///
+/// While `rest` is set (no simulcast layer active, T2) nothing is handed to the encoder;
+/// when it clears, the last frame is re-sent at once so the keyframe the returning viewer
+/// needs is encoded without waiting for the capture to wake up or the screen to change.
 async fn run_video_pump(
     mut frame_rx: mpsc::Receiver<CapturedI420Frame>,
     video_source: NativeVideoSource,
     events_tx: broadcast::Sender<MediaEvent>,
     preview_frames: bool,
+    rest: CaptureRest,
 ) {
     let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
     let mut last_frame: Option<CapturedI420Frame> = None;
@@ -1666,6 +1714,8 @@ async fn run_video_pump(
     let mut clock = FrameClock::default();
     let mut idle = tokio::time::interval(IDLE_FRAME_REPEAT);
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut rest_rx = rest.subscribe();
+    let mut resting = *rest_rx.borrow_and_update();
 
     loop {
         let frame = tokio::select! {
@@ -1673,8 +1723,29 @@ async fn run_video_pump(
                 Some(frame) => frame,
                 None => break,
             },
+            changed = rest_rx.changed() => {
+                if changed.is_err() {
+                    // Sender gone (cannot happen while `rest` lives): stop watching.
+                    resting = false;
+                    rest_rx = tokio::sync::watch::channel(false).1;
+                    continue;
+                }
+                let now_resting = *rest_rx.borrow_and_update();
+                if resting && !now_resting {
+                    if let Some(prev) = last_frame.as_ref() {
+                        let elapsed_us = last_sent.elapsed().as_micros() as u64;
+                        let mut repeat = prev.clone();
+                        repeat.timestamp_us = clock.stamp_repeat(prev.timestamp_us, elapsed_us);
+                        if push_frame(&video_source, &repeat) {
+                            last_sent = tokio::time::Instant::now();
+                        }
+                    }
+                }
+                resting = now_resting;
+                continue;
+            }
             _ = idle.tick() => {
-                if last_sent.elapsed() >= IDLE_FRAME_REPEAT {
+                if !resting && last_sent.elapsed() >= IDLE_FRAME_REPEAT {
                     if let Some(prev) = last_frame.as_ref() {
                         let elapsed_us = last_sent.elapsed().as_micros() as u64;
                         let mut repeat = prev.clone();
@@ -1689,6 +1760,11 @@ async fn run_video_pump(
         };
 
         let mut frame = frame;
+        if resting {
+            // Nothing is encoded: keep it only as the frame to re-send when a viewer returns.
+            last_frame = Some(frame);
+            continue;
+        }
         frame.timestamp_us = clock.stamp(frame.timestamp_us);
         if !push_frame(&video_source, &frame) {
             continue;
@@ -1713,6 +1789,81 @@ async fn run_video_pump(
         last_frame = Some(frame);
     }
     debug!("Screen capture frame channel closed");
+}
+
+/// How often the dynacast monitor reads the sender's simulcast layers.
+const LAYER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long every layer must stay paused before the capture rests (avoids flapping while
+/// a viewer switches between layers).
+const REST_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Decides when the capture rests (T2): after every layer has been paused for
+/// [`REST_AFTER`], and wakes it the moment any layer is active again.
+#[derive(Debug, Default)]
+struct RestGate {
+    all_paused_since: Option<std::time::Instant>,
+}
+
+impl RestGate {
+    /// `layers_active` = per-layer `active` flags (empty = unknown, treated as active).
+    fn update(&mut self, layers_active: &[bool], now: std::time::Instant) -> bool {
+        let all_paused = !layers_active.is_empty() && layers_active.iter().all(|a| !a);
+        if !all_paused {
+            self.all_paused_since = None;
+            return false;
+        }
+        let since = *self.all_paused_since.get_or_insert(now);
+        now.duration_since(since) >= REST_AFTER
+    }
+}
+
+/// `h=ON q=off` style summary of the sender's simulcast layers.
+fn describe_layers(layers: &[PublishingLayer]) -> String {
+    layers
+        .iter()
+        .map(|l| {
+            let rid = if l.rid.is_empty() { "-" } else { l.rid.as_str() };
+            format!("{rid}={}", if l.active { "ON" } else { "off" })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Polls the screen-share track's simulcast layers (set by dynacast from the SFU's
+/// `SubscribedQualityUpdate`), logs every change as `dynacast: active layers changed`
+/// and rests the capture while nobody needs frames (T2). The SDK's own `dynacast:` lines
+/// are filtered out by the default `livekit=warn` log level, so this is what to grep.
+async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_allowed: bool) {
+    let mut ticker = tokio::time::interval(LAYER_POLL_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut gate = RestGate::default();
+    let mut last_desc = String::new();
+    let mut rest_since: Option<std::time::Instant> = None;
+    loop {
+        ticker.tick().await;
+        let layers = track.publishing_layers();
+        let desc = describe_layers(&layers);
+        if desc != last_desc {
+            info!(layers = %desc, "dynacast: active layers changed");
+            last_desc = desc;
+        }
+        let active: Vec<bool> = layers.iter().map(|l| l.active).collect();
+        let now = std::time::Instant::now();
+        let should_rest = gate.update(&active, now) && rest_allowed;
+        if rest.set_resting(should_rest) {
+            if should_rest {
+                rest_since = Some(now);
+                info!("dynacast: no layer active; capture and encoder rest");
+            } else {
+                let rested_s = rest_since.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                info!(
+                    layers = %last_desc,
+                    rested_s = format!("{rested_s:.1}"),
+                    "dynacast: a layer is active again; capture resumes"
+                );
+            }
+        }
+    }
 }
 
 /// Hands one I420 frame to the encoder. Returns `false` for malformed frames.
@@ -1867,26 +2018,74 @@ fn copy_plane(src: &[u8], width: usize, rows: usize, dst: &mut [u8], dst_stride:
     }
 }
 
+/// Environment variable that turns dynacast off (`1`/`true`), as an emergency switch.
+const NO_DYNACAST_ENV: &str = "DISCORD2_NO_DYNACAST";
+
+/// Whether dynacast is enabled, given the value of [`NO_DYNACAST_ENV`].
+fn dynacast_enabled(no_dynacast: Option<&str>) -> bool {
+    !matches!(
+        no_dynacast.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1") | Some("true")
+    )
+}
+
 /// Room options for the native client: disable `auto_subscribe` so the engine only
 /// subscribes to remote audio tracks and never downloads remote video (the WebView's
 /// viewer session handles video, V1).
+///
+/// Dynacast (audit 2, T1): the Rust SDK ships it disabled, so the engine ignored the SFU's
+/// `SubscribedQualityUpdate` and kept encoding and uploading every simulcast layer even
+/// with nobody watching (~11 Mbps and 2-3 VAAPI sessions at 1080p). With it, layers no
+/// subscriber needs are paused (`encoding.active = false`).
 fn native_room_options() -> RoomOptions {
     let mut opts = RoomOptions::default();
     opts.auto_subscribe = false;
+    opts.dynacast = dynacast_enabled(std::env::var(NO_DYNACAST_ENV).ok().as_deref());
     opts
 }
 
-/// Whether the native engine should subscribe to a remote publication: audio tracks
-/// (microphone + remote screen-share audio) of non-viewer participants only (V1).
-fn should_subscribe_audio(kind: TrackKind, identity: &str, metadata: &str) -> bool {
-    kind == TrackKind::Audio && !is_viewer_participant(identity, metadata)
+/// Identities whose screen share is hidden in the UI (T7), shared with the room task.
+#[derive(Clone, Debug, Default)]
+struct HiddenScreenAudio(Arc<StdMutex<HashSet<String>>>);
+
+impl HiddenScreenAudio {
+    fn contains(&self, identity: &str) -> bool {
+        lock_std(&self.0).contains(identity)
+    }
 }
 
-fn maybe_subscribe_audio(participant: &RemoteParticipant, publication: &RemoteTrackPublication) {
+/// Whether the native engine should subscribe to a remote publication: audio tracks
+/// (microphone + remote screen-share audio) of non-viewer participants only (V1), and a
+/// participant's screen-share audio only while their screen share is not hidden in the
+/// UI (T7, like Discord).
+fn should_subscribe_audio(
+    kind: TrackKind,
+    source: TrackSource,
+    identity: &str,
+    metadata: &str,
+    screen_hidden: bool,
+) -> bool {
+    kind == TrackKind::Audio
+        && !is_viewer_participant(identity, metadata)
+        && !(source == TrackSource::ScreenshareAudio && screen_hidden)
+}
+
+/// Brings a remote publication's subscription in line with [`should_subscribe_audio`].
+/// Only audio is ever unsubscribed here (video belongs to the WebView's viewer).
+fn maybe_subscribe_audio(
+    participant: &RemoteParticipant,
+    publication: &RemoteTrackPublication,
+    hidden: &HiddenScreenAudio,
+) {
     let identity = participant.identity().to_string();
-    if should_subscribe_audio(publication.kind(), &identity, &participant.metadata())
-        && !publication.is_desired()
-    {
+    let wanted = should_subscribe_audio(
+        publication.kind(),
+        publication.source(),
+        &identity,
+        &participant.metadata(),
+        hidden.contains(&identity),
+    );
+    if wanted && !publication.is_desired() {
         debug!(
             %identity,
             sid = %publication.sid(),
@@ -1894,6 +2093,17 @@ fn maybe_subscribe_audio(participant: &RemoteParticipant, publication: &RemoteTr
             "Subscribing to remote audio track"
         );
         publication.set_subscribed(true);
+    } else if !wanted
+        && publication.kind() == TrackKind::Audio
+        && publication.source() == TrackSource::ScreenshareAudio
+        && publication.is_desired()
+    {
+        info!(
+            %identity,
+            sid = %publication.sid(),
+            "Unsubscribing screen-share audio: the stream is hidden (T7)"
+        );
+        publication.set_subscribed(false);
     }
 }
 
@@ -1908,6 +2118,7 @@ async fn run_room_events(
     status: Arc<StdMutex<ClientStatus>>,
     alive: Arc<AtomicBool>,
     client: Weak<LiveKitClient>,
+    hidden_screen_audio: HiddenScreenAudio,
 ) {
     // track sid -> (mixer key, pump task)
     let mut remote_audio: HashMap<TrackSid, (String, JoinHandle<()>)> = HashMap::new();
@@ -1935,7 +2146,7 @@ async fn run_room_events(
                 // fire `TrackPublished`; subscribe to existing non-viewer audio tracks now.
                 for (participant, publications) in participants_with_tracks {
                     for publication in publications {
-                        maybe_subscribe_audio(&participant, &publication);
+                        maybe_subscribe_audio(&participant, &publication, &hidden_screen_audio);
                     }
                 }
             }
@@ -1943,14 +2154,14 @@ async fn run_room_events(
                 publication,
                 participant,
             } => {
-                maybe_subscribe_audio(&participant, &publication);
+                maybe_subscribe_audio(&participant, &publication, &hidden_screen_audio);
             }
             RoomEvent::Reconnected => {
                 // Safety net after resume/full reconnect: ensure every non-viewer audio
                 // publication is desired without touching video publications.
                 for participant in room.remote_participants().into_values() {
                     for publication in participant.track_publications().into_values() {
-                        maybe_subscribe_audio(&participant, &publication);
+                        maybe_subscribe_audio(&participant, &publication, &hidden_screen_audio);
                     }
                 }
             }
@@ -1962,6 +2173,13 @@ async fn run_room_events(
                 RemoteTrack::Audio(audio_track) => {
                     let identity = participant.identity().to_string();
                     if is_viewer_participant(&identity, &participant.metadata()) {
+                        publication.set_subscribed(false);
+                        continue;
+                    }
+                    // Hidden while the subscription was in flight (T7).
+                    if publication.source() == TrackSource::ScreenshareAudio
+                        && hidden_screen_audio.contains(&identity)
+                    {
                         publication.set_subscribed(false);
                         continue;
                     }
@@ -2334,16 +2552,71 @@ mod tests {
     }
 
     #[test]
+    fn dynacast_is_on_unless_disabled_by_env() {
+        assert!(dynacast_enabled(None));
+        assert!(dynacast_enabled(Some("")));
+        assert!(dynacast_enabled(Some("0")));
+        assert!(!dynacast_enabled(Some("1")));
+        assert!(!dynacast_enabled(Some(" TRUE ")));
+    }
+
+    #[test]
     fn native_room_disables_auto_subscribe_and_subscribes_only_non_viewer_audio() {
         assert!(!native_room_options().auto_subscribe);
-        assert!(should_subscribe_audio(TrackKind::Audio, "user-1", ""));
-        assert!(!should_subscribe_audio(TrackKind::Video, "user-1", ""));
-        assert!(!should_subscribe_audio(TrackKind::Audio, "user-1-viewer", ""));
+        let mic = TrackSource::Microphone;
+        assert!(should_subscribe_audio(TrackKind::Audio, mic, "user-1", "", false));
+        assert!(!should_subscribe_audio(TrackKind::Video, TrackSource::Screenshare, "user-1", "", false));
+        assert!(!should_subscribe_audio(TrackKind::Audio, mic, "user-1-viewer", "", false));
         assert!(!should_subscribe_audio(
             TrackKind::Audio,
+            mic,
             "user-1",
-            r#"{"userId":1,"isViewer":true}"#
+            r#"{"userId":1,"isViewer":true}"#,
+            false
         ));
+    }
+
+    #[test]
+    fn rest_gate_waits_for_all_layers_paused_and_wakes_at_once() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut gate = RestGate::default();
+        // Unknown layers (no transceiver yet) never rest.
+        assert!(!gate.update(&[], t0 + Duration::from_secs(5)));
+        assert!(!gate.update(&[true, false], t0));
+        assert!(!gate.update(&[false, false], t0));
+        assert!(!gate.update(&[false, false], t0 + Duration::from_millis(900)));
+        assert!(gate.update(&[false, false], t0 + REST_AFTER));
+        assert!(!gate.update(&[false, true], t0 + REST_AFTER + Duration::from_millis(250)));
+        // A new pause starts the delay over.
+        let t1 = t0 + Duration::from_secs(3);
+        assert!(!gate.update(&[false], t1));
+        assert!(gate.update(&[false], t1 + REST_AFTER));
+    }
+
+    #[test]
+    fn layer_summary_names_each_rid() {
+        let layers = vec![
+            PublishingLayer { rid: "h".into(), quality: PublishingLayerQuality::High, active: false },
+            PublishingLayer { rid: "q".into(), quality: PublishingLayerQuality::Low, active: true },
+            PublishingLayer { rid: String::new(), quality: PublishingLayerQuality::Low, active: true },
+        ];
+        assert_eq!(describe_layers(&layers), "h=off q=ON -=ON");
+    }
+
+    #[test]
+    fn screen_share_audio_follows_whether_the_stream_is_hidden() {
+        let screen = TrackSource::ScreenshareAudio;
+        assert!(should_subscribe_audio(TrackKind::Audio, screen, "user-1", "", false));
+        assert!(!should_subscribe_audio(TrackKind::Audio, screen, "user-1", "", true));
+        // Hiding someone's screen never mutes their voice.
+        assert!(should_subscribe_audio(TrackKind::Audio, TrackSource::Microphone, "user-1", "", true));
+
+        let hidden = HiddenScreenAudio::default();
+        assert!(!hidden.contains("user-1"));
+        lock_std(&hidden.0).insert("user-1".to_string());
+        assert!(hidden.clone().contains("user-1"));
+        assert!(!hidden.contains("user-2"));
     }
 
     #[test]

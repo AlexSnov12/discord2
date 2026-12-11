@@ -39,6 +39,7 @@ const { probeEngine, resolveSecret } = require('./ipcAuth');
 const { createRotatingLog } = require('./logFile');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
+const { detectLocalServer, hostResolverRule } = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
@@ -128,6 +129,15 @@ if (
   process.env.DISCORD2_OVERLAY_RELAUNCHED = '1'; // inherited by the relaunch: never loop
   relaunchApp(overlaySettings);
   app.exit(0);
+}
+
+// When the saved server runs on this PC, talk to it over loopback instead of through the VPN
+// tunnel that hides it (`src/localServer.js`): its upload is what limits screen-share viewers.
+// Must be decided before `ready`. RTC media has its own shortcut (`src/localRtc.js`).
+const localServerHost = detectLocalServer(desktopState.serverUrl);
+if (localServerHost) {
+  app.commandLine.appendSwitch('host-resolver-rules', hostResolverRule(localServerHost));
+  console.log(`[desktop] ${localServerHost} is served on this PC: using 127.0.0.1 (no VPN round trip)`);
 }
 
 function hasExecutable(name) {
@@ -372,6 +382,15 @@ function createWindow() {
 
   const wc = mainWindow.webContents;
   mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  // The page cannot see a minimized or tray-hidden window (`backgroundThrottling: false`
+  // keeps it 'visible'): tell it, so it can drop video nobody can see (own share preview).
+  const reportVisibility = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    sendToRenderer(IPC.windowVisibility, {
+      visible: mainWindow.isVisible() && !mainWindow.isMinimized(),
+    });
+  };
+  for (const evt of ['show', 'hide', 'minimize', 'restore']) mainWindow.on(evt, reportVisibility);
   // The window title follows the page's document.title («Yo y los X — …», set from the
   // server's brand, live); the tray tooltip and updater dialogs use just the name.
   mainWindow.on('page-title-updated', (_event, title) => {

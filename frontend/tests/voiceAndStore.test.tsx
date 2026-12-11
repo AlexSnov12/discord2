@@ -55,6 +55,7 @@ const bridgeMocks = vi.hoisted(() => ({
   setInputGain: vi.fn(),
   getInputLevel: vi.fn(),
   setStreamVolume: vi.fn(),
+  setHiddenScreenShares: vi.fn(),
   setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
   startScreenShare: vi.fn(),
@@ -90,6 +91,7 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.setInputGain.mockResolvedValue({ ok: true });
   bridgeMocks.getInputLevel.mockResolvedValue(0);
   bridgeMocks.setStreamVolume.mockResolvedValue({ ok: true });
+  bridgeMocks.setHiddenScreenShares.mockResolvedValue({ ok: true });
   bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
   bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });

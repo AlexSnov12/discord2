@@ -10,6 +10,7 @@ import {
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
+  type TrackPublication,
 } from 'livekit-client';
 import {
   Mic,
@@ -112,6 +113,7 @@ import {
   isViewerParticipant,
   isWindowsDesktop,
   nativeBridge,
+  onDesktopWindowVisibility,
   parseNativeParticipants,
   toNativeAudioSettings,
   type NativeBridgeEvent,
@@ -736,6 +738,12 @@ export function VoiceStage({
   const [hiddenTrackKeys, setHiddenTrackKeys] = useState<Record<string, boolean>>({});
   const hiddenTrackKeysRef = useRef<Record<string, boolean>>({});
   hiddenTrackKeysRef.current = hiddenTrackKeys;
+  // Desktop window shown and not minimized. The shell disables background throttling, so
+  // `document.visibilityState` (and adaptiveStream) never see a minimized window: without
+  // this, the preview of your own native share kept its simulcast layer alive (audit 2, T14).
+  const desktopWindowVisibleRef = useRef(true);
+  // Latest list sent with `setHiddenScreenShares` (resent after every native join, T7).
+  const hiddenScreenIdentitiesRef = useRef<string[]>([]);
   // Native mode: audio + outgoing screen share run in discord2-native-client; the browser Room
   // only joins with a subscribe-only viewer token to render remote video.
   const [nativeMode, setNativeMode] = useState(false);
@@ -780,9 +788,31 @@ export function VoiceStage({
     const nextAudios: TrackEntry[] = [];
     const nextRemoteStreams: RemoteStreamMeta[] = [];
 
+    const trackKey = (p: Participant, pub: TrackPublication) =>
+      `${p.identity}-${pub.trackSid || pub.source}`;
+    // Whether the user closed this participant's screen share (its stream audio follows, T7).
+    const screenHidden = (p: Participant) =>
+      Array.from(p.trackPublications.values()).some(
+        (pub) =>
+          pub.kind === Track.Kind.Video &&
+          pub.source === Track.Source.ScreenShare &&
+          Boolean(hiddenTrackKeysRef.current[trackKey(p, pub)]),
+      );
+    const isDesired = (remotePub: RemoteTrackPublication) =>
+      typeof remotePub.isDesired === 'boolean' ? remotePub.isDesired : remotePub.isSubscribed;
+
     const collectFrom = (p: Participant, isLocal: boolean) => {
       p.trackPublications.forEach((pub) => {
-        const key = `${p.identity}-${pub.trackSid || pub.source}`;
+        const key = trackKey(p, pub);
+        if (!native && !p.isLocal && pub.source === Track.Source.ScreenShareAudio) {
+          // Browser mode: like Discord, a stream's audio plays only while you watch it (T7).
+          // (In native mode the engine applies the same rule from `setHiddenScreenShares`.)
+          const remotePub = pub as RemoteTrackPublication;
+          const want = !screenHidden(p);
+          if (isDesired(remotePub) !== want && typeof remotePub.setSubscribed === 'function') {
+            remotePub.setSubscribed(want);
+          }
+        }
         if (native && !p.isLocal) {
           const remotePub = pub as RemoteTrackPublication;
           if (pub.kind === Track.Kind.Audio) {
@@ -792,7 +822,15 @@ export function VoiceStage({
             }
             return;
           }
-          if (pub.kind === Track.Kind.Video && !hiddenTrackKeysRef.current[key]) {
+          if (isLocal && pub.kind === Track.Kind.Video && pub.source === Track.Source.ScreenShare) {
+            // Our own native broadcast, received back only as a local preview: only while the
+            // window can show it (T14), so with nobody else watching dynacast pauses every
+            // layer and the capture rests (T2).
+            const want = desktopWindowVisibleRef.current;
+            if (isDesired(remotePub) !== want && typeof remotePub.setSubscribed === 'function') {
+              remotePub.setSubscribed(want);
+            }
+          } else if (pub.kind === Track.Kind.Video && !hiddenTrackKeysRef.current[key]) {
             // The viewer joins with `autoSubscribe: false` so it never pulls audio;
             // subscribe explicitly to video tracks unless the user closed this stream.
             const wantsSubscription =
@@ -813,7 +851,7 @@ export function VoiceStage({
           // Our own native broadcast, received back only as a local preview: ask the SFU for
           // the native engine's low simulcast layer instead of the full-bitrate stream.
           const remotePub = pub as RemoteTrackPublication;
-          if (typeof remotePub.setVideoQuality === 'function') {
+          if (isDesired(remotePub) && typeof remotePub.setVideoQuality === 'function') {
             remotePub.setVideoQuality(VideoQuality.LOW);
           }
         }
@@ -1077,6 +1115,10 @@ export function VoiceStage({
             }
             nativeJoined = true;
             if (cancelled) return;
+            // The engine may have restarted since the last list (T7).
+            void nativeBridge
+              .setHiddenScreenShares(hiddenScreenIdentitiesRef.current)
+              .catch(() => undefined);
 
             setConnState(ConnectionState.Connected);
             playVoiceCue('join');
@@ -1574,6 +1616,38 @@ export function VoiceStage({
   const toggleStreamMuted = (identity: string) => {
     setMutedStreams((prev) => ({ ...prev, [identity]: !prev[identity] }));
   };
+
+  // Native mode (T7): the engine downloads a stream's audio only while its video is not
+  // closed here. Browser mode applies the same rule in `syncRoomSnapshot`.
+  const hiddenScreenIdentities = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          remoteStreams
+            .filter((s) => s.source === Track.Source.ScreenShare && hiddenTrackKeys[s.key])
+            .map((s) => s.participantIdentity),
+        ),
+      ).sort(),
+    [remoteStreams, hiddenTrackKeys],
+  );
+  const hiddenScreenIdentitiesKey = hiddenScreenIdentities.join('\n');
+  useEffect(() => {
+    hiddenScreenIdentitiesRef.current = hiddenScreenIdentities;
+    if (!nativeMode) return;
+    void nativeBridge.setHiddenScreenShares(hiddenScreenIdentities).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeMode, hiddenScreenIdentitiesKey]);
+
+  // T14: follow the desktop window's real visibility (minimized / hidden to the tray).
+  useEffect(
+    () =>
+      onDesktopWindowVisibility((visible) => {
+        if (desktopWindowVisibleRef.current === visible) return;
+        desktopWindowVisibleRef.current = visible;
+        if (roomRef.current) syncRoomSnapshot(roomRef.current);
+      }),
+    [syncRoomSnapshot],
+  );
 
   const setStreamSubscribed = (stream: RemoteStreamMeta, subscribed: boolean) => {
     const nextHidden = { ...hiddenTrackKeysRef.current, [stream.key]: !subscribed };
