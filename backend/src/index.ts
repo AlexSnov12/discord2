@@ -18,6 +18,8 @@ import { registerWhiteboardRoutes } from './routes/whiteboard.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerJellyfinRoutes } from './routes/jellyfin.js';
 import { Whiteboard } from './whiteboard.js';
+import { BackupScheduler } from './backup.js';
+import { resolveFilesDir } from './routes/files.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 
 declare module 'fastify' {
@@ -75,8 +77,17 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   hub = attachWebSocketHub(app, db, config, whiteboard);
   app.decorate('hub', hub);
 
-  // Close WebSockets before the HTTP server stops, then the DB last.
+  // Automatic backups (BACKUP_DIR); never for the in-memory test database.
+  const backupDir = config.backup.dir;
+  const backups =
+    backupDir && dbPath !== ':memory:'
+      ? new BackupScheduler(db, { ...config.backup, dir: backupDir }, resolveFilesDir(config), app.log)
+      : null;
+  if (backups) app.addHook('onReady', async () => backups.start());
+
+  // Close WebSockets before the HTTP server stops, then the DB last (after any running backup).
   app.addHook('preClose', async () => {
+    await backups?.stop();
     await hub?.close();
   });
   app.addHook('onClose', async () => {
