@@ -178,7 +178,15 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
                      << " start_kbps=" << codec_.startBitrate
                      << " max_kbps=" << codec_.maxBitrate
                      << " max_fps=" << codec_.maxFramerate
-                     << " idr_period=" << keyFrameInterval;
+                     << " idr_period=" << keyFrameInterval
+                     << " profile="
+                     << (encoder_->profile() == VAProfileH264Main
+                             ? "main"
+                             : encoder_->profile() == VAProfileH264High
+                                   ? "high"
+                                   : "constrained-baseline")
+                     << " cabac=" << encoder_->cabac()
+                     << " sdp_profile=" << format_.parameters.at("profile-level-id");
     stats_slot_ = discord2::EncoderStatsRegister(codec_.width, codec_.height);
   }
 
@@ -263,8 +271,11 @@ int32_t VAAPIH264EncoderWrapper::Encode(
   }
 
   std::vector<uint8_t> output;
-  encoder_->Encode(VA_FOURCC_I420, frame_buffer->DataY(), frame_buffer->DataU(),
-                   frame_buffer->DataV(), send_key_frame, output);
+  // Discord 2 (patch 13): pass the real strides (upstream assumed packed planes).
+  encoder_->Encode(VA_FOURCC_I420, frame_buffer->DataY(), frame_buffer->StrideY(),
+                   frame_buffer->DataU(), frame_buffer->StrideU(),
+                   frame_buffer->DataV(), frame_buffer->StrideV(), send_key_frame,
+                   output);
 
   if (output.empty()) {
     RTC_LOG(LS_ERROR) << "Failed to encode frame.";

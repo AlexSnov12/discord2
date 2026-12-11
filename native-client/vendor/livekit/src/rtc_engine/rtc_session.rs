@@ -1903,6 +1903,9 @@ impl SessionInner {
                 },
             );
 
+            // Discord 2 patch: H.264 Main first with the VAAPI encoder (webrtc-sys patch 14).
+            let main_first = discord2_h264_main_first(options.video_encoder);
+            let mut main_matched = Vec::new();
             let mut matched = Vec::new();
             let mut partial_matched = Vec::new();
             let mut unmatched = Vec::new();
@@ -1911,6 +1914,10 @@ impl SessionInner {
                 let mime_type = codec.mime_type.to_lowercase();
                 if mime_type == format!("video/{}", options.video_codec.as_str()) {
                     if let Some(sdp_fmtp_line) = codec.sdp_fmtp_line.as_ref() {
+                        if main_first && discord2_is_h264_main_fmtp(sdp_fmtp_line) {
+                            main_matched.push(codec);
+                            continue;
+                        }
                         // for h264 codecs that have sdpFmtpLine available, use only if the
                         // profile-level-id is 42e01f for cross-browser compatibility
                         if sdp_fmtp_line.contains("profile-level-id=42e01f") {
@@ -1924,6 +1931,10 @@ impl SessionInner {
                 }
             }
 
+            // Main (if any) first, then Constrained Baseline as the fallback the SFU can
+            // pick instead.
+            main_matched.append(&mut matched);
+            let mut matched = main_matched;
             matched.append(&mut partial_matched);
 
             transceiver.set_codec_preferences(matched)?;
@@ -2509,6 +2520,23 @@ make_rtc_config!(make_rtc_config_reconnect, proto::ReconnectResponse);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discord2_h264_main_policy() {
+        use super::{discord2_h264_main_enabled, discord2_is_h264_main_fmtp};
+        assert!(discord2_h264_main_enabled(None));
+        assert!(discord2_h264_main_enabled(Some("main")));
+        assert!(!discord2_h264_main_enabled(Some("baseline")));
+        assert!(discord2_is_h264_main_fmtp(
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"
+        ));
+        assert!(!discord2_is_h264_main_fmtp(
+            "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=4d001f"
+        ));
+        assert!(!discord2_is_h264_main_fmtp(
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+        ));
+    }
+
     use super::{parse_sdp_max_message_size, DEFAULT_MAX_MESSAGE_SIZE};
 
     #[test]
@@ -2549,6 +2577,28 @@ mod tests {
         assert_eq!(parse_sdp_max_message_size("a=max-message-size:abc\r\n"), None);
         assert_eq!(parse_sdp_max_message_size("a=max-message-size:\r\n"), None);
     }
+}
+
+/// Discord 2 patch (audit T5): with the VAAPI encoder, put H.264 Main (`4d001f`, CABAC) before
+/// Constrained Baseline in the codec preferences. Upstream always put `42e01f` first, so the
+/// Main format the VAAPI factory offers never won. Only for VAAPI: NVENC and OpenH264 only
+/// encode Constrained Baseline, and with Main negotiated the encoder factory would not find
+/// the requested backend for it. `DISCORD2_H264_PROFILE=baseline` turns it off (the VAAPI
+/// factory reads the same variable). The SFU still answers with Constrained Baseline when it
+/// does not accept Main.
+fn discord2_h264_main_first(backend: libwebrtc::rtp_sender::VideoEncoderBackend) -> bool {
+    backend == libwebrtc::rtp_sender::VideoEncoderBackend::Vaapi
+        && discord2_h264_main_enabled(std::env::var("DISCORD2_H264_PROFILE").ok().as_deref())
+}
+
+fn discord2_h264_main_enabled(env_value: Option<&str>) -> bool {
+    env_value != Some("baseline")
+}
+
+/// H.264 Main, packetization-mode 1 (the format the VAAPI factory advertises).
+fn discord2_is_h264_main_fmtp(fmtp: &str) -> bool {
+    fmtp.split(';').any(|p| p.trim().eq_ignore_ascii_case("profile-level-id=4d001f"))
+        && fmtp.split(';').any(|p| p.trim() == "packetization-mode=1")
 }
 
 /// Discord 2 patch: sends one of our ICE candidates to the server.

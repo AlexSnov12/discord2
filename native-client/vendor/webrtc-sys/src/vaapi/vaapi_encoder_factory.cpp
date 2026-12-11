@@ -10,6 +10,7 @@
 #endif
 
 #include "h264_encoder_impl.h"
+#include "h264_profile_policy.h"
 #include "rtc_base/logging.h"
 
 #if defined(_WIN32)
@@ -28,13 +29,16 @@ VAAPIVideoEncoderFactory::VAAPIVideoEncoderFactory() {
       {"level-asymmetry-allowed", "1"},
       {"packetization-mode", "1"},
   };
-  // Discord 2 (patch 12, opt-in): DISCORD2_H264_PROFILE=main also offers H.264
-  // Main (CABAC, ~10-15 % less bitrate for the same quality), listed first so it
-  // wins the negotiation when the SFU and every receiver accept it. Off by
-  // default until it has been checked against LiveKit and the browsers in use;
-  // Constrained Baseline stays in the list as the fallback.
-  const char* profile = std::getenv("DISCORD2_H264_PROFILE");
-  if (profile != nullptr && std::string(profile) == "main") {
+  // Discord 2 (patch 14, T5): H.264 Main (CABAC, ~10-15 % less bitrate for the
+  // same quality) is offered first by default; Constrained Baseline stays in
+  // the list, so an SFU that does not take Main negotiates CB as before.
+  // Advertising Main is safe even where the GPU cannot encode it: CB is a
+  // subset of Main, and the encoder then sends CB (init_va, patch 14).
+  // DISCORD2_H264_PROFILE=baseline is the emergency switch (CB only); the
+  // LiveKit SDK reads the same variable to order its codec preferences
+  // (vendor/livekit, rtc_session.rs).
+  if (livekit_ffi::h264_profile::OfferMain(
+          std::getenv(livekit_ffi::h264_profile::kProfileEnv))) {
     std::map<std::string, std::string> mainParameters = {
         {"profile-level-id", "4d001f"},
         {"level-asymmetry-allowed", "1"},
@@ -42,6 +46,9 @@ VAAPIVideoEncoderFactory::VAAPIVideoEncoderFactory() {
     };
     supported_formats_.push_back(SdpVideoFormat("H264", mainParameters));
     RTC_LOG(LS_INFO) << "VAAPI: offering H.264 Main before Constrained Baseline";
+  } else {
+    RTC_LOG(LS_INFO) << "VAAPI: DISCORD2_H264_PROFILE=baseline, offering only "
+                        "H.264 Constrained Baseline";
   }
   supported_formats_.push_back(SdpVideoFormat("H264", baselineParameters));
 }
