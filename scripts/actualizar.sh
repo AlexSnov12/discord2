@@ -55,7 +55,6 @@ detect_force_recreate_services() {
   local recreate_gluetun=0
   local recreate_caddy=0
   local recreate_livekit=0
-  local recreate_duckdns=0
   local file
 
   FORCE_RECREATE_SERVICES=()
@@ -75,9 +74,6 @@ detect_force_recreate_services() {
       infra/livekit/*)
         recreate_livekit=1
         ;;
-      infra/duckdns/*)
-        recreate_duckdns=1
-        ;;
     esac
   done <<< "${changed}"
 
@@ -87,7 +83,6 @@ detect_force_recreate_services() {
   else
     [ "${recreate_caddy}" -eq 1 ] && FORCE_RECREATE_SERVICES+=(caddy)
     [ "${recreate_livekit}" -eq 1 ] && FORCE_RECREATE_SERVICES+=(livekit)
-    [ "${recreate_duckdns}" -eq 1 ] && FORCE_RECREATE_SERVICES+=(duckdns)
   fi
   return 0
 }

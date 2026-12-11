@@ -2,11 +2,8 @@
 	auto_https disable_redirects
 }
 
-{$DUCKDNS_DOMAIN}:{$AIRVPN_PORT_HTTPS} {
-	tls {
-		dns duckdns {$DUCKDNS_TOKEN}
-	}
-
+# Rutas comunes del sitio; las usan los dos dominios mientras dura el paso de DuckDNS a jsnov.com.
+(discord2) {
 	@backend {
 		path /api/* /ws
 	}
@@ -37,4 +34,21 @@
 	handle {
 		reverse_proxy 127.0.0.1:80
 	}
+}
+
+# Dominio propio (Cloudflare). Certificado por reto DNS-01: no necesita los puertos 80/443.
+{$SITE_DOMAIN}:{$AIRVPN_PORT_HTTPS} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	import discord2
+}
+
+# Dominio antiguo: lo siguen usando las apps instaladas para buscar actualizaciones. Retirarlo
+# cuando todas apunten a SITE_DOMAIN.
+{$DUCKDNS_DOMAIN}:{$AIRVPN_PORT_HTTPS} {
+	tls {
+		dns duckdns {$DUCKDNS_TOKEN}
+	}
+	import discord2
 }

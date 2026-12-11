@@ -54,4 +54,4 @@ nsis:
   deleteAppDataOnUninstall: false
 publish:
   provider: generic
-  url: https://disc2.duckdns.org:18178/download
+  url: https://yo.jsnov.com:18178/download

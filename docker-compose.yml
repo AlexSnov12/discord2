@@ -65,6 +65,8 @@ services:
         condition: service_healthy
         restart: true
     environment:
+      - SITE_DOMAIN=${SITE_DOMAIN:?Falta SITE_DOMAIN en .env (p. ej. yo.jsnov.com)}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:?Falta CLOUDFLARE_API_TOKEN en .env}
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
       - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
@@ -140,6 +142,7 @@ services:
     environment:
       - PORT=3000
       - DB_PATH=/data/discord2.db
+      - SITE_DOMAIN=${SITE_DOMAIN}
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
       - SERVER_INVITE_CODE=${SERVER_INVITE_CODE}
@@ -205,23 +208,33 @@ services:
         condition: service_healthy
         restart: true
 
-  duckdns:
-    image: curlimages/curl:8.11.1
-    container_name: discord2-duckdns
+  # Mantiene los registros A de SITE_DOMAIN (Cloudflare) y DUCKDNS_DOMAIN apuntando a la IP pública
+  # de salida de la VPN. Vive en la red de gluetun para ver esa IP y no la de casa.
+  ddns:
+    image: qmcgaw/ddns-updater:v2.10.0
+    container_name: discord2-ddns
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
       gluetun:
         condition: service_healthy
         restart: true
-    entrypoint: ["/bin/sh", "/update.sh"]
     environment:
-      - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
-      - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
-      # Cada 30 s: si gluetun cambia de servidor, el dominio se corrige en menos de ~1 min (TTL de DuckDNS: 60 s).
-      - DUCKDNS_INTERVAL=${DUCKDNS_INTERVAL:-30}
+      # Registros en "DNS only" (proxied=false): Cloudflare no puede proxificar el UDP de LiveKit
+      # ni el puerto de AirVPN. TTL de 60 s para que un cambio de servidor VPN se note en ~1 min.
+      - 'CONFIG={"settings":[{"provider":"cloudflare","zone_identifier":"${CLOUDFLARE_ZONE_ID:?Falta CLOUDFLARE_ZONE_ID en .env}","domain":"${SITE_DOMAIN}","ttl":60,"token":"${CLOUDFLARE_API_TOKEN}","ip_version":"ipv4","proxied":false},{"provider":"duckdns","domain":"${DUCKDNS_DOMAIN}","token":"${DUCKDNS_TOKEN}","ip_version":"ipv4"}]}'
+      - PERIOD=1m
+      - UPDATE_COOLDOWN_PERIOD=1m
+      - PUBLICIP_FETCHERS=http
+      - PUBLICIP_HTTP_PROVIDERS=ipify,icanhazip
+      # Sin interfaz web: el :8000 lo usa el servidor de control de gluetun.
+      - SERVER_ENABLED=no
+      # El :9999 lo usa la comprobación de salud de gluetun (comparten red).
+      - HEALTH_SERVER_ADDRESS=127.0.0.1:9998
+      - TZ=${TZ:-UTC}
     volumes:
-      - ./infra/duckdns/update.sh:/update.sh:ro
+      # Guarda la última IP publicada; debe ser escribible por el uid 1000.
+      - ddns_data:/updater/data
 
   # Si Docker reinicia gluetun por su cuenta, los servicios que usan su red salen con código 128 y
   # nadie los vuelve a levantar. El vigilante los arranca cuando gluetun vuelve a estar sano
@@ -242,4 +255,5 @@ volumes:
   gluetun_data:
   caddy_data:
   caddy_config:
+  ddns_data:
   backend_data:

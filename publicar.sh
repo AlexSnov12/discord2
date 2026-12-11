@@ -116,8 +116,8 @@ if [ "${DO_UP}" -eq 1 ]; then
   docker compose ps
   echo ""
   echo "Publicación completa."
-  echo " - Web: https://disc2.duckdns.org:18178"
-  echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage (para compartir: https://disc2.duckdns.org:18178/download/discord2.AppImage)"
+  echo " - Web: https://yo.jsnov.com:18178"
+  echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage (para compartir: https://yo.jsnov.com:18178/download/discord2.AppImage)"
 else
   echo "Publicación completa (imágenes subidas a GHCR; stack local no levantado, usa --up para arrancarlo)."
   echo " - AppImage: ${RELEASES_DIR}/discord2.AppImage"

@@ -125,14 +125,32 @@ function parseIntInRange(
   return n;
 }
 
+function originFor(host: string, port: string | null): string {
+  return port && port !== '443' ? `https://${host}:${port}` : `https://${host}`;
+}
+
+/**
+ * Public origins the site answers on, main one first: SITE_DOMAIN (own domain, e.g. yo.jsnov.com)
+ * and then DUCKDNS_DOMAIN, which stays alive while installed apps move to the new domain.
+ */
+function deriveSiteOrigins(env: NodeJS.ProcessEnv): string[] {
+  const port = nonEmpty(env.AIRVPN_PORT_HTTPS);
+  const origins: string[] = [];
+  const site = nonEmpty(env.SITE_DOMAIN);
+  if (site) origins.push(originFor(site.replace(/\.+$/, '').toLowerCase(), port));
+  const duck = nonEmpty(env.DUCKDNS_DOMAIN);
+  if (duck) {
+    const host = duck.endsWith('.duckdns.org') ? duck : `${duck}.duckdns.org`;
+    const origin = originFor(host, port);
+    if (!origins.includes(origin)) origins.push(origin);
+  }
+  return origins;
+}
+
 function derivePublicOrigin(env: NodeJS.ProcessEnv): string | null {
   const explicit = nonEmpty(env.PUBLIC_ORIGIN);
   if (explicit) return explicit.replace(/\/+$/, '');
-  const domain = nonEmpty(env.DUCKDNS_DOMAIN);
-  if (!domain) return null;
-  const host = domain.endsWith('.duckdns.org') ? domain : `${domain}.duckdns.org`;
-  const port = nonEmpty(env.AIRVPN_PORT_HTTPS);
-  return port && port !== '443' ? `https://${host}:${port}` : `https://${host}`;
+  return deriveSiteOrigins(env)[0] ?? null;
 }
 
 /**
@@ -201,9 +219,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const publicOrigin = derivePublicOrigin(env);
   const allowedOrigins = nonEmpty(env.ALLOWED_ORIGINS)
     ? env.ALLOWED_ORIGINS!.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
-    : publicOrigin
-      ? [publicOrigin]
-      : [];
+    : nonEmpty(env.PUBLIC_ORIGIN)
+      ? [publicOrigin!]
+      : deriveSiteOrigins(env);
 
   const livekitPublicUrl =
     nonEmpty(env.LIVEKIT_PUBLIC_URL) ?? (publicOrigin ? `${publicOrigin.replace(/^http/, 'ws')}/livekit` : null);

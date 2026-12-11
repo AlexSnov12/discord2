@@ -7,7 +7,7 @@ set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
-URL="${DISCORD2_URL:-https://disc2.duckdns.org:18178}"
+URL="${DISCORD2_URL:-https://yo.jsnov.com:18178}"
 LOGS=0; [ "${1:-}" = "--logs" ] && LOGS=1
 
 titulo() { printf '\n== %s\n' "$*"; }
