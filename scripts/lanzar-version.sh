@@ -7,11 +7,13 @@
 #   4. Mueve los Discord2-*.AppImage anteriores a $RELEASES_DIR/old-releases.
 #   5. Verifica las firmas de latest.yml y latest-linux.yml.
 #   6. Crea el tag anotado vX y, con --push, sube main y el tag a GitHub.
+# Con --sin-publicar solo hace 1, 2 y 6 (tras pasar los tests de frontend y backend): no
+# rearma el servidor ni compila el AppImage; se publica todo junto más tarde con ./publicar.sh.
 # No lanza el CI de Windows (es manual: gh workflow run, solo cuando se acuerde).
 #
 # Uso:
 #   scripts/lanzar-version.sh [--rama RAMA]... [--version X.Y.Z] [--push] [--ghcr]
-#                             [--mensaje "resumen del tag"]
+#                             [--sin-publicar] [--mensaje "resumen del tag"]
 # Sin --version se sube el parche (2.6.5 -> 2.6.6).
 # COMMIT_TRAILER="Co-Authored-By: ..." añade esa línea a los commits que crea el script.
 #
@@ -19,7 +21,15 @@
 # vX que falten en los commits "chore(desktop): versión X" y sube main con todos ellos.
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="${DISCORD2_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# Bash lee el script mientras lo ejecuta: si el archivo cambia a mitad (otra rama lo edita, un
+# merge lo toca), la ejecución se rompe. Se ejecuta siempre desde una copia temporal.
+if [ -z "${DISCORD2_LANZAR_COPIA:-}" ]; then
+  copia="$(mktemp "${TMPDIR:-/tmp}/lanzar-version-XXXXXX.sh")"
+  cp "${BASH_SOURCE[0]}" "${copia}"
+  DISCORD2_ROOT="${ROOT_DIR}" DISCORD2_LANZAR_COPIA="${copia}" exec bash "${copia}" "$@"
+fi
+trap 'rm -f "${DISCORD2_LANZAR_COPIA}"' EXIT
 cd "${ROOT_DIR}"
 
 RELEASES_DIR="${RELEASES_DIR:-/mnt/media/Discord2}"
@@ -28,6 +38,7 @@ VERSION=""
 PUSH=0
 GHCR=0
 SOLO_PUSH=0
+SIN_PUBLICAR=0
 MENSAJE=""
 
 while [ $# -gt 0 ]; do
@@ -38,6 +49,7 @@ while [ $# -gt 0 ]; do
     --push) PUSH=1; shift ;;
     --ghcr) GHCR=1; shift ;;
     --solo-push) SOLO_PUSH=1; shift ;;
+    --sin-publicar) SIN_PUBLICAR=1; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "Opción desconocida: $1" >&2; exit 2 ;;
   esac
@@ -88,10 +100,21 @@ if [ "${SOLO_PUSH}" -eq 1 ]; then
   exit 0
 fi
 
+ANTES="$(git rev-parse HEAD)"
 for rama in "${RAMAS[@]}"; do
   paso "Integrando ${rama}"
-  git merge --no-ff -q "${rama}" -m "$(mensaje_commit "Merge branch '${rama}'")"
+  git merge --no-ff -q "${rama}" -m "$(mensaje_commit "Merge branch '${rama}'")" \
+    || { git merge --abort 2>/dev/null; git reset -q --hard "${ANTES}"; falla "conflicto al integrar ${rama}; main vuelve a como estaba"; }
 done
+
+if [ "${SIN_PUBLICAR}" -eq 1 ]; then
+  paso "Pruebas (sin publicar)"
+  if ! { npm --prefix frontend test && npm --prefix backend test && npm --prefix desktop test \
+         && npm --prefix frontend run build >/dev/null && npm --prefix backend run build >/dev/null; }; then
+    git reset -q --hard "${ANTES}"
+    falla "fallan las pruebas: main vuelve a como estaba (${ANTES:0:7})"
+  fi
+fi
 
 paso "Subiendo versión"
 if [ -n "${VERSION}" ]; then
@@ -102,6 +125,14 @@ fi
 VERSION="$(node -p "require('./desktop/package.json').version")"
 git commit -q -am "$(mensaje_commit "chore(desktop): versión ${VERSION}")"
 echo "Versión ${VERSION}"
+
+if [ "${SIN_PUBLICAR}" -eq 1 ]; then
+  paso "Etiquetando v${VERSION}"
+  git tag -a "v${VERSION}" -m "${MENSAJE:-Discord 2 v${VERSION}}"
+  echo "Sin publicar: servidor y AppImage siguen en la versión anterior (usa ./publicar.sh)."
+  paso "Listo: v${VERSION}"
+  exit 0
+fi
 
 paso "Publicando (publicar.sh)"
 if [ "${GHCR}" -eq 1 ]; then
