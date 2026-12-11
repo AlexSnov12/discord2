@@ -9,6 +9,8 @@
 
 #include "rtc_base/logging.h"
 #include "rate_control_params.h"
+#include "surface_upload.h"
+#include "h264_profile_policy.h"
 
 #define NAL_REF_IDC_NONE 0
 #define NAL_REF_IDC_LOW 1
@@ -50,92 +52,77 @@ static const uint32_t frame_slices = 1;
 
 // Discord 2: rate-control fallback order lives in rate_control_params.h (ChooseMode).
 
-VAImageFormat kImageFormatI420 = {
-    .fourcc = VA_FOURCC_I420,
+// Discord 2 (patch 13, T4): the fallback image when vaDeriveImage is not
+// available has the surface's own layout (NV12), so vaPutImage is a plain copy.
+static VAImageFormat kImageFormatNV12 = {
+    .fourcc = VA_FOURCC_NV12,
     .byte_order = VA_LSB_FIRST,
     .bits_per_pixel = 12,
 };
 
+// Discord 2 (patch 13, T4): copies the frame into the surface with libyuv
+// (surface_upload.h) instead of upstream's byte-by-byte U/V interleave, honours
+// the source strides, checks vaMapBuffer, and actually uploads the fallback
+// image with vaPutImage (upstream created it, filled it and destroyed it, so the
+// encoder got a surface without the frame).
 static int upload_surface_yuv(VADisplay va_dpy,
                               VASurfaceID surface_id,
                               int src_fourcc,
                               int src_width,
                               int src_height,
-                              uint8_t* src_Y,
-                              uint8_t* src_U,
-                              uint8_t* src_V) {
+                              const livekit_ffi::surface_upload::SourcePlanes& src) {
   VAImage surface_image;
-  uint8_t *surface_p = NULL, *Y_start = NULL, *U_start = NULL;
-  int Y_pitch = 0, U_pitch = 0, row;
-  VAStatus va_status;
-
-  va_status = vaDeriveImage(va_dpy, surface_id, &surface_image);
+  uint8_t* surface_p = NULL;
+  bool derived = true;
+  VAStatus va_status = vaDeriveImage(va_dpy, surface_id, &surface_image);
   if (va_status != VA_STATUS_SUCCESS) {
-    // If the driver does not support vaDeriveImage, create a new image.
-    va_status = vaCreateImage(va_dpy, &kImageFormatI420, src_width, src_height,
+    derived = false;
+    va_status = vaCreateImage(va_dpy, &kImageFormatNV12, src_width, src_height,
                               &surface_image);
     if (va_status != VA_STATUS_SUCCESS) {
       RTC_LOG(LS_ERROR) << "vaCreateImage failed with status " << va_status;
       return -1;
     }
-  }
-
-  vaMapBuffer(va_dpy, surface_image.buf, (void**)&surface_p);
-  assert(VA_STATUS_SUCCESS == va_status);
-
-  Y_start = surface_p;
-  Y_pitch = surface_image.pitches[0];
-  switch (surface_image.format.fourcc) {
-    case VA_FOURCC_NV12:
-      U_start = (unsigned char*)surface_p + surface_image.offsets[1];
-      U_pitch = surface_image.pitches[1];
-      break;
-    case VA_FOURCC_I420:
-      U_start = (unsigned char*)surface_p + surface_image.offsets[1];
-      U_pitch = surface_image.pitches[1];
-      break;
-    case VA_FOURCC_YV12:
-      U_start = (unsigned char*)surface_p + surface_image.offsets[2];
-      U_pitch = surface_image.pitches[2];
-      break;
-    case VA_FOURCC_YUY2:
-      U_start = surface_p + 1;
-      U_pitch = surface_image.pitches[0];
-      break;
-    default:
-      assert(0);
-  }
-
-  /* copy Y plane */
-  for (row = 0; row < src_height; row++) {
-    uint8_t* Y_row = Y_start + row * Y_pitch;
-    memcpy(Y_row, src_Y + row * src_width, src_width);
-  }
-  for (row = 0; row < src_height / 2; row++) {
-    uint8_t* U_row = U_start + row * U_pitch;
-    uint8_t *u_ptr = NULL, *v_ptr = NULL;
-    int j;
-    if (src_fourcc == VA_FOURCC_NV12) {
-      memcpy(U_row, src_U + row * src_width, src_width);
-      break;
-    } else if (src_fourcc == VA_FOURCC_I420) {
-      u_ptr = src_U + row * (src_width / 2);
-      v_ptr = src_V + row * (src_width / 2);
-    } else if (src_fourcc == VA_FOURCC_YV12) {
-      v_ptr = src_U + row * (src_width / 2);
-      u_ptr = src_V + row * (src_width / 2);
-    }
-    if ((src_fourcc == VA_FOURCC_I420) || (src_fourcc == VA_FOURCC_YV12)) {
-      for (j = 0; j < src_width / 2; j++) {
-        U_row[2 * j] = u_ptr[j];
-        U_row[2 * j + 1] = v_ptr[j];
-      }
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      RTC_LOG(LS_INFO) << "VAAPI: vaDeriveImage unavailable, uploading with "
+                          "vaCreateImage + vaPutImage";
     }
   }
+
+  va_status = vaMapBuffer(va_dpy, surface_image.buf, (void**)&surface_p);
+  if (va_status != VA_STATUS_SUCCESS || !surface_p) {
+    RTC_LOG(LS_ERROR) << "vaMapBuffer (surface image) failed with status "
+                      << va_status;
+    vaDestroyImage(va_dpy, surface_image.image_id);
+    return -1;
+  }
+
+  const bool copied = livekit_ffi::surface_upload::CopyToImage(
+      static_cast<uint32_t>(src_fourcc), src, src_width, src_height,
+      surface_image.format.fourcc, surface_p, surface_image.offsets,
+      surface_image.pitches);
   vaUnmapBuffer(va_dpy, surface_image.buf);
-  vaDestroyImage(va_dpy, surface_image.image_id);
+  if (!copied) {
+    RTC_LOG(LS_ERROR) << "VAAPI: cannot upload fourcc " << src_fourcc
+                      << " into a surface image of fourcc "
+                      << surface_image.format.fourcc;
+    vaDestroyImage(va_dpy, surface_image.image_id);
+    return -1;
+  }
 
-  return 0;
+  int result = 0;
+  if (!derived) {
+    va_status = vaPutImage(va_dpy, surface_id, surface_image.image_id, 0, 0,
+                           src_width, src_height, 0, 0, src_width, src_height);
+    if (va_status != VA_STATUS_SUCCESS) {
+      RTC_LOG(LS_ERROR) << "vaPutImage failed with status " << va_status;
+      result = -1;
+    }
+  }
+  vaDestroyImage(va_dpy, surface_image.image_id);
+  return result;
 }
 
 #define MIN(a, b) ((a) > (b) ? (b) : (a))
@@ -780,10 +767,37 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
     }
   }
 
+  // Discord 2 (patch 14, T5): the factory advertises Main even where the GPU
+  // cannot encode it. Constrained Baseline is a subset of Main (and High), so
+  // a receiver that negotiated Main also decodes it: fall back instead of
+  // failing (which would have meant the software encoder).
+  if (support_encode == 0 &&
+      context->config.h264_profile != VAProfileH264ConstrainedBaseline) {
+    RTC_LOG(LS_WARNING) << "VAAPI: no H.264 encode entrypoint for profile "
+                        << context->config.h264_profile
+                        << "; falling back to Constrained Baseline";
+    context->config.h264_profile = VAProfileH264ConstrainedBaseline;
+    num_entrypoints = vaMaxNumEntrypoints(context->va_dpy);
+    vaQueryConfigEntrypoints(context->va_dpy, VAProfileH264ConstrainedBaseline,
+                             entrypoints, &num_entrypoints);
+    for (slice_entrypoint = 0; slice_entrypoint < num_entrypoints;
+         slice_entrypoint++) {
+      if ((context->requested_entrypoint == -1 &&
+           (entrypoints[slice_entrypoint] == VAEntrypointEncSlice ||
+            entrypoints[slice_entrypoint] == VAEntrypointEncSliceLP)) ||
+          entrypoints[slice_entrypoint] == context->requested_entrypoint) {
+        support_encode = 1;
+        context->selected_entrypoint = entrypoints[slice_entrypoint];
+        break;
+      }
+    }
+  }
+
   if (support_encode == 0) {
     RTC_LOG(LS_ERROR)
         << "Can't find VAEntrypointEncSlice or VAEntrypointEncSliceLP for "
            "H264 profiles";
+    delete[] entrypoints;
     return VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT;
   } else {
     switch (context->config.h264_profile) {
@@ -810,6 +824,9 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
         context->config.ip_period = 1;
         break;
     }
+    // Discord 2 (patch 14, T5): CABAC only where the profile allows it.
+    context->config.h264_entropy_mode = livekit_ffi::h264_profile::EntropyMode(
+        context->config.h264_profile == VAProfileH264ConstrainedBaseline);
   }
 
   /* find out the format for the render target, and rate control mode */
@@ -1827,6 +1844,8 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
                                          VAProfile profile,
                                          int rc_mode,
                                          int min_qp) {
+  // Discord 2 (patch 14): init_va() resets this from the profile actually used
+  // (CAVLC for Constrained Baseline).
   context_->config.h264_entropy_mode = 1;  // cabac
   context_->config.frame_width = width;
   context_->config.frame_height = height;
@@ -1914,8 +1933,11 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
 
 bool VaapiH264EncoderWrapper::Encode(int fourcc,
                                      const uint8_t* y,
+                                     int stride_y,
                                      const uint8_t* u,
+                                     int stride_u,
                                      const uint8_t* v,
+                                     int stride_v,
                                      bool forceIDR,
                                      std::vector<uint8_t>& encoded) {
   last_frame_idr_ = false;
@@ -1928,9 +1950,11 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
   uint8_t* output = context_->encoded_buffer;
   VASurfaceID surface =
       context_->src_surface[context_->current_frame_encoding % SURFACE_NUM];
-  int retv = upload_surface_yuv(
-      context_->va_dpy, surface, fourcc, context_->config.frame_width,
-      context_->config.frame_height, (uint8_t*)y, (uint8_t*)u, (uint8_t*)v);
+  const livekit_ffi::surface_upload::SourcePlanes planes = {
+      y, stride_y, u, stride_u, v, stride_v};
+  int retv = upload_surface_yuv(context_->va_dpy, surface, fourcc,
+                                context_->config.frame_width,
+                                context_->config.frame_height, planes);
 
   if (retv != 0) {
     RTC_LOG(LS_ERROR) << "Failed to upload surface";

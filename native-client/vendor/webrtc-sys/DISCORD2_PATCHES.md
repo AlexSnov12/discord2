@@ -141,9 +141,58 @@ from git history.
       instead of no video. H.265 has no software encoder and is left unwrapped.
     - **H.264 Main, opt-in (E6).** `DISCORD2_H264_PROFILE=main` makes the VAAPI factory offer
       `4d001f` (Main, CABAC) before `42e01f`. Off by default: not yet checked that the LiveKit
-      SFU and every receiver (Firefox uses OpenH264) negotiate and decode it.
+      SFU and every receiver (Firefox uses OpenH264) negotiate and decode it. *Superseded by
+      patch 14 (on by default); it never took effect anyway, because the LiveKit SDK put
+      `42e01f` first in the codec preferences.*
     - **NVENC is not in the shipped builds.** `build.rs` compiles `src/nvidia` only on Linux
       when `$CUDA_HOME/include/cuda.h` exists, and the AppImage builder
       (`scripts/build-linux-desktop.sh`, Ubuntu 24.04 without CUDA) has none; Windows never
       compiles it. The NVENC changes were syntax-checked against the vendored NVENC headers
       and a stub `cuda.h`, not built or run.
+
+13. **Frame upload with libyuv (audit 2, T4, block V)** (`src/vaapi/surface_upload.h`,
+    `upload_surface_yuv` in `vaapi_h264_encoder_wrapper.cpp`, `h264_encoder_impl.cpp`).
+    - Upstream copied Y row by row and then interleaved U and V into the NV12 surface one
+      byte at a time, for every frame and every simulcast layer, on mapped surface memory
+      that is usually write-combined on a dedicated GPU. Now `libyuv::I420ToNV12` (SIMD,
+      sequential writes) writes straight into the `vaDeriveImage` mapping. Off-GPU
+      micro-benchmark (ordinary RAM, so the real gain on write-combined memory should be
+      larger): 1080p 0.29 → 0.06 ms, 720p 0.13 → 0.03 ms, 360p 0.03 → 0.01 ms.
+    - The real plane strides are passed down (`Encode()` took only the plane pointers and
+      assumed `width` / `width / 2`); odd sizes use `(w + 1) / 2` chroma.
+    - `vaMapBuffer` is checked (upstream asserted on the previous status).
+    - Latent defect fixed: when `vaDeriveImage` fails, upstream created an I420 `VAImage`,
+      filled it and destroyed it without `vaPutImage`, so the encoder got a surface without
+      the frame. The fallback image is now NV12 (the surface's own layout) and is uploaded
+      with `vaPutImage`; the first use is logged once. radeonsi and vaon12 both derive, so
+      this path is not expected to run.
+    - The capture still produces I420 (`ToI420()` is unchanged); NV12 sources are already
+      accepted by `CopyToImage` for the second step (capture in NV12, one copy per plane).
+    - Standalone test: `src/vaapi/surface_upload_test.cpp` (against upstream's scalar loop,
+      padded strides, odd sizes, YV12/NV12 sources, I420 images; build line in the file).
+
+14. **H.264 Main (CABAC) by default with VAAPI/vaon12 (audit 2, T5, block V)**
+    (`h264_profile_policy.h`, `vaapi_encoder_factory.cpp`, `init_va` in
+    `vaapi_h264_encoder_wrapper.cpp`; the LiveKit side is livekit patch "H.264 Main first").
+    - The VAAPI factory offers `4d001f` (Main, packetization-mode 1) before `42e01f` by
+      default. `DISCORD2_H264_PROFILE=baseline` is the emergency switch: CB only, in both the
+      factory and the SDK's codec preferences.
+    - Negotiation and fallback: the publisher offers Main and CB; the LiveKit SFU (v1.13,
+      registers `42001f`, `42e01f`, `4d001f`, `64001f`) answers with Main, or with CB if a
+      server does not take Main. LiveKit forwards without transcoding, so the fallback per
+      receiver does not exist: every subscriber gets the publisher's profile. Chrome,
+      Electron and the native client (FFmpeg decoder, `SupportedH264DecoderCodecs` lists
+      Main) decode Main; Firefox only lists `42e01f`/`42801f` in its SDP, so it relies on the
+      SFU binding by MIME type and on its decoder (OpenH264 or FFmpeg) handling CABAC: test it.
+    - If the GPU has no encode entrypoint for the negotiated profile, `init_va` falls back to
+      Constrained Baseline instead of failing (CB is a subset of Main, so the receiver still
+      decodes it). Upstream would have failed `InitEncode` and dropped to OpenH264.
+    - Entropy coder from the profile actually used: CABAC for Main/High, CAVLC for
+      Constrained Baseline. Upstream set CABAC for every profile, so the packed PPS of a CB
+      stream claimed `entropy_coding_mode_flag=1`, which Baseline forbids (and a driver that
+      forces CAVLC for Baseline would make header and slices disagree).
+    - High (`64001f`) is not offered: without `transform_8x8_mode_flag` (not enabled; driver
+      support differs and the PPS must match what the driver writes) it is just Main.
+    - The `VAAPI H264 encoder` log line adds `profile=` (`main` / `constrained-baseline`),
+      `cabac=` and `sdp_profile=` (the negotiated `profile-level-id`).
+    - Standalone test: `src/vaapi/surface_upload_test.cpp` also covers the policy header.

@@ -28,3 +28,13 @@ directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
 2. **Active speaker deltas** (`src/room/mod.rs`, `active_speakers.rs`).
    Apply LiveKit speaker changes to the existing list and emit the full result.
    Remove speakers when they disconnect and clear the list on a full rejoin.
+
+3. **H.264 Main first with the VAAPI encoder** (`src/rtc_engine/rtc_session.rs`,
+   `discord2_h264_main_first`; audit 2, T5, block V). Upstream put every `profile-level-id=42e01f`
+   codec first in the transceiver's codec preferences, so the H.264 Main format the patched
+   VAAPI factory offers (webrtc-sys patch 14) never won the negotiation. With
+   `video_encoder == Vaapi` (Linux VAAPI and Windows vaon12) `4d001f` with packetization-mode 1
+   now goes first, then `42e01f` as the fallback the SFU can answer with. Other backends keep
+   upstream's order: NVENC and OpenH264 only encode Constrained Baseline, and the encoder
+   factory would not find the requested backend for Main. `DISCORD2_H264_PROFILE=baseline`
+   restores upstream's order. Unit test: `discord2_h264_main_policy`.

@@ -110,12 +110,23 @@ class VaapiH264EncoderWrapper {
   int rc_mode() const { return context_ ? context_->config.rc_mode : 0; }
   int min_qp() const { return context_ ? context_->config.minimal_qp : 0; }
   int max_qp() const { return context_ ? context_->config.maximal_qp : 0; }
+  // Discord 2 (patch 14): profile and entropy coder actually configured (the
+  // negotiated profile may have fallen back to Constrained Baseline).
+  VAProfile profile() const {
+    return context_ ? context_->config.h264_profile : VAProfileNone;
+  }
+  bool cabac() const { return context_ && context_->config.h264_entropy_mode; }
 
   // Encode a frame and return the encoded data.
+  // Discord 2 (patch 13): with the plane strides (upstream assumed width and
+  // width / 2). For NV12, `u` is the interleaved UV plane and `v` is unused.
   bool Encode(int fourcc,
               const uint8_t* y,
+              int stride_y,
               const uint8_t* u,
+              int stride_u,
               const uint8_t* v,
+              int stride_v,
               bool forceIDR,
               std::vector<uint8_t>& output);
 
