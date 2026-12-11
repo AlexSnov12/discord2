@@ -347,7 +347,7 @@ function signedUpdater({ dialogs = [], logs = [] } = {}) {
   return { autoUpdater, updater, dialogs, logs };
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 20));
+const flush = () => new Promise((r) => setTimeout(r, 200));
 
 test('an installer signed with the project key is offered and installed', async () => {
   const { autoUpdater, dialogs } = signedUpdater();

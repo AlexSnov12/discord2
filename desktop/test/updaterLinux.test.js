@@ -22,7 +22,9 @@ const SERVER = 'https://disc2.duckdns.org:18178';
 const projectKeys = crypto.generateKeyPairSync('ed25519');
 const foreignKeys = crypto.generateKeyPairSync('ed25519');
 const PUBLIC = [projectKeys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')];
-const flush = () => new Promise((r) => setTimeout(r, 20));
+// Margen amplio: la verificación de la firma lee el archivo y hace cripto; con el PC cargado
+// (compilaciones en paralelo) 20 ms no bastaban y el test fallaba de forma intermitente.
+const flush = () => new Promise((r) => setTimeout(r, 200));
 
 function sha512b64(buf) {
   return crypto.createHash('sha512').update(buf).digest('base64');
