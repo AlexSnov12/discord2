@@ -159,6 +159,22 @@ describe('WebSocket hub', () => {
     expect(row).toEqual({ content: 'hola', channel_id: channelId });
   });
 
+  it('relays chat:typing to the other users only, and marks the sender as having read their message', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    const channelId = textChannelId();
+    const betoMark = beto.messages.length;
+    ana.ws.send(JSON.stringify({ type: 'chat:typing', channelId }));
+    const typing = await beto.next((m) => m.type === 'chat:typing', betoMark);
+    expect(typing).toMatchObject({ channelId, username: 'ana' });
+    // Unknown channel: ignored silently.
+    ana.ws.send(JSON.stringify({ type: 'chat:typing', channelId: 9999 }));
+    const echoed = await ana.request({ type: 'chat:send', channelId, content: 'leído' }, (m) => m.type === 'chat:message');
+    expect(ana.messages.some((m) => m.type === 'chat:typing')).toBe(false);
+    const read = db.prepare('SELECT last_read_id AS id FROM channel_reads WHERE channel_id = ?').get(channelId) as { id: number };
+    expect(read.id).toBe((echoed.message as { id: number }).id);
+  });
+
   it('acks chat:send by clientId and never duplicates a retry, even on a new connection', async () => {
     const channelId = textChannelId();
     const first = await connectReady(anaCookie);

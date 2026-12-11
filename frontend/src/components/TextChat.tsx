@@ -1,5 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type FormEvent, type WheelEvent, type CSSProperties } from 'react';
-import { Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type WheelEvent,
+  type CSSProperties,
+} from 'react';
+import { ArrowDown, Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
 import { feedback } from '../utils/feedback.js';
@@ -10,7 +24,8 @@ import { ReactionChips, ReplyQuote } from './ChatMessageExtras.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { Avatar } from './Avatar.js';
-import type { Channel, ChatMessage, PresenceUser, User } from '../types/discord.js';
+import { mentionsUser, renderChatText } from '../utils/chatMarkdown.js';
+import type { Channel, ChatMessage, PresenceUser, TypingUser, User } from '../types/discord.js';
 import {
   EMPTY_DRAFT,
   getChatDraft,
@@ -47,7 +62,37 @@ interface TextChatProps {
   onPinMessage?: (messageId: number, pinned: boolean) => void;
   /** Pinned messages of the channel. */
   pins?: ChatMessage[];
+  /** Last message this user had read in the channel (opens there, under "Nuevos mensajes"). */
+  lastReadId?: number | null;
+  /** True while the read markers are still loading: the first positioning waits for them. */
+  waitForReadState?: boolean;
+  /** Called (debounced) with the newest message once the user has seen the bottom of the feed. */
+  onMarkRead?: (messageId: number) => void;
+  /** False until the channel's latest page has arrived (defaults to true). */
+  historyLoaded?: boolean;
+  /** There are older messages on the server than the oldest one shown. */
+  hasMoreHistory?: boolean;
+  /** Loads the previous page of history; resolves with it (empty when there is no more). */
+  onLoadOlder?: () => Promise<ChatMessage[]>;
+  /** People writing in this channel right now. */
+  typingUsers?: TypingUser[];
+  /** Called (throttled) while the user types in the composer. */
+  onTyping?: () => void;
 }
+
+/** Distance from the bottom (px) still counted as "at the bottom". */
+const NEAR_BOTTOM_PX = 80;
+/** Start loading older history when the user scrolls this close to the top (px). */
+const LOAD_OLDER_PX = 300;
+/** Consecutive messages of one author within this window share one header. */
+const GROUP_WINDOW_MS = 7 * 60_000;
+/** Pages loaded at most to reach the last read message when opening a channel. */
+const MAX_ENTRY_PAGES = 4;
+/** Pages loaded at most to reach a quoted/pinned message that is not loaded. */
+const MAX_JUMP_PAGES = 20;
+const MARK_READ_DELAY_MS = 800;
+const TYPING_PING_MS = 3000;
+const MAX_COMPOSER_PX = 200;
 
 const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
 let stagedKey = 0;
@@ -66,12 +111,52 @@ function ClickableAvatar({ src, name }: { src?: string | null; name: string }) {
   );
 }
 
-function formatMessageTime(value: number | string): string {
-  const normalized =
-    typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+function toDate(value: number | string): Date | null {
+  const normalized = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatMessageTime(value: number | string): string {
+  const date = toDate(value);
+  return date ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+function formatFullDate(value: number | string): string {
+  const date = toDate(value);
+  return date
+    ? date.toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+}
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+
+/** "Hoy", "Ayer" or the long date, for the separators between days. */
+function dayLabel(d: Date, now = new Date()): string {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (dayKey(d) === dayKey(now)) return 'Hoy';
+  if (dayKey(d) === dayKey(yesterday)) return 'Ayer';
+  return d.toLocaleDateString([], {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+  });
+}
+
+function typingText(users: TypingUser[]): string {
+  const names = users.map((u) => u.username);
+  if (names.length === 0) return '';
+  if (names.length === 1) return `${names[0]} está escribiendo…`;
+  if (names.length <= 3) return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]} están escribiendo…`;
+  return 'Varias personas están escribiendo…';
+}
+
+/** "@ana" being typed right before the caret, if any. */
+function mentionAtCaret(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([\p{L}\p{N}_.-]{0,32})$/u.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
 }
 
 async function prepareChatImage(file: File): Promise<string> {
@@ -171,6 +256,14 @@ export function TextChat({
   onReact,
   onPinMessage,
   pins = [],
+  lastReadId = null,
+  waitForReadState = false,
+  onMarkRead,
+  historyLoaded = true,
+  hasMoreHistory = false,
+  onLoadOlder,
+  typingUsers = [],
+  onTyping,
 }: TextChatProps) {
   const [showStickers, setShowStickers] = useState(false);
   // Composer contents (text, staged files, reply) belong to the channel on screen; the other
@@ -189,12 +282,12 @@ export function TextChat({
   const [showPins, setShowPins] = useState(false);
   const longPress = useRef<number | undefined>(undefined);
   const feedRef = useRef<HTMLDivElement | null>(null);
-  const draftRef = useRef<HTMLInputElement | null>(null);
-  const editRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef<HTMLTextAreaElement | null>(null);
+  const editRef = useRef<HTMLTextAreaElement | null>(null);
   const wasUploading = useRef(false);
 
   /** Focuses an input with the caret at the end, after the closing menu has released focus. */
-  const focusLater = (target: { current: HTMLInputElement | null }) => {
+  const focusLater = (target: { current: HTMLTextAreaElement | HTMLInputElement | null }) => {
     window.setTimeout(() => {
       const el = target.current;
       if (!el || el.disabled) return;
@@ -209,8 +302,66 @@ export function TextChat({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(true);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // ---- scroll position, "Nuevos mensajes" and history paging ----
+  const channelId = channel?.id ?? null;
+  const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(true);
+  /** Newest message the user has seen at the bottom: what is after it counts on the jump button. */
+  const [seenUpTo, setSeenUpTo] = useState(0);
+  /** The "Nuevos mensajes" line goes before the first message from others after this id. */
+  const [divider, setDivider] = useState<{ channelId: number; afterId: number } | null>(null);
+  /** Channel that still has to be positioned (last read message or bottom) once loaded. */
+  const entryRef = useRef<number | null>(channelId);
+  const entryPagesRef = useRef(0);
+  /** Channel already positioned on entry (marking as read waits for it). */
+  const [positioned, setPositioned] = useState<number | null>(null);
+  const scrollToDividerRef = useRef(false);
+  /** Distance from the bottom to keep while older messages are inserted above. */
+  const restoreRef = useRef<number | null>(null);
+  const firstIdRef = useRef<number | undefined>(undefined);
+  const lastIdRef = useRef<number | undefined>(undefined);
+  const pendingJumpRef = useRef<number | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  );
+  const lastTypingPingRef = useRef(0);
+  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
+
+  // Older messages about to be inserted above: remember the distance from the bottom while the
+  // DOM still shows the old list, so the layout effect can keep the same messages on screen.
+  const firstId = messages[0]?.id;
+  if (
+    feedRef.current &&
+    firstId !== firstIdRef.current &&
+    firstIdRef.current !== undefined &&
+    firstId !== undefined &&
+    firstId < firstIdRef.current &&
+    restoreRef.current === null
+  ) {
+    restoreRef.current = feedRef.current.scrollHeight - feedRef.current.scrollTop;
+  }
+
+  const myName = currentUser?.username?.toLowerCase() ?? null;
+  const mentionable = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const u of onlineUsers) names.set(u.username.toLowerCase(), u.username);
+    for (const m of messages) names.set(m.username.toLowerCase(), m.username);
+    return names;
+  }, [onlineUsers, messages]);
+  const mentionableSet = useMemo(() => new Set(mentionable.keys()), [mentionable]);
+  const mentionOptions = useMemo(() => {
+    if (!mention) return [];
+    const q = mention.query.toLowerCase();
+    return [...mentionable.entries()]
+      .filter(([low]) => low !== myName && low.startsWith(q))
+      .map(([, name]) => name)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 8);
+  }, [mention, mentionable, myName]);
 
   // Focus the in-place editor (caret at the end) once it is mounted.
   const editingId = editing?.id;
@@ -236,7 +387,6 @@ export function TextChat({
 
   // Switching channel: park this channel's draft and bring back the other one's. Layout effect,
   // so a send finishing in between already sees the new channel in shownChannelRef.
-  const channelId = channel?.id ?? null;
   useLayoutEffect(() => {
     const prev = shownChannelRef.current;
     if (prev === channelId) return;
@@ -247,6 +397,17 @@ export function TextChat({
     setMenu(null);
     setShowPins(false);
     setUploadError(null);
+    setMention(null);
+    // The new channel opens at its last read message (or at the bottom) once loaded.
+    entryRef.current = channelId;
+    entryPagesRef.current = 0;
+    pendingJumpRef.current = null;
+    restoreRef.current = null;
+    firstIdRef.current = undefined;
+    lastIdRef.current = undefined;
+    atBottomRef.current = true;
+    setAtBottom(true);
+    setDivider(null);
   }, [channelId]);
 
   useLayoutEffect(
@@ -257,9 +418,148 @@ export function TextChat({
     [],
   );
 
+  const scrollToBottom = () => {
+    const feed = feedRef.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    atBottomRef.current = true;
+    setAtBottom(true);
+    const last = messages[messages.length - 1];
+    if (last) setSeenUpTo((v) => Math.max(v, last.id));
+  };
+
+  const flashMessage = (el: HTMLElement) => {
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    el.classList.add('message-flash');
+    window.setTimeout(() => el.classList.remove('message-flash'), 1600);
+  };
+
+  const findRow = (id: number) => feedRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) ?? null;
+
+  const loadOlder = async (): Promise<ChatMessage[]> => {
+    if (!onLoadOlder || loadingOlderRef.current) return [];
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      return await onLoadOlder();
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  };
+
+  // Positioning after every change of the list: keep the view steady when older messages are
+  // inserted, finish a pending jump, open a channel at its last read message, and follow new
+  // messages only when the user was already at the bottom (or sent them).
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    const first = messages[0]?.id;
+    const last = messages[messages.length - 1];
+    const prevLast = lastIdRef.current;
+    firstIdRef.current = first;
+    lastIdRef.current = last?.id;
+    if (!feed || channelId === null) return;
+
+    if (restoreRef.current !== null) {
+      feed.scrollTop = feed.scrollHeight - restoreRef.current;
+      restoreRef.current = null;
+    }
+
+    if (scrollToDividerRef.current) {
+      scrollToDividerRef.current = false;
+      const line = feed.querySelector<HTMLElement>('.chat-new-divider');
+      if (line) feed.scrollTop = Math.max(0, line.offsetTop - feed.offsetTop - 48);
+      else feed.scrollTop = feed.scrollHeight;
+      const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+      atBottomRef.current = dist < NEAR_BOTTOM_PX;
+      setAtBottom(atBottomRef.current);
+      return;
+    }
+
+    if (pendingJumpRef.current !== null) {
+      const el = findRow(pendingJumpRef.current);
+      if (el) {
+        pendingJumpRef.current = null;
+        flashMessage(el);
+        return;
+      }
+    }
+
+    if (entryRef.current === channelId) {
+      if (!historyLoaded || waitForReadState) return;
+      const marker = lastReadId ?? 0;
+      const firstUnread = messages.find((m) => m.id > marker && m.userId !== currentUserId);
+      // The last read message is older than what is loaded: fetch a few pages first.
+      if (
+        firstUnread &&
+        marker > 0 &&
+        firstUnread === messages[0] &&
+        hasMoreHistory &&
+        onLoadOlder &&
+        entryPagesRef.current < MAX_ENTRY_PAGES
+      ) {
+        if (!loadingOlderRef.current) {
+          entryPagesRef.current += 1;
+          void loadOlder();
+        }
+        return;
+      }
+      entryRef.current = null;
+      setPositioned(channelId);
+      if (marker > 0 && firstUnread) {
+        setDivider({ channelId, afterId: marker });
+        setSeenUpTo(marker);
+        scrollToDividerRef.current = true;
+      } else {
+        scrollToBottom();
+      }
+      return;
+    }
+
+    if (last && last.id !== prevLast && prevLast !== undefined && last.id > prevLast) {
+      if (atBottomRef.current || last.userId === currentUserId) scrollToBottom();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, channelId, historyLoaded, waitForReadState, lastReadId, hasMoreHistory, divider]);
+
+  // Images and files that finish loading grow the list: stay glued to the bottom if there.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-  }, [messages.length, channel?.id]);
+    const feed = feedRef.current;
+    if (!feed) return;
+    const onLoad = () => {
+      if (atBottomRef.current && entryRef.current === null) feed.scrollTop = feed.scrollHeight;
+    };
+    feed.addEventListener('load', onLoad, true);
+    return () => feed.removeEventListener('load', onLoad, true);
+  }, [channelId]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const update = () => setPageVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  // Seen the bottom: move the read marker to the newest message (after a short pause).
+  // (The callback lives in a ref: a parent re-rendering must not restart the pause.)
+  const onMarkReadRef = useRef(onMarkRead);
+  onMarkReadRef.current = onMarkRead;
+  const canMarkRead = !!onMarkRead;
+  const newestId = messages[messages.length - 1]?.id;
+  useEffect(() => {
+    if (!canMarkRead || channelId === null || newestId === undefined) return;
+    if (!atBottom || !pageVisible || positioned !== channelId) return;
+    if (lastReadId !== null && newestId <= lastReadId) return;
+    const timer = window.setTimeout(() => onMarkReadRef.current?.(newestId), MARK_READ_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [canMarkRead, channelId, newestId, atBottom, pageVisible, lastReadId, positioned]);
+
+  // Grow the composer with its text (Shift+Enter adds lines), up to a limit.
+  useLayoutEffect(() => {
+    const el = draftRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, MAX_COMPOSER_PX)}px`;
+  }, [draft, channelId]);
 
   if (!channel) {
     return (
@@ -298,7 +598,7 @@ export function TextChat({
     stageFiles(files);
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -424,15 +724,146 @@ export function TextChat({
     }
   };
 
-  const jumpTo = (id: number) => {
-    const el = feedRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-    if (!el) {
-      setUploadError('Ese mensaje está más arriba en el historial y no está cargado.');
+  /** Scrolls to a message (quoted or pinned), loading older history until it shows up. */
+  const jumpTo = async (id: number) => {
+    const el = findRow(id);
+    if (el) {
+      flashMessage(el);
       return;
     }
-    el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    el.classList.add('message-flash');
-    window.setTimeout(() => el.classList.remove('message-flash'), 1600);
+    const oldest = messages[0]?.id;
+    if (!onLoadOlder || !hasMoreHistory || oldest === undefined || id > oldest) {
+      setUploadError('Ese mensaje ya no está en el historial.');
+      return;
+    }
+    const target = channel.id;
+    for (let i = 0; i < MAX_JUMP_PAGES; i += 1) {
+      const page = await loadOlder();
+      if (shownChannelRef.current !== target) return;
+      if (page.some((m) => m.id === id)) {
+        // Already rendered, or about to be: the layout effect finishes the jump then.
+        const row = findRow(id);
+        if (row) flashMessage(row);
+        else pendingJumpRef.current = id;
+        return;
+      }
+      if (page.length === 0 || page[0]!.id < id) break;
+    }
+    setUploadError('No se encontró ese mensaje en el historial.');
+  };
+
+  const handleScroll = () => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < NEAR_BOTTOM_PX;
+    if (bottom !== atBottomRef.current) {
+      atBottomRef.current = bottom;
+      setAtBottom(bottom);
+    }
+    if (bottom) {
+      const last = messages[messages.length - 1];
+      if (last && last.id > seenUpTo) setSeenUpTo(last.id);
+    }
+    if (feed.scrollTop < LOAD_OLDER_PX && hasMoreHistory && entryRef.current === null && !loadingOlderRef.current) {
+      void loadOlder();
+    }
+  };
+
+  /** First unread message at the time the channel was opened: "Nuevos mensajes" goes above it. */
+  const dividerBeforeId =
+    divider?.channelId === channel.id
+      ? messages.find((m) => m.id > divider.afterId && m.userId !== currentUserId)?.id
+      : undefined;
+
+  /** Messages from others below what the user has seen (shown on the "go to bottom" button). */
+  const unseenBelow = atBottom ? 0 : messages.filter((m) => m.id > seenUpTo && m.userId !== currentUserId).length;
+
+  const editLastOwnMessage = (): boolean => {
+    if (!onEditMessage || currentUserId === undefined) return false;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.userId === currentUserId && m.content && !m.attachmentUrl) {
+        setEditing({ id: m.id, text: m.content });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const updateMentionFor = (text: string, caret: number) => {
+    const found = mentionAtCaret(text, caret);
+    setMention((prev) =>
+      found ? { ...found, index: prev && prev.start === found.start ? prev.index : 0 } : null,
+    );
+  };
+
+  const pickMention = (name: string) => {
+    const el = draftRef.current;
+    if (!mention || !el) return;
+    const caret = el.selectionStart ?? draft.length;
+    const next = `${draft.slice(0, mention.start)}@${name} ${draft.slice(caret)}`;
+    setDraft(next);
+    setMention(null);
+    const pos = mention.start + name.length + 2;
+    window.setTimeout(() => {
+      el.focus();
+      el.setSelectionRange?.(pos, pos);
+    }, 0);
+  };
+
+  const handleDraftChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    const text = e.target.value;
+    setDraft(text);
+    updateMentionFor(text, e.target.selectionStart ?? text.length);
+    if (text.trim() && onTyping) {
+      const now = Date.now();
+      if (now - lastTypingPingRef.current > TYPING_PING_MS) {
+        lastTypingPingRef.current = now;
+        onTyping();
+      }
+    }
+  };
+
+  const handleDraftKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (mention && mentionOptions.length > 0) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setMention({ ...mention, index: (mention.index + step + mentionOptions.length) % mentionOptions.length });
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickMention(mentionOptions[mention.index] ?? mentionOptions[0]!);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const form = e.currentTarget.form;
+      if (form?.requestSubmit) form.requestSubmit();
+      else form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return;
+    }
+    if (e.key === 'ArrowUp' && !draft && staged.length === 0) {
+      if (editLastOwnMessage()) e.preventDefault();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (replyTo) {
+        e.preventDefault();
+        setReplyTo(null);
+      } else if (!atBottom) {
+        e.preventDefault();
+        scrollToBottom();
+      }
+    }
   };
 
   const canCopy = typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function';
@@ -592,7 +1023,7 @@ export function TextChat({
                   type="button"
                   className="pin-item"
                   onClick={() => {
-                    jumpTo(pin.id);
+                    void jumpTo(pin.id);
                     setShowPins(false);
                   }}
                 >
@@ -604,8 +1035,21 @@ export function TextChat({
           </div>
         )}
 
-        <div className="message-feed" role="log" aria-label={`Mensajes de #${channel.name}`} onWheel={handleWheel} ref={feedRef}>
-          {messages.length === 0 ? (
+        <div className="message-feed-wrap">
+        <div
+          className="message-feed"
+          role="log"
+          aria-label={`Mensajes de #${channel.name}`}
+          onWheel={handleWheel}
+          onScroll={handleScroll}
+          ref={feedRef}
+        >
+          {loadingOlder && (
+            <div className="chat-history-loading" role="status">
+              Cargando mensajes anteriores…
+            </div>
+          )}
+          {messages.length === 0 || (!hasMoreHistory && historyLoaded) ? (
             <div className="chat-welcome">
               <div className="chat-welcome-icon">
                 <Hash size={28} />
@@ -613,93 +1057,181 @@ export function TextChat({
               <h3>Bienvenido a #{channel.name}</h3>
               <p>Este es el comienzo del historial persistente de este canal.</p>
             </div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`message-row${msg.pinnedAt ? ' pinned' : ''}${menu?.msg.id === msg.id ? ' menu-open' : ''}`}
-                data-message-id={msg.id}
-                onContextMenu={(e) => {
-                  if (editing?.id === msg.id) return;
-                  e.preventDefault();
-                  openMenu(msg, e.clientX, e.clientY);
+          ) : null}
+          {messages.map((msg, idx) => {
+            const prev = idx > 0 ? messages[idx - 1] : undefined;
+            const date = toDate(msg.createdAt);
+            const prevDate = prev ? toDate(prev.createdAt) : null;
+            const newDay = !!date && (!prevDate || dayKey(date) !== dayKey(prevDate));
+            const showDivider = msg.id === dividerBeforeId;
+            const compact =
+              !!prev &&
+              !newDay &&
+              !showDivider &&
+              !msg.replyToId &&
+              prev.userId === msg.userId &&
+              !!date &&
+              !!prevDate &&
+              date.getTime() - prevDate.getTime() < GROUP_WINDOW_MS;
+            const mentionsMe = msg.userId !== currentUserId && mentionsUser(msg.content, myName);
+            const moreButton = (
+              <button
+                type="button"
+                className={`icon-btn-sm message-more${compact ? ' floating' : ''}`}
+                aria-label="Más acciones"
+                aria-haspopup="menu"
+                title="Más acciones"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openMenu(msg, r.left, r.bottom + 4);
                 }}
-                onTouchStart={(e) => {
-                  const t = e.touches[0];
-                  if (!t || editing?.id === msg.id) return;
-                  window.clearTimeout(longPress.current);
-                  longPress.current = window.setTimeout(() => openMenu(msg, t.clientX, t.clientY), 500);
-                }}
-                onTouchMove={() => window.clearTimeout(longPress.current)}
-                onTouchEnd={() => window.clearTimeout(longPress.current)}
-                onTouchCancel={() => window.clearTimeout(longPress.current)}
               >
-                <ClickableAvatar src={msg.avatarUrl} name={msg.username} />
-                <div className="message-body">
-                  <div className="message-meta">
-                    <span className="message-author">{msg.username}</span>
-                    <span className="message-time">{formatMessageTime(msg.createdAt)}</span>
-                    {msg.editedAt ? <span className="message-edited">(editado)</span> : null}
-                    {msg.pinnedAt ? (
-                      <span className="message-pin-mark" title="Mensaje fijado">
-                        <Pin size={12} />
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="icon-btn-sm message-more"
-                      aria-label="Más acciones"
-                      aria-haspopup="menu"
-                      title="Más acciones"
-                      onClick={(e) => {
-                        const r = e.currentTarget.getBoundingClientRect();
-                        openMenu(msg, r.left, r.bottom + 4);
-                      }}
-                    >
-                      <MoreHorizontal size={14} />
-                    </button>
+                <MoreHorizontal size={14} />
+              </button>
+            );
+            return (
+              <Fragment key={msg.id}>
+                {newDay && date && (
+                  <div className="chat-day-divider" role="separator" aria-label={dayLabel(date)}>
+                    <span>{dayLabel(date)}</span>
                   </div>
-                  <ReplyQuote message={msg} onJump={jumpTo} />
-                  {editing?.id === msg.id ? (
-                    <input
-                      className="message-edit-input"
-                      aria-label="Editar mensaje"
-                      ref={editRef}
-                      value={editing.text}
-                      maxLength={2000}
-                      onChange={(e) => setEditing({ id: msg.id, text: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          saveEdit();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setEditing(null);
-                          focusLater(draftRef);
-                        }
-                      }}
-                    />
+                )}
+                {showDivider && (
+                  <div className="chat-new-divider" role="separator" aria-label="Nuevos mensajes">
+                    <span>Nuevos</span>
+                  </div>
+                )}
+                <div
+                  className={`message-row${compact ? ' compact' : ''}${msg.pinnedAt ? ' pinned' : ''}${
+                    mentionsMe ? ' mentions-me' : ''
+                  }${menu?.msg.id === msg.id ? ' menu-open' : ''}`}
+                  data-message-id={msg.id}
+                  onContextMenu={(e) => {
+                    if (editing?.id === msg.id) return;
+                    e.preventDefault();
+                    openMenu(msg, e.clientX, e.clientY);
+                  }}
+                  onTouchStart={(e) => {
+                    const t = e.touches[0];
+                    if (!t || editing?.id === msg.id) return;
+                    window.clearTimeout(longPress.current);
+                    longPress.current = window.setTimeout(() => openMenu(msg, t.clientX, t.clientY), 500);
+                  }}
+                  onTouchMove={() => window.clearTimeout(longPress.current)}
+                  onTouchEnd={() => window.clearTimeout(longPress.current)}
+                  onTouchCancel={() => window.clearTimeout(longPress.current)}
+                >
+                  {compact ? (
+                    <span className="message-gutter">
+                      <time className="message-time" dateTime={date?.toISOString()} title={formatFullDate(msg.createdAt)}>
+                        {formatMessageTime(msg.createdAt)}
+                      </time>
+                    </span>
                   ) : (
-                    msg.content && <div className="message-content">{msg.content}</div>
+                    <ClickableAvatar src={msg.avatarUrl} name={msg.username} />
                   )}
-                  {msg.attachmentUrl &&
-                    (msg.attachmentUrl.startsWith('/api/stickers/') ? (
-                      <ChatSticker url={msg.attachmentUrl} />
-                    ) : msg.attachmentUrl.startsWith('/api/files/') ? (
-                      <ChatFileCard url={msg.attachmentUrl} />
+                  <div className="message-body">
+                    {compact ? (
+                      moreButton
                     ) : (
-                      <ChatImageAttachment url={msg.attachmentUrl} />
-                    ))}
-                  <ReactionChips
-                    reactions={msg.reactions ?? []}
-                    currentUserId={currentUserId}
-                    onToggle={(r) => onReact?.(msg.id, r.stickerId ? { stickerId: r.stickerId } : { emoji: r.emoji ?? r.key })}
-                  />
+                      <div className="message-meta">
+                        <span className="message-author">{msg.username}</span>
+                        <time className="message-time" dateTime={date?.toISOString()} title={formatFullDate(msg.createdAt)}>
+                          {formatMessageTime(msg.createdAt)}
+                        </time>
+                        {msg.editedAt ? <span className="message-edited">(editado)</span> : null}
+                        {msg.pinnedAt ? (
+                          <span className="message-pin-mark" title="Mensaje fijado">
+                            <Pin size={12} />
+                          </span>
+                        ) : null}
+                        {moreButton}
+                      </div>
+                    )}
+                    <ReplyQuote message={msg} onJump={(id) => void jumpTo(id)} />
+                    {editing?.id === msg.id ? (
+                      <>
+                        <textarea
+                          className="message-edit-input"
+                          aria-label="Editar mensaje"
+                          ref={editRef}
+                          value={editing.text}
+                          maxLength={2000}
+                          rows={Math.min(8, editing.text.split('\n').length)}
+                          onChange={(e) => setEditing({ id: msg.id, text: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              saveEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditing(null);
+                              focusLater(draftRef);
+                            }
+                          }}
+                        />
+                        <span className="message-edit-hint">Intro para guardar · Esc para cancelar</span>
+                      </>
+                    ) : (
+                      msg.content && (
+                        <div className="message-content">
+                          {renderChatText(msg.content, { mentionable: mentionableSet, me: myName })}
+                          {compact && msg.editedAt ? <span className="message-edited"> (editado)</span> : null}
+                        </div>
+                      )
+                    )}
+                    {msg.attachmentUrl &&
+                      (msg.attachmentUrl.startsWith('/api/stickers/') ? (
+                        <ChatSticker url={msg.attachmentUrl} />
+                      ) : msg.attachmentUrl.startsWith('/api/files/') ? (
+                        <ChatFileCard url={msg.attachmentUrl} />
+                      ) : (
+                        <ChatImageAttachment url={msg.attachmentUrl} />
+                      ))}
+                    <ReactionChips
+                      reactions={msg.reactions ?? []}
+                      currentUserId={currentUserId}
+                      onToggle={(r) => onReact?.(msg.id, r.stickerId ? { stickerId: r.stickerId } : { emoji: r.emoji ?? r.key })}
+                    />
+                  </div>
                 </div>
-              </div>
-            ))
+              </Fragment>
+            );
+          })}
+        </div>
+        {!atBottom && messages.length > 0 && (
+          <button
+            type="button"
+            className={`chat-jump-bottom${unseenBelow > 0 ? ' has-new' : ''}`}
+            onClick={() => {
+              scrollToBottom();
+              focusLater(draftRef);
+            }}
+            aria-label={unseenBelow > 0 ? `Ir al final, ${unseenBelow} mensajes nuevos` : 'Ir al final'}
+            title="Ir al final (Esc)"
+          >
+            {unseenBelow > 0 && (
+              <span className="badge badge-unread" aria-hidden="true">
+                {unseenBelow > 99 ? '99+' : unseenBelow}
+              </span>
+            )}
+            <span>{unseenBelow > 0 ? 'Nuevos' : 'Ir al final'}</span>
+            <ArrowDown size={16} />
+          </button>
+        )}
+        </div>
+
+        <div className="chat-typing" aria-live="polite">
+          {typingUsers.length > 0 && (
+            <>
+              <span className="chat-typing-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>{typingText(typingUsers)}</span>
+            </>
           )}
-          <div ref={bottomRef} />
         </div>
 
         {uploadError && (
@@ -789,12 +1321,35 @@ export function TextChat({
           >
             <Paperclip size={18} />
           </button>
-          <input
+          {mention && mentionOptions.length > 0 && (
+            <ul className="mention-picker" role="listbox" aria-label="Mencionar a">
+              {mentionOptions.map((name, i) => (
+                <li
+                  key={name}
+                  role="option"
+                  aria-selected={i === mention.index}
+                  className={i === mention.index ? 'active' : undefined}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pickMention(name);
+                  }}
+                >
+                  @{name}
+                </li>
+              ))}
+            </ul>
+          )}
+          <textarea
             ref={draftRef}
-            type="text"
+            rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={handleDraftChange}
+            onKeyDown={handleDraftKeyDown}
+            onSelect={(e) => updateMentionFor(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+            onBlur={() => setMention(null)}
             onPaste={handlePaste}
+            maxLength={2000}
+            aria-label={`Mensaje para #${channel.name}`}
             placeholder={
               wsConnected
                 ? `Enviar mensaje a #${channel.name} (pega o arrastra archivos)`

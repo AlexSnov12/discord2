@@ -144,6 +144,14 @@ CREATE TABLE IF NOT EXISTS saved_playlist_items (
   source_duration_sec INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_saved_items_playlist ON saved_playlist_items(playlist_id, position);
+-- Last message each user has read per text channel ("Nuevos mensajes" marker, unread badges).
+CREATE TABLE IF NOT EXISTS channel_reads (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id   INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (user_id, channel_id)
+);
 CREATE TABLE IF NOT EXISTS app_settings (
   key        TEXT    PRIMARY KEY,
   value      TEXT    NOT NULL,

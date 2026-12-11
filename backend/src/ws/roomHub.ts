@@ -12,6 +12,7 @@ import {
   getReactions,
   getReplyPreview,
   isValidEmoji,
+  markChannelRead,
   MAX_DISTINCT_REACTIONS,
   MAX_PINS_PER_CHANNEL,
   MAX_REACTIONS_PER_USER,
@@ -130,6 +131,8 @@ export function shuffleInPlace<T>(list: T[], random: () => number = Math.random)
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** How many recent client ids are remembered per user (oldest forgotten first). */
 const CLIENT_ID_MEMORY = 200;
+/** "Escribiendo…" pings: at most one relayed per user every this many ms (clients send every ~3 s). */
+const TYPING_MIN_INTERVAL_MS = 1500;
 
 class HubError extends Error {
   constructor(
@@ -289,6 +292,8 @@ export function attachWebSocketHub(
   const clients = new Set<Client>();
   /** userId → (clientId → message id) of recent chat sends, so a retry is acked, not re-inserted. */
   const recentClientIds = new Map<number, Map<string, { id: number; channelId: number }>>();
+  /** userId → last relayed `chat:typing` time. */
+  const lastTypingAt = new Map<number, number>();
 
   // ---- prepared statements -------------------------------------------------
   const getAvatar = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
@@ -554,7 +559,31 @@ export function attachWebSocketHub(
         mine.set(clientId, { id, channelId: channel.id });
         if (mine.size > CLIENT_ID_MEMORY) mine.delete(mine.keys().next().value!);
       }
+      // Writing in a channel means having read it up to your own message.
+      markChannelRead(db, client.user.id, channel.id, id);
+      lastTypingAt.delete(client.user.id);
       broadcast({ type: 'chat:message', message, ...ack });
+    },
+
+    // Ephemeral "X está escribiendo…": relayed to everyone else, never stored.
+    'chat:typing': (client, msg) => {
+      const channelId = msg.channelId;
+      const channel = Number.isInteger(channelId)
+        ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
+        : undefined;
+      if (!channel || channel.type !== 'text') return;
+      const now = Date.now();
+      if (now - (lastTypingAt.get(client.user.id) ?? 0) < TYPING_MIN_INTERVAL_MS) return;
+      lastTypingAt.set(client.user.id, now);
+      const data = JSON.stringify({
+        type: 'chat:typing',
+        channelId: channel.id,
+        userId: client.user.id,
+        username: client.user.username,
+      });
+      for (const c of clients) {
+        if (c.user.id !== client.user.id && c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
+      }
     },
 
     'chat:delete': (client, msg) => {
