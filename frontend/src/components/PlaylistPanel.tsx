@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
   type FormEvent,
   type ReactNode,
 } from 'react';
@@ -20,7 +19,6 @@ import {
   SkipBack,
   SkipForward,
   Plus,
-  Trash2,
   RefreshCw,
   Headphones,
   Search,
@@ -30,9 +28,6 @@ import {
   LogIn,
   LogOut,
   ExternalLink,
-  GripVertical,
-  ChevronUp,
-  ChevronDown,
   Maximize2,
   Minimize2,
   ListOrdered,
@@ -45,7 +40,8 @@ import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
 import { EmptyState } from './ui/EmptyState.js';
-import { AddToSavedButton, SaveQueueButton } from './QueueSaveControls.js';
+import { SaveQueueButton } from './QueueSaveControls.js';
+import { QueueList } from './QueueList.js';
 import { StickerPicker } from './StickerPicker.js';
 import { StreamReactionButton } from './StreamReactions.js';
 import { useCooldownSeconds } from './StickerReactionLayer.js';
@@ -217,8 +213,14 @@ export function PlaylistPanel({
   const ytGenerationRef = useRef(0);
 
   const currentItem = playlist.queue[playlist.currentIndex] ?? null;
-  const [dragId, setDragId] = useState<string | number | null>(null);
-  const [dropSlot, setDropSlot] = useState<number | null>(null);
+  const [queueQuery, setQueueQuery] = useState('');
+  // Callbacks estables para la cola memoizada: el panel se repinta cada segundo por el reloj.
+  const queueHandlersRef = useRef({ onMove, onRemove, onControl });
+  queueHandlersRef.current = { onMove, onRemove, onControl };
+  const queueMove = useCallback((id: string | number, to: number) => queueHandlersRef.current.onMove(id, to), []);
+  const queueRemove = useCallback((id: string | number) => queueHandlersRef.current.onRemove(id), []);
+  const queueSelect = useCallback((index: number) => queueHandlersRef.current.onControl('select', { index }), []);
+  const bumpSaved = useCallback(() => setSavedReloadKey((k) => k + 1), []);
   const currentItemIdRef = useRef<string | number | null>(null);
   currentItemIdRef.current = currentItem ? currentItem.id : null;
   currentTitleRef.current = currentItem?.title ?? null;
@@ -680,54 +682,6 @@ export function PlaylistPanel({
     handleResync();
   };
 
-  // ---- Reordenar la cola (drag and drop nativo) ----
-  // `slot` es el hueco entre pistas (0..n) donde caería la pista arrastrada.
-  // Al arrastrar hacia abajo, el índice final es slot - 1 (la pista deja su sitio antes).
-  const finalIndexFor = (slot: number): number | null => {
-    if (dragId === null) return null;
-    const from = playlist.queue.findIndex((q) => q.id === dragId);
-    if (from === -1) return null;
-    const finalIndex = slot > from ? slot - 1 : slot;
-    return finalIndex === from ? null : finalIndex;
-  };
-  const activeSlot = dropSlot !== null && finalIndexFor(dropSlot) !== null ? dropSlot : null;
-  const showBefore = (idx: number) => activeSlot === idx;
-  const showAfter = (idx: number) => activeSlot === playlist.queue.length && idx === playlist.queue.length - 1;
-
-  const resetDrag = () => {
-    setDragId(null);
-    setDropSlot(null);
-  };
-  const slotFor = (e: DragEvent<HTMLElement>, idx: number) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return e.clientY > rect.top + rect.height / 2 ? idx + 1 : idx;
-  };
-  const handleDragStart = (e: DragEvent<HTMLElement>, itemId: string | number) => {
-    setDragId(itemId);
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      try {
-        e.dataTransfer.setData('text/plain', String(itemId));
-      } catch {
-        // Algunos navegadores restringen setData fuera de dragstart real
-      }
-    }
-  };
-  const handleDragOver = (e: DragEvent<HTMLElement>, idx: number) => {
-    if (dragId === null) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    const slot = slotFor(e, idx);
-    if (slot !== dropSlot) setDropSlot(slot);
-  };
-  const handleDrop = (e: DragEvent<HTMLElement>, idx: number) => {
-    if (dragId === null) return;
-    e.preventDefault();
-    const finalIndex = finalIndexFor(slotFor(e, idx));
-    if (finalIndex !== null) onMove(dragId, finalIndex);
-    resetDrag();
-  };
-
   const audioProxySrc = currentItem
     ? `/api/media/audio-proxy?url=${encodeURIComponent(currentItem.url)}`
     : '';
@@ -1171,29 +1125,54 @@ export function PlaylistPanel({
         </div>
 
         <aside className="queue-column" aria-label="Cola de reproducción">
-          <div className="section-header">
-            <span className="section-label">Cola ({playlist.queue.length})</span>
-            <span className="queue-header-actions">
-              {playlist.queue.length > 0 && (
-                <SaveQueueButton queue={playlist.queue} onSaved={() => setSavedReloadKey((k) => k + 1)} />
-              )}
-              {onShuffle && playlist.queue.length > 1 && (
-                <button
-                  type="button"
-                  className="btn-ghost btn-xs"
-                  aria-label="Revolver la cola"
-                  title="Mezclar toda la cola; la canción actual sigue sonando"
-                  onClick={onShuffle}
-                >
-                  <Shuffle size={13} /> Revolver
-                </button>
-              )}
-              {isAdmin && onClear && playlist.queue.length > 0 && (
-                <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
-                  Vaciar
-                </button>
-              )}
-            </span>
+          <div className="queue-top">
+            <div className="section-header">
+              <span className="section-label">Cola ({playlist.queue.length})</span>
+              <span className="queue-header-actions">
+                {playlist.queue.length > 0 && (
+                  <SaveQueueButton queue={playlist.queue} onSaved={bumpSaved} />
+                )}
+                {onShuffle && playlist.queue.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    aria-label="Revolver la cola"
+                    title="Mezclar toda la cola; la canción actual sigue sonando"
+                    onClick={onShuffle}
+                  >
+                    <Shuffle size={13} /> Revolver
+                  </button>
+                )}
+                {isAdmin && onClear && playlist.queue.length > 0 && (
+                  <button type="button" className="btn-ghost btn-xs" onClick={onClear}>
+                    Vaciar
+                  </button>
+                )}
+              </span>
+            </div>
+            {playlist.queue.length > 1 && (
+              <label className="queue-filter">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={queueQuery}
+                  placeholder="Buscar en la cola"
+                  aria-label="Buscar en la cola por título o artista"
+                  onChange={(e) => setQueueQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && queueQuery) {
+                      e.stopPropagation();
+                      setQueueQuery('');
+                    }
+                  }}
+                />
+                {queueQuery && (
+                  <button type="button" className="icon-btn-sm" aria-label="Borrar la búsqueda de la cola" onClick={() => setQueueQuery('')}>
+                    <X size={14} />
+                  </button>
+                )}
+              </label>
+            )}
           </div>
           {playlist.queue.length === 0 ? (
             <EmptyState
@@ -1203,71 +1182,15 @@ export function PlaylistPanel({
               description="La cola está vacía. Graba la primera canción desde la barra de búsqueda."
             />
           ) : (
-            <ul
-              className="queue-list"
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropSlot(null);
-              }}
-            >
-              {playlist.queue.map((item, idx) => {
-                const isCurrent = idx === playlist.currentIndex;
-                return (
-                  <li
-                    key={String(item.id)}
-                    className={`queue-item${isCurrent ? ' active' : ''}${dragId === item.id ? ' dragging' : ''}${showBefore(idx) ? ' drop-before' : ''}${showAfter(idx) ? ' drop-after' : ''}`}
-                    draggable
-                    onDragStart={(e) => handleDragStart(e, item.id)}
-                    onDragOver={(e) => handleDragOver(e, idx)}
-                    onDrop={(e) => handleDrop(e, idx)}
-                    onDragEnd={resetDrag}
-                  >
-                    <span className="queue-handle" aria-hidden="true" title="Arrastra para reordenar">
-                      <GripVertical size={14} />
-                    </span>
-                    <span className="queue-move">
-                      <button
-                        type="button"
-                        className="icon-btn-sm"
-                        aria-label={`Subir ${item.title}`}
-                        disabled={idx === 0}
-                        onClick={() => onMove(item.id, idx - 1)}
-                      >
-                        <ChevronUp size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn-sm"
-                        aria-label={`Bajar ${item.title}`}
-                        disabled={idx === playlist.queue.length - 1}
-                        onClick={() => onMove(item.id, idx + 1)}
-                      >
-                        <ChevronDown size={14} />
-                      </button>
-                    </span>
-                    <button
-                      type="button"
-                      className="queue-select"
-                      onClick={() => onControl('select', { index: idx })}
-                    >
-                      <span className="queue-index">{isCurrent ? '▶' : idx + 1}</span>
-                      <span className="queue-meta">
-                        <strong>{item.title}</strong>
-                        <small>{item.addedBy ? `Añadido por ${item.addedBy}` : item.url}</small>
-                      </span>
-                    </button>
-                    <AddToSavedButton item={item} onAdded={() => setSavedReloadKey((k) => k + 1)} />
-                    <button
-                      type="button"
-                      className="icon-btn-sm danger"
-                      aria-label={`Quitar ${item.title}`}
-                      onClick={() => onRemove(item.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <QueueList
+              queue={playlist.queue}
+              currentIndex={playlist.currentIndex}
+              query={playlist.queue.length > 1 ? queueQuery : ''}
+              onMove={queueMove}
+              onSelect={queueSelect}
+              onRemove={queueRemove}
+              onSavedChange={bumpSaved}
+            />
           )}
         </aside>
       </div>

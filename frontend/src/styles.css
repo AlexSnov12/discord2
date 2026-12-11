@@ -2272,65 +2272,217 @@ h4 {
   position: relative;
 }
 
-.queue-item.dragging {
-  opacity: 0.45;
+.queue-item {
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform var(--mx-base) ease;
 }
 
-.queue-item.drop-before::before,
-.queue-item.drop-after::after {
-  content: '';
-  position: absolute;
-  left: 0.25rem;
-  right: 0.25rem;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--accent);
-  pointer-events: none;
-}
-
-.queue-item.drop-before::before {
-  top: -3px;
-}
-
-.queue-item.drop-after::after {
-  bottom: -3px;
-}
-
-.queue-handle {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-muted);
-  cursor: grab;
-}
-
-.queue-item:active .queue-handle {
+/* Pista agarrada: sigue al puntero por encima de las demás, con sombra dura. */
+.queue-item.is-lifted {
+  z-index: 3;
+  transition: none;
+  background: var(--mx-cinta-alta);
+  box-shadow: var(--mx-shadow-sm);
   cursor: grabbing;
 }
 
-.queue-move {
+/* Al confirmar el orden las filas ya están en su sitio: sin animación de vuelta. */
+.queue-list.is-settling > .queue-item {
+  transition: none;
+}
+
+body.is-queue-dragging,
+body.is-queue-dragging * {
+  cursor: grabbing !important;
+}
+
+/* Asa de arrastre: muestra la posición y, al pasar por encima, el agarre. */
+.queue-handle {
+  flex: 0 0 auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  align-self: stretch;
+  padding: 0;
+  border: none;
+  border-radius: var(--mx-radius);
+  background: transparent;
+  color: var(--mx-polvo);
+  cursor: grab;
+  touch-action: none;
+}
+
+.queue-handle.is-static {
+  cursor: default;
+  touch-action: auto;
+}
+
+.queue-handle .queue-grip {
+  position: absolute;
+  opacity: 0;
+  transition: opacity var(--mx-fast);
+}
+
+.queue-handle .queue-index {
+  transition: opacity var(--mx-fast);
+}
+
+.queue-item:hover .queue-handle:not(.is-static),
+.queue-item.is-lifted .queue-handle,
+.queue-handle:focus-visible {
+  color: var(--mx-tiza);
+  background: var(--mx-cinta-alta);
+}
+
+.queue-item:hover .queue-handle:not(.is-static) .queue-index,
+.queue-item.is-lifted .queue-handle .queue-index,
+.queue-handle:focus-visible .queue-index {
+  opacity: 0;
+}
+
+.queue-item:hover .queue-handle .queue-grip,
+.queue-item.is-lifted .queue-handle .queue-grip,
+.queue-handle:focus-visible .queue-grip {
+  opacity: 1;
+}
+
+/* En táctil no hay hover: el agarre se ve siempre, junto al número. */
+@media (pointer: coarse) {
+  .queue-handle:not(.is-static) {
+    width: 44px;
+    gap: 2px;
+  }
+
+  .queue-handle .queue-grip {
+    position: static;
+    opacity: 1;
+  }
+
+  .queue-item:hover .queue-handle:not(.is-static) .queue-index {
+    opacity: 1;
+  }
+}
+
+.queue-thumb {
+  flex: 0 0 auto;
+  width: 48px;
+  height: 27px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--mx-tinta);
+  border-radius: var(--mx-radius);
+  background: var(--mx-asfalto);
+  color: var(--mx-polvo);
+}
+
+.queue-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.queue-item.active .queue-thumb {
+  border-color: var(--mx-acido);
+}
+
+.queue-actions {
   flex: 0 0 auto;
   display: inline-flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
 }
 
-.queue-move .icon-btn-sm {
-  width: 28px;
-  height: 20px;
-  min-width: 28px;
-  padding: 0;
-}
-
-.queue-move .icon-btn-sm:disabled {
-  opacity: 0.3;
-  cursor: default;
-}
-
-@media (pointer: coarse) {
-  .queue-move .icon-btn-sm {
-    width: 36px;
-    height: 24px;
+/* Con ratón, guardar y quitar aparecen sobre la fila al pasar por encima o con el foco:
+   el título aprovecha todo el ancho de la cola. */
+@media (hover: hover) and (pointer: fine) {
+  .queue-actions {
+    position: absolute;
+    top: 50%;
+    right: 0.2rem;
+    padding-left: 0.4rem;
+    transform: translateY(-50%);
+    background: var(--mx-cinta);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--mx-fast);
   }
+
+  .queue-item.active .queue-actions {
+    background: var(--mx-cinta-alta);
+  }
+
+  .queue-item:hover .queue-actions,
+  .queue-item:focus-within .queue-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .queue-list.is-sorting .queue-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* Cabecera y buscador de la cola fijos arriba mientras la lista hace scroll. */
+.queue-top {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  margin: -0.75rem -0.65rem 0;
+  padding: 0.75rem 0.65rem 0.4rem;
+  background: var(--mx-persiana);
+}
+
+.queue-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+  padding-left: 0.5rem;
+  background: var(--mx-cinta);
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+  color: var(--mx-polvo);
+}
+
+.queue-filter:focus-within {
+  outline: 2px solid var(--mx-neon);
+  outline-offset: 1px;
+}
+
+.queue-filter input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding-left: 0;
+}
+
+.queue-filter input:focus,
+.queue-filter input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.queue-filter input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.queue-filter.saved-search {
+  margin: 0 0 0.75rem;
+}
+
+.saved-search-status {
+  flex: 0 0 auto;
+  color: var(--mx-polvo);
+  font: var(--mx-text-xs) var(--mx-font-mono);
 }
 
 .queue-select {
@@ -2341,13 +2493,13 @@ h4 {
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.45rem;
   text-align: left;
   padding: 0.3rem;
 }
 
 .queue-index {
-  width: 26px;
+  min-width: 1ch;
   flex-shrink: 0;
   color: var(--mx-acido);
   font: 400 1.05rem/1 var(--mx-font-display);

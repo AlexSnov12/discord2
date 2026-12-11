@@ -950,6 +950,11 @@ input[type='checkbox']:not(.ui-switch) {
     overflow: visible;
   }
 
+  /* Aquí hace scroll la página entera: la cabecera de la cola no se queda fija. */
+  .panel-stage:not(.is-fullscreen) .queue-top {
+    position: static;
+  }
+
   .stage-title .pill-quality {
     display: none;
   }

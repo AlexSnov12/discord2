@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ListPlus, Play, Shuffle, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste, X } from 'lucide-react';
+import { ListPlus, Play, Shuffle, RefreshCw, Trash2, Bookmark, Pencil, ClipboardPaste, Search, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { MediaSearchResult, PlaylistTrack, SavedPlaylistDetail, SavedPlaylistSummary } from '../types/discord.js';
 import { formatTimeSec } from '../utils/playlistSync.js';
+import { matchesSearch, normalizeSearch } from '../utils/queueSearch.js';
 import { getFullscreenElement } from '../utils/fullscreenStage.js';
 import { useModalDialog } from '../utils/useModalDialog.js';
 import { CassetteArt } from './ui/CassetteArt.js';
@@ -12,6 +13,13 @@ import { EmptyState } from './ui/EmptyState.js';
 /** Texto con el que se muestra/encola una pista: el original de Spotify/pegado si existe. */
 const trackLabel = (t: PlaylistTrack) =>
   t.sourceTitle ? (t.sourceArtist ? `${t.sourceArtist} - ${t.sourceTitle}` : t.sourceTitle) : t.title;
+
+/** ¿La canción coincide con la búsqueda (ya normalizada)? Mira el texto original y el de YouTube. */
+const trackMatches = (query: string, t: PlaylistTrack) =>
+  matchesSearch(query, t.sourceArtist, t.sourceTitle, t.title, t.channel);
+
+/** Cuántas listas se piden a la vez al buscar dentro de todas. */
+const SEARCH_FETCH_CONCURRENCY = 4;
 
 /** Fisher–Yates: orden aleatorio sin sesgo. */
 export function shuffleInPlace<T>(list: T[], random: () => number = Math.random): T[] {
@@ -55,6 +63,13 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
   const [pasteText, setPasteText] = useState('');
   const [changingId, setChangingId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const normalizedQuery = normalizeSearch(query);
+  const searching = normalizedQuery.length > 0;
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
+  const fetchingRef = useRef(new Set<number>());
+  const [searchLoading, setSearchLoading] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const expandedRef = useRef<number | null>(null);
   expandedRef.current = expandedId;
@@ -93,9 +108,53 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
     return () => clearInterval(timer);
   }, [open, hasPending, pollMs]);
 
+  // Para buscar canciones hacen falta todas las listas abiertas: se piden las que falten.
+  useEffect(() => {
+    if (!open || !searching || !lists) return;
+    const missing = lists.map((l) => l.id).filter((id) => !detailsRef.current[id] && !fetchingRef.current.has(id));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    setSearchLoading(true);
+    const queue = missing.slice();
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        if (detailsRef.current[id] || fetchingRef.current.has(id)) continue;
+        fetchingRef.current.add(id);
+        try {
+          const detail = await api.getSavedPlaylist(id);
+          // Aunque el efecto se haya rehecho (sondeo de pendientes), el resultado sigue valiendo.
+          setDetails((prev) => ({ ...prev, [id]: detail }));
+        } catch {
+          // Una lista que falla no impide buscar en las demás
+        } finally {
+          fetchingRef.current.delete(id);
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(SEARCH_FETCH_CONCURRENCY, queue.length) }, worker)).then(
+      () => !cancelled && setSearchLoading(false),
+    );
+    return () => {
+      cancelled = true;
+      queue.length = 0;
+      setSearchLoading(false);
+    };
+  }, [open, searching, lists]);
+
+  /** Con búsqueda: listas cuyo nombre coincide y, de cada una, las canciones que coinciden. */
+  const searchResults = useMemo(() => {
+    if (!searching || !lists) return null;
+    return lists.flatMap((list) => {
+      const tracks = details[list.id]?.tracks.filter((t) => trackMatches(normalizedQuery, t)) ?? [];
+      const nameMatch = matchesSearch(normalizedQuery, list.name);
+      return nameMatch || tracks.length > 0 ? [{ list, tracks }] : [];
+    });
+  }, [searching, lists, details, normalizedQuery]);
+
   const close = useCallback(() => {
     setOpen(false);
     setNotice(null);
+    setQuery('');
     // Al reabrir se recargan las listas: una tarjeta abierta se quedaría sin sus canciones.
     setExpandedId(null);
     setChangingId(null);
@@ -247,11 +306,23 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
         />
       );
     }
-    return <ul className="saved-grid">{lists.map(card)}</ul>;
+    if (searchResults) {
+      if (searchResults.length === 0) {
+        return searchLoading ? (
+          <EmptyState compact art="tape" busy title="Buscando" description="Revisando tus cintas…" />
+        ) : (
+          <EmptyState compact art="vinyl" title="Sin coincidencias" description={`Ninguna lista ni canción coincide con «${query.trim()}».`} />
+        );
+      }
+      return <ul className="saved-grid">{searchResults.map(({ list, tracks }) => card(list, tracks))}</ul>;
+    }
+    return <ul className="saved-grid">{lists.map((list) => card(list))}</ul>;
   };
 
-  const card = (list: SavedPlaylistSummary) => {
-    const expanded = expandedId === list.id;
+  /** `matched`: canciones que coinciden con la búsqueda; si hay, la tarjeta se abre solo con ellas. */
+  const card = (list: SavedPlaylistSummary, matched?: PlaylistTrack[]) => {
+    const showMatches = Boolean(matched && matched.length > 0);
+    const expanded = showMatches || expandedId === list.id;
     const busy = busyId === list.id;
     const pending = list.pendingCount ?? 0;
     const doubtful = list.doubtfulCount ?? 0;
@@ -334,7 +405,7 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
           (details[list.id] ? (
             <SavedTrackList
               list={list}
-              tracks={details[list.id]!.tracks}
+              tracks={showMatches ? matched! : details[list.id]!.tracks}
               changingId={changingId}
               onChange={(id) => setChangingId((cur) => (cur === id ? null : id))}
               onPick={(track, pick) => void changeTrack(list.id, track, pick)}
@@ -432,6 +503,30 @@ export function SavedPlaylists({ onAddMany, reloadKey = 0, pollMs = 2500 }: Save
                       Guardar y buscar en YouTube
                     </button>
                   </div>
+                )}
+                {lists && lists.length > 0 && (
+                  <label className="queue-filter saved-search">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={query}
+                      placeholder="Buscar canciones o listas"
+                      aria-label="Buscar en las playlists guardadas por canción, artista o nombre de lista"
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && query) {
+                          e.stopPropagation();
+                          setQuery('');
+                        }
+                      }}
+                    />
+                    {searching && searchLoading && <small className="saved-search-status">Buscando…</small>}
+                    {query && (
+                      <button type="button" className="icon-btn-sm" aria-label="Borrar la búsqueda" onClick={() => setQuery('')}>
+                        <X size={14} />
+                      </button>
+                    )}
+                  </label>
                 )}
                 {body()}
               </div>
