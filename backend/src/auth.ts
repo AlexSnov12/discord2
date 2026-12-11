@@ -24,6 +24,11 @@ declare module 'fastify' {
 
 export const SESSION_COOKIE = 'd2_session';
 
+/** Name shown to others (chat, presence, calls): the display name when set, else the username. */
+export function visibleName(user: Pick<AuthUser, 'username' | 'displayName'>): string {
+  return user.displayName?.trim() || user.username;
+}
+
 // ---------------------------------------------------------------------------
 // Passwords (scrypt, asynchronous)
 // ---------------------------------------------------------------------------

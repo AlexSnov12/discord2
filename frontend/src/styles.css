@@ -2700,6 +2700,52 @@ h4 {
   color: var(--mx-acido);
 }
 
+/* Cambiar contraseña (pestaña Perfil): su propia zona, sin acción primaria. */
+.password-change {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.password-change-box {
+  align-items: stretch;
+  gap: 0.7rem;
+  padding: 0.75rem;
+  background: var(--mx-cinta);
+  border-left: 4px solid var(--mx-linea-fuerte);
+}
+
+.password-change-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--mx-text-sm);
+  font-weight: 700;
+  color: var(--mx-tiza);
+}
+
+.password-change-hint {
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+
+.password-change-done {
+  margin: 0;
+  font-size: var(--mx-text-sm);
+  color: var(--mx-en-linea);
+}
+
+.password-change-box .alert-banner {
+  margin: 0;
+}
+
+.password-change-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 .invite-copy-row {
   display: flex;
   align-items: center;
@@ -3160,6 +3206,42 @@ button.chat-image-wrap {
   margin-left: 0.25rem;
 }
 
+/* Tamaño de la cuadrícula (preferencia recordada): 5 / 2 / 1 por fila; en la franja, 3 / 2 / 1 filas. */
+.sticker-size-group {
+  margin-left: auto;
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.sticker-size-group .sticker-size-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.sticker-notice-inline + .sticker-size-group {
+  margin-left: 0.5rem;
+}
+
+.sticker-size-group + .sticker-close-btn {
+  margin-left: 0.25rem;
+}
+
+.sticker-picker[data-grid='medium'] .sticker-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.sticker-picker[data-grid='large'] .sticker-grid {
+  grid-template-columns: minmax(0, 15rem);
+  justify-content: center;
+}
+
+.sticker-picker[data-grid='medium'] .sticker-fav,
+.sticker-picker[data-grid='large'] .sticker-fav {
+  top: 6px;
+  right: 6px;
+  padding: 4px;
+}
+
 /* Franja baja horizontal (3 filas desplazables con la rueda del ratón). */
 .sticker-picker.is-bar {
   width: 100%;
@@ -3182,14 +3264,30 @@ button.chat-image-wrap {
 }
 
 .sticker-picker.is-bar .sticker-grid {
+  --sticker-rows: 3;
+  --sticker-cell: 42px;
   grid-template-columns: none;
   grid-auto-flow: column;
-  grid-template-rows: repeat(3, 42px);
-  grid-auto-columns: 42px;
+  grid-template-rows: repeat(var(--sticker-rows), var(--sticker-cell));
+  grid-auto-columns: var(--sticker-cell);
   gap: 3px;
   overflow-x: auto;
   overflow-y: hidden;
   padding-bottom: 2px;
+}
+
+/* Misma altura de franja (3 × 42px + 2 huecos de 3px = 132px) con celdas más grandes. */
+.sticker-picker.is-bar[data-grid='medium'] .sticker-grid {
+  --sticker-rows: 2;
+  --sticker-cell: 64px;
+  grid-template-columns: none;
+}
+
+.sticker-picker.is-bar[data-grid='large'] .sticker-grid {
+  --sticker-rows: 1;
+  --sticker-cell: 132px;
+  grid-template-columns: none;
+  justify-content: start;
 }
 
 .sticker-picker.is-bar .sticker-more {

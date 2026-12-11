@@ -5,6 +5,14 @@ import { dirname } from 'node:path';
 export type { Database } from 'better-sqlite3';
 export type DB = Database.Database;
 
+/**
+ * SQL expression for the name shown to others: the display name when set, else the username.
+ * `alias` is the `users` table alias of the query (a fixed identifier, never user input).
+ */
+export function userNameSql(alias: string): string {
+  return `COALESCE(NULLIF(TRIM(${alias}.display_name), ''), ${alias}.username)`;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

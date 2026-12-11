@@ -6,7 +6,21 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import { Layers, LayoutGrid, Pencil, Plus, Star, Trash2, Upload, UserRound, Volume2, X } from "lucide-react";
+import {
+  Grid2x2,
+  Grid3x3,
+  Layers,
+  LayoutGrid,
+  Pencil,
+  Plus,
+  Square,
+  Star,
+  Trash2,
+  Upload,
+  UserRound,
+  Volume2,
+  X,
+} from "lucide-react";
 import { api, stickerImageUrl } from "../api/client.js";
 import {
   getStickerFavoriteIds,
@@ -14,6 +28,12 @@ import {
   setStickerFavorite as setFavoriteSticker,
   useStickerFavorites,
 } from "../utils/stickerFavorites.js";
+import {
+  STICKER_GRID_SIZES,
+  setStickerGridSize,
+  useStickerGridSize,
+  type StickerGridSize,
+} from "../utils/stickerGridSize.js";
 import { StickerCreator } from "./StickerCreator.js";
 import type { StickerInfo, StickerPack, User } from "../types/discord.js";
 
@@ -28,11 +48,28 @@ interface StickerPickerProps {
   layout?: "popover" | "bar";
 }
 
+/** True when the canvas got at least a few visible pixels (sampled; tainted canvases count as drawn). */
+function canvasHasInk(ctx: CanvasRenderingContext2D, size: number): boolean {
+  try {
+    const data = ctx.getImageData(0, 0, size, size).data;
+    const step = Math.max(4, Math.floor(data.length / 4 / 2048) * 4);
+    for (let i = 3; i < data.length; i += step) if (data[i]! > 8) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Animated stickers show a single still frame (drawn once on a canvas) so a grid of dozens
  * of animations does not burn CPU; the real animation plays only while hovered/focused.
+ *
+ * Chromium may hand `onload` an animated WebP whose first frame is not decoded yet: drawing it
+ * then leaves the canvas blank (an empty cell with only the star). So the frame is decoded first,
+ * the result is checked, retried once on the next frame, and if it is still blank the plain
+ * `<img>` is shown instead. `resolution` changes redraw the still at the new cell size.
  */
-export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
+export function StickerThumb({ sticker, resolution = 0 }: { sticker: StickerInfo; resolution?: number }) {
   const [live, setLive] = useState(false);
   const [stillFailed, setStillFailed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -47,25 +84,40 @@ export function StickerThumb({ sticker }: { sticker: StickerInfo }) {
       return;
     }
     let cancelled = false;
+    let raf = 0;
     const img = new Image();
+    const paint = (): boolean => {
+      const dpr = window.devicePixelRatio || 1;
+      const size = Math.min(512, Math.max(72, Math.round((canvas.clientWidth || 72) * dpr)));
+      canvas.width = size;
+      canvas.height = size;
+      const nw = img.naturalWidth || size;
+      const nh = img.naturalHeight || size;
+      const scale = Math.min(size / nw, size / nh);
+      const w = nw * scale;
+      const h = nh * scale;
+      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+      return canvasHasInk(ctx, size);
+    };
+    const finish = () => {
+      if (cancelled) return;
+      if (paint()) return;
+      raf = window.requestAnimationFrame(() => {
+        if (!cancelled && !paint()) setStillFailed(true);
+      });
+    };
     img.onload = () => {
       if (cancelled) return;
-      canvas.width = 72;
-      canvas.height = 72;
-      const scale = Math.min(
-        72 / (img.naturalWidth || 72),
-        72 / (img.naturalHeight || 72),
-      );
-      const w = (img.naturalWidth || 72) * scale;
-      const h = (img.naturalHeight || 72) * scale;
-      ctx.drawImage(img, (72 - w) / 2, (72 - h) / 2, w, h);
+      if (typeof img.decode === "function") img.decode().then(finish, finish);
+      else finish();
     };
     img.onerror = () => !cancelled && setStillFailed(true);
     img.src = stickerImageUrl(sticker.id);
     return () => {
       cancelled = true;
+      window.cancelAnimationFrame(raf);
     };
-  }, [animated, live, stillFailed, sticker.id]);
+  }, [animated, live, stillFailed, sticker.id, resolution]);
 
   if (!animated || live || stillFailed) {
     return (
@@ -133,6 +185,20 @@ export const BASE_TAB_ID = "__base__";
 /** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
 export const ALL_PAGE_SIZE = 120;
 
+const GRID_ICONS: Record<StickerGridSize, typeof Grid3x3> = {
+  normal: Grid3x3,
+  medium: Grid2x2,
+  large: Square,
+};
+/** In the call bar the size is the number of rows, so the titles say so. */
+const GRID_BAR_TITLES: Record<StickerGridSize, string> = {
+  normal: "Pequeños (3 filas)",
+  medium: "Medianos (2 filas)",
+  large: "Grandes (1 fila)",
+};
+/** Changes when the cells change size, so animated stills are redrawn sharp. */
+const GRID_RESOLUTION: Record<StickerGridSize, number> = { normal: 1, medium: 2, large: 3 };
+
 /** Normalizes text for accent/case-insensitive matching. */
 const norm = (t: string) =>
   t
@@ -149,6 +215,7 @@ export function StickerPicker({
   layout = "popover",
 }: StickerPickerProps) {
   const isBar = layout === "bar";
+  const gridSize = useStickerGridSize();
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
   const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
@@ -440,7 +507,7 @@ export function StickerPicker({
           editable && editSounds ? setSelectedId(s.id) : onPick(s)
         }
       >
-        <StickerThumb sticker={s} />
+        <StickerThumb sticker={s} resolution={GRID_RESOLUTION[gridSize]} />
         {s.hasSound && (
           <Volume2
             size={12}
@@ -467,6 +534,7 @@ export function StickerPicker({
   return (
     <div
       className={`sticker-picker${isBar ? " is-bar" : ""}${creating ? " is-creating" : ""}`}
+      data-grid={gridSize}
       ref={rootRef}
       role="dialog"
       aria-label="Stickers"
@@ -550,6 +618,28 @@ export function StickerPicker({
             {notice}
           </span>
         )}
+        <div
+          className="btn-group sticker-size-group"
+          role="group"
+          aria-label="Tamaño de los stickers"
+        >
+          {STICKER_GRID_SIZES.map(({ value, label }) => {
+            const Icon = GRID_ICONS[value];
+            return (
+              <button
+                key={value}
+                type="button"
+                className={`icon-btn-sm sticker-size-btn ${gridSize === value ? "active" : ""}`}
+                aria-label={label}
+                aria-pressed={gridSize === value}
+                title={isBar ? GRID_BAR_TITLES[value] : label}
+                onClick={() => setStickerGridSize(value)}
+              >
+                <Icon size={14} />
+              </button>
+            );
+          })}
+        </div>
         {isBar && (
           <button
             type="button"

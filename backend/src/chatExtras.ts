@@ -1,4 +1,4 @@
-import type { DB } from './db.js';
+import { type DB, userNameSql } from './db.js';
 
 /** Limits (conservative; friends-sized server). */
 export const MAX_DISTINCT_REACTIONS = 20;
@@ -44,7 +44,7 @@ export function getReactions(db: DB, messageIds: number[]): Map<number, Reaction
   if (messageIds.length === 0) return result;
   const rows = db
     .prepare(
-      `SELECT r.message_id AS messageId, r.reaction_key AS key, r.sticker_id AS stickerId, r.user_id AS userId, u.username
+      `SELECT r.message_id AS messageId, r.reaction_key AS key, r.sticker_id AS stickerId, r.user_id AS userId, ${userNameSql('u')} AS username
        FROM message_reactions r JOIN users u ON u.id = r.user_id
        WHERE r.message_id IN (${messageIds.map(() => '?').join(',')})
        ORDER BY r.created_at, r.rowid`,
@@ -67,7 +67,7 @@ export function getReplyPreview(db: DB, id: number | null | undefined): ReplyPre
   if (!id) return null;
   const row = db
     .prepare(
-      `SELECT m.id, m.user_id AS userId, u.username, m.content, m.attachment_url IS NOT NULL AS hasAttachment
+      `SELECT m.id, m.user_id AS userId, ${userNameSql('u')} AS username, m.content, m.attachment_url IS NOT NULL AS hasAttachment
        FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`,
     )
     .get(id) as { id: number; userId: number; username: string; content: string; hasAttachment: number } | undefined;

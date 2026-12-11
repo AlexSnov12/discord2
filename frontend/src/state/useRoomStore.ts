@@ -465,6 +465,30 @@ export function useRoomStore() {
                 .map((m) => (m.replyToId === messageId && m.reply ? { ...m, reply: null } : m));
               return { ...prev, [channelId]: next };
             });
+          } else if (type === 'user:updated' && data.user && typeof data.user === 'object') {
+            // Someone changed their display name or avatar: rename what is already on screen.
+            const changed = data.user as { id?: unknown; username?: unknown; avatarUrl?: unknown };
+            const userId = Number(changed.id);
+            const username = typeof changed.username === 'string' ? changed.username : '';
+            if (Number.isInteger(userId) && username) {
+              const avatarUrl = typeof changed.avatarUrl === 'string' ? changed.avatarUrl : null;
+              const rename = (m: ChatMessage): ChatMessage => {
+                const own = m.userId === userId;
+                const reply = m.reply && m.reply.userId === userId ? { ...m.reply, username } : m.reply;
+                const reactions = m.reactions?.some((r) => r.users.some((u) => u.id === userId))
+                  ? m.reactions.map((r) => ({ ...r, users: r.users.map((u) => (u.id === userId ? { ...u, username } : u)) }))
+                  : m.reactions;
+                if (!own && reply === m.reply && reactions === m.reactions) return m;
+                return { ...m, ...(own ? { username, avatarUrl } : {}), reply, reactions };
+              };
+              const renameAll = (prev: Record<number, ChatMessage[]>) => {
+                const next: Record<number, ChatMessage[]> = {};
+                for (const [key, list] of Object.entries(prev)) next[Number(key)] = list.map(rename);
+                return next;
+              };
+              setMessagesByChannel(renameAll);
+              setPinsByChannel(renameAll);
+            }
           } else if (type === 'presence:state') {
             const list = Array.isArray(data.users)
               ? data.users
