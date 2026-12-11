@@ -22,6 +22,11 @@ export type JellyfinNowPlaying = Pick<
   'id' | 'name' | 'type' | 'seriesName' | 'seasonName' | 'indexNumber' | 'parentIndexNumber' | 'productionYear' | 'runtimeSec' | 'hasImage'
 >;
 
+export interface JellyfinQueueItem extends JellyfinNowPlaying {
+  queueId: number;
+  addedBy: string;
+}
+
 /** Shared state of the activity (`jellyfin:state`): same clock model as the playlist. */
 export interface JellyfinState {
   item: JellyfinNowPlaying | null;
@@ -29,7 +34,18 @@ export interface JellyfinState {
   positionSec: number;
   updatedAtMs: number;
   startedBy: string | null;
+  /** What plays next, in order; when a title ends the first entry starts for everyone. */
+  queue: JellyfinQueueItem[];
 }
+
+/** Messages of the activity sent over the room WebSocket. */
+export type JellyfinWsMessage =
+  | { type: 'jellyfin:control'; action: 'play' | 'pause' | 'seek' | 'stop' | 'next'; positionSec?: number }
+  | { type: 'jellyfin:ended'; itemId: string }
+  | { type: 'jellyfin:queueRemove'; queueId: number }
+  | { type: 'jellyfin:queueMove'; queueId: number; toIndex: number }
+  | { type: 'jellyfin:queuePlay'; queueId: number }
+  | { type: 'jellyfin:queueClear' };
 
 export interface JellyfinStatus {
   configured: boolean;
@@ -54,6 +70,7 @@ export interface JellyfinPlayback {
   playSessionId: string;
   mediaSourceId: string;
   runtimeSec: number | null;
+  bitrateBps?: number | null;
   audioTracks: JellyfinTrack[];
   subtitles: Array<JellyfinTrack & { url: string | null }>;
 }
@@ -64,6 +81,7 @@ export const INITIAL_JELLYFIN: JellyfinState = {
   positionSec: 0,
   updatedAtMs: 0,
   startedBy: null,
+  queue: [],
 };
 
 export function normalizeJellyfinState(data: unknown): JellyfinState {
@@ -76,6 +94,9 @@ export function normalizeJellyfinState(data: unknown): JellyfinState {
     positionSec: typeof raw.positionSec === 'number' && raw.positionSec >= 0 ? raw.positionSec : 0,
     updatedAtMs: typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : Date.now(),
     startedBy: typeof raw.startedBy === 'string' ? raw.startedBy : null,
+    queue: Array.isArray(raw.queue)
+      ? (raw.queue as JellyfinQueueItem[]).filter((q) => q && typeof q.id === 'string' && typeof q.queueId === 'number')
+      : [],
   };
 }
 

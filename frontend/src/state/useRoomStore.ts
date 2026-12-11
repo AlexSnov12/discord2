@@ -19,7 +19,7 @@ import type {
   StickerReaction,
 } from '../types/discord.js';
 import { chunkPlaylistItems } from '../utils/playlistBatch.js';
-import { INITIAL_JELLYFIN, normalizeJellyfinState, type JellyfinState } from '../types/jellyfin.js';
+import { INITIAL_JELLYFIN, normalizeJellyfinState, type JellyfinState, type JellyfinWsMessage } from '../types/jellyfin.js';
 import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
@@ -1055,13 +1055,16 @@ export function useRoomStore() {
     [sendWs],
   );
 
-  /** Shared play/pause/seek/stop of the Jellyfin activity (the title itself is picked over REST). */
+  /** Shared play/pause/seek/stop/next of the Jellyfin activity (titles are picked/queued over REST). */
   const controlJellyfin = useCallback(
-    (action: 'play' | 'pause' | 'seek' | 'stop', positionSec?: number) => {
+    (action: 'play' | 'pause' | 'seek' | 'stop' | 'next', positionSec?: number) => {
       sendWs({ type: 'jellyfin:control', action, ...(positionSec !== undefined ? { positionSec } : {}) });
     },
     [sendWs],
   );
+
+  /** Queue edits and end-of-title reports of the Jellyfin activity. */
+  const sendJellyfin = useCallback((message: JellyfinWsMessage) => sendWs(message), [sendWs]);
 
   const removePlaylistItem = useCallback(
     (itemId: string | number) => {
@@ -1164,6 +1167,7 @@ export function useRoomStore() {
     jellyfinError,
     clearJellyfinError: () => setJellyfinError(null),
     controlJellyfin,
+    sendJellyfin,
     joinPlaylist,
     leavePlaylist,
     wsStatus,

@@ -811,9 +811,17 @@ input[type='checkbox']:not(.ui-switch) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* La biblioteca necesita más alto que la cola de la playlist. */
+  /* Biblioteca y cola apiladas debajo del reproductor, cada una con su propio scroll. */
   .jellyfin-body .queue-column {
+    max-height: none;
+  }
+
+  .jellyfin-library {
     max-height: 45dvh;
+  }
+
+  .jellyfin-queue {
+    max-height: 35dvh;
   }
 
 }

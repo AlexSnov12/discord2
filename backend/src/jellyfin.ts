@@ -65,6 +65,8 @@ export interface JellyfinPlayback {
   playSessionId: string;
   mediaSourceId: string;
   runtimeSec: number | null;
+  /** Average bitrate of what this viewer receives (file bitrate when direct), if Jellyfin knows it. */
+  bitrateBps: number | null;
   audioTracks: JellyfinTrack[];
   subtitles: JellyfinSubtitle[];
 }
@@ -325,6 +327,24 @@ export class JellyfinClient {
     return { items, total: num(res.TotalRecordCount) ?? items.length };
   }
 
+  /** Everything watchable under a series, season or folder, in viewing order (for «add all to queue»). */
+  async playableChildren(parentId: string, limit: number): Promise<JellyfinItem[]> {
+    const userId = await this.getUserId();
+    const q = new URLSearchParams({
+      userId,
+      parentId,
+      recursive: 'true',
+      includeItemTypes: 'Movie,Episode,Video,MusicVideo',
+      sortBy: 'ParentIndexNumber,IndexNumber,SortName',
+      sortOrder: 'Ascending',
+      limit: String(limit),
+      enableImageTypes: 'Primary',
+      imageTypeLimit: '1',
+    });
+    const res = await this.json<{ Items?: Array<Record<string, unknown>> }>(`/Items?${q}`);
+    return (res.Items ?? []).map(normalizeItem).filter((i) => i.playable);
+  }
+
   async item(id: string): Promise<JellyfinItem> {
     const userId = await this.getUserId();
     return normalizeItem(await this.json(`/Items/${id}?userId=${userId}`));
@@ -402,7 +422,9 @@ export class JellyfinClient {
       kind = 'hls';
       url = rewritePlaylistUrl(transcodingUrl, '/api/jellyfin/hls/');
     }
-    return { kind, url, playSessionId, mediaSourceId, runtimeSec: ticksToSec(source.RunTimeTicks), audioTracks, subtitles };
+    const transcodeBitrate = kind === 'hls' ? num(Number(new URLSearchParams(transcodingUrl!.split('?')[1] ?? '').get('VideoBitrate'))) : null;
+    const bitrateBps = transcodeBitrate && transcodeBitrate > 0 ? transcodeBitrate : num(source.Bitrate);
+    return { kind, url, playSessionId, mediaSourceId, runtimeSec: ticksToSec(source.RunTimeTicks), bitrateBps, audioTracks, subtitles };
   }
 
   /** Stops the transcode of one play session (best effort). */
