@@ -65,6 +65,7 @@ import {
 import {
   ScreenSourcePickerModal,
   mergeCaptureThumbnails,
+  type ScreenShareAudioScope,
 } from './ScreenSourcePickerModal.js';
 import { StickerReactionLayer, StickerSoundControl, useCooldownSeconds } from './StickerReactionLayer.js';
 import {
@@ -109,6 +110,7 @@ import {
   getDesktopCaptureThumbnails,
   isCaptureSourceGone,
   isViewerParticipant,
+  isWindowsDesktop,
   nativeBridge,
   parseNativeParticipants,
   toNativeAudioSettings,
@@ -168,6 +170,7 @@ function screenShareQualityLabel(quality: ScreenShareQuality): string {
 export function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
+  applicationAudio = false,
   previewTrack,
   previewUrl,
   isFullscreen = false,
@@ -180,6 +183,7 @@ export function LocalNativeBroadcastTile({
 }: {
   qualityLabel: string;
   systemAudio: boolean;
+  applicationAudio?: boolean;
   previewTrack: Track | null;
   previewUrl: string | null;
   isFullscreen?: boolean;
@@ -206,7 +210,10 @@ export function LocalNativeBroadcastTile({
   }, [previewTrack]);
 
   const hasPreview = Boolean(previewTrack || previewUrl);
-  const systemAudioLabel = systemAudio ? 'Audio del sistema' : 'Sin audio del sistema';
+  const audioSourceLabel = applicationAudio ? 'audio de la aplicación' : 'audio del sistema';
+  const systemAudioLabel = systemAudio
+    ? (applicationAudio ? 'Audio de la aplicación' : 'Audio del sistema')
+    : `Sin ${audioSourceLabel}`;
 
   const liveBadge = (
     <span className="local-broadcast-live">
@@ -669,6 +676,9 @@ export function VoiceStage({
   const [connState, setConnState] = useState<ConnectionState>(ConnectionState.Connecting);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [micWarning, setMicWarning] = useState<string | null>(null);
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  const [gainFailed, setGainFailed] = useState(false);
+  const [waitingForMic, setWaitingForMic] = useState(false);
 
   const [micEnabled, setMicEnabled] = useState(true);
   const [deafened, setDeafened] = useState(false);
@@ -739,6 +749,7 @@ export function VoiceStage({
   const [activeShare, setActiveShare] = useState<{
     quality: ScreenShareQuality;
     systemAudio: boolean;
+    applicationAudio: boolean;
   } | null>(null);
   const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
@@ -878,6 +889,12 @@ export function VoiceStage({
       if (cancelled) return;
       const data = ev.data ?? {};
       switch (ev.event) {
+        case 'audio_device_changed':
+          if (data.kind === 'input') {
+            if (data.state === 'lost') setWaitingForMic(true);
+            if (data.state === 'reopened' || data.state === 'switched') setWaitingForMic(false);
+          }
+          break;
         case 'mic_muted_changed':
           if (typeof data.muted === 'boolean') setMicEnabled(!data.muted);
           break;
@@ -920,11 +937,16 @@ export function VoiceStage({
             setNativePreviewUrl(null);
             setSourcePickerOpen(false);
             setNativeParticipants([]);
+            setSpeakerIds(new Set());
             setConnState(ConnectionState.Disconnected);
             setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
           }
           break;
         }
+        case 'application_audio_unavailable':
+          setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+          setErrorMsg('No se pudo compartir el audio de la aplicación. La transmisión sigue con solo video.');
+          break;
         case 'error':
           if (typeof data.message === 'string' && /system audio/i.test(data.message)) {
             // Screen share continues video-only.
@@ -944,6 +966,7 @@ export function VoiceStage({
         case 'bridge_disconnected':
           nativeJoined = false;
           setNativeParticipants([]);
+          setSpeakerIds(new Set());
           setNativePreviewUrl(null);
           setConnState(ConnectionState.Disconnected);
           setErrorMsg('Se perdió la conexión con el cliente nativo.');
@@ -985,7 +1008,9 @@ export function VoiceStage({
       .on(RoomEvent.LocalTrackPublished, (_pub: LocalTrackPublication) => handleRefresh())
       .on(RoomEvent.LocalTrackUnpublished, handleRefresh)
       .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
-        if (!cancelled) {
+        // The viewer room can report a different speaker list. In native mode,
+        // only the engine's active_speakers_changed events drive the indicator.
+        if (!cancelled && !nativeModeRef.current) {
           setSpeakerIds(
             new Set(speakers.filter((s) => !isViewerParticipant(s)).map((s) => s.identity)),
           );
@@ -998,13 +1023,20 @@ export function VoiceStage({
         setViewerConnected(false);
         // In native mode the voice session lives in the native engine; only the
         // viewer room dropped.
-        if (!nativeModeRef.current) setConnState(ConnectionState.Disconnected);
+        if (!nativeModeRef.current) {
+          setSpeakerIds(new Set());
+          setConnState(ConnectionState.Disconnected);
+        }
       });
 
     (async () => {
       try {
         setErrorMsg(null);
         setMicWarning(null);
+        setSettingsFailed(false);
+        setGainFailed(false);
+        setWaitingForMic(false);
+        setSpeakerIds(new Set());
         setConnState(ConnectionState.Connecting);
 
         const bridgeAvailable = await nativeBridge.connect();
@@ -1023,12 +1055,14 @@ export function VoiceStage({
             unsubscribeBridge = nativeBridge.onEvent(handleBridgeEvent);
             // The engine publishes the microphone inside join_room: hand it the saved device,
             // filters and input gain first so the right mic goes out from the first packet.
-            await nativeBridge
-              .setAudioSettings(toNativeAudioSettings(audioSettingsRef.current))
-              .catch(() => undefined);
-            await nativeBridge
-              .setInputGain(sliderToGain(micGainPosRef.current))
-              .catch(() => undefined);
+            try {
+              await nativeBridge.setAudioSettings(toNativeAudioSettings(audioSettingsRef.current));
+              if (cancelled) return;
+              await nativeBridge.setInputGain(sliderToGain(micGainPosRef.current));
+            } catch (err) {
+              console.error('Error al configurar el micrófono antes de entrar', err);
+              throw new Error('No se pudo configurar el micrófono. Revisa Ajustes › Audio y vuelve a entrar en la sala.');
+            }
             if (cancelled) return;
             try {
               await nativeBridge.joinRoom(serverUrl, res.token);
@@ -1164,7 +1198,12 @@ export function VoiceStage({
   const micGain = sliderToGain(listening.micGain);
   useEffect(() => {
     if (!nativeMode || connState !== ConnectionState.Connected) return;
-    void nativeBridge.setInputGain(micGain).catch(() => undefined);
+    let current = true;
+    void nativeBridge.setInputGain(micGain).then(
+      () => { if (current) setGainFailed(false); },
+      () => { if (current) setGainFailed(true); },
+    );
+    return () => { current = false; };
   }, [nativeMode, connState, micGain]);
 
   // Microphone level for the meter in Settings / the mixer: native engine or the published
@@ -1249,10 +1288,12 @@ export function VoiceStage({
     if (!room || connState !== ConnectionState.Connected) return;
 
     if (nativeMode) {
-      void nativeBridge
-        .setAudioSettings(toNativeAudioSettings(audioSettings))
-        .catch(() => undefined);
-      return;
+      let current = true;
+      void nativeBridge.setAudioSettings(toNativeAudioSettings(audioSettings)).then(
+        () => { if (current) setSettingsFailed(false); },
+        () => { if (current) setSettingsFailed(true); },
+      );
+      return () => { current = false; };
     }
 
     void (async () => {
@@ -1355,24 +1396,35 @@ export function VoiceStage({
     }
   };
 
-  const startNativeScreenShare = async (source?: NativeCaptureSource) => {
+  const startNativeScreenShare = async (
+    source?: NativeCaptureSource,
+    audioScope: ScreenShareAudioScope = shareSystemAudio ? 'system' : 'none',
+  ) => {
     const profile = getScreenShareProfile(screenQuality);
+    const applicationAudio = audioScope === 'application';
     // Recorded before the request: a "system audio unavailable" error event can
     // arrive while start_screen_share is still pending.
-    setActiveShare({ quality: screenQuality, systemAudio: shareSystemAudio });
+    setErrorMsg(null);
+    setActiveShare({ quality: screenQuality, systemAudio: audioScope !== 'none', applicationAudio });
     setStartingNativeShare(true);
     try {
-      await nativeBridge.startScreenShare({
+      const result = await nativeBridge.startScreenShare({
         fps: profile.frameRate,
         width: profile.width,
         height: profile.height,
         bitrate_bps: profile.maxBitrate,
         ...(source ? { source_id: source.id } : {}),
-        include_system_audio: shareSystemAudio,
+        include_system_audio: audioScope === 'system',
+        ...(applicationAudio ? { include_application_audio: true } : {}),
         content_hint: resolveScreenContentHint(gameMode, screenQuality),
         // With a working viewer session the preview comes from the SFU.
         preview_frames: !viewerConnected,
       });
+      // Older engines ignore the application scope, but receive system audio = false.
+      if (applicationAudio && result?.audio_active !== true) {
+        setActiveShare((prev) => (prev ? { ...prev, systemAudio: false } : prev));
+        setErrorMsg('No se pudo compartir el audio de la aplicación. La transmisión sigue con solo video.');
+      }
       setScreenSharing(true);
       setSourcePickerOpen(false);
     } catch (err) {
@@ -1441,7 +1493,7 @@ export function VoiceStage({
         return;
       }
       const sources = await loadCaptureSources();
-      if (sources !== null && sources.length === 0) {
+      if (sources !== null && sources.length === 0 && !isWindowsDesktop()) {
         // Linux (xdg-desktop-portal) picks the source in its own OS dialog.
         await startNativeScreenShare();
         return;
@@ -1701,6 +1753,8 @@ export function VoiceStage({
   const statusLabel = useMemo(() => {
     switch (connState) {
       case ConnectionState.Connected:
+        if (nativeMode && waitingForMic) return 'Esperando el micrófono';
+        if (nativeMode && (settingsFailed || gainFailed)) return 'Revisa Ajustes › Audio';
         return nativeMode ? 'Motor nativo · Opus HQ' : 'Opus HQ · Simulcast + Dynacast';
       case ConnectionState.Reconnecting:
         return 'Reconectando WebRTC...';
@@ -1709,7 +1763,7 @@ export function VoiceStage({
       default:
         return 'Conectando a LiveKit...';
     }
-  }, [connState, nativeMode]);
+  }, [connState, nativeMode, waitingForMic, settingsFailed, gainFailed]);
 
   const isLinking =
     connState === ConnectionState.Connecting || connState === ConnectionState.Reconnecting;
@@ -1887,6 +1941,13 @@ export function VoiceStage({
               {errorMsg}
             </div>
           )}
+          {nativeMode && connState === ConnectionState.Connected && (waitingForMic || settingsFailed || gainFailed) && (
+            <div className="warn-banner" role="alert">
+              {waitingForMic && 'Micrófono sin conexión. Vuelve a conectarlo o elige otro en Ajustes › Audio. '}
+              {settingsFailed && 'No se pudieron aplicar los cambios de audio. Revisa el micrófono activo en Ajustes › Audio. '}
+              {gainFailed && 'No se pudo ajustar la ganancia del micrófono. Vuelve a mover el control de ganancia.'}
+            </div>
+          )}
           {micWarning && (
             <div className="warn-banner" role="status">
               {micWarning}
@@ -1955,6 +2016,7 @@ export function VoiceStage({
                       <LocalNativeBroadcastTile
                         qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                         systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
+                        applicationAudio={activeShare?.applicationAudio}
                         previewTrack={nativeSelfScreen?.track ?? null}
                         previewUrl={nativePreviewUrl}
                         isFullscreen={fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY}
@@ -2174,10 +2236,14 @@ export function VoiceStage({
               loading={sourcesLoading}
               error={sourcesError}
               starting={startingNativeShare}
-              qualitySummary={summarizeScreenShareSettings(shareSettings)}
+              qualitySummary={summarizeScreenShareSettings(
+                isWindowsDesktop() ? { ...shareSettings, systemAudio: true } : shareSettings,
+              )}
+              showAudioScope={isWindowsDesktop()}
+              defaultSystemAudio={shareSystemAudio}
               onRefresh={() => void loadCaptureSources()}
-              onConfirm={(source) => void startNativeScreenShare(source)}
-              onFallbackPrimary={() => void startNativeScreenShare()}
+              onConfirm={(source, audioScope) => void startNativeScreenShare(source, audioScope)}
+              onFallbackPrimary={() => void startNativeScreenShare(undefined, isWindowsDesktop() ? 'none' : undefined)}
               onClose={() => {
                 if (!startingNativeShare) setSourcePickerOpen(false);
               }}

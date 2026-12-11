@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { sliderToGain } from '../src/utils/volumeCurve.js';
 import { DEFAULT_STREAM_VOLUME, getListeningPrefs } from '../src/utils/listeningPrefs.js';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
@@ -316,6 +316,16 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(screen.queryByText(/ghost/)).not.toBeInTheDocument();
     // Only user-2 gets a volume slider (not self, not viewers)
     expect(screen.getAllByRole('button', { name: /^Opciones de/ })).toHaveLength(1);
+
+    const remoteCard = screen.getByText('user-2').closest('.participant-tile');
+    const emitNative = bridgeMocks.onEvent.mock.calls[0]![0];
+    act(() => emitNative({ event: 'active_speakers_changed', data: { speaker_ids: ['user-2'] } }));
+    expect(remoteCard).toHaveClass('speaking');
+    act(() => roomFixture.instances[0]!.emit('activeSpeakersChanged', []));
+    expect(remoteCard).toHaveClass('speaking');
+    act(() => emitNative({ event: 'active_speakers_changed', data: { speaker_ids: [] } }));
+    act(() => roomFixture.instances[0]!.emit('activeSpeakersChanged', [makeRemote('user-2')]));
+    expect(remoteCard).not.toHaveClass('speaking');
 
     // Viewer joins/leaves never play peer cues; real peers do
     const room = roomFixture.instances[0]!;
@@ -730,6 +740,51 @@ describe('VoiceStage and useRoomStore integration', () => {
     }
   });
 
+  it.each([
+    { audio_active: true },
+    { audio_active: false },
+    { ok: true },
+  ])('VoiceStage requests isolated window audio without system fallback (%j)', async (response) => {
+    resetBridgeMocks(true);
+    vi.stubGlobal('discord2Desktop', { isDesktop: true, platform: 'win32' });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    bridgeMocks.listCaptureSources.mockResolvedValue([
+      { id: 'display:1', title: 'Monitor 1', kind: 'display' },
+      { id: 'window:4242', title: 'Juego X', kind: 'window' },
+    ]);
+    bridgeMocks.startScreenShare.mockResolvedValue(response);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    const picker = await screen.findByRole('dialog', { name: /elige qué compartir/i });
+    expect(within(picker).queryByRole('option', { name: /solo audio de esta aplicación/i })).toBeNull();
+    fireEvent.click(within(picker).getByRole('radio', { name: /juego x/i }));
+    fireEvent.change(within(picker).getByLabelText('Audio de la transmisión'), {
+      target: { value: 'application' },
+    });
+    fireEvent.click(within(picker).getByRole('button', { name: /^compartir$/i }));
+    const tile = await screen.findByRole('status', { name: /tu transmisión/i });
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledWith(expect.objectContaining({
+      source_id: 'window:4242',
+      include_application_audio: true,
+      include_system_audio: false,
+    }));
+    if (response.audio_active) {
+      expect(tile).toHaveTextContent('Audio de la aplicación');
+      const emit = bridgeMocks.onEvent.mock.calls[0]![0];
+      act(() => emit({ event: 'application_audio_unavailable' }));
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('sigue con solo video');
+    expect(tile).toHaveTextContent('Sin audio de la aplicación');
+    expect(bridgeMocks.startScreenShare).toHaveBeenCalledTimes(1);
+  });
+
   it('VoiceStage opens the Windows source picker when listCaptureSources returns targets and passes source_id', async () => {
     resetBridgeMocks(true);
     bridgeMocks.listCaptureSources.mockResolvedValue([
@@ -799,6 +854,57 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /compartir pantalla/i })).not.toBeDisabled(),
     );
+  });
+
+  it.each(['setAudioSettings', 'setInputGain'] as const)(
+    'VoiceStage stops before publishing when %s fails',
+    async (method) => {
+      resetBridgeMocks(true);
+      bridgeMocks[method].mockRejectedValueOnce(new Error('RPC failed'));
+      vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+        token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+      });
+      const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+      render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo configurar el micrófono');
+      expect(bridgeMocks.joinRoom).not.toHaveBeenCalled();
+    },
+  );
+
+  it('VoiceStage shows a missing microphone until input recovers, independently of output', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    const notify = bridgeMocks.onEvent.mock.calls[0]![0];
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'lost' } }));
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'output', state: 'reopened' } }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Micrófono sin conexión');
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'reopened' } }));
+    expect(screen.queryByText(/Micrófono sin conexión/)).toBeNull();
+    expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('VoiceStage reports a failed live microphone change until the next successful change', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    const stage = (inputDeviceId: string) => (
+      <VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()}
+        audioSettings={{ ...DEFAULT_AUDIO_SETTINGS, inputDeviceId }} />
+    );
+    const { rerender } = render(stage('Mic A'));
+    await waitFor(() => expect(bridgeMocks.setAudioSettings).toHaveBeenCalledTimes(2));
+    bridgeMocks.setAudioSettings.mockRejectedValueOnce(new Error('RPC failed'));
+    rerender(stage('Mic B'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Revisa el micrófono activo');
+    rerender(stage(''));
+    await waitFor(() => expect(screen.queryByText(/Revisa el micrófono activo/)).toBeNull());
   });
 
   it('VoiceStage hands the saved microphone to the native engine before join_room and resets it with ""', async () => {

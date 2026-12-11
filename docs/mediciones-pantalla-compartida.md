@@ -81,6 +81,25 @@ La red varía mucho entre ventanas (pérdidas en ráfagas en el túnel), así qu
 
 ## Windows: «cámara lenta» y cómo diagnosticarla (v2.5.0)
 
+### Prueba de audio aislado por aplicación
+
+En el selector de fuentes de Windows, elige la ventana y **Solo audio de esta
+aplicación**. Este modo de WASAPI requiere Windows con compilación 20348 o
+posterior. El motor captura el proceso dueño de la ventana
+y sus hijos. Dos ventanas del mismo proceso pueden emitir por la misma pista.
+Un reproductor externo al árbol de procesos queda fuera de la captura.
+
+Con dos participantes, reproduce el juego y música en otro programa mientras
+alguien habla. En la pista de la transmisión se debe oír el juego. La música
+de la otra aplicación y las voces de la llamada deben quedar fuera. Repite con
+el juego silenciado para comprobar que los otros sonidos siguen fuera.
+
+Para verificar el fallo sin convertir la prueba en una captura general, elige
+la ventana de Discord 2 con audio de aplicación. El motor debe avisar y
+seguir con solo video. Si se pierde el proceso de otra aplicación mientras
+su video sigue disponible, la pista aislada se retira y aparece el mismo aviso.
+En el registro, `WindowsApplicationLoopback` identifica la captura aislada.
+
 ### Causa en el motor nativo (corregida en 2.5.0)
 
 `scap` 0.0.8 mete **cada** fotograma de Windows Graphics Capture en un canal `std::sync::mpsc`

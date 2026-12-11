@@ -26,6 +26,8 @@ extraResources:
       # Windows: libva + D3D12 driver (vaon12) for GPU H.264 screen share; staged by CI.
       - "*.dll"
       - "VideoAccelerationCompatibilityPack-*.txt"
+      - "Discord2CaptureIdentity.msix"
+      - "register-capture-identity.ps1"
 asar: true
 electronLanguages:
   - es
@@ -39,6 +41,7 @@ win:
   target: nsis
   icon: icons/icon.ico
 nsis:
+  include: windows-identity.nsh
   oneClick: true
   perMachine: false
   # Visible name of the Start menu / desktop shortcut and of «Apps instaladas». Internally the

@@ -35,6 +35,8 @@ pipewire = "0.8"
 scap = "0.0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Enables in-session border control in the same WGC backend used by scap.
+windows-capture = { version = "1.4.4", features = ["discord2-temporary-border"] }
 windows = { version = "0.58", features = [
     "implement",
     "Win32_Foundation",
@@ -44,6 +46,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Required by the `#[implement]` macro used for the COM completion handler.
 windows-core = "0.58"
@@ -60,3 +63,4 @@ strip = false
 [patch.crates-io]
 webrtc-sys = { path = "vendor/webrtc-sys" }
 livekit = { path = "vendor/livekit" }
+windows-capture = { path = "vendor/windows-capture" }

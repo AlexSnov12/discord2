@@ -7,6 +7,7 @@ import { useModalDialog } from '../utils/useModalDialog.js';
 import { EmptyState } from './ui/EmptyState.js';
 
 type SourceFilter = 'all' | 'display' | 'window';
+export type ScreenShareAudioScope = 'application' | 'system' | 'none';
 
 export interface ScreenSourcePickerModalProps {
   open: boolean;
@@ -16,7 +17,9 @@ export interface ScreenSourcePickerModalProps {
   starting?: boolean;
   qualitySummary: string;
   onRefresh: () => void;
-  onConfirm: (source: NativeCaptureSource) => void;
+  onConfirm: (source: NativeCaptureSource, audio?: ScreenShareAudioScope) => void;
+  showAudioScope?: boolean;
+  defaultSystemAudio?: boolean;
   onFallbackPrimary?: () => void;
   onClose: () => void;
 }
@@ -103,6 +106,8 @@ export function ScreenSourcePickerModal({
   error,
   starting = false,
   qualitySummary,
+  showAudioScope = false,
+  defaultSystemAudio = true,
   onRefresh,
   onConfirm,
   onFallbackPrimary,
@@ -112,6 +117,7 @@ export function ScreenSourcePickerModal({
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [audioScope, setAudioScope] = useState<ScreenShareAudioScope>('none');
 
   const orderedSources = useMemo(() => sortSources(sources), [sources]);
 
@@ -142,7 +148,8 @@ export function ScreenSourcePickerModal({
     if (!open) return;
     setFilter('all');
     setQuery('');
-  }, [open]);
+    setAudioScope(defaultSystemAudio ? 'system' : 'none');
+  }, [defaultSystemAudio, open]);
 
   // Keep a valid visible selection (preferring the first display when opening).
   useEffect(() => {
@@ -159,6 +166,8 @@ export function ScreenSourcePickerModal({
   if (!open) return null;
 
   const selectedSource = filteredSources.find((s) => s.id === selectedId) ?? null;
+  const selectedWindow = selectedSource?.kind === 'window';
+  const availableAudioScope = !selectedWindow && audioScope === 'application' ? 'none' : audioScope;
 
   return createPortal(
     <div
@@ -285,7 +294,7 @@ export function ScreenSourcePickerModal({
                       onClick={onFallbackPrimary}
                       disabled={starting}
                     >
-                      Compartir pantalla principal
+                      {showAudioScope ? 'Compartir pantalla principal sin audio' : 'Compartir pantalla principal'}
                     </button>
                   )}
                 </>
@@ -347,6 +356,20 @@ export function ScreenSourcePickerModal({
               })}
             </div>
           )}
+          {showAudioScope && selectedSource && (
+            <label className="field-label">
+              Audio de la transmisión
+              <select
+                value={availableAudioScope}
+                disabled={starting}
+                onChange={(event) => setAudioScope(event.target.value as ScreenShareAudioScope)}
+              >
+                <option value="none">Sin audio</option>
+                {selectedWindow && <option value="application">Solo audio de esta aplicación</option>}
+                <option value="system">Audio del sistema</option>
+              </select>
+            </label>
+          )}
         </div>
 
         <footer className="source-picker-footer">
@@ -368,7 +391,9 @@ export function ScreenSourcePickerModal({
               className="btn-primary btn-sm"
               disabled={!selectedSource || starting || loading}
               onClick={() => {
-                if (selectedSource) onConfirm(selectedSource);
+                if (!selectedSource) return;
+                if (showAudioScope) onConfirm(selectedSource, availableAudioScope);
+                else onConfirm(selectedSource);
               }}
             >
               {starting ? 'Compartiendo…' : 'Compartir'}

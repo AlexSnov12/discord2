@@ -8,7 +8,7 @@ Cubre A1, A2, A3 (segunda parte), A4 y O1 de `docs/auditoria-transmision.md`. To
 | Hallazgo | Cambio | Dónde |
 |---|---|---|
 | A1 | El micrófono pasa por el AEC3 de WebRTC (APM de `webrtc-sys`) contra lo que suena en el mezclador. Va activo por defecto y se apaga en modo música (estéreo). | `src/aec.rs`, `audio.rs` (`CaptureProcessor`) |
-| A2 | Si un dispositivo da error, se queda mudo 2 s o desaparece, se reabre con reintentos (de 250 ms a 4 s). Si el elegido no está, usa el predeterminado y vuelve al elegido cuando reaparece. En Windows sigue el predeterminado del sistema si el ajuste es «Predeterminado». La UI recibe `media_event` `audio_device_changed`. | `audio.rs` (`EndpointMonitor`) |
+| A2 | Si un dispositivo da error, se queda mudo 2 s o desaparece, se reabre con reintentos (de 250 ms a 4 s). En Windows, una entrada elegida a mano espera al micrófono elegido. «Predeterminado» sigue al sistema. Las salidas pueden usar el dispositivo predeterminado mientras regresa el elegido. | `audio.rs` (`EndpointMonitor`) |
 | A3 | En Linux, el micro pide periodos de 10 ms a cpal (antes eran 42,7 ms). | `audio.rs` (`mic_buffer_frames`) |
 | A4 | Cada voz o audio de pantalla mantiene unos 20 ms de colchón: reproduce un ±0,1 % más rápido o más lento (±0,3 % si se aleja). El recorte a 200 ms tiene un fundido cruzado de 2 ms. | `mixer.rs` (`drift_step`) |
 | O1 | Por pista: nivel del búfer, recortes, huecos y corrección de deriva en «Received audio stats». Cada 30 s salen además las estadísticas de NetEq (pérdidas, jitter, retraso del búfer, ocultación, estiramiento). | `mixer.rs`, `audio_stats.rs` |
@@ -19,7 +19,7 @@ Nuevo evento hacia la UI (aviso: toca `livekit_client.rs`, del bloque P, con un 
 {"event":"audio_device_changed","data":{"kind":"output","state":"lost|reopened|switched","device_id":null}}
 ```
 
-`device_id` es el id que conoce la UI (`null` = predeterminado). La UI todavía no lo muestra.
+`device_id` es el id que conoce la UI (`null` = predeterminado). La sala muestra un aviso al perder la entrada y lo retira al recuperarla.
 
 Variables de entorno para descartar problemas (en el `.desktop` o lanzando la AppImage a mano):
 
@@ -59,11 +59,12 @@ Probar en Linux (Deck o PC) y en Windows, con el ajuste en «Predeterminado» y 
 elegidos a mano.
 
 1. En llamada con cascos Bluetooth. Apagad los cascos.
-   - Esperado: en menos de 1-2 s se oye por los altavoces y el micro pasa al interno.
+   - Esperado: en menos de 1-2 s se oye por los altavoces. Si elegiste el micro de los cascos en Windows, comprueba desde el segundo equipo que el micro interno permanece en silencio. La sala debe avisar de la desconexión.
    - Log: `Audio device lost; re-opening kind=output reason=…`,
      `Audio device re-opened`, `Audio device event kind=output state=lost` y después `state=reopened`.
 2. Volved a encender los cascos.
-   - Con los cascos elegidos a mano: en unos 3 s vuelven solos
+   - El micrófono elegido en Windows vuelve con el siguiente reintento (hasta 4 s después de que Windows lo detecte). El aviso desaparece y se conserva el silencio manual si estaba activado.
+   - Las salidas elegidas a mano vuelven en unos 3 s
      (`Switching audio device reason=preferred_back`, `state=switched`).
    - En Windows con «Predeterminado»: vuelven cuando Windows los pone como predeterminados
      (`reason=default_changed`, en unos 2 s).
@@ -72,6 +73,9 @@ elegidos a mano.
    debe pasar a los cascos en unos 2 s (antes se quedaba en los altavoces).
 4. Si un dispositivo no vuelve, debe aparecer `Audio device re-open failed; retrying` como mucho
    cada 10 intentos, nunca un bucle de errores.
+5. En Windows, entra con el micrófono USB guardado y desconectado. Debes escuchar a la otra persona.
+   Comprueba que Ajustes › Audio conserva el USB al guardar. Conéctalo y verifica que vuelve la voz.
+   Repite la desconexión y elige «Predeterminado del sistema» para comprobar el cambio explícito.
 
 ### 3. Periodo de captura de 10 ms (A3)
 

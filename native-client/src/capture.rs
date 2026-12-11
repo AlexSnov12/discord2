@@ -277,6 +277,8 @@ pub struct CapturedI420Frame {
 pub struct ScreenCaptureSession {
     running: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    pub(crate) window_audio_target: Option<Result<crate::system_audio::WindowAudioTarget>>,
 }
 
 impl ScreenCaptureSession {
@@ -295,7 +297,11 @@ impl ScreenCaptureSession {
 
     /// Starts native screen capture on a dedicated thread and sends I420
     /// frames to `frame_tx`.
-    pub fn start(config: CaptureConfig, frame_tx: mpsc::Sender<CapturedI420Frame>) -> Result<Self> {
+    pub fn start(
+        config: CaptureConfig,
+        frame_tx: mpsc::Sender<CapturedI420Frame>,
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] application_audio: bool,
+    ) -> Result<Self> {
         if !Self::is_supported() {
             bail!("Native screen capture is not supported on this host/session");
         }
@@ -313,6 +319,8 @@ impl ScreenCaptureSession {
         let running = Arc::new(AtomicBool::new(true));
         let running_clone = Arc::clone(&running);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
+        #[cfg(target_os = "windows")]
+        let (window_audio_tx, window_audio_rx) = std::sync::mpsc::channel();
 
         let worker = thread::Builder::new()
             .name("native-screen-capture".to_string())
@@ -327,6 +335,12 @@ impl ScreenCaptureSession {
                     #[cfg(not(target_os = "linux"))]
                     {
                         let target = resolve_target(config.source_id.as_deref())?;
+                        #[cfg(target_os = "windows")]
+                        if application_audio {
+                            let _ = window_audio_tx.send(
+                                crate::system_audio::WindowAudioTarget::from_capture_target(target.as_ref()),
+                            );
+                        }
                         run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
                     }
                 }))
@@ -346,6 +360,8 @@ impl ScreenCaptureSession {
             Ok(Ok(())) => Ok(Self {
                 running,
                 worker: Some(worker),
+                #[cfg(target_os = "windows")]
+                window_audio_target: window_audio_rx.try_recv().ok(),
             }),
             Ok(Err(err)) | Err(err) => {
                 running.store(false, Ordering::Relaxed);
@@ -413,6 +429,8 @@ fn run_capture_thread(
     let options = Options {
         fps,
         show_cursor: config.show_cursor,
+        // On Windows the WGC backend starts with the system border. It changes
+        // that same session after three seconds only with Windows consent.
         show_highlight: false,
         target,
         output_type: FrameType::BGRAFrame,

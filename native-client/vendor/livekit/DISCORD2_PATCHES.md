@@ -24,3 +24,7 @@ directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
      carry the candidates gathered so far).
    Requires the gluetun DNAT rules from `infra/gluetun/local-rtc-rules.sh`.
    `DISCORD2_LOCAL_RTC=0` disables it. See `docs/propuesta-publicar-local.md`.
+
+2. **Active speaker deltas** (`src/room/mod.rs`, `active_speakers.rs`).
+   Apply LiveKit speaker changes to the existing list and emit the full result.
+   Remove speakers when they disconnect and clear the list on a full rejoin.

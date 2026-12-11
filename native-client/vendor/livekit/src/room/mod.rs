@@ -65,6 +65,7 @@ use crate::{
 
 pub use livekit_data_stream as data_stream;
 pub mod data_track;
+mod active_speakers;
 pub mod e2ee;
 pub mod id;
 pub mod options;
@@ -1301,32 +1302,45 @@ impl RoomSession {
     /// Active speakers changed
     /// Update the participants & sort the active_speakers by audio_level
     fn handle_speakers_changed(&self, speakers_info: Vec<proto::SpeakerInfo>) {
-        let mut speakers = Vec::new();
-
-        for speaker in speakers_info {
-            let sid: ParticipantSid = speaker.sid.try_into().unwrap();
+        let changes = speakers_info.into_iter().filter_map(|speaker| {
+            let sid: ParticipantSid = speaker.sid.try_into().ok()?;
             let participant = {
                 if sid == self.local_participant.sid() {
                     Participant::Local(self.local_participant.clone())
                 } else if let Some(participant) = self.get_participant_by_sid(&sid) {
                     Participant::Remote(participant)
                 } else {
-                    continue;
+                    return None;
                 }
             };
 
             participant.set_speaking(speaker.active);
             participant.set_audio_level(speaker.level);
 
-            if speaker.active {
-                speakers.push(participant);
-            }
-        }
+            Some((sid, speaker.active.then_some(participant)))
+        });
 
-        speakers.sort_by(|a, b| a.audio_level().partial_cmp(&b.audio_level()).unwrap());
-        *self.active_speakers.write() = speakers.clone();
-
+        // The server sends deltas. A participant absent from this update keeps
+        // their previous speaking state.
+        let speakers = {
+            let mut active = self.active_speakers.write();
+            active_speakers::merge(&mut active, changes, Participant::sid);
+            active.sort_by(|a, b| a.audio_level().total_cmp(&b.audio_level()));
+            active.clone()
+        };
         self.dispatcher.dispatch(&RoomEvent::ActiveSpeakersChanged { speakers });
+    }
+
+    fn clear_active_speakers(&self) {
+        let speakers = std::mem::take(&mut *self.active_speakers.write());
+        if speakers.is_empty() {
+            return;
+        }
+        for participant in speakers {
+            participant.set_speaking(false);
+            participant.set_audio_level(0.0);
+        }
+        self.dispatcher.dispatch(&RoomEvent::ActiveSpeakersChanged { speakers: Vec::new() });
     }
 
     /// Handle a connection quality update
@@ -1582,6 +1596,7 @@ impl RoomSession {
     }
 
     fn handle_restarting(self: &Arc<Self>, tx: oneshot::Sender<()>) {
+        self.clear_active_speakers();
         // Remove existing participants/subscriptions on full reconnect
         let participants = self.remote_participants.read().clone();
         for (_, participant) in participants.iter() {
@@ -1686,6 +1701,7 @@ impl RoomSession {
             return;
         }
 
+        self.clear_active_speakers();
         self.dispatcher.dispatch(&RoomEvent::Disconnected { reason });
         log::info!(
             "Disconnected from room \"{}\" with reason: {:?}",
@@ -2148,8 +2164,20 @@ impl RoomSession {
             remote_participant.unpublish_track(&sid);
         }
 
-        let mut participants = self.remote_participants.write();
-        participants.remove(&remote_participant.identity());
+        self.remote_participants.write().remove(&remote_participant.identity());
+        let sid = remote_participant.sid();
+        let speakers = {
+            let mut active = self.active_speakers.write();
+            let previous_count = active.len();
+            active_speakers::merge(&mut active, [(sid, None)], Participant::sid);
+            (active.len() != previous_count).then(|| active.clone())
+        };
+        if let Some(speakers) = speakers {
+            let participant = Participant::Remote(remote_participant.clone());
+            participant.set_speaking(false);
+            participant.set_audio_level(0.0);
+            self.dispatcher.dispatch(&RoomEvent::ActiveSpeakersChanged { speakers });
+        }
         self.dispatcher.dispatch(&RoomEvent::ParticipantDisconnected(remote_participant));
     }
 

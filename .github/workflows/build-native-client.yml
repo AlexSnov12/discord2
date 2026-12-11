@@ -75,6 +75,26 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Sign and embed Windows capture identity
+        shell: pwsh
+        env:
+          CAPTURE_IDENTITY_PFX: ${{ secrets.WINDOWS_CAPTURE_IDENTITY_PFX_BASE64 }}
+          CAPTURE_IDENTITY_PASSWORD: ${{ secrets.WINDOWS_CAPTURE_IDENTITY_PFX_PASSWORD }}
+        run: |
+          if (!$env:CAPTURE_IDENTITY_PFX) {
+            Write-Warning "No identity signing certificate configured. Windows will keep its capture border."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP ('discord2-identity-' + [guid]::NewGuid() + '.pfx')
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CAPTURE_IDENTITY_PFX))
+            $password = ConvertTo-SecureString $env:CAPTURE_IDENTITY_PASSWORD -AsPlainText -Force
+            $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+            scripts/windows/build-capture-identity.ps1 -BinDir desktop/binaries -Version $version -CertificatePath $pfxPath -CertificatePassword $password
+          } finally {
+            if (Test-Path -LiteralPath $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+          }
+
       - name: Test desktop shell
         working-directory: desktop
         run: npm test
@@ -94,3 +114,4 @@ jobs:
             desktop/dist/*.blockmap
             desktop/dist/latest.yml
             native-client/target/release/discord2-native-client.exe
+            desktop/binaries/Discord2CaptureIdentity.msix

@@ -31,7 +31,7 @@ use tracing::{error, info, warn};
 use crate::audio::list_audio_devices;
 use crate::capture::{list_capture_sources, CaptureConfig};
 use crate::ipc_auth::{negotiate_subprotocol, AuthSession, AuthStep, IpcAuth};
-use crate::livekit_client::{AudioSettingsUpdate, LiveKitClient, MediaEvent};
+use crate::livekit_client::{AudioSettingsUpdate, LiveKitClient, MediaEvent, ScreenShareAudioMode};
 
 /// Default loopback address for the local UI-to-native-client WebSocket bridge.
 pub const DEFAULT_IPC_ADDR: &str = "127.0.0.1:47821";
@@ -146,6 +146,8 @@ struct StartScreenShareParams {
     show_cursor: Option<bool>,
     #[serde(default)]
     include_system_audio: Option<bool>,
+    #[serde(default)]
+    include_application_audio: bool,
     /// `"motion"` (games/video) or `"detail"` (text/UI, default).
     #[serde(default)]
     content_hint: Option<String>,
@@ -155,8 +157,8 @@ struct StartScreenShareParams {
 
 impl StartScreenShareParams {
     /// Builds a sanitized [`CaptureConfig`] (defaults from `CaptureConfig::default()`)
-    /// and whether system audio was requested.
-    fn into_config(self) -> (CaptureConfig, bool) {
+    /// and the requested capture audio scope.
+    fn into_config(self) -> (CaptureConfig, ScreenShareAudioMode) {
         let d = CaptureConfig::default();
         let cfg = CaptureConfig {
             fps: self.fps.unwrap_or(d.fps).clamp(1, MAX_FPS),
@@ -182,7 +184,14 @@ impl StartScreenShareParams {
             preview_frames: self.preview_frames.unwrap_or(d.preview_frames),
             resolution_cap: Default::default(),
         };
-        (cfg, self.include_system_audio.unwrap_or(false))
+        let audio_mode = if self.include_application_audio {
+            ScreenShareAudioMode::Application
+        } else if self.include_system_audio.unwrap_or(false) {
+            ScreenShareAudioMode::System
+        } else {
+            ScreenShareAudioMode::None
+        };
+        (cfg, audio_mode)
     }
 }
 
@@ -455,11 +464,11 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
         },
         "start_screen_share" => match parse_params::<StartScreenShareParams>(method, params) {
             Ok(p) => {
-                let (cfg, include_system_audio) = p.into_config();
+                let (cfg, audio_mode) = p.into_config();
                 client
-                    .start_screen_share(cfg, include_system_audio)
+                    .start_screen_share(cfg, audio_mode)
                     .await
-                    .map(|_| ok())
+                    .map(|audio_active| json!({ "ok": true, "audio_active": audio_active }))
             }
             Err(e) => Err(e),
         },
@@ -566,7 +575,7 @@ mod tests {
         }))
         .unwrap();
         let (cfg, audio) = p.into_config();
-        assert!(audio);
+        assert_eq!(audio, ScreenShareAudioMode::System);
         assert_eq!(
             cfg,
             CaptureConfig {
@@ -589,7 +598,7 @@ mod tests {
             parse_params::<StartScreenShareParams>("start_screen_share", Value::Null)
                 .unwrap()
                 .into_config();
-        assert!(!audio);
+        assert_eq!(audio, ScreenShareAudioMode::None);
         assert_eq!(cfg, CaptureConfig::default());
 
         let p: StartScreenShareParams = serde_json::from_value(json!({
@@ -602,6 +611,16 @@ mod tests {
         assert_eq!(cfg.height, MAX_DIMENSION);
         assert_eq!(cfg.bitrate_bps, MIN_BITRATE_BPS);
         assert_eq!(cfg.source_id, None);
+    }
+
+    #[test]
+    fn application_audio_takes_priority_over_legacy_system_audio() {
+        let p: StartScreenShareParams = serde_json::from_value(json!({
+            "source_id": "window:4242",
+            "include_application_audio": true,
+            "include_system_audio": true
+        })).unwrap();
+        assert_eq!(p.into_config().1, ScreenShareAudioMode::Application);
     }
 
     #[test]

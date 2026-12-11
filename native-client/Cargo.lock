@@ -853,6 +853,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows 0.58.0",
+ "windows-capture",
  "windows-core 0.58.0",
 ]
 
@@ -3978,8 +3979,6 @@ dependencies = [
 [[package]]
 name = "windows-capture"
 version = "1.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "757c9e7b920233fec91cb314ad92b96853ba2907e3482a193d290d33838e3fc5"
 dependencies = [
  "parking_lot",
  "rayon",
