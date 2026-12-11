@@ -433,8 +433,8 @@ export const api = {
     });
   },
 
-  async getInviteInfo(): Promise<{ inviteCode: string }> {
-    return requestJson<{ inviteCode: string }>('/api/auth/invite-info');
+  async getInviteInfo(): Promise<{ inviteCode: string; inviteBaseUrl?: string | null }> {
+    return requestJson<{ inviteCode: string; inviteBaseUrl?: string | null }>('/api/auth/invite-info');
   },
 
   async uploadChatImage(dataUrl: string, channelId?: number): Promise<{ url: string }> {

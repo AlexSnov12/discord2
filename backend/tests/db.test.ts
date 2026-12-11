@@ -88,6 +88,13 @@ describe('loadConfig', () => {
     expect(config.livekitPublicUrl).toBe('wss://yo.jsnov.com:44321/livekit');
   });
 
+  it('builds the invite link from INVITE_BASE_URL, else the public origin', () => {
+    const site = { ...baseEnv, SITE_DOMAIN: 'yo.jsnov.com', AIRVPN_PORT_HTTPS: '18178' };
+    expect(loadConfig(site).inviteBaseUrl).toBe('https://yo.jsnov.com:18178');
+    expect(loadConfig({ ...site, INVITE_BASE_URL: 'https://d2.jsnov.com/' }).inviteBaseUrl).toBe('https://d2.jsnov.com');
+    expect(() => loadConfig({ ...site, INVITE_BASE_URL: 'd2.jsnov.com/x' })).toThrow(/INVITE_BASE_URL/);
+  });
+
   it('uses only the own domain when DuckDNS is gone', () => {
     const config = loadConfig({ ...baseEnv, SITE_DOMAIN: 'yo.jsnov.com', AIRVPN_PORT_HTTPS: '443' });
     expect(config.allowedOrigins).toEqual(['https://yo.jsnov.com']);

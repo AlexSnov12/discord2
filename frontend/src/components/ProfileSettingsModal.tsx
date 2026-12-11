@@ -73,6 +73,7 @@ export function ProfileSettingsModal({
   const [nativeAudio, setNativeAudio] = useState(false);
 
   const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteBaseUrl, setInviteBaseUrl] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -82,7 +83,9 @@ export function ProfileSettingsModal({
     void api
       .getInviteInfo()
       .then((res) => {
-        if (!cancelled) setInviteCode(res.inviteCode);
+        if (cancelled) return;
+        setInviteCode(res.inviteCode);
+        setInviteBaseUrl(res.inviteBaseUrl ?? null);
       })
       .catch(() => undefined);
     return () => {
@@ -183,7 +186,7 @@ export function ProfileSettingsModal({
 
   const inviteUrl =
     inviteCode && typeof window !== 'undefined'
-      ? `${window.location.origin}/?invite=${encodeURIComponent(inviteCode)}`
+      ? `${inviteBaseUrl ?? window.location.origin}/?invite=${encodeURIComponent(inviteCode)}`
       : '';
 
   const copyText = async (text: string, which: 'link' | 'code') => {
