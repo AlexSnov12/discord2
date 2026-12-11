@@ -105,7 +105,10 @@ describe('marca visible «Yo y los X»', () => {
     vi.stubGlobal('WebSocket', MockWebSocket);
 
     render(<StoreHarness />);
-    await waitFor(() => expect(screen.getByTestId('ws-status')).toHaveTextContent('connected'));
+    await waitFor(() => {
+      expect(sockets.length).toBeGreaterThan(0);
+      expect(screen.getByTestId('ws-status')).toHaveTextContent('connected');
+    });
     const socket = sockets[sockets.length - 1]!;
 
     act(() => {
