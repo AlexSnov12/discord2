@@ -2303,7 +2303,9 @@ h4 {
   flex-direction: column;
   border-left: var(--mx-border);
   background: var(--mx-persiana);
-  padding: 0.75rem 0.65rem;
+  --queue-pad-y: 0.75rem;
+  --queue-pad-x: 0.65rem;
+  padding: var(--queue-pad-y) var(--queue-pad-x);
   overflow-y: auto;
   min-height: 0;
 }
@@ -2571,14 +2573,18 @@ body.is-queue-dragging * {
   }
 }
 
-/* Cabecera y buscador de la cola fijos arriba mientras la lista hace scroll. */
+/* Cabecera y buscador de la cola fijos arriba mientras la lista hace scroll.
+   `sticky` se ancla dentro del padding del contenedor: el `top` negativo la lleva hasta el
+   borde real para que ninguna fila asome por encima, y el z-index la deja delante de las
+   filas desplazadas o agarradas (que crean su propio contexto con `transform`). */
 .queue-top {
   position: sticky;
-  top: 0;
-  z-index: 4;
-  margin: -0.75rem -0.65rem 0;
-  padding: 0.75rem 0.65rem 0.4rem;
+  top: calc(-1 * var(--queue-pad-y));
+  z-index: 5;
+  margin: calc(-1 * var(--queue-pad-y)) calc(-1 * var(--queue-pad-x)) 0;
+  padding: var(--queue-pad-y) var(--queue-pad-x) 0.4rem;
   background: var(--mx-persiana);
+  border-bottom: 1px solid var(--mx-linea);
 }
 
 .queue-filter {
