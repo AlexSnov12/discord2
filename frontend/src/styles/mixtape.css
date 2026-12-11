@@ -778,6 +778,10 @@ input[type='checkbox']:not(.ui-switch) {
     grid-template-columns: minmax(0, 1fr) 280px;
   }
 
+  .playlist-body.jellyfin-body {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+
   .members-drawer {
     width: 200px;
   }
@@ -801,6 +805,15 @@ input[type='checkbox']:not(.ui-switch) {
     border-left: none;
     border-top: var(--mx-border);
     max-height: 240px;
+  }
+
+  .playlist-body.jellyfin-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* La biblioteca necesita más alto que la cola de la playlist. */
+  .jellyfin-body .queue-column {
+    max-height: 45dvh;
   }
 
 }
@@ -948,6 +961,11 @@ input[type='checkbox']:not(.ui-switch) {
   .panel-stage:not(.is-fullscreen) .queue-column {
     max-height: none;
     overflow: visible;
+  }
+
+  /* Aquí hace scroll la página entera: la cabecera de la cola no se queda fija. */
+  .panel-stage:not(.is-fullscreen) .queue-top {
+    position: static;
   }
 
   .stage-title .pill-quality {

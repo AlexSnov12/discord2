@@ -22,6 +22,7 @@ import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
+import type { JellyfinItem } from '../jellyfin.js';
 
 export { validateMediaUrl };
 
@@ -63,6 +64,19 @@ export interface PlaylistState {
   positionSec: number;
   /** Server clock when the state last changed; clients extrapolate from it. */
   updatedAtMs: number;
+}
+
+/** What the group is watching in the «Jellyfin» activity (in memory: a restart clears it). */
+export interface JellyfinState {
+  item: Pick<
+    JellyfinItem,
+    'id' | 'name' | 'type' | 'seriesName' | 'seasonName' | 'indexNumber' | 'parentIndexNumber' | 'productionYear' | 'runtimeSec' | 'hasImage'
+  > | null;
+  isPlaying: boolean;
+  positionSec: number;
+  updatedAtMs: number;
+  /** Who picked the current title. */
+  startedBy: string | null;
 }
 
 export interface PresenceUser {
@@ -132,6 +146,9 @@ export interface RoomHub {
   broadcastChannels(): void;
   getPlaylistState(): PlaylistState;
   getPresence(): PresenceUser[];
+  getJellyfinState(): JellyfinState;
+  /** Starts a new title in the Jellyfin activity (paused at 0) and broadcasts it. */
+  selectJellyfin(item: JellyfinItem, username: string): void;
   /** Closes every WebSocket opened with this login session (after logout). Returns how many. */
   closeSession(sessionId: string): number;
   close(): Promise<void>;
@@ -383,6 +400,15 @@ export function attachWebSocketHub(
     setPlayback({ currentIndex: index, positionSec: 0 });
   };
 
+  // ---- jellyfin state ------------------------------------------------------
+  const jellyfin: JellyfinState = { item: null, isPlaying: false, positionSec: 0, updatedAtMs: Date.now(), startedBy: null };
+  const jellyfinPosition = (now: number) =>
+    jellyfin.isPlaying ? jellyfin.positionSec + (now - jellyfin.updatedAtMs) / 1000 : jellyfin.positionSec;
+  const clampJellyfin = (sec: number) => {
+    const max = jellyfin.item?.runtimeSec;
+    return max ? Math.min(sec, max) : sec;
+  };
+
   // ---- messaging helpers ---------------------------------------------------
   const send = (client: Client, message: unknown) => {
     if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify(message));
@@ -395,6 +421,8 @@ export function attachWebSocketHub(
 
   const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
   const broadcastPlaylist = () => broadcast(playlistMessage());
+  const jellyfinMessage = () => ({ type: 'jellyfin:state', state: jellyfin, serverNowMs: Date.now() });
+  const broadcastJellyfin = () => broadcast(jellyfinMessage());
   const titleQueue = createPlaylistTitleQueue(
     playlist,
     config,
@@ -873,6 +901,38 @@ export function attachWebSocketHub(
       broadcastPlaylist();
     },
 
+    // ---- jellyfin --------------------------------------------------------------
+    /** Shared play/pause/seek/stop of the title the group is watching; any member may do it. */
+    'jellyfin:control': (_client, msg) => {
+      const position = msg.positionSec;
+      if (position !== undefined && !isFiniteNonNegative(position)) {
+        throw new HubError('INVALID_ACTION', 'positionSec must be a non-negative number');
+      }
+      if (msg.action === 'stop') {
+        Object.assign(jellyfin, { item: null, isPlaying: false, positionSec: 0, updatedAtMs: Date.now(), startedBy: null });
+        broadcastJellyfin();
+        return;
+      }
+      if (!jellyfin.item) throw new HubError('INVALID_ACTION', 'Nothing is playing');
+      const now = Date.now();
+      const at = clampJellyfin(position !== undefined ? position : jellyfinPosition(now));
+      switch (msg.action) {
+        case 'play':
+          Object.assign(jellyfin, { isPlaying: true, positionSec: at, updatedAtMs: now });
+          break;
+        case 'pause':
+          Object.assign(jellyfin, { isPlaying: false, positionSec: at, updatedAtMs: now });
+          break;
+        case 'seek':
+          if (position === undefined) throw new HubError('INVALID_ACTION', 'seek requires positionSec');
+          Object.assign(jellyfin, { positionSec: at, updatedAtMs: now });
+          break;
+        default:
+          throw new HubError('INVALID_ACTION', 'Unknown jellyfin action');
+      }
+      broadcastJellyfin();
+    },
+
     // ---- whiteboard ("Pizarrón") -------------------------------------------
     /** Opens the board: the client gets the full scene and starts receiving live updates. */
     'whiteboard:join': (client) => {
@@ -1045,6 +1105,7 @@ export function attachWebSocketHub(
 
     send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db) });
     send(client, playlistMessage());
+    send(client, jellyfinMessage());
     broadcastPresence();
   };
   wss.on('connection', onConnection);
@@ -1101,6 +1162,18 @@ export function attachWebSocketHub(
     broadcastChannels: () => broadcast({ type: 'channels:updated', channels: listChannels(db) }),
     getPlaylistState: () => playlist,
     getPresence,
+    getJellyfinState: () => jellyfin,
+    selectJellyfin: (item, username) => {
+      const { id, name, type, seriesName, seasonName, indexNumber, parentIndexNumber, productionYear, runtimeSec, hasImage } = item;
+      Object.assign(jellyfin, {
+        item: { id, name, type, seriesName, seasonName, indexNumber, parentIndexNumber, productionYear, runtimeSec, hasImage },
+        isPlaying: false,
+        positionSec: 0,
+        updatedAtMs: Date.now(),
+        startedBy: username,
+      });
+      broadcastJellyfin();
+    },
     closeSession,
     close: async () => {
       titleQueue.close();

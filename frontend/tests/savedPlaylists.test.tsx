@@ -55,6 +55,45 @@ describe('SavedPlaylists', () => {
     expect(document.querySelector('img.search-thumb')?.getAttribute('src')).toBe('https://i.ytimg.com/a.jpg');
   });
 
+  it('searches songs inside every saved list and by list name', async () => {
+    vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([
+      summary(),
+      summary({ id: 2, name: 'Fiesta', source: 'spotify' }),
+    ]);
+    const get = vi.spyOn(api, 'getSavedPlaylist').mockImplementation(async (id: number) =>
+      id === 1
+        ? detail()
+        : detail({
+            ...summary({ id: 2, name: 'Fiesta', source: 'spotify' }),
+            tracks: [
+              { id: 9, url: 'https://www.youtube.com/watch?v=ccccccccccc', title: 'Video oficial', sourceArtist: 'Rosalía', sourceTitle: 'Despechá', channel: null, durationSec: null, thumbnail: null },
+              { id: 10, url: 'https://www.youtube.com/watch?v=ddddddddddd', title: 'Otra', channel: null, durationSec: null, thumbnail: null },
+            ],
+          }),
+    );
+    const onAddMany = await openWindow();
+    const input = screen.getByRole('searchbox', { name: /Buscar en las playlists guardadas/ });
+
+    // Sin tildes y por artista original: abre «Fiesta» solo con la canción encontrada.
+    fireEvent.change(input, { target: { value: 'rosalia despecha' } });
+    await screen.findByText('Rosalía - Despechá');
+    expect(get).toHaveBeenCalledWith(1);
+    expect(get).toHaveBeenCalledWith(2);
+    expect(screen.queryByText('Otra')).toBeNull();
+    expect(screen.queryByText('Mi lista')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Añadir Rosalía - Despechá a la cola' }));
+    expect(onAddMany).toHaveBeenCalledWith([{ url: 'https://www.youtube.com/watch?v=ccccccccccc', title: 'Rosalía - Despechá' }], false);
+
+    // Por nombre de lista: la tarjeta aparece sin abrir.
+    fireEvent.change(input, { target: { value: 'mi lista' } });
+    expect(screen.getByText('Mi lista')).toBeInTheDocument();
+    expect(screen.queryByText('Fiesta')).toBeNull();
+    expect(screen.queryByText('Uno')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'zzz' } });
+    expect(screen.getByText('Sin coincidencias')).toBeInTheDocument();
+  });
+
   it('adds the whole list to the queue, or plays it, in a single call', async () => {
     vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
     vi.spyOn(api, 'getSavedPlaylist').mockResolvedValue(detail());

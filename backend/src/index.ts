@@ -14,6 +14,7 @@ import { registerFileRoutes } from './routes/files.js';
 import { registerStickerRoutes } from './routes/stickers.js';
 import { registerWhiteboardRoutes } from './routes/whiteboard.js';
 import { registerBrandRoutes } from './routes/brand.js';
+import { registerJellyfinRoutes } from './routes/jellyfin.js';
 import { Whiteboard } from './whiteboard.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 
@@ -52,6 +53,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerDiagnosticsRoutes(app, db, config);
   registerBrandRoutes(app, db, config, {
     onBrandChanged: (brand) => hub?.broadcast({ type: 'brand:updated', brand }),
+  });
+  registerJellyfinRoutes(app, db, config, {
+    onSelect: (item, username) => hub?.selectJellyfin(item, username),
   });
   const whiteboard = new Whiteboard(db, config);
   registerWhiteboardRoutes(app, db, config, whiteboard);
