@@ -17,6 +17,8 @@ export interface Channel {
   name: string;
   type: ChannelType;
   createdAt?: string;
+  /** Adult-content text channel: its content needs a one-time confirmation per user. */
+  nsfw?: boolean;
 }
 
 export interface ChatReaction {
@@ -201,6 +203,8 @@ export type ServerWsMessage =
   | { type: 'hello'; user: User; serverNowMs?: number; brand?: unknown }
   | { type: 'chat:message'; message?: Record<string, unknown>; [key: string]: unknown }
   | { type: 'chat:deleted'; channelId: number; messageId: number }
+  /** Something new in a NSFW channel this user has not accepted yet (no content, only for the unread badge). */
+  | { type: 'chat:activity'; channelId: number; messageId: number; userId: number }
   | { type: 'chat:typing'; channelId: number; userId: number; username: string }
   | { type: 'presence:state'; users?: unknown[]; onlineUsers?: unknown[] }
   | { type: 'channels:updated'; channels?: unknown[] }

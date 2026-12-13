@@ -160,6 +160,13 @@ CREATE TABLE IF NOT EXISTS channel_reads (
   updated_at   INTEGER NOT NULL,
   PRIMARY KEY (user_id, channel_id)
 );
+-- Users who confirmed the adult-content warning of an NSFW text channel (asked once per user and channel).
+CREATE TABLE IF NOT EXISTS nsfw_acks (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id  INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  accepted_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, channel_id)
+);
 CREATE TABLE IF NOT EXISTS app_settings (
   key        TEXT    PRIMARY KEY,
   value      TEXT    NOT NULL,
@@ -199,6 +206,10 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!msgCols.includes('attachment_url')) {
     db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT');
   }
+
+  // NSFW flag of text channels (2.8): existing channels stay safe-for-work.
+  const channelCols = (db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!channelCols.includes('nsfw')) db.exec('ALTER TABLE channels ADD COLUMN nsfw INTEGER NOT NULL DEFAULT 0');
 
   const packCols = (db.prepare('PRAGMA table_info(sticker_packs)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!packCols.includes('personal')) db.exec('ALTER TABLE sticker_packs ADD COLUMN personal INTEGER NOT NULL DEFAULT 0');

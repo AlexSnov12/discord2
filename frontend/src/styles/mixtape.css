@@ -1573,3 +1573,30 @@ input[type='checkbox']:not(.ui-switch) {
     font-size: var(--mx-text-xs);
   }
 }
+
+/* --- Canales NSFW: etiqueta en la lista y aviso antes de entrar --- */
+.badge-nsfw {
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid var(--mx-aviso);
+  color: var(--mx-aviso);
+  letter-spacing: 0.04em;
+}
+.channel-item.active .badge-nsfw {
+  border-color: var(--mx-sobre-acido);
+}
+.nsfw-gate {
+  flex: 1;
+}
+/* Pegatina de cartel (no enfocable, así que la inclinación no recorta ningún foco). */
+.nsfw-gate-mark {
+  display: inline-block;
+  margin-bottom: 0.6rem;
+  padding: 0.2rem 0.9rem;
+  font: 400 var(--mx-text-xl) / 1.1 var(--mx-font-display);
+  color: var(--mx-tinta);
+  background: var(--mx-aviso);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+  transform: skewX(var(--mx-skew));
+}

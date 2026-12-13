@@ -3,6 +3,7 @@ import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
 import { TextChat } from './components/TextChat.js';
+import { NsfwGate } from './components/NsfwGate.js';
 import { VoiceStage } from './components/VoiceStage.js';
 import { NekoPanel } from './components/NekoPanel.js';
 import { JellyfinPanel } from './components/JellyfinPanel.js';
@@ -79,7 +80,13 @@ export function App() {
     store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text')?.id ??
     store.channels.find((c) => c.type === 'text')?.id ??
     null;
-  const viewingTextChannelId = store.user && store.activeView === 'chat' ? shownTextChannelId : null;
+  // A NSFW channel behind its warning is not "being read": its unread count stays.
+  const shownTextChannelGated =
+    shownTextChannelId !== null &&
+    store.channels.some((c) => c.id === shownTextChannelId && c.nsfw) &&
+    !store.nsfwAccepted.has(shownTextChannelId);
+  const viewingTextChannelId =
+    store.user && store.activeView === 'chat' && !shownTextChannelGated ? shownTextChannelId : null;
   const { setViewingTextChannel } = store;
   useEffect(() => {
     setViewingTextChannel(viewingTextChannelId);
@@ -165,6 +172,7 @@ export function App() {
         onLeaveVoiceChannel={store.leaveVoiceChannel}
         onSelectView={store.setActiveView}
         onCreateChannel={store.createChannel}
+        onSetChannelNsfw={store.setChannelNsfw}
         onDeleteChannel={store.deleteChannel}
         onOpenSettings={() => setSettingsOpen(true)}
         onLogout={() => {
@@ -240,7 +248,15 @@ export function App() {
         )}
 
         <div className="stage-body">
-          {store.activeView === 'chat' && (
+          {store.activeView === 'chat' && activeTextChannel && shownTextChannelGated && (
+            <NsfwGate
+              channel={activeTextChannel}
+              ready={store.nsfwAcksLoaded}
+              onAccept={() => store.acceptNsfwChannel(activeTextChannel.id)}
+              onBack={() => store.leaveNsfwChannel(activeTextChannel.id)}
+            />
+          )}
+          {store.activeView === 'chat' && !shownTextChannelGated && (
             <TextChat
               channel={activeTextChannel}
               messages={activeMessages}

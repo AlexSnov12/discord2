@@ -56,6 +56,7 @@ export function normalizeChannel(raw: unknown): Channel {
     id: Number(candidate.id ?? 0),
     name: String(candidate.name ?? ''),
     type: candidate.type === 'voice' ? 'voice' : 'text',
+    nsfw: candidate.nsfw === true,
     createdAt:
       typeof candidate.createdAt === 'string'
         ? candidate.createdAt
@@ -237,12 +238,32 @@ export const api = {
     return rawList.map(normalizeChannel);
   },
 
-  async createChannel(input: { name: string; type: ChannelType }): Promise<Channel> {
+  async createChannel(input: { name: string; type: ChannelType; nsfw?: boolean }): Promise<Channel> {
     const data = await requestJson<unknown>('/api/channels', {
       method: 'POST',
       body: JSON.stringify(input),
     });
     return normalizeChannel(data);
+  },
+
+  /** Marks or unmarks an existing text channel as NSFW (admin only). */
+  async setChannelNsfw(channelId: number, nsfw: boolean): Promise<Channel> {
+    const data = await requestJson<unknown>(`/api/channels/${channelId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ nsfw }),
+    });
+    return normalizeChannel(data);
+  },
+
+  /** NSFW channels whose warning the signed-in user already accepted (on any device). */
+  async getNsfwAcks(): Promise<number[]> {
+    const data = await requestJson<{ channelIds?: unknown[] }>('/api/channels/nsfw-acks');
+    return (data.channelIds ?? []).map(Number).filter((id) => Number.isInteger(id));
+  },
+
+  /** Remembers on the server that the signed-in user accepted a NSFW channel's warning. */
+  async acceptNsfwChannel(channelId: number): Promise<void> {
+    await requestJson<unknown>(`/api/channels/${channelId}/nsfw-ack`, { method: 'PUT' });
   },
 
   async deleteChannel(channelId: number): Promise<void> {

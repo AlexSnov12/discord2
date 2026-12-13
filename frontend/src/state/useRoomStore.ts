@@ -185,6 +185,22 @@ function authErrorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
 }
 
+/** True when the channel's content may be loaded and shown (not NSFW, or its warning accepted). */
+export function canViewChannel(list: Channel[], accepted: ReadonlySet<number>, channelId: number): boolean {
+  const channel = list.find((c) => c.id === channelId);
+  return !channel?.nsfw || accepted.has(channelId);
+}
+
+/** First text channel that opens without the NSFW warning (else the first text channel at all). */
+function firstOpenTextChannel(
+  list: Channel[],
+  accepted: ReadonlySet<number> = new Set(),
+  except?: number,
+): Channel | undefined {
+  const texts = list.filter((c) => c.type === 'text' && c.id !== except);
+  return texts.find((c) => !c.nsfw || accepted.has(c.id)) ?? (except === undefined ? texts[0] : undefined);
+}
+
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -194,7 +210,20 @@ export function useRoomStore() {
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   const [channels, setChannels] = useState<Channel[]>([]);
+  const channelsRef = useRef(channels);
+  channelsRef.current = channels;
   const [activeChannelId, setActiveChannelId] = useState<number | null>(null);
+  /**
+   * NSFW channels whose warning this user accepted. Kept on the server (per user and channel), so
+   * the choice follows the user to every device and the server can withhold the content until then.
+   */
+  const [nsfwAccepted, setNsfwAccepted] = useState<ReadonlySet<number>>(() => new Set());
+  const nsfwAcceptedRef = useRef(nsfwAccepted);
+  nsfwAcceptedRef.current = nsfwAccepted;
+  /** The first request for the accepted NSFW channels has finished (successfully or not). */
+  const [nsfwAcksLoaded, setNsfwAcksLoaded] = useState(false);
+  /** Where the user was before opening the current text channel («Volver» of the NSFW warning). */
+  const previousPlaceRef = useRef<{ view: ActiveView; channelId: number | null } | null>(null);
   const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<number | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
 
@@ -268,6 +297,8 @@ export function useRoomStore() {
   );
 
   const loadMessages = useCallback(async (channelId: number) => {
+    // Nothing of a NSFW channel is requested until its warning has been accepted.
+    if (!canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId)) return;
     try {
       const history = await api.getChannelMessages(channelId);
       loadedChannelsRef.current.add(channelId);
@@ -368,9 +399,20 @@ export function useRoomStore() {
       if (prev !== null && list.some((c) => c.id === prev)) {
         return prev;
       }
-      const firstText = list.find((c) => c.type === 'text') ?? list[0] ?? null;
+      const firstText = firstOpenTextChannel(list) ?? list[0] ?? null;
       return firstText ? firstText.id : null;
     });
+  }, []);
+
+  const refreshNsfwAcks = useCallback(async () => {
+    try {
+      const ids = await api.getNsfwAcks();
+      setNsfwAccepted((prev) => new Set([...prev, ...ids]));
+    } catch {
+      // Without the list every NSFW channel simply asks again.
+    } finally {
+      setNsfwAcksLoaded(true);
+    }
   }, []);
 
   // Bootstrap existing cookie session
@@ -413,6 +455,9 @@ export function useRoomStore() {
       setReadStatesLoaded(false);
       setTypingByChannel({});
       setUnreadByChannel({});
+      setNsfwAccepted(new Set());
+      setNsfwAcksLoaded(false);
+      previousPlaceRef.current = null;
       loadedChannelsRef.current.clear();
       clearChatDrafts();
       return;
@@ -422,15 +467,17 @@ export function useRoomStore() {
       setAppError(err instanceof Error ? err.message : 'Error cargando canales');
     });
     void refreshReadStates();
-  }, [user, refreshChannels, refreshReadStates]);
+    void refreshNsfwAcks();
+  }, [user, refreshChannels, refreshReadStates, refreshNsfwAcks]);
 
   // Load message history when activeChannelId changes
   useEffect(() => {
     if (!user || activeChannelId === null) return;
+    if (!canViewChannel(channels, nsfwAccepted, activeChannelId)) return;
     if (!loadedChannelsRef.current.has(activeChannelId)) {
       void loadMessages(activeChannelId);
     }
-  }, [user, activeChannelId, loadMessages]);
+  }, [user, activeChannelId, channels, nsfwAccepted, loadMessages]);
 
   // WebSocket lifecycle with exponential backoff (stops on 4001 unauthorized)
   useEffect(() => {
@@ -524,6 +571,20 @@ export function useRoomStore() {
                 [msg.channelId]: [...existing, msg],
               };
             });
+          } else if (type === 'chat:activity') {
+            // New message in a NSFW channel not accepted yet: only the unread badge, never content.
+            const channelId = Number(data.channelId);
+            const messageId = Number(data.messageId);
+            if (
+              Number.isInteger(channelId) &&
+              Number.isInteger(messageId) &&
+              Number(data.userId) !== userIdRef.current &&
+              !countedUnreadRef.current.has(messageId)
+            ) {
+              countedUnreadRef.current.add(messageId);
+              setUnreadByChannel((prev) => ({ ...prev, [channelId]: (prev[channelId] ?? 0) + 1 }));
+              feedback('message');
+            }
           } else if (type === 'chat:typing') {
             const channelId = Number(data.channelId);
             const userId = Number(data.userId);
@@ -642,10 +703,28 @@ export function useRoomStore() {
             setBrand(data.brand);
           } else if (type === 'channels:updated' && Array.isArray(data.channels)) {
             const nextList = data.channels.map(normalizeChannel);
+            // A channel just marked NSFW asks everyone again (the server forgot the confirmations):
+            // drop what this client had of it until the warning is accepted.
+            const newlyNsfw = nextList
+              .filter((c) => c.nsfw && channelsRef.current.some((old) => old.id === c.id && !old.nsfw))
+              .map((c) => c.id);
+            if (newlyNsfw.length > 0) {
+              const drop = <T,>(prev: Record<number, T>) => {
+                const next = { ...prev };
+                for (const id of newlyNsfw) delete next[id];
+                return next;
+              };
+              for (const id of newlyNsfw) loadedChannelsRef.current.delete(id);
+              setNsfwAccepted((prev) => new Set([...prev].filter((id) => !newlyNsfw.includes(id))));
+              setMessagesByChannel(drop);
+              setPinsByChannel(drop);
+              setHistoryByChannel(drop);
+              setTypingByChannel(drop);
+            }
             setChannels(nextList);
             setActiveChannelId((current) => {
               if (current !== null && nextList.some((c) => c.id === current)) return current;
-              const fallback = nextList.find((c) => c.type === 'text') ?? nextList[0] ?? null;
+              const fallback = firstOpenTextChannel(nextList) ?? nextList[0] ?? null;
               return fallback ? fallback.id : null;
             });
             setActiveVoiceChannelId((current) =>
@@ -882,9 +961,69 @@ export function useRoomStore() {
     };
   }, [clearUnread]);
 
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
   const selectTextChannel = useCallback((channelId: number) => {
+    const here = activeChannelRef.current;
+    if (activeViewRef.current !== 'chat' || here !== channelId) {
+      previousPlaceRef.current = { view: activeViewRef.current, channelId: here };
+    }
     setActiveChannelId(channelId);
     setActiveView('chat');
+  }, []);
+
+  /** «Entrar» of the NSFW warning: remembered on the server, then the channel loads. */
+  const acceptNsfwChannel = useCallback(async (channelId: number) => {
+    try {
+      await api.acceptNsfwChannel(channelId);
+      setNsfwAccepted((prev) => new Set([...prev, channelId]));
+    } catch (err) {
+      setAppError(err instanceof Error ? err.message : 'No se pudo confirmar el aviso');
+    }
+  }, []);
+
+  /** «Volver» of the NSFW warning: back to where the user was before (nothing is loaded). */
+  const leaveNsfwChannel = useCallback((channelId: number) => {
+    const list = channelsRef.current;
+    const accepted = nsfwAcceptedRef.current;
+    const previous = previousPlaceRef.current;
+    previousPlaceRef.current = null;
+    if (previous && previous.view !== 'chat') {
+      // Back to the activity (playlist, voice…); the chat keeps a channel that can be shown.
+      const open = firstOpenTextChannel(list, accepted, channelId);
+      if (previous.channelId !== null && previous.channelId !== channelId && canViewChannel(list, accepted, previous.channelId)) {
+        setActiveChannelId(previous.channelId);
+      } else if (open) {
+        setActiveChannelId(open.id);
+      }
+      setActiveView(previous.view);
+      return;
+    }
+    const target =
+      previous?.channelId !== undefined &&
+      previous.channelId !== null &&
+      previous.channelId !== channelId &&
+      list.some((c) => c.id === previous.channelId && c.type === 'text') &&
+      canViewChannel(list, accepted, previous.channelId)
+        ? previous.channelId
+        : firstOpenTextChannel(list, accepted, channelId)?.id ?? null;
+    if (target !== null) {
+      setActiveChannelId(target);
+      setActiveView('chat');
+    } else {
+      // No other text channel to show: leave the chat for the shared activities.
+      setActiveView('playlist');
+    }
+  }, []);
+
+  /** Admin: marks or unmarks a text channel as NSFW. */
+  const setChannelNsfw = useCallback(async (channelId: number, nsfw: boolean) => {
+    try {
+      const updated = await api.setChannelNsfw(channelId, nsfw);
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, nsfw: updated.nsfw ?? nsfw } : c)));
+    } catch (err) {
+      setAppError(err instanceof Error ? err.message : 'No se pudo cambiar el canal');
+    }
   }, []);
 
   const joinVoiceChannel = useCallback(
@@ -917,10 +1056,11 @@ export function useRoomStore() {
     }
   }, []);
 
-  const createChannel = useCallback(async (name: string, type: ChannelType) => {
-    const created = await api.createChannel({ name, type });
+  const createChannel = useCallback(async (name: string, type: ChannelType, nsfw = false) => {
+    const created = await api.createChannel(nsfw ? { name, type, nsfw: true } : { name, type });
     setChannels((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]));
     if (created.type === 'text') {
+      previousPlaceRef.current = { view: activeViewRef.current, channelId: activeChannelRef.current };
       setActiveChannelId(created.id);
       setActiveView('chat');
     }
@@ -933,7 +1073,7 @@ export function useRoomStore() {
         setChannels((prev) => {
           const next = prev.filter((c) => c.id !== channelId);
           if (activeChannelId === channelId) {
-            const fallback = next.find((c) => c.type === 'text') ?? next[0] ?? null;
+            const fallback = firstOpenTextChannel(next, nsfwAcceptedRef.current) ?? next[0] ?? null;
             setActiveChannelId(fallback ? fallback.id : null);
           }
           return next;
@@ -1195,6 +1335,11 @@ export function useRoomStore() {
       return updated;
     },
     selectTextChannel,
+    nsfwAccepted,
+    nsfwAcksLoaded,
+    acceptNsfwChannel,
+    leaveNsfwChannel,
+    setChannelNsfw,
     joinVoiceChannel,
     leaveVoiceChannel,
     createChannel,

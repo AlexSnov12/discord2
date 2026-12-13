@@ -23,6 +23,7 @@ import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
+import { NsfwGate } from '../nsfw.js';
 import type { JellyfinItem } from '../jellyfin.js';
 import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
 
@@ -106,7 +107,8 @@ type ErrorCode =
   | 'FORBIDDEN'
   | 'QUEUE_FULL'
   | 'RATE_LIMITED'
-  | 'COOLDOWN';
+  | 'COOLDOWN'
+  | 'NSFW_NOT_ACCEPTED';
 
 const ERROR_STATUS: Partial<Record<ErrorCode, number>> = { FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, COOLDOWN: 429 };
 
@@ -304,6 +306,13 @@ export function attachWebSocketHub(
   const avatarOfUser = (id: number) =>
     avatarRef(id, (getAvatar.get(id) as { avatarUrl: string | null } | undefined)?.avatarUrl);
   const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
+  const nsfw = new NsfwGate(db);
+  /** NSFW text channels: nothing of their content reaches a user who has not accepted the warning. */
+  const assertCanView = (client: Client, channelId: number, extra: Record<string, unknown> = {}) => {
+    if (!nsfw.canView(client.user.id, channelId)) {
+      throw new HubError('NSFW_NOT_ACCEPTED', 'Confirm the NSFW warning first', extra);
+    }
+  };
   const insertMessage = db.prepare(
     'INSERT INTO messages (channel_id, user_id, content, attachment_url, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?)',
   );
@@ -467,6 +476,22 @@ export function attachWebSocketHub(
     for (const c of clients) if (c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
   };
 
+  /**
+   * Sends a text channel's event to everyone allowed to see it. In a NSFW channel the users who
+   * have not accepted its warning get `redacted` instead (no content), or nothing.
+   */
+  const broadcastToChannel = (channelId: number, message: unknown, redacted?: unknown) => {
+    const audience = nsfw.audience(channelId);
+    if (!audience) return broadcast(message);
+    const data = JSON.stringify(message);
+    const other = redacted === undefined ? null : JSON.stringify(redacted);
+    for (const c of clients) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      if (audience.has(c.user.id)) c.ws.send(data);
+      else if (other) c.ws.send(other);
+    }
+  };
+
   const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
   const broadcastPlaylist = () => broadcast(playlistMessage());
   const jellyfinMessage = () => ({ type: 'jellyfin:state', state: jellyfin, serverNowMs: Date.now() });
@@ -559,6 +584,7 @@ export function attachWebSocketHub(
         ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
         : undefined;
       if (!channel || channel.type !== 'text') throw new HubError('INVALID_CHANNEL', 'Unknown text channel', ack);
+      assertCanView(client, channel.id, ack);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
       const rawAttachment = typeof msg.attachmentUrl === 'string' ? msg.attachmentUrl.trim() : '';
       const attachmentUrl = rawAttachment
@@ -608,7 +634,12 @@ export function attachWebSocketHub(
       // Writing in a channel means having read it up to your own message.
       markChannelRead(db, client.user.id, channel.id, id);
       lastTypingAt.delete(client.user.id);
-      broadcast({ type: 'chat:message', message, ...ack });
+      // Others who have not accepted a NSFW channel only learn that there is something new (unread badge).
+      broadcastToChannel(
+        channel.id,
+        { type: 'chat:message', message, ...ack },
+        { type: 'chat:activity', channelId: channel.id, messageId: id, userId: client.user.id },
+      );
     },
 
     // Ephemeral "X está escribiendo…": relayed to everyone else, never stored.
@@ -617,7 +648,7 @@ export function attachWebSocketHub(
       const channel = Number.isInteger(channelId)
         ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
         : undefined;
-      if (!channel || channel.type !== 'text') return;
+      if (!channel || channel.type !== 'text' || !nsfw.canView(client.user.id, channel.id)) return;
       const now = Date.now();
       if (now - (lastTypingAt.get(client.user.id) ?? 0) < TYPING_MIN_INTERVAL_MS) return;
       lastTypingAt.set(client.user.id, now);
@@ -627,7 +658,9 @@ export function attachWebSocketHub(
         userId: client.user.id,
         username: client.user.username,
       });
+      const audience = nsfw.audience(channel.id);
       for (const c of clients) {
+        if (audience && !audience.has(c.user.id)) continue;
         if (c.user.id !== client.user.id && c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
       }
     },
@@ -651,6 +684,7 @@ export function attachWebSocketHub(
     'chat:edit': (client, msg) => {
       const row = loadMessageMeta(msg.messageId);
       if (row.userId !== client.user.id) throw new HubError('FORBIDDEN', 'You can only edit your own messages');
+      assertCanView(client, row.channelId);
       if (row.attachmentUrl) throw new HubError('INVALID_MESSAGE', 'Only text messages can be edited');
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
       if (!content || content.length > MAX_CHAT_LENGTH) {
@@ -659,12 +693,13 @@ export function attachWebSocketHub(
       if (content === row.content) return;
       const editedAt = Date.now();
       updateContent.run(content, editedAt, row.id);
-      broadcast({ type: 'chat:edited', channelId: row.channelId, messageId: row.id, content, editedAt });
+      broadcastToChannel(row.channelId, { type: 'chat:edited', channelId: row.channelId, messageId: row.id, content, editedAt });
     },
 
     /** Toggles the sender's reaction (emoji or existing sticker) on a message. */
     'chat:react': (client, msg) => {
       const row = loadMessageMeta(msg.messageId);
+      assertCanView(client, row.channelId);
       let key: string;
       let stickerId: string | null = null;
       if (typeof msg.stickerId === 'string') {
@@ -700,7 +735,7 @@ export function attachWebSocketHub(
         }
         insertReaction.run(row.id, client.user.id, key, stickerId, now);
       }
-      broadcast({
+      broadcastToChannel(row.channelId, {
         type: 'chat:reactions',
         channelId: row.channelId,
         messageId: row.id,
@@ -710,6 +745,7 @@ export function attachWebSocketHub(
 
     'chat:pin': (client, msg) => {
       const row = loadMessageMeta(msg.messageId);
+      assertCanView(client, row.channelId);
       if (row.userId !== client.user.id && client.user.role !== 'admin') {
         throw new HubError('FORBIDDEN', 'Only the author or an admin can pin this message');
       }
@@ -726,7 +762,7 @@ export function attachWebSocketHub(
         setPinned.run(null, null, row.id);
       }
       const message = hydrateMessages(db, [getFullMessage.get(row.id) as never])[0]!;
-      broadcast({ type: 'chat:pinned', channelId: row.channelId, messageId: row.id, pinned, message });
+      broadcastToChannel(row.channelId, { type: 'chat:pinned', channelId: row.channelId, messageId: row.id, pinned, message });
     },
 
     'voice:join': (client, msg) => {

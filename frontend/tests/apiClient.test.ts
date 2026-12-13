@@ -65,6 +65,7 @@ describe('api client', () => {
           channels: [
             { id: 1, name: 'general', type: 'text' },
             { id: 2, name: 'Sala Principal', type: 'voice' },
+            { id: 3, name: 'adultos', type: 'text', nsfw: true },
           ],
         }),
         { status: 200 },
@@ -72,9 +73,11 @@ describe('api client', () => {
     );
 
     const channels = await api.listChannels();
+    // Servers before 2.8 send no flag: the channel is not NSFW.
     expect(channels).toEqual([
-      { id: 1, name: 'general', type: 'text' },
-      { id: 2, name: 'Sala Principal', type: 'voice' },
+      { id: 1, name: 'general', type: 'text', nsfw: false },
+      { id: 2, name: 'Sala Principal', type: 'voice', nsfw: false },
+      { id: 3, name: 'adultos', type: 'text', nsfw: true },
     ]);
 
     fetchMock.mockResolvedValueOnce(

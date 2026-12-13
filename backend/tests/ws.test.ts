@@ -213,6 +213,46 @@ describe('WebSocket hub', () => {
     expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(0);
   });
 
+  it('NSFW channel: content only reaches users who accepted; the rest just get an unread hint', async () => {
+    const userId = (name: string) => (db.prepare('SELECT id FROM users WHERE username = ?').get(name) as { id: number }).id;
+    const channelId = Number(
+      db.prepare("INSERT INTO channels (name, type, position, created_at, nsfw) VALUES ('adultos', 'text', 5, 0, 1)").run()
+        .lastInsertRowid,
+    );
+    db.prepare('INSERT INTO nsfw_acks (user_id, channel_id, accepted_at) VALUES (?, ?, 0)').run(userId('ana'), channelId);
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+
+    // Beto has not accepted: he cannot write, type, react or pin there.
+    const err = await beto.request({ type: 'chat:send', channelId, content: 'hola', clientId: 'nsfw-send-1' }, (m) => m.type === 'error');
+    expect(err).toMatchObject({ code: 'NSFW_NOT_ACCEPTED', clientId: 'nsfw-send-1' });
+
+    const betoMark = beto.messages.length;
+    ana.ws.send(JSON.stringify({ type: 'chat:typing', channelId }));
+    const echoed = await ana.request({ type: 'chat:send', channelId, content: 'secreto' }, (m) => m.type === 'chat:message');
+    const messageId = (echoed.message as { id: number }).id;
+    const hint = await beto.next((m) => m.type === 'chat:activity', betoMark);
+    expect(hint).toEqual({ type: 'chat:activity', channelId, messageId, userId: userId('ana') });
+
+    const reactErr = await beto.request({ type: 'chat:react', messageId, emoji: '👍' }, (m) => m.type === 'error');
+    expect(reactErr.code).toBe('NSFW_NOT_ACCEPTED');
+    await ana.request({ type: 'chat:react', messageId, emoji: '🔥' }, (m) => m.type === 'chat:reactions');
+    await ana.request({ type: 'chat:edit', messageId, content: 'editado' }, (m) => m.type === 'chat:edited');
+    await ana.request({ type: 'chat:pin', messageId }, (m) => m.type === 'chat:pinned');
+    await new Promise((r) => setTimeout(r, 50));
+    const seen = beto.messages.slice(betoMark);
+    expect(seen.map((m) => m.type).filter((t) => t.startsWith('chat:'))).toEqual(['chat:activity']);
+    expect(JSON.stringify(seen)).not.toMatch(/secreto|editado|🔥/);
+
+    // After accepting, Beto gets everything.
+    db.prepare('INSERT INTO nsfw_acks (user_id, channel_id, accepted_at) VALUES (?, ?, 0)').run(userId('beto'), channelId);
+    const mark2 = beto.messages.length;
+    await ana.request({ type: 'chat:send', channelId, content: 'ya puedes verlo' }, (m) => m.type === 'chat:message');
+    const full = await beto.next((m) => m.type === 'chat:message', mark2);
+    expect(full.message).toMatchObject({ content: 'ya puedes verlo' });
+    await beto.request({ type: 'chat:send', channelId, content: 'gracias' }, (m) => m.type === 'chat:message');
+  });
+
   it('rejects javascript:/file:// playlist URLs without modifying or broadcasting the queue', async () => {
     const ana = await connectReady(anaCookie);
     const beto = await connectReady(betoCookie);
