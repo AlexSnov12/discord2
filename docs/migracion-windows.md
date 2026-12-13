@@ -302,7 +302,7 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
   (`scripts/windows/vigilante-apagado.ps1`): una ventana invisible que Windows avisa antes que al
   resto de aplicaciones (también antes que a Docker Desktop), retiene el apagado o reinicio con el
   motivo «Discord 2: guardando el estado del servidor...» hasta hacer `guardar` y luego lo deja
-  seguir. Registro: `%LOCALAPPDATA%\Discord2\vigilante-apagado.log`. Si se fuerza el apagado
+  seguir. Registro: `%USERPROFILE%\.discord2\vigilante-apagado.log`. Si se fuerza el apagado
   («Apagar de todos modos», corte de luz) se pierden como mucho los últimos 5 minutos en la copia
   común; si fue solo ruido, el siguiente arranque lo resuelve solo.
 - `scripts/actualizar.sh` pasa todos sus `docker compose up` por `sincronizar-estado.sh levantar`:
