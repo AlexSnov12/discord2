@@ -434,7 +434,9 @@ cmd_guardar() {
   if [ -n "${disco}" ]; then
     firma_disco="$(kv "${disco}/meta.txt" firma)"
     if [ "${firma_local}" = "${firma_disco}" ]; then
-      [ "${firma_marca}" = "${firma_disco}" ] || marcar "${disco}/meta.txt" "${snap}/meta.txt"
+      if [ "${firma_marca}" != "${firma_disco}" ] || [ -z "$(kv "${MARCA}" db_hash_util)" ]; then
+        marcar "${disco}/meta.txt" "${snap}/meta.txt"
+      fi
       rm -f "${CONFLICTO_LOCAL}"
       log "Sin cambios respecto a la copia del disco ($(describir "${disco}/meta.txt"))."
       return 0
