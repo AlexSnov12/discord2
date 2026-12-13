@@ -16,7 +16,7 @@
 
     SetProcessShutdownParameters(0x3FF) hace que Windows avise a este proceso ANTES que al resto
     de aplicaciones (Docker Desktop incluido), así Docker y el backend siguen vivos mientras se
-    guarda. El registro queda en %LOCALAPPDATA%\Discord2\vigilante-apagado.log.
+    guarda. El registro queda en %USERPROFILE%\.discord2\vigilante-apagado.log.
 
 .EXAMPLE
     .\vigilante-apagado.ps1 -Distro Ubuntu -Usuario alex -Ruta "~/discord2"
@@ -35,7 +35,7 @@ if ($Ruta -eq "~") { $RutaBash = '$HOME' }
 elseif ($Ruta.StartsWith("~/")) { $RutaBash = '$HOME/' + $Ruta.Substring(2) }
 else { $RutaBash = $Ruta }
 
-$LogDir = Join-Path $env:LOCALAPPDATA "Discord2"
+$LogDir = Join-Path $env:USERPROFILE ".discord2"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $LogFile = Join-Path $LogDir "vigilante-apagado.log"
 if ((Test-Path $LogFile) -and (Get-Item $LogFile).Length -gt 1MB) { Move-Item -Force $LogFile "$LogFile.1" }

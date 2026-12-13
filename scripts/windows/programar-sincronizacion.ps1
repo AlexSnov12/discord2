@@ -10,7 +10,7 @@
                              (sincronizar-estado.sh guardar --si-corre).
       Discord2-VigilanteApagado
                              Al iniciar sesión: arranca vigilante-apagado.ps1 (copiado a
-                             %LOCALAPPDATA%\Discord2), que retiene el apagado/reinicio de Windows
+                             %USERPROFILE%\.discord2), que retiene el apagado/reinicio de Windows
                              hasta hacer un último 'sincronizar-estado.sh guardar'.
 
     Si el apagado se fuerza ("Apagar de todos modos", corte de luz), se pierden como mucho los
@@ -48,7 +48,7 @@ $ErrorActionPreference = "Stop"
 $TaskIniciar = "Discord2-Iniciar"
 $TaskGuardar = "Discord2-GuardarEstado"
 $TaskVigilante = "Discord2-VigilanteApagado"
-$VigilanteDir = Join-Path $env:LOCALAPPDATA "Discord2"
+$VigilanteDir = Join-Path $env:USERPROFILE ".discord2"
 $VigilanteCopia = Join-Path $VigilanteDir "vigilante-apagado.ps1"
 
 if ($Quitar) {
@@ -102,12 +102,12 @@ Register-ScheduledTask `
     -Description "Discord 2: espera a Docker Desktop, restaura el estado del disco compartido si toca y levanta el stack (WSL $Distro)." `
     -Force | Out-Null
 
-# --- Discord2-GuardarEstado: cada N minutos desde el inicio de sesión ---
+# --- Discord2-GuardarEstado: cada N minutos ---
+# Un único disparador "una vez, repetir cada N min sin fin": sigue repitiendo tras reiniciar y no
+# hace falta volver a iniciar sesión (con uno de inicio de sesión + repetición, la repetición solo
+# empieza en el siguiente inicio de sesión; con los dos a la vez guardaba dos veces cada N min).
 $ActionGuardar = New-WslAction "$RutaBash/scripts/sincronizar-estado.sh guardar --si-corre"
-$TriggerGuardar = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$RepetitionSource = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $IntervaloMinutos)
-$TriggerGuardar.Repetition = $RepetitionSource.Repetition
-$TriggerGuardar.Delay = "PT5M"
+$TriggerGuardar = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $IntervaloMinutos)
 $SettingsGuardar = New-ScheduledTaskSettingsSet `
     -Hidden `
     -MultipleInstances IgnoreNew `
@@ -127,6 +127,9 @@ Register-ScheduledTask `
 
 # --- Discord2-VigilanteApagado: al iniciar sesión, se queda vigilando el apagado ---
 # Se copia fuera de WSL: al iniciar sesión, leerlo de \\wsl.localhost obligaría a esperar a WSL.
+# Va en %USERPROFILE%\.discord2 y no en %LOCALAPPDATA%: si este script se ejecuta desde una app
+# empaquetada (MSIX, p. ej. una terminal integrada), Windows redirige sus escrituras en AppData a un
+# almacén privado de la app y la tarea no vería la copia.
 New-Item -ItemType Directory -Force -Path $VigilanteDir | Out-Null
 Copy-Item -Force (Join-Path $PSScriptRoot "vigilante-apagado.ps1") $VigilanteCopia
 $vigArgs = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$VigilanteCopia`" -Distro $Distro -Usuario $Usuario -Ruta `"$Ruta`""
