@@ -8,9 +8,14 @@
                              (scripts/esperar-docker-e-iniciar.sh -> iniciar.sh).
       Discord2-GuardarEstado Cada 5 minutos: copia en caliente del estado al disco compartido
                              (sincronizar-estado.sh guardar --si-corre).
+      Discord2-VigilanteApagado
+                             Al iniciar sesión: arranca vigilante-apagado.ps1 (copiado a
+                             %LOCALAPPDATA%\Discord2), que retiene el apagado/reinicio de Windows
+                             hasta hacer un último 'sincronizar-estado.sh guardar'.
 
-    En WSL no hay un gancho de apagado fiable: si Windows se apaga, se pierden como mucho los
-    últimos 5 minutos de cambios en la copia común (no en el propio Windows).
+    Si el apagado se fuerza ("Apagar de todos modos", corte de luz), se pierden como mucho los
+    últimos 5 minutos en la copia común (no en el propio Windows). Si en ese tiempo solo hubo
+    ruido (sesiones, marcas de leído), el siguiente arranque lo resuelve solo, sin conflicto.
 
 .EXAMPLE
     .\programar-sincronizacion.ps1 -Usuario alex
@@ -42,13 +47,17 @@ param(
 $ErrorActionPreference = "Stop"
 $TaskIniciar = "Discord2-Iniciar"
 $TaskGuardar = "Discord2-GuardarEstado"
+$TaskVigilante = "Discord2-VigilanteApagado"
+$VigilanteDir = Join-Path $env:LOCALAPPDATA "Discord2"
+$VigilanteCopia = Join-Path $VigilanteDir "vigilante-apagado.ps1"
 
 if ($Quitar) {
-    foreach ($name in @($TaskIniciar, $TaskGuardar)) {
+    foreach ($name in @($TaskIniciar, $TaskGuardar, $TaskVigilante)) {
         $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         if ($null -eq $existing) {
             Write-Host "La tarea '$name' no existe."
         } else {
+            if ($name -eq $TaskVigilante) { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue }
             Unregister-ScheduledTask -TaskName $name -Confirm:$false
             Write-Host "Tarea '$name' eliminada."
         }
@@ -116,9 +125,38 @@ Register-ScheduledTask `
     -Description "Discord 2: copia del estado al disco compartido cada $IntervaloMinutos min (WSL $Distro)." `
     -Force | Out-Null
 
+# --- Discord2-VigilanteApagado: al iniciar sesión, se queda vigilando el apagado ---
+# Se copia fuera de WSL: al iniciar sesión, leerlo de \\wsl.localhost obligaría a esperar a WSL.
+New-Item -ItemType Directory -Force -Path $VigilanteDir | Out-Null
+Copy-Item -Force (Join-Path $PSScriptRoot "vigilante-apagado.ps1") $VigilanteCopia
+$vigArgs = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$VigilanteCopia`" -Distro $Distro -Usuario $Usuario -Ruta `"$Ruta`""
+$ActionVigilante = New-ScheduledTaskAction -Execute "conhost.exe" -Argument $vigArgs
+$TriggerVigilante = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$SettingsVigilante = New-ScheduledTaskSettingsSet `
+    -Hidden `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries
+
+Register-ScheduledTask `
+    -TaskName $TaskVigilante `
+    -Action $ActionVigilante `
+    -Trigger $TriggerVigilante `
+    -Principal $Principal `
+    -Settings $SettingsVigilante `
+    -Description "Discord 2: al apagar o reiniciar Windows, retiene el apagado hasta guardar el estado en el disco compartido (WSL $Distro)." `
+    -Force | Out-Null
+# Arrancarlo ya (si no, hasta el próximo inicio de sesión no vigila).
+Start-ScheduledTask -TaskName $TaskVigilante
+
 Write-Host "Tareas registradas:"
 Write-Host "  $TaskIniciar       : al iniciar sesión -> $Ruta/scripts/esperar-docker-e-iniciar.sh"
 Write-Host "  $TaskGuardar : cada $IntervaloMinutos min -> $Ruta/scripts/sincronizar-estado.sh guardar --si-corre"
+Write-Host "  $TaskVigilante : al apagar/reiniciar -> $Ruta/scripts/sincronizar-estado.sh guardar"
+Write-Host "                              (registro: $VigilanteDir\vigilante-apagado.log)"
 Write-Host "  Distro WSL / usuario: $Distro / $Usuario"
 Write-Host ""
 Write-Host "Probar ahora:"

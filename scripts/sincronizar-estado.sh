@@ -13,13 +13,17 @@
 #       cambió no escribe. --si-corre: solo si el backend está corriendo (para el timer de 5 min).
 #       Si la copia del disco cambió desde la última sincronización (la escribió el otro sistema)
 #       no la sobrescribe: guarda las dos en .estado/conflictos/ y avisa. --forzar: el local gana.
+#       Excepción: si la copia del disco solo trae RUIDO respecto a la última sincronización
+#       (sesiones, marcas de leído; ver db_hash_util en sincro-sqlite.js) se sustituye sin conflicto,
+#       y si el ruido está aquí y la copia trae cambios reales, no se guarda (toca restaurar).
 #   sincronizar-estado.sh restaurar [--detener] [--forzar]
 #       Si la copia del disco es más nueva que la última sincronizada, compara cada componente
 #       (base, uploads, caddy_data, caddy_config) con el manifiesto de la copia (meta.txt) y vuelca
 #       a los volúmenes los que difieren. Exige el backend y Caddy parados; con --detener los para y
 #       los vuelve a arrancar. Si la base local también cambió desde la última sincronización es un
 #       CONFLICTO: no se sobrescribe nada, se guardan las dos y se avisa. --forzar: el disco gana
-#       (la local queda en .sincro/previas/).
+#       (la local queda en .sincro/previas/). Si aquí solo cambió ruido se restaura igualmente; si
+#       la copia del disco solo trae ruido y aquí hay cambios reales, se mantiene lo local.
 #       Cada componente se extrae primero a una carpeta temporal dentro de su volumen y se valida
 #       (tar legible, hash igual al del manifiesto, integrity_check de la base); solo entonces se
 #       sustituye por renombrado, guardando lo anterior hasta comprobar el resultado. Si algo falla se
@@ -205,8 +209,10 @@ instantanea_local() {
   docker run --rm --network none --user 0 --entrypoint sh "${MOUNTS[@]}" "${img}" -c "${SH_MAN}${SH_VOLS}" \
     | tar -C "${dir}" -xf -
 
-  local db_hash up_hash cd_hash cc_hash integridad firma
+  local db_hash db_util up_hash cd_hash cc_hash integridad firma
   db_hash="$(kv "${dir}/db.txt" hash)"
+  db_util="$(kv "${dir}/db.txt" hash_util)"
+  [ "${db_hash}" = "ninguna" ] && db_util="ninguna"
   integridad="$(kv "${dir}/db.txt" integridad)"
   up_hash="$(kv "${dir}/vols.txt" uploads_hash)"
   cd_hash="$(kv "${dir}/vols.txt" caddy_data_hash)"
@@ -221,6 +227,9 @@ instantanea_local() {
     echo "sistema=${SISTEMA}"
     echo "origen=${origen}"
     echo "db_hash=${db_hash}"
+    # Hash sin las tablas de ruido (ver sincro-sqlite.js). No entra en la firma: las copias de
+    # versiones anteriores no lo traen y siguen siendo válidas.
+    [ -n "${db_util}" ] && echo "db_hash_util=${db_util}"
     echo "integridad=${integridad:-n/a}"
     echo "uploads_hash=${up_hash}"
     echo "caddy_data_hash=${cd_hash}"
@@ -231,17 +240,21 @@ instantanea_local() {
 }
 
 hash_db_local() {
-  # Hash de contenido de la base local (en caliente o en frío), sin copiarla.
-  local img
+  # Hashes de contenido de la base local (en caliente o en frío), sin copiarla. Imprime
+  # 'db_hash=...' y 'db_hash_util=...'.
+  local img out
   if backend_running; then
-    docker exec -i -w /app "${BACKEND_CONTAINER}" node - hash /data/discord2.db < "${TOOL}" | sed -n 's/^hash=//p'
+    out="$(docker exec -i -w /app "${BACKEND_CONTAINER}" node - hash /data/discord2.db < "${TOOL}")"
   elif vol_exists "${VOL_BACKEND}"; then
     img="$(imagen)"
-    docker run --rm -i --network none -w /app --entrypoint node -v "${VOL_BACKEND}:/data" "${img}" \
-      - hash /data/discord2.db < "${TOOL}" | sed -n 's/^hash=//p'
+    out="$(docker run --rm -i --network none -w /app --entrypoint node -v "${VOL_BACKEND}:/data" "${img}" \
+      - hash /data/discord2.db < "${TOOL}")"
   else
-    echo "ninguna"
+    out="hash=ninguna"
   fi
+  printf '%s\n' "${out}" | sed -n -e 's/^hash=/db_hash=/p' -e 's/^hash_util=/db_hash_util=/p'
+  printf '%s\n' "${out}" | grep -q '^hash=ninguna$' && echo "db_hash_util=ninguna"
+  return 0
 }
 
 clave_de() {
@@ -259,12 +272,12 @@ hashes_locales() {
   # copiar nada. Mismo cálculo que el de instantanea_local, así se puede comparar con meta.txt.
   local out="$1" db img vols
   db="$(hash_db_local)" || true
-  [ -n "${db}" ] || die "No se pudo calcular el hash de la base local."
+  printf '%s\n' "${db}" | grep -q '^db_hash=.' || die "No se pudo calcular el hash de la base local."
   img="$(imagen)"
   montajes_ro
   vols="$(docker run --rm --network none --user 0 --entrypoint sh "${MOUNTS[@]}" "${img}" \
     -c "${SH_MAN}${SH_HASHES}")" || die "No se pudieron calcular los hashes de los volúmenes locales."
-  printf 'db_hash=%s\n%s\n' "${db}" "${vols}" > "${out}"
+  printf '%s\n%s\n' "${db}" "${vols}" > "${out}"
   local c
   for c in "${COMPONENTES[@]}"; do
     [ -n "$(kv "${out}" "$(clave_de "${c}")")" ] || die "Hash local incompleto (${c})."
@@ -329,6 +342,30 @@ rotar() {
 }
 
 describir() { echo "$(kv "$1" fecha_utc) por $(kv "$1" host) ($(kv "$1" sistema))"; }
+
+solo_ruido() {
+  # ¿Los estados $1 y $2 (archivos clave=valor: meta.txt, la marca o hashes locales) se diferencian
+  # como mucho en RUIDO (sesiones de entrada, marcas de leído, subidas a medias; ver
+  # sincro-sqlite.js)? Exige el mismo db_hash_util y los mismos uploads; Caddy no cuenta (sus
+  # certificados se renuevan solos). Si a alguno le falta db_hash_util (copia de una versión
+  # anterior del script) no se puede saber y se trata como cambio real.
+  local ua ub
+  ua="$(kv "$1" db_hash_util)"
+  ub="$(kv "$2" db_hash_util)"
+  [ -n "${ua}" ] && [ "${ua}" = "${ub}" ] || return 1
+  [ "$(kv "$1" uploads_hash)" = "$(kv "$2" uploads_hash)" ]
+}
+
+marcar() {
+  # Deja la copia $1 (su meta.txt) como la última sincronizada. Si viene de una versión anterior
+  # sin db_hash_util, lo completa con el de $2 (hashes locales) cuando la base local es justo la de
+  # la copia, para que la próxima vez se pueda distinguir el ruido.
+  cp "$1" "${MARCA}"
+  if [ -z "$(kv "$1" db_hash_util)" ] && [ -n "${2:-}" ] && [ -n "$(kv "$2" db_hash_util)" ] \
+     && [ "$(kv "$2" db_hash)" = "$(kv "$1" db_hash)" ]; then
+    echo "db_hash_util=$(kv "$2" db_hash_util)" >> "${MARCA}"
+  fi
+}
 
 registrar_conflicto() {
   # Guarda la instantánea local ($1) y la copia del disco ($2) en .estado/conflictos/ y avisa.
@@ -397,18 +434,29 @@ cmd_guardar() {
   if [ -n "${disco}" ]; then
     firma_disco="$(kv "${disco}/meta.txt" firma)"
     if [ "${firma_local}" = "${firma_disco}" ]; then
-      [ "${firma_marca}" = "${firma_disco}" ] || cp "${disco}/meta.txt" "${MARCA}"
+      [ "${firma_marca}" = "${firma_disco}" ] || marcar "${disco}/meta.txt" "${snap}/meta.txt"
       rm -f "${CONFLICTO_LOCAL}"
       log "Sin cambios respecto a la copia del disco ($(describir "${disco}/meta.txt"))."
       return 0
     fi
     if [ "${firma_disco}" != "${firma_marca}" ] && [ "${forzar}" -eq 0 ]; then
       # La copia del disco no es la que este sistema sincronizó por última vez: la escribió el
-      # otro sistema y aquí no se ha restaurado. No se pisa.
-      registrar_conflicto "${snap}" "${disco}" \
-        "La copia del disco ($(describir "${disco}/meta.txt")) cambió desde la última sincronización de este sistema y el estado local también es distinto."
-      [ "${si_corre}" -eq 1 ] && return 0
-      return 3
+      # otro sistema y aquí no se ha restaurado.
+      if solo_ruido "${disco}/meta.txt" "${MARCA}"; then
+        # El otro sistema solo dejó ruido (p. ej. alguien entró y no escribió nada): se pisa.
+        log "La copia del disco ($(describir "${disco}/meta.txt")) solo trae ruido (sesiones, leídos) respecto a la última sincronización; se sustituye por el estado local."
+      elif solo_ruido "${snap}/meta.txt" "${MARCA}"; then
+        # Aquí solo hay ruido y la copia del disco trae cambios de verdad: lo que toca es restaurar
+        # (lo hace 'levantar' al arrancar), no pisarla.
+        log "AVISO: la copia del disco ($(describir "${disco}/meta.txt")) es más nueva y aquí solo hay ruido desde la última sincronización; no se guarda. Para traerla: scripts/sincronizar-estado.sh restaurar --detener"
+        return 0
+      else
+        # Cambios reales en los dos lados: no se pisa nada.
+        registrar_conflicto "${snap}" "${disco}" \
+          "La copia del disco ($(describir "${disco}/meta.txt")) cambió desde la última sincronización de este sistema y el estado local también es distinto."
+        [ "${si_corre}" -eq 1 ] && return 0
+        return 3
+      fi
     fi
   fi
 
@@ -655,41 +703,55 @@ cmd_restaurar() {
   local motivo
   motivo="$(validar_copia "${disco}")" || fallo_restaurar "La copia del disco (${disco}) no es válida: ${motivo}"
 
-  # decidir: imprime restaurar | conflicto según la base local actual (la base es lo único que se
-  # considera conflicto; uploads y Caddy los manda la copia del disco, que es la más nueva).
+  # decidir: imprime restaurar | mantener | conflicto según el estado local actual ($1, hashes
+  # locales). La base es lo único que se considera conflicto; uploads y Caddy los manda la copia del
+  # disco, que es la más nueva. El ruido (ver solo_ruido) no cuenta como cambio:
+  #   - si aquí solo hay ruido desde la última sincronización, se restaura;
+  #   - si la copia del disco solo trae ruido y aquí hay cambios reales, se mantiene lo local (la
+  #     próxima copia periódica lo guardará encima).
   decidir() {
-    local db_local="$1"
+    local f="$1" db_local
+    db_local="$(kv "${f}" db_hash)"
     if [ "${forzar}" -eq 1 ] || [ "${db_local}" = "ninguna" ] || [ "${db_local}" = "${db_disco}" ]; then
       echo restaurar; return
     fi
     if [ -n "${db_marca}" ] && [ "${db_local}" = "${db_marca}" ]; then echo restaurar; return; fi
+    if solo_ruido "${f}" "${MARCA}"; then echo restaurar-ruido; return; fi
+    if solo_ruido "${m_disco}" "${MARCA}"; then echo mantener; return; fi
     echo conflicto
   }
 
   local tmp accion comps
   tmp="$(mktemp -d "${SINCRO_LOCAL}/tmp-XXXXXX")"
   hashes_locales "${tmp}/local.txt"
-  accion="$(decidir "$(kv "${tmp}/local.txt" db_hash)")"
+  accion="$(decidir "${tmp}/local.txt")"
   comps="$(diferencias "${tmp}/local.txt" "${m_disco}")"
 
-  if [ "${accion}" = "restaurar" ] && [ -n "${comps}" ] && volumenes_en_uso; then
+  if [ "${accion#restaurar}" != "${accion}" ] && [ -n "${comps}" ] && volumenes_en_uso; then
     if [ "${detener}" -eq 0 ]; then
       fallo_restaurar "La copia del disco trae cambios (${comps}) pero el stack está corriendo; usa 'restaurar --detener' o para el stack."
     fi
     detener_usuarios_de_volumenes
     # Con todo parado, volver a mirar (la base pudo cambiar entre el hash en caliente y la parada).
     hashes_locales "${tmp}/local.txt"
-    accion="$(decidir "$(kv "${tmp}/local.txt" db_hash)")"
+    accion="$(decidir "${tmp}/local.txt")"
     comps="$(diferencias "${tmp}/local.txt" "${m_disco}")"
   fi
 
-  if [ "${accion}" = "conflicto" ]; then
+  if [ "${accion}" = "restaurar-ruido" ]; then
+    log "Desde la última sincronización ($(kv "${MARCA}" fecha_utc || true)) aquí solo cambió ruido (sesiones, leídos); se restaura la copia del disco ($(describir "${m_disco}"))."
+    accion=restaurar
+  fi
+
+  if [ "${accion}" = "mantener" ]; then
+    log "La copia del disco ($(describir "${m_disco}")) solo trae ruido respecto a la última sincronización y aquí hay cambios reales: se mantiene el estado local (la próxima copia lo guardará)."
+  elif [ "${accion}" = "conflicto" ]; then
     instantanea_local "${tmp}/snap"
     registrar_conflicto "${tmp}/snap" "${disco}" \
       "La base local cambió desde la última sincronización ($(kv "${MARCA}" fecha_utc || true)) y la copia del disco también ($(describir "${m_disco}"))."
   elif [ -z "${comps}" ]; then
     log "El estado local ya coincide en todo (base, uploads y Caddy) con la copia del disco ($(describir "${m_disco}"))."
-    cp "${m_disco}" "${MARCA}"
+    marcar "${m_disco}" "${tmp}/local.txt"
     rm -f "${CONFLICTO_LOCAL}"
   else
     # Copia de seguridad local previa (en .sincro/previas, se conservan 3) y volcado validado.
@@ -709,7 +771,7 @@ cmd_restaurar() {
       fallo_restaurar "Tras restaurar, ${quedan} no coincide con la copia; se ha vuelto al estado anterior (también en ${previa})."
     fi
     confirmar_volcado || log "AVISO: no se pudieron borrar las carpetas .d2-sincro-previo de los volúmenes."
-    cp "${m_disco}" "${MARCA}"
+    marcar "${m_disco}" "${tmp}/despues.txt"
     rm -f "${CONFLICTO_LOCAL}"
     log "Restauración completada y verificada (${comps}; db ${db_disco:0:12}…). Estado local previo en ${previa}."
   fi
