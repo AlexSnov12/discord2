@@ -281,7 +281,13 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
   arranca el stack** (sale con error). Tras revisar el log, para arrancar con los datos locales:
   `docker compose up -d`. Un corte a mitad de una restauración se deshace solo en el siguiente
   arranque. Pruebas: `scripts/tests/sincronizar-estado.test.sh` (volúmenes desechables).
-- **Conflicto:** si la base local también cambió desde la última sincronización, **no se
+- **Ruido:** el backend toca la base aunque nadie escriba nada (sesiones de entrada, marcas de
+  leído, subidas a medias). Cada copia guarda, además del hash completo, `db_hash_util`: el hash
+  sin esas tablas (lista `VOLATILES` en `scripts/sincro-sqlite.js`). Si un lado solo tiene ruido
+  desde la última sincronización, gana el otro sin conflicto: al arrancar se restaura la copia del
+  disco, o, si es la copia del disco la que solo trae ruido, se mantiene lo local y la siguiente
+  copia la pisa. Las copias de versiones anteriores (sin `db_hash_util`) se tratan como antes.
+- **Conflicto:** si la base local también cambió de verdad desde la última sincronización, **no se
   sobrescribe nada**: las dos versiones van a `.estado/conflictos/<fecha>-<host>/`, se avisa en el
   log y el servidor sigue con los datos locales. La copia periódica queda en pausa hasta resolverlo:
   - quedarse con el disco: `scripts/sincronizar-estado.sh restaurar --detener --forzar`
@@ -292,8 +298,13 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
   Si nada cambió (hash del contenido) no escribe. Tampoco escribe si la copia del disco la cambió
   el otro sistema y aquí no se restauró: eso es un conflicto.
 - **Apagar:** `./apagar.sh` guarda tras `docker compose down`. En Fedora una unidad systemd guarda
-  al apagar el PC. En Windows no hay un gancho de apagado fiable para WSL: se pierden como mucho
-  los últimos 5 minutos en la copia común.
+  al apagar el PC. En Windows lo hace la tarea `Discord2-VigilanteApagado`
+  (`scripts/windows/vigilante-apagado.ps1`): una ventana invisible que Windows avisa antes que al
+  resto de aplicaciones (también antes que a Docker Desktop), retiene el apagado o reinicio con el
+  motivo «Discord 2: guardando el estado del servidor...» hasta hacer `guardar` y luego lo deja
+  seguir. Registro: `%LOCALAPPDATA%\Discord2\vigilante-apagado.log`. Si se fuerza el apagado
+  («Apagar de todos modos», corte de luz) se pierden como mucho los últimos 5 minutos en la copia
+  común; si fue solo ruido, el siguiente arranque lo resuelve solo.
 - `scripts/actualizar.sh` pasa todos sus `docker compose up` por `sincronizar-estado.sh levantar`:
   respeta el cerrojo (nunca levanta el backend a mitad de una restauración) y restaura antes si toca.
 - Ver el estado en cualquier momento: `scripts/sincronizar-estado.sh estado`.

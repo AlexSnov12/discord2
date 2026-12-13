@@ -11,21 +11,34 @@
 //                              distribución de páginas. Si la base no existe imprime hash=ninguna.
 //   verificar <db>             Abre la base en solo lectura, exige integrity_check = ok e imprime su
 //                              hash de contenido (para validar una copia antes de restaurarla).
-// Salida: líneas clave=valor por stdout.
+// Salida: líneas clave=valor por stdout. Junto a hash= va siempre hash_util=: el mismo cálculo sin
+// las filas de las tablas de RUIDO (VOLATILES: sesiones de entrada, marcas de leído y subidas a
+// medias), que el backend toca sin que nadie escriba nada. Dos bases con el mismo hash_util solo se
+// diferencian en ruido; sincronizar-estado.sh lo usa para no tomar eso por un conflicto.
 'use strict';
 const fs = require('fs');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
 
-function contentHash(db) {
-  const h = crypto.createHash('sha256');
+const VOLATILES = new Set(['auth_sessions', 'channel_reads', 'chat_uploads']);
+
+/** Devuelve { hash, util }: hash de todo el contenido y hash sin las filas de VOLATILES. */
+function contentHashes(db) {
+  const full = crypto.createHash('sha256');
+  const util = crypto.createHash('sha256');
+  const both = (s) => {
+    full.update(s);
+    util.update(s);
+  };
   const objects = db
     .prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_autoindex%' ORDER BY type, name")
     .all();
-  for (const o of objects) h.update(`${o.type}\0${o.name}\0${o.sql || ''}\n`);
+  for (const o of objects) both(`${o.type}\0${o.name}\0${o.sql || ''}\n`);
   const replacer = (_k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v);
   for (const o of objects) {
     if (o.type !== 'table') continue;
+    const volatile = VOLATILES.has(o.name);
+    const h = { update: (s) => (volatile ? full.update(s) : both(s)) };
     const q = `"${o.name.replace(/"/g, '""')}"`;
     let stmt;
     try {
@@ -38,11 +51,19 @@ function contentHash(db) {
     h.update(`T\0${o.name}\n`);
     for (const row of stmt.raw().iterate()) {
       const norm = row.map((v) => (Buffer.isBuffer(v) ? { b: v.toString('hex') } : v));
-      h.update(JSON.stringify(norm, replacer));
-      h.update('\n');
+      const line = `${JSON.stringify(norm, replacer)}\n`;
+      // El contador AUTOINCREMENT de una tabla de ruido también es ruido.
+      if (o.name === 'sqlite_sequence' && VOLATILES.has(row[0])) full.update(line);
+      else h.update(line);
     }
   }
-  return h.digest('hex');
+  return { hash: full.digest('hex'), util: util.digest('hex') };
+}
+
+function printHashes(db) {
+  const { hash, util } = contentHashes(db);
+  console.log(`hash=${hash}`);
+  console.log(`hash_util=${util}`);
 }
 
 async function main() {
@@ -54,7 +75,7 @@ async function main() {
     }
     const db = new Database(a, { fileMustExist: true });
     try {
-      console.log(`hash=${contentHash(db)}`);
+      printHashes(db);
     } finally {
       db.close();
     }
@@ -66,7 +87,7 @@ async function main() {
     try {
       const integrity = db.pragma('integrity_check', { simple: true });
       if (integrity !== 'ok') throw new Error(`integrity_check: ${integrity}`);
-      console.log(`hash=${contentHash(db)}`);
+      printHashes(db);
       console.log('integridad=ok');
     } finally {
       db.close();
@@ -91,7 +112,7 @@ async function main() {
       dst.pragma('journal_mode = DELETE');
       const integrity = dst.pragma('integrity_check', { simple: true });
       if (integrity !== 'ok') throw new Error(`integrity_check de la copia: ${integrity}`);
-      console.log(`hash=${contentHash(dst)}`);
+      printHashes(dst);
       console.log('integridad=ok');
     } finally {
       dst.close();

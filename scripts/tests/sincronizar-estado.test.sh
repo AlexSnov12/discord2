@@ -67,7 +67,15 @@ const D = require('better-sqlite3');
 const d = new D('/data/discord2.db');
 d.pragma('journal_mode = WAL');
 d.exec('CREATE TABLE IF NOT EXISTS m (id INTEGER PRIMARY KEY, t TEXT)');
+// Tabla de ruido (como la del backend): existe desde el principio, así que añadirle filas no cambia el esquema.
+d.exec('CREATE TABLE IF NOT EXISTS channel_reads (user_id INTEGER, t INTEGER)');
 d.prepare('INSERT INTO m (t) VALUES (?)').run(process.env.TEXTO);
+d.close();
+EOF
+cat > "${T}/js/ruido.js" <<'EOF'
+const D = require('better-sqlite3');
+const d = new D('/data/discord2.db');
+d.prepare('INSERT INTO channel_reads VALUES (1, ?)').run(Date.now());
 d.close();
 EOF
 cat > "${T}/js/leer.js" <<'EOF'
@@ -89,6 +97,11 @@ poblar() {
     [ -z "$CERT" ] || echo "$CERT" > /cd/certificates/site.crt
     echo cfg > /cc/caddy/autosave.json
     chown -R 1000:1000 /data'
+}
+# Solo ruido: una marca de leído (lo que deja el backend al apagar sin haberse guardado).
+ruido() {
+  # shellcheck disable=SC2046
+  dr -w /app $(mnt "$1") "${IMG}" -c 'set -e; node - < /js/ruido.js; chown -R 1000:1000 /data'
 }
 cert() {
   # shellcheck disable=SC2046
@@ -198,6 +211,46 @@ igual "levantar tras el corte termina bien" "${rc}" 0
 grep -q "restauración interrumpida" "${T}/B/sincronizar.log" && ok "detecta los restos del corte" || mal "no avisó de los restos"
 igual "B queda con la copia buena" "$(leer B)" "a1,a2|a2|cert-v3|restos=0"
 igual "marca de B = copia del disco" "$(firma "${T}/B/sincro/sincronizado.txt")" "$(firma "${ACTUAL}/meta.txt")"
+grep -q '^db_hash_util=' "${ACTUAL}/meta.txt" && ok "la copia nueva lleva db_hash_util" || mal "falta db_hash_util en meta.txt"
+
+# A sigue con la marca de su último guardado (a2), igual que la copia: los dos al día.
+sis A restaurar
+titulo "Aquí solo hay ruido sin guardar y el otro trae cambios reales: se restaura sin conflicto"
+ruido A                     # A se apaga sin guardar tras dejar una marca de leído
+poblar B "b1"; sis B guardar
+rc=0; sis A levantar || rc=$?
+igual "levantar termina bien" "${rc}" 0
+igual "A tiene lo de B" "$(leer A)" "a1,a2,b1|b1|cert-v3|restos=0"
+[ ! -f "${T}/A/sincro/CONFLICTO" ] && ok "sin conflicto" || mal "no debió registrar conflicto"
+grep -q "aquí solo cambió ruido" "${T}/A/sincronizar.log" && ok "el log explica que era ruido" || mal "falta el aviso de ruido en el log"
+igual "marca de A = copia del disco" "$(firma "${T}/A/sincro/sincronizado.txt")" "$(firma "${ACTUAL}/meta.txt")"
+
+titulo "La copia del disco solo trae ruido y aquí hay cambios reales: se mantiene lo local"
+ruido B; sis B guardar       # B solo deja ruido en la copia común
+poblar A "a3"               # A tenía cambios reales sin guardar
+antes="$(llamadas_compose A)"
+rc=0; sis A levantar || rc=$?
+igual "levantar termina bien" "${rc}" 0
+igual "A conserva sus cambios" "$(leer A)" "a1,a2,b1,a3|a3|cert-v3|restos=0"
+[ ! -f "${T}/A/sincro/CONFLICTO" ] && ok "sin conflicto" || mal "no debió registrar conflicto"
+grep -q "se mantiene el estado local" "${T}/A/sincronizar.log" && ok "el log explica que se mantiene lo local" || mal "falta el aviso de mantener en el log"
+igual "se levantó el stack" "$(llamadas_compose A)" "$((antes + 1))"
+rc=0; sis A guardar || rc=$?
+igual "guardar después sobrescribe la copia de solo ruido" "${rc}" 0
+grep -q "solo trae ruido" "${T}/A/sincronizar.log" && ok "guardar explica que pisa solo ruido" || mal "falta el aviso de guardar en el log"
+igual "marca de A = copia nueva" "$(firma "${T}/A/sincro/sincronizado.txt")" "$(firma "${ACTUAL}/meta.txt")"
+sis B levantar
+igual "B recibe los cambios de A" "$(leer B)" "a1,a2,b1,a3|a3|cert-v3|restos=0"
+
+titulo "Cambios reales en los dos lados: sigue siendo conflicto"
+poblar A "a4"               # sin guardar
+poblar B "b2"; sis B guardar
+rc=0; sis A levantar || rc=$?
+igual "levantar termina bien (con los datos locales)" "${rc}" 0
+[ -f "${T}/A/sincro/CONFLICTO" ] && ok "registra el conflicto" || mal "debió registrar conflicto"
+igual "A conserva sus datos" "$(leer A)" "a1,a2,b1,a3,a4|a4|cert-v3|restos=0"
+rc=0; sis A guardar || rc=$?
+igual "guardar no pisa la copia (código 3)" "${rc}" 3
 
 printf '\n%d comprobaciones, %d fallos.\n' "$((PASOS + FALLOS))" "${FALLOS}"
 [ "${FALLOS}" -eq 0 ]
