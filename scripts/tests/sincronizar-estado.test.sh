@@ -138,6 +138,9 @@ igual "se llamó a docker compose up" "$(llamadas_compose B)" 1
 rc=0; sis B guardar || rc=$?
 igual "guardar sin cambios termina bien" "${rc}" 0
 grep -q "Sin cambios" "${T}/B/sincronizar.log" && ok "guardar: sin cambios respecto al disco" || mal "guardar debería ver la copia al día"
+sed -i '/^db_hash_util=/d' "${T}/B/sincro/sincronizado.txt"
+sis B guardar
+grep -q '^db_hash_util=' "${T}/B/sincro/sincronizado.txt" && ok "guardar sin cambios completa la marca con db_hash_util" || mal "la marca sigue sin db_hash_util"
 
 titulo "Solo cambia Caddy en B: A lo detecta (antes lo daba por sincronizado)"
 cert B "cert-v2"
