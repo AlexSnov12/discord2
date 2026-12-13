@@ -13,6 +13,8 @@ import {
   RefreshCw,
   Settings,
   Clapperboard,
+  ShieldAlert,
+  ShieldOff,
 } from 'lucide-react';
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
@@ -38,7 +40,9 @@ interface ChannelSidebarProps {
   onJoinVoiceChannel: (channelId: number) => void;
   onLeaveVoiceChannel?: () => void;
   onSelectView: (view: ActiveView) => void;
-  onCreateChannel: (name: string, type: ChannelType) => Promise<void>;
+  onCreateChannel: (name: string, type: ChannelType, nsfw?: boolean) => Promise<void>;
+  /** Admin: marks or unmarks an existing text channel as NSFW. */
+  onSetChannelNsfw?: (channelId: number, nsfw: boolean) => Promise<void> | void;
   onDeleteChannel: (channelId: number) => Promise<void>;
   onOpenSettings?: () => void;
   onLogout: () => void;
@@ -61,12 +65,14 @@ export function ChannelSidebar({
   onLeaveVoiceChannel,
   onSelectView,
   onCreateChannel,
+  onSetChannelNsfw,
   onDeleteChannel,
   onOpenSettings,
   onLogout,
 }: ChannelSidebarProps) {
   const [creatingType, setCreatingType] = useState<ChannelType | null>(null);
   const [newName, setNewName] = useState('');
+  const [newNsfw, setNewNsfw] = useState(false);
   const [creatingError, setCreatingError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -85,8 +91,10 @@ export function ChannelSidebar({
     setBusy(true);
     setCreatingError(null);
     try {
-      await onCreateChannel(trimmed, creatingType);
+      if (creatingType === 'text' && newNsfw) await onCreateChannel(trimmed, creatingType, true);
+      else await onCreateChannel(trimmed, creatingType);
       setNewName('');
+      setNewNsfw(false);
       setCreatingType(null);
     } catch (err) {
       setCreatingError(err instanceof Error ? err.message : 'No se pudo crear el canal');
@@ -172,6 +180,7 @@ export function ChannelSidebar({
                 title="Crear canal de texto"
                 onClick={() => {
                   setCreatingType('text');
+                  setNewNsfw(false);
                   setCreatingError(null);
                 }}
               >
@@ -189,17 +198,37 @@ export function ChannelSidebar({
                 className={`channel-item ${
                   activeView === 'chat' && activeChannelId === ch.id ? 'active' : ''
                 }${unread > 0 ? ' has-unread' : ''}`}
-                aria-label={unread > 0 ? `${ch.name}, ${unread} sin leer` : undefined}
+                aria-label={
+                  ch.nsfw || unread > 0
+                    ? `${ch.name}${ch.nsfw ? ', canal NSFW' : ''}${unread > 0 ? `, ${unread} sin leer` : ''}`
+                    : undefined
+                }
                 onClick={() => onSelectTextChannel(ch.id)}
               >
                 <Hash size={17} />
                 <span className="channel-name">{ch.name}</span>
+                {ch.nsfw && (
+                  <span className="badge badge-nsfw" aria-hidden="true" title="Contenido para adultos">
+                    NSFW
+                  </span>
+                )}
                 {unread > 0 && (
                   <span className="badge badge-unread" aria-hidden="true">
                     {unread > 99 ? '99+' : unread}
                   </span>
                 )}
               </button>
+              {isAdmin && onSetChannelNsfw && (
+                <button
+                  type="button"
+                  className={`icon-btn-sm${ch.nsfw ? ' active' : ''}`}
+                  aria-label={ch.nsfw ? `Quitar la marca NSFW de ${ch.name}` : `Marcar ${ch.name} como NSFW`}
+                  title={ch.nsfw ? 'Quitar la marca NSFW' : 'Marcar como NSFW (contenido para adultos)'}
+                  onClick={() => void onSetChannelNsfw(ch.id, !ch.nsfw)}
+                >
+                  {ch.nsfw ? <ShieldOff size={14} /> : <ShieldAlert size={14} />}
+                </button>
+              )}
               {isAdmin && (
                 <button
                   type="button"
@@ -304,6 +333,19 @@ export function ChannelSidebar({
               disabled={busy}
               autoFocus
             />
+            {creatingType === 'text' && (
+              <label className="switch-field">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="ui-switch"
+                  checked={newNsfw}
+                  onChange={(e) => setNewNsfw(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>NSFW (contenido para adultos)</span>
+              </label>
+            )}
             <div className="create-channel-actions">
               <button type="submit" className="btn-primary btn-xs" disabled={busy}>
                 Crear
