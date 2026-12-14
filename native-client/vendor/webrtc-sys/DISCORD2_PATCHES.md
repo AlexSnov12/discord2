@@ -144,10 +144,11 @@ from git history.
       SFU and every receiver (Firefox uses OpenH264) negotiate and decode it. *Superseded by
       patch 14 (on by default); it never took effect anyway, because the LiveKit SDK put
       `42e01f` first in the codec preferences.*
-    - **NVENC is not in the shipped builds.** `build.rs` compiles `src/nvidia` only on Linux
+    - **NVENC build status at the time of patch 12.** `build.rs` compiled `src/nvidia` only on Linux
       when `$CUDA_HOME/include/cuda.h` exists, and the AppImage builder
       (`scripts/build-linux-desktop.sh`, Ubuntu 24.04 without CUDA) has none; Windows never
-      compiles it. The NVENC changes were syntax-checked against the vendored NVENC headers
+      compiled it at the time. See patch 15 for Windows. The NVENC changes were syntax-checked
+      against the vendored NVENC headers
       and a stub `cuda.h`, not built or run.
 
 13. **Frame upload with libyuv (audit 2, T4, block V)** (`src/vaapi/surface_upload.h`,
@@ -196,3 +197,10 @@ from git history.
     - The `VAAPI H264 encoder` log line adds `profile=` (`main` / `constrained-baseline`),
       `cabac=` and `sdp_profile=` (the negotiated `profile-level-id`).
     - Standalone test: `src/vaapi/surface_upload_test.cpp` also covers the policy header.
+
+15. **NVENC on Windows.** `DISCORD2_CUDA_WIN32_DIR` points to the pinned NVIDIA
+    redistributable with `include/cuda.h` and `lib/x64/cuda.lib`. The Windows build
+    enables the NVENC encoders and delay-loads `nvcuda.dll`. The probe loads the
+    system driver DLLs, opens a CUDA encode session, and checks its H.264 codec GUID.
+    The screen-share selector tries VAAPI first, then NVENC, then software VP8.
+    NVDEC is excluded from the Windows build.

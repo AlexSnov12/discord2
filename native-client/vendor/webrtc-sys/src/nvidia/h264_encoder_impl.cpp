@@ -227,49 +227,36 @@ int32_t NvidiaH264EncoderImpl::InitEncode(
     return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
   }
 
-  // Some NVIDIA GPUs have a limited Encode Session count.
-  // We can't get the Session count, so catching NvEncThrow to avoid the crash.
-  // refer:
-  // https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new
+  // Opening a session, querying the preset and starting the encoder can all
+  // fail. Return an error to WebRTC so it can start the software fallback.
   try {
-    if (cu_memory_type_ == CU_MEMORYTYPE_DEVICE) {
-      encoder_ = std::make_unique<NvEncoderCuda>(cu_context_, codec_.width,
-                                                 codec_.height, nv_format_, 0);
-    } else {
+    if (cu_memory_type_ != CU_MEMORYTYPE_DEVICE) {
       RTC_DCHECK_NOTREACHED();
+      return WEBRTC_VIDEO_CODEC_ERROR;
     }
-  } catch (const NVENCException& e) {
-    // todo: If Encoder initialization fails, need to notify for Managed side.
-    RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
+    encoder_ = std::make_unique<NvEncoderCuda>(cu_context_, codec_.width,
+                                               codec_.height, nv_format_, 0);
 
-  nv_initialize_params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
-  nv_encode_config_.version = NV_ENC_CONFIG_VER;
-  nv_initialize_params_.encodeConfig = &nv_encode_config_;
+    nv_initialize_params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    nv_encode_config_.version = NV_ENC_CONFIG_VER;
+    nv_initialize_params_.encodeConfig = &nv_encode_config_;
+    encoder_->CreateDefaultEncoderParams(&nv_initialize_params_,
+                                         NV_ENC_CODEC_H264_GUID,
+                                         NV_ENC_PRESET_P4_GUID,
+                                         NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
 
-  GUID encodeGuid = NV_ENC_CODEC_H264_GUID;
-  GUID presetGuid = NV_ENC_PRESET_P4_GUID;
-
-  encoder_->CreateDefaultEncoderParams(&nv_initialize_params_, encodeGuid,
-                                       presetGuid,
-                                       NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
-
-  nv_initialize_params_.bufferFormat = nv_format_;
-
-  nv_encode_config_.profileGUID = nv_profile_guid_;
-  nv_encode_config_.gopLength = NVENC_INFINITE_GOPLENGTH;
-  nv_encode_config_.frameIntervalP = 1;
-  nv_encode_config_.encodeCodecConfig.h264Config.level = nv_enc_level_;
-  nv_encode_config_.encodeCodecConfig.h264Config.idrPeriod =
-      NVENC_INFINITE_GOPLENGTH;
-  nv_encode_config_.rcParams.version = NV_ENC_RC_PARAMS_VER;
-  applied_bps_ = configuration_.target_bps;
-  applied_fps_ = RoundFps(configuration_.max_frame_rate);
-  ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,
-                  applied_fps_);
-
-  try {
+    nv_initialize_params_.bufferFormat = nv_format_;
+    nv_encode_config_.profileGUID = nv_profile_guid_;
+    nv_encode_config_.gopLength = NVENC_INFINITE_GOPLENGTH;
+    nv_encode_config_.frameIntervalP = 1;
+    nv_encode_config_.encodeCodecConfig.h264Config.level = nv_enc_level_;
+    nv_encode_config_.encodeCodecConfig.h264Config.idrPeriod =
+        NVENC_INFINITE_GOPLENGTH;
+    nv_encode_config_.rcParams.version = NV_ENC_RC_PARAMS_VER;
+    applied_bps_ = configuration_.target_bps;
+    applied_fps_ = RoundFps(configuration_.max_frame_rate);
+    ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,
+                    applied_fps_);
     encoder_->CreateEncoder(&nv_initialize_params_);
   } catch (const NVENCException& e) {
     RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();

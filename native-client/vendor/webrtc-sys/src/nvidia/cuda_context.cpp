@@ -3,18 +3,10 @@
 #include "rtc_base/checks.h"
 #include "rtc_base/logging.h"
 
-#if defined(WIN32)
+#if defined(_WIN32)
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#endif
-
-#include <iostream>
-
-#if defined(WIN32)
-static const char CUDA_DYNAMIC_LIBRARY[] = "nvcuda.dll";
-#else
-static const char CUDA_DYNAMIC_LIBRARY[] = "libcuda.so.1";
 #endif
 
 namespace livekit_ffi {
@@ -30,33 +22,28 @@ namespace livekit_ffi {
 
 #define CUCTX_CUDA_CALL_ERROR(call) \
   do {                              \
-    __CUCTX_CUDA_CALL(call, err__); \
+    __CUCTX_CUDA_CALL(call, false);  \
   } while (0)
 
-static void* s_module_ptr = nullptr;
 static const int kRequiredDriverVersion = 11000;
 
 static bool load_cuda_modules() {
-  if (s_module_ptr)
-    return true;
-
-#if defined(WIN32)
-  // dll delay load
-  HMODULE module = LoadLibrary(TEXT("nvcuda.dll"));
+#if defined(_WIN32)
+  // Keep the system driver loaded for the delay-loaded CUDA calls.
+  static const HMODULE module = LoadLibraryExW(
+      L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!module) {
     RTC_LOG(LS_INFO) << "nvcuda.dll is not found.";
     return false;
   }
-  s_module_ptr = module;
 #elif defined(__linux__)
-  s_module_ptr = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_GLOBAL);
-  if (!s_module_ptr)
+  void* module = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_GLOBAL);
+  if (!module)
     return false;
 
   // Close handle immediately because going to call `dlopen` again
   // in the implib module when cuda api called on Linux.
-  dlclose(s_module_ptr);
-  s_module_ptr = nullptr;
+  dlclose(module);
 #endif
   return true;
 }
@@ -187,14 +174,6 @@ void CudaContext::Shutdown() {
   if (cu_context_) {
     cuCtxDestroy(cu_context_);
     cu_context_ = nullptr;
-  }
-  if (s_module_ptr) {
-#if defined(WIN32)
-    FreeLibrary((HMODULE)s_module_ptr);
-#elif defined(__linux__)
-    dlclose(s_module_ptr);
-#endif
-    s_module_ptr = nullptr;
   }
 }
 

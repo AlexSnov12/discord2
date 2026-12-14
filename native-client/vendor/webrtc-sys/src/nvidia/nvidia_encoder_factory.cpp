@@ -1,6 +1,9 @@
 #include "nvidia_encoder_factory.h"
 
+#include <algorithm>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 #include "cuda_context.h"
 #include "h264_encoder_impl.h"
@@ -8,7 +11,11 @@
 #include "nvEncodeAPI.h"
 #include "rtc_base/logging.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 namespace webrtc {
 
@@ -46,18 +53,29 @@ bool NvidiaVideoEncoderFactory::IsSupported() {
   // CUDA being available does NOT imply NVENC is present. Compute-only GPUs
   // (H100, A100, etc.) have full CUDA support but no encode hardware.
   // Probe the NVENC library and try to open a session to be sure.
+#if defined(_WIN32)
+  HMODULE hModule = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr,
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
   void* hModule = dlopen("libnvidia-encode.so.1", RTLD_LAZY);
+#endif
   if (!hModule) {
-    RTC_LOG(LS_WARNING) << "NVENC library (libnvidia-encode.so.1) not found, "
-                           "hardware encoding unavailable.";
+    RTC_LOG(LS_WARNING) << "NVENC driver library is not available.";
     return false;
   }
+  const auto symbol = [hModule](const char* name) {
+#if defined(_WIN32)
+    return GetProcAddress(hModule, name);
+#else
+    return dlsym(hModule, name);
+#endif
+  };
   auto NvEncodeAPIGetMaxSupportedVersion =
-      (NVENCSTATUS(NVENCAPI*)(uint32_t*))dlsym(
-          hModule, "NvEncodeAPIGetMaxSupportedVersion");
+      reinterpret_cast<NVENCSTATUS(NVENCAPI*)(uint32_t*)>(
+          symbol("NvEncodeAPIGetMaxSupportedVersion"));
   auto NvEncodeAPICreateInstance =
-      (NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*))dlsym(
-          hModule, "NvEncodeAPICreateInstance");
+      reinterpret_cast<NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*)>(
+          symbol("NvEncodeAPICreateInstance"));
 
   bool supported = false;
 
@@ -124,8 +142,25 @@ bool NvidiaVideoEncoderFactory::IsSupported() {
         fnList.nvEncOpenEncodeSessionEx(&sessionParams, &hEncoder);
 
     if (nvStatus == NV_ENC_SUCCESS && hEncoder) {
+      uint32_t count = 0;
+      if (fnList.nvEncGetEncodeGUIDCount(hEncoder, &count) == NV_ENC_SUCCESS &&
+          count > 0) {
+        std::vector<GUID> codecs(count);
+        uint32_t written = 0;
+        if (fnList.nvEncGetEncodeGUIDs(hEncoder, codecs.data(), count, &written) ==
+                NV_ENC_SUCCESS &&
+            written <= codecs.size()) {
+          supported = std::any_of(codecs.begin(), codecs.begin() + written,
+                                  [](const GUID& codec) {
+                                    return std::memcmp(&codec, &NV_ENC_CODEC_H264_GUID,
+                                                       sizeof(GUID)) == 0;
+                                  });
+        }
+      }
       fnList.nvEncDestroyEncoder(hEncoder);
-      supported = true;
+      if (!supported) {
+        RTC_LOG(LS_WARNING) << "NVENC session did not report H.264 encoding.";
+      }
     } else {
       char deviceName[80] = {};
       cuDeviceGetName(deviceName, sizeof(deviceName), cuDevice);
@@ -137,7 +172,11 @@ bool NvidiaVideoEncoderFactory::IsSupported() {
     cuCtxDestroy(cuCtx);
   } while (false);
 
+#if defined(_WIN32)
+  FreeLibrary(hModule);
+#else
   dlclose(hModule);
+#endif
 
   if (supported) {
     RTC_LOG(LS_INFO) << "NVIDIA NVENC hardware encoder is available.";
@@ -152,11 +191,12 @@ std::unique_ptr<VideoEncoder> NvidiaVideoEncoderFactory::Create(
   for (const auto& supported_format : supported_formats_) {
     if (format.IsSameCodec(supported_format)) {
       if (!cu_context_) {
-        cu_context_ = livekit_ffi::CudaContext::GetInstance();
-        if (!cu_context_->Initialize()) {
+        auto* context = livekit_ffi::CudaContext::GetInstance();
+        if (!context->Initialize()) {
           RTC_LOG(LS_ERROR) << "Failed to initialize CUDA context.";
           return nullptr;
         }
+        cu_context_ = context;
       }
 
       if (format.name == "H264") {

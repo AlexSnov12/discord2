@@ -11,6 +11,8 @@ env:
   # libva + vaon12 (VAAPI over D3D12) for GPU H.264 screen share on AMD/Intel/NVIDIA.
   LIBVA_NUGET_VERSION: 1.0.2
   LIBVA_NUGET_SHA256: f20bc4112538faa8013fbeee9b952f1cd004fe0638ce8a50a77740276aea2133
+  CUDA_CUDART_VERSION: 12.8.90
+  CUDA_CUDART_SHA256: 4a39058fd8519444a81cfc7ae055d136f48d1a31ffa41ae255b35b2edd61e13b
 
 jobs:
   build-windows:
@@ -50,6 +52,23 @@ jobs:
         with:
           workspaces: native-client -> target
 
+      - name: Fetch CUDA headers and driver import library for NVENC
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "cuda"
+          $zip = Join-Path $env:RUNNER_TEMP "cuda-cudart.zip"
+          $archive = "cuda_cudart-windows-x86_64-$env:CUDA_CUDART_VERSION-archive"
+          Invoke-WebRequest "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/$archive.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:CUDA_CUDART_SHA256) {
+            throw "CUDA SDK checksum mismatch"
+          }
+          Expand-Archive $zip -DestinationPath $dir
+          $sdk = Join-Path $dir $archive
+          if (!(Test-Path "$sdk\include\cuda.h") -or !(Test-Path "$sdk\lib\x64\cuda.lib")) {
+            throw "CUDA SDK is missing cuda.h or cuda.lib"
+          }
+          "DISCORD2_CUDA_WIN32_DIR=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Test native client
         working-directory: native-client
         run: cargo test --locked
@@ -57,6 +76,19 @@ jobs:
       - name: Build native client (release)
         working-directory: native-client
         run: cargo build --release --locked
+
+      - name: Probe encoder fallback on the build runner
+        shell: pwsh
+        run: |
+          $engine = "native-client/target/release/$env:SIDECAR_NAME.exe"
+          & $engine --probe-video-encoder
+          if ($LASTEXITCODE -ne 0) { throw "Native encoder probe failed" }
+          $env:DISCORD2_VIDEO_ENCODER = "software"
+          $selection = & $engine --probe-video-encoder
+          $selection | Write-Output
+          if ($LASTEXITCODE -ne 0 -or $selection -notcontains 'codec=VP8 backend=Auto') {
+            throw "The software override must select VP8"
+          }
 
       - name: Stage native engine for electron-builder
         shell: pwsh

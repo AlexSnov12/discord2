@@ -135,6 +135,7 @@ Fichero: `%APPDATA%\discord2-desktop\logs\native-client.log` (rota a `native-cli
 en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
 
 1. `Screen-share encoder selected` → `available=[...]`, `codec`, `backend`. `Vaapi` = GPU (vaon12/D3D12);
+   `Nvenc` = GPU NVIDIA (NVENC directo).
    `VP8`/`Auto` = software (más CPU; se limita a 1080p30 con `DISCORD2_SOFTWARE_SHARE_MAX`).
    `Software VP8 screen share: limiting resolution/fps for CPU` confirma la caída a software.
 2. `native capture stats` (cada 5 s):
@@ -156,7 +157,8 @@ en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
    - `H.264 encoder GPU candidates`: orden en que vaon12 prueba los adaptadores.
    - `Screen-share encoder GPU selected` (al empezar a compartir): `gpu`, `vendor`, `luid`. Si dice la
      Intel, la NVIDIA no ofrece codificación H.264 por D3D12 con ese controlador (Pascal puede no tenerla):
-     probar a actualizar el controlador de NVIDIA. `none` = sin vaon12 → VP8 por software.
+     probar a actualizar el controlador de NVIDIA. `none` = sin vaon12; con NVENC disponible se elige
+     H.264 por NVIDIA y, si tampoco está disponible, VP8 por software.
      Para comparar: `DISCORD2_ENCODER_GPU=intel` / `nvidia` / `default` en el entorno del motor.
    - `Process priority class set (screen share active)` con `priority="below_normal"` al empezar y
      `normal` al parar. `DISCORD2_SHARE_PRIORITY=normal` lo desactiva para pruebas A/B.
@@ -182,10 +184,28 @@ cualquier fotograma que se retrasa en la Intel cae al siguiente intervalo (60 �
   (`native-client/src/gpu.rs`, parche 8 de `vendor/webrtc-sys/DISCORD2_PATCHES.md`).
 - Mientras se comparte, el proceso baja a prioridad «por debajo de lo normal» y los hilos de audio
   se registran en MMCSS «Pro Audio» (la voz no se resiente).
-- Media Foundation (MFT de NVENC/AMF/QSV) sería otra vía, pero es un codificador nuevo en C++ que solo
-  se puede compilar en el CI de Windows; queda pendiente si vaon12 en la NVIDIA no basta.
 - Lo que no se puede evitar con `scap`: la captura WGC y su copia a CPU siguen en la GPU que compone
   el escritorio (la Intel), a la tasa de refresco del monitor (el ritmo de fps descarta el resto).
+
+### H.264 por NVENC directo en Windows
+
+El instalador de Windows compila también el codificador NVENC del motor. Se usa cuando
+vaon12 no ofrece H.264 y el controlador de NVIDIA admite una sesión NVENC con H.264.
+El SDK de CUDA solo se necesita al compilar. El instalador usa las DLL del controlador
+de NVIDIA que ya están en Windows. Si el controlador no ofrece ninguna de las dos rutas
+de hardware, el motor selecciona VP8 por CPU.
+
+Desde la carpeta `resources/bin` de la app, comprueba la selección sin abrir una llamada:
+
+```powershell
+.\discord2-native-client.exe --probe-video-encoder
+```
+
+`codec=H264 backend=Nvenc` confirma disponibilidad y selección. Para comprobar la
+codificación efectiva, comparte un juego o vídeo con un espectador y busca `NVIDIA H264
+NVENC initialized` y `encoded_fps` mayor que cero con la implementación `NVIDIA H264 Encoder`
+en `screen-share sender stats`. El campo `hardware=true` del resumen indica lo que se
+solicitó, incluso si WebRTC acaba usando su respaldo por software.
 
 ### Calidad de imagen (2.5.1)
 
