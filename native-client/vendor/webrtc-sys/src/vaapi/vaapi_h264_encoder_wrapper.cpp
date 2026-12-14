@@ -711,7 +711,6 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
   VAEntrypoint* entrypoints;
   int num_entrypoints, slice_entrypoint;
   int support_encode = 0;
-  int major_ver, minor_ver;
   VAStatus va_status;
   uint32_t i;
 
@@ -719,13 +718,9 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
   if (!context->va_dpy) {
     return VA_STATUS_ERROR_INVALID_DISPLAY;
   }
-
-  va_status = vaInitialize(context->va_dpy, &major_ver, &minor_ver);
-
-  if (major_ver < 0 || minor_ver < 0 || va_status != VA_STATUS_SUCCESS) {
-    RTC_LOG(LS_ERROR) << "vaInitialize failed";
-    return VA_STATUS_ERROR_INVALID_DISPLAY;
-  }
+  // Discord 2: VaapiDisplay::Open() already ran vaInitialize() on this display.
+  // Initializing it again loaded a second driver instance that the single
+  // vaTerminate() in Destroy() never released (threads and memory per encoder).
 
   num_entrypoints = vaMaxNumEntrypoints(context->va_dpy);
   entrypoints = new VAEntrypoint[num_entrypoints * sizeof(*entrypoints)];
@@ -1569,6 +1564,7 @@ static int render_picture(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, pic_param_buf);
 
   va_status =
       vaRenderPicture(context->va_dpy, context->context_id, &pic_param_buf, 1);
@@ -1603,6 +1599,7 @@ static int render_packedsequence(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, packedseq_para_bufid);
 
   va_status = vaCreateBuffer(
       context->va_dpy, context->context_id, VAEncPackedHeaderDataBufferType,
@@ -1612,6 +1609,7 @@ static int render_packedsequence(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, packedseq_data_bufid);
 
   render_id[0] = packedseq_para_bufid;
   render_id[1] = packedseq_data_bufid;
@@ -1649,6 +1647,7 @@ static int render_packedpicture(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, packedpic_para_bufid);
 
   va_status = vaCreateBuffer(
       context->va_dpy, context->context_id, VAEncPackedHeaderDataBufferType,
@@ -1658,6 +1657,7 @@ static int render_packedpicture(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, packedpic_data_bufid);
   render_id[0] = packedpic_para_bufid;
   render_id[1] = packedpic_data_bufid;
   va_status =
@@ -1693,6 +1693,7 @@ static void render_packedslice(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return;
   }
+  track_misc_buffer(context, packedslice_para_bufid);
 
   va_status = vaCreateBuffer(
       context->va_dpy, context->context_id, VAEncPackedHeaderDataBufferType,
@@ -1702,6 +1703,7 @@ static void render_packedslice(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return;
   }
+  track_misc_buffer(context, packedslice_data_bufid);
   render_id[0] = packedslice_para_bufid;
   render_id[1] = packedslice_data_bufid;
   va_status =
@@ -1783,6 +1785,7 @@ static int render_slice(VA264Context* context) {
     RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
     return -1;
   }
+  track_misc_buffer(context, slice_param_buf);
 
   va_status = vaRenderPicture(context->va_dpy, context->context_id,
                               &slice_param_buf, 1);

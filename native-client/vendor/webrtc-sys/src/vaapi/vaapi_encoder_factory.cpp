@@ -94,9 +94,9 @@ bool VAAPIVideoEncoderFactory::IsSupported() {
     return false;
   }
 
-#if defined(_WIN32)
+  // Discord 2: terminate on Linux too. Without it every probe left a VA driver
+  // instance (Mesa threads and memory) alive for the life of the process.
   vaTerminate(vaapi_display.display());
-#endif
   vaapi_display.Close();
   // If we can open the VAAPI display, we consider it supported.
   std::cout << "VAAPI is supported." << std::endl;

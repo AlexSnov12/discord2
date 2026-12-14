@@ -81,9 +81,10 @@ typedef struct {
   // Discord 2: calc_poc() state, per encoder instance (was function-static).
   int poc_msb_ref;
   int poc_lsb_ref;
-  // Discord 2: misc parameter buffers rendered for the current picture, destroyed
-  // after vaEndPicture() so frequent rate updates do not leak VA buffers.
-  VABufferID misc_bufs[6];
+  // Discord 2: every parameter buffer rendered for the current picture (misc,
+  // sequence, picture, slice and packed headers), destroyed after vaEndPicture().
+  // Mesa does not free them on vaRenderPicture(), so each frame leaked ~10 KB.
+  VABufferID misc_bufs[16];
   int num_misc_bufs;
 } VA264Context;
 
