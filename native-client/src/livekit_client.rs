@@ -1591,9 +1591,8 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
 /// * On Windows: `Vaapi` runs on Microsoft's D3D12 driver (`vaon12`, any GPU with D3D12
 ///   video encode — AMD, Intel and NVIDIA alike), so `Vaapi` (vaon12) is selected ahead of
 ///   `Nvenc` even on NVIDIA GPUs when `vaon12` is available; `Nvenc` is only used if
-///   `Vaapi` is unavailable. Keeping `Vaapi` first is currently intentional because
-///   `webrtc-sys` wraps `Vaapi` in a software fallback and `vaon12` vs `Nvenc` on NVIDIA
-///   awaits benchmarks once NVENC bitrate reconfiguration is fixed (E1/E8).
+///   `Vaapi` is unavailable. Both backends have a same-codec software fallback if
+///   encoder initialization fails after selection.
 ///
 /// Machines without a reported GPU backend keep software VP8, capped by default to
 /// 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS` or `off`/`none`).
@@ -1629,7 +1628,7 @@ fn encoder_choice((codec, backend): (VideoCodec, VideoEncoderBackend)) -> crate:
     }
 }
 
-fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
+pub(crate) fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
     let available: Vec<VideoEncoderBackend> =
         VideoEncoderBackend::list_available().into_iter().collect();
     let force_software = std::env::var("DISCORD2_VIDEO_ENCODER")
@@ -1644,7 +1643,9 @@ fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
         force_software,
         "Screen-share encoder selected"
     );
-    crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
+    if chosen.1 != VideoEncoderBackend::Nvenc {
+        crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
+    }
     chosen
 }
 

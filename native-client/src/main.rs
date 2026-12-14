@@ -55,6 +55,17 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    // Allows diagnosing the installed sidecar without opening IPC or joining a call.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--probe-video-encoder")
+    {
+        gpu::configure_encoder_adapter();
+        let (codec, backend) = livekit_client::screen_share_encoder();
+        println!("codec={codec:?} backend={backend:?}");
+        return Ok(());
+    }
+
     // Before anything else reads stdin or spawns threads: the shell writes the secret there.
     let (auth, parent_pipe) = IpcAuth::from_process()?;
     let (parent_gone_tx, parent_gone_rx) = tokio::sync::oneshot::channel::<()>();

@@ -156,6 +156,32 @@ fn main() {
 
             builder.flag("/std:c++20").flag("/EHsc");
 
+            // NVENC directly through the installed NVIDIA driver. Only build-time
+            // headers/import library are needed. The engine delay-loads nvcuda.dll.
+            println!("cargo:rerun-if-env-changed=DISCORD2_CUDA_WIN32_DIR");
+            if let Some(cuda) = env::var_os("DISCORD2_CUDA_WIN32_DIR").map(PathBuf::from) {
+                let include = cuda.join("include");
+                let lib = cuda.join("lib/x64");
+                assert!(
+                    include.join("cuda.h").is_file() && lib.join("cuda.lib").is_file(),
+                    "DISCORD2_CUDA_WIN32_DIR must contain include/cuda.h and lib/x64/cuda.lib"
+                );
+                println!("cargo:rustc-link-search=native={}", lib.display());
+                println!("cargo:rustc-link-lib=dylib=cuda");
+                builder
+                    .include(include)
+                    .include("src/nvidia/NvCodec/include")
+                    .include("src/nvidia/NvCodec/NvCodec")
+                    .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoder.cpp")
+                    .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoderCuda.cpp")
+                    .file("src/nvidia/h264_encoder_impl.cpp")
+                    .file("src/nvidia/h265_encoder_impl.cpp")
+                    .file("src/nvidia/nvidia_encoder_factory.cpp")
+                    .file("src/nvidia/cuda_context.cpp")
+                    .define("NOMINMAX", None)
+                    .define("USE_NVIDIA_VIDEO_CODEC", "1");
+            }
+
             // Discord 2: VAAPI H.264 on Windows through Microsoft's D3D12 libva driver
             // (vaon12). DISCORD2_LIBVA_WIN32_DIR points at the `build/native/x64` folder of
             // the NuGet package Microsoft.Direct3D.VideoAccelerationCompatibilityPack

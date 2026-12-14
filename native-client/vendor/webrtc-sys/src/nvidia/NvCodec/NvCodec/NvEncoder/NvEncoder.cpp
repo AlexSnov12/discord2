@@ -11,7 +11,7 @@
 
 #include "NvEncoder.h"
 
-#if defined(WIN32)
+#if defined(_WIN32)
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -72,9 +72,11 @@ NvEncoder::NvEncoder(NV_ENC_DEVICE_TYPE eDeviceType,
 void NvEncoder::LoadNvEncApi() {
 #if defined(_WIN32)
 #if defined(_WIN64)
-  HMODULE hModule = LoadLibrary(TEXT("nvEncodeAPI64.dll"));
+  HMODULE hModule = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr,
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
-  HMODULE hModule = LoadLibrary(TEXT("nvEncodeAPI.dll"));
+  HMODULE hModule = LoadLibraryExW(L"nvEncodeAPI.dll", nullptr,
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
 #endif
 #else
   void* hModule = dlopen("libnvidia-encode.so.1", RTLD_LAZY);
@@ -100,6 +102,10 @@ void NvEncoder::LoadNvEncApi() {
           hModule, "NvEncodeAPIGetMaxSupportedVersion");
 #endif
 
+  if (!NvEncodeAPIGetMaxSupportedVersion) {
+    NVENC_THROW_ERROR("Cannot find NvEncodeAPIGetMaxSupportedVersion()",
+                      NV_ENC_ERR_NO_ENCODE_DEVICE);
+  }
   uint32_t version = 0;
   uint32_t currentVersion =
       (NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION;
