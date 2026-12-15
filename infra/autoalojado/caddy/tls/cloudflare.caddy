@@ -1,0 +1,4 @@
+# Reto DNS-01 con Cloudflare: el token necesita Zone > DNS > Edit en la zona del dominio.
+tls {
+	dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+}

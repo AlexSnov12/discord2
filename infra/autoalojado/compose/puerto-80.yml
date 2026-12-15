@@ -1,0 +1,6 @@
+# Certificado por reto HTTP-01 (TLS_MODE=http): Let's Encrypt comprueba el dominio en el puerto 80,
+# que debe estar abierto en el router hacia este equipo. Solo sin VPN (AirVPN no reenvía el 80).
+services:
+  gluetun:
+    ports:
+      - "80:8081/tcp"

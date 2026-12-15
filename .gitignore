@@ -32,3 +32,6 @@ cookies/
 
 # Estado local de la sincronización entre sistemas (scripts/sincronizar-estado.sh)
 .sincro/
+
+# Modo autoalojado (./instalar.sh): archivos del chat, copias y descargas por defecto.
+/datos/

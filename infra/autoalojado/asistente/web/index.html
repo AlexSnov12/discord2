@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instalar tu servidor</title>
+  <link rel="icon" href="/icono.svg" />
+  <link rel="stylesheet" href="/tokens.css" />
+  <link rel="stylesheet" href="/asistente.css" />
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="vista">
+    <header class="stage-header">
+      <img class="marca" src="/icono.svg" alt="" width="32" height="32" />
+      <h1 class="stage-title">Instalar tu servidor</h1>
+      <span class="pill-quality" id="so-pill">…</span>
+    </header>
+
+    <main class="cuerpo" id="cuerpo">
+      <div class="aviso-global" id="aviso-env" hidden></div>
+
+      <form id="form" novalidate>
+        <!-- 1. Red -->
+        <section class="tarjeta" aria-labelledby="t-red">
+          <h2 id="t-red" class="etiqueta">1 · ¿Cómo llega internet al servidor?</h2>
+          <div class="opciones" role="radiogroup" aria-labelledby="t-red">
+            <label class="opcion"><input type="radio" name="red" value="directa" />
+              <span class="opcion-titulo">Puertos abiertos</span>
+              <span class="opcion-texto">Abro unos puertos en el router de casa, o es un VPS con IP pública.</span></label>
+            <label class="opcion"><input type="radio" name="red" value="vpn" />
+              <span class="opcion-titulo">AirVPN</span>
+              <span class="opcion-texto">No puedo abrir puertos: entro por una VPN de AirVPN con puertos reenviados.</span></label>
+            <label class="opcion"><input type="radio" name="red" value="lan" />
+              <span class="opcion-titulo">Solo mi red local</span>
+              <span class="opcion-texto">Para probar o usar en casa, sin acceso desde internet.</span></label>
+          </div>
+        </section>
+
+        <!-- 2. Dominio y certificado -->
+        <section class="tarjeta" aria-labelledby="t-dom">
+          <h2 id="t-dom" class="etiqueta">2 · Dirección y certificado HTTPS</h2>
+          <div class="opciones" role="radiogroup" aria-label="Certificado" id="opciones-tls">
+            <label class="opcion" data-tls-opcion="cloudflare"><input type="radio" name="tls" value="cloudflare" />
+              <span class="opcion-titulo">Dominio en Cloudflare</span>
+              <span class="opcion-texto">Certificado por DNS con un token de API. No necesita el puerto 80.</span></label>
+            <label class="opcion" data-tls-opcion="duckdns"><input type="radio" name="tls" value="duckdns" />
+              <span class="opcion-titulo">DuckDNS</span>
+              <span class="opcion-texto">Subdominio gratis (algo.duckdns.org) que sigue tu IP.</span></label>
+            <label class="opcion" data-tls-opcion="http"><input type="radio" name="tls" value="http" />
+              <span class="opcion-titulo">Otro dominio</span>
+              <span class="opcion-texto">Tu dominio ya apunta aquí; Let's Encrypt comprueba por el puerto 80.</span></label>
+            <label class="opcion" data-tls-opcion="interno"><input type="radio" name="tls" value="interno" />
+              <span class="opcion-titulo">Sin dominio</span>
+              <span class="opcion-texto">Solo una IP: certificado propio, el navegador avisará la primera vez.</span></label>
+          </div>
+
+          <div class="campos">
+            <div class="campo ancho">
+              <label for="dominio" id="dominio-etq">Dominio</label>
+              <input id="dominio" name="dominio" autocomplete="off" spellcheck="false" placeholder="chat.midominio.com" />
+              <p class="ayuda" id="dominio-ayuda">El nombre con el que entraréis al servidor.</p>
+            </div>
+            <div class="campo" data-tls="cloudflare">
+              <label for="cloudflareToken">Token de API de Cloudflare</label>
+              <input id="cloudflareToken" name="cloudflareToken" type="password" autocomplete="off" />
+              <p class="ayuda">Mi perfil › Tokens de API › Crear token, con permiso <b>Zone › DNS › Edit</b> solo para tu dominio.</p>
+            </div>
+            <div class="campo" data-tls="cloudflare" data-si="ddns">
+              <label for="cloudflareZona">Zone ID</label>
+              <input id="cloudflareZona" name="cloudflareZona" autocomplete="off" spellcheck="false" class="mono" />
+              <p class="ayuda">Panel de Cloudflare › tu dominio › Overview, columna derecha.</p>
+            </div>
+            <div class="campo ancho" data-tls="cloudflare">
+              <label class="switch-field"><input type="checkbox" role="switch" class="ui-switch" name="ddns" />
+                <span>Mantener el registro A con mi IP pública (útil si la IP cambia)</span></label>
+            </div>
+            <div class="campo" data-tls="duckdns">
+              <label for="duckdnsToken">Token de DuckDNS</label>
+              <input id="duckdnsToken" name="duckdnsToken" type="password" autocomplete="off" />
+              <p class="ayuda">Aparece arriba en duckdns.org tras iniciar sesión.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Puertos -->
+        <section class="tarjeta" aria-labelledby="t-puertos">
+          <h2 id="t-puertos" class="etiqueta">3 · Puertos</h2>
+          <p class="nota" id="nota-puertos"></p>
+          <div class="campos tres">
+            <div class="campo">
+              <label for="puertoHttps">Web (HTTPS, TCP)</label>
+              <input id="puertoHttps" name="puertoHttps" inputmode="numeric" class="mono" />
+            </div>
+            <div class="campo">
+              <label for="puertoLivekit">Voz y vídeo (UDP y TCP)</label>
+              <input id="puertoLivekit" name="puertoLivekit" inputmode="numeric" class="mono" />
+            </div>
+            <div class="campo" data-si="neko">
+              <label for="puertoNeko">Navegador compartido (UDP y TCP)</label>
+              <input id="puertoNeko" name="puertoNeko" inputmode="numeric" class="mono" />
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. VPN -->
+        <section class="tarjeta" aria-labelledby="t-vpn" data-red="vpn">
+          <h2 id="t-vpn" class="etiqueta">4 · AirVPN (WireGuard)</h2>
+          <p class="nota">Client Area › Config Generator › WireGuard: copia los valores del archivo .conf.</p>
+          <div class="campos">
+            <div class="campo">
+              <label for="wgClavePrivada">PrivateKey</label>
+              <input id="wgClavePrivada" name="wgClavePrivada" type="password" autocomplete="off" />
+            </div>
+            <div class="campo">
+              <label for="wgClavePrecompartida">PresharedKey</label>
+              <input id="wgClavePrecompartida" name="wgClavePrecompartida" type="password" autocomplete="off" />
+            </div>
+            <div class="campo">
+              <label for="wgDirecciones">Address</label>
+              <input id="wgDirecciones" name="wgDirecciones" autocomplete="off" class="mono" placeholder="10.128.0.2/32" />
+            </div>
+            <div class="campo">
+              <label for="vpnPaises">País de los servidores</label>
+              <input id="vpnPaises" name="vpnPaises" autocomplete="off" placeholder="Switzerland" />
+            </div>
+            <div class="campo">
+              <label for="vpnServidor">Servidor fijo (opcional)</label>
+              <input id="vpnServidor" name="vpnServidor" autocomplete="off" placeholder="p. ej. Unurgunite" />
+              <p class="ayuda">Fijarlo mantiene la misma IP pública tras cada reinicio.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Extras -->
+        <section class="tarjeta" aria-labelledby="t-extra">
+          <h2 id="t-extra" class="etiqueta"><span data-red-num></span> · Actividades y ajustes</h2>
+          <div class="campos">
+            <div class="campo ancho">
+              <label class="switch-field"><input type="checkbox" role="switch" class="ui-switch" name="neko" />
+                <span>Navegador compartido (Neko). Usa unos 2 GB de RAM.</span></label>
+            </div>
+            <div class="campo" data-si="neko" data-so="linux">
+              <label class="switch-field"><input type="checkbox" role="switch" class="ui-switch" name="gpu" />
+                <span>Codificar con la GPU (VA-API)</span></label>
+            </div>
+            <div class="campo" data-si="neko gpu" data-so="linux">
+              <label for="gpuDriver">Controlador</label>
+              <select id="gpuDriver" name="gpuDriver">
+                <option value="radeonsi">AMD (radeonsi)</option>
+                <option value="iHD">Intel moderna (iHD)</option>
+                <option value="i965">Intel antigua (i965)</option>
+              </select>
+            </div>
+            <div class="campo ancho">
+              <label class="switch-field"><input type="checkbox" role="switch" class="ui-switch" name="audioProxy" />
+                <span>Relé de audio con yt-dlp (playlist y música)</span></label>
+            </div>
+            <div class="campo ancho">
+              <label class="switch-field"><input type="checkbox" role="switch" class="ui-switch" name="jellyfin" />
+                <span>Cine compartido con mi Jellyfin</span></label>
+            </div>
+            <div class="campo" data-si="jellyfin">
+              <label for="jellyfinUrl">Dirección de Jellyfin</label>
+              <input id="jellyfinUrl" name="jellyfinUrl" autocomplete="off" class="mono" placeholder="http://192.168.1.50:8096" />
+            </div>
+            <div class="campo" data-si="jellyfin">
+              <label for="jellyfinClave">Clave de API</label>
+              <input id="jellyfinClave" name="jellyfinClave" type="password" autocomplete="off" />
+              <p class="ayuda">Jellyfin › Panel de control › Claves API.</p>
+            </div>
+            <div class="campo" data-si="jellyfin">
+              <label for="jellyfinUsuario">Usuario (opcional)</label>
+              <input id="jellyfinUsuario" name="jellyfinUsuario" autocomplete="off" />
+            </div>
+            <div class="campo">
+              <label for="adminUsuario">Usuario administrador</label>
+              <input id="adminUsuario" name="adminUsuario" autocomplete="off" />
+              <p class="ayuda">Quien se registre con este nombre será admin.</p>
+            </div>
+            <div class="campo">
+              <label for="zonaHoraria">Zona horaria</label>
+              <input id="zonaHoraria" name="zonaHoraria" autocomplete="off" />
+            </div>
+            <div class="campo">
+              <label for="carpetaArchivos">Carpeta de archivos del chat</label>
+              <input id="carpetaArchivos" name="carpetaArchivos" autocomplete="off" class="mono" />
+            </div>
+            <div class="campo">
+              <label for="carpetaCopias">Carpeta de copias de seguridad</label>
+              <input id="carpetaCopias" name="carpetaCopias" autocomplete="off" class="mono" />
+              <p class="ayuda">Mejor en otro disco. Rutas relativas a la carpeta del proyecto.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="tarjeta" aria-labelledby="t-comp" id="tarjeta-resultados" hidden>
+          <h2 id="t-comp" class="etiqueta">Comprobación</h2>
+          <ul class="resultados" id="resultados" role="status" aria-live="polite"></ul>
+        </section>
+      </form>
+
+      <section class="tarjeta final" id="final" hidden aria-labelledby="t-final">
+        <h2 id="t-final" class="etiqueta">Listo</h2>
+        <p>Configuración guardada en <code>.env</code>. Vuelve a la terminal: allí sigue la instalación.</p>
+        <dl class="datos">
+          <dt>Dirección</dt><dd><code id="final-url"></code></dd>
+          <dt>Código de invitación</dt><dd><code id="final-codigo"></code></dd>
+          <dt>Administrador</dt><dd><code id="final-admin"></code></dd>
+        </dl>
+        <p class="ayuda">Regístrate con el código de invitación usando el nombre de administrador. Puedes cerrar esta pestaña.</p>
+      </section>
+    </main>
+
+    <footer class="barra" id="barra">
+      <button type="button" class="btn-danger btn-sm" id="cancelar">Cancelar</button>
+      <span class="hueco"></span>
+      <button type="button" class="btn-ghost" id="comprobar">Comprobar</button>
+      <button type="button" class="btn-primary" id="guardar">Guardar y arrancar</button>
+    </footer>
+  </div>
+</body>
+</html>

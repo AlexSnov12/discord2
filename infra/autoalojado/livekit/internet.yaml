@@ -1,0 +1,19 @@
+# LiveKit en modo autoalojado sin VPN (compose/red-directa.yml). Puertos UDP/TCP inyectados por
+# docker-compose.yml (--udp-port / --rtc.tcp_port = AIRVPN_PORT_LIVEKIT) y claves por LIVEKIT_KEYS.
+# A diferencia de infra/livekit/livekit.yaml no se limita a tun0 ni ajusta el control de congestión
+# para el túnel de AirVPN: valores por defecto de LiveKit.
+port: 7880
+prometheus_port: 6789
+
+rtc:
+  # Descubre la IP pública por STUN y la anuncia a los clientes (el router reenvía el puerto).
+  use_external_ip: true
+
+room:
+  max_participants: 20
+  empty_timeout: 300
+  departure_timeout: 20
+  enable_remote_unmute: true
+
+logging:
+  level: info

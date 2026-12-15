@@ -2,6 +2,20 @@
 
 Proyecto para montar un servidor propio de llamadas, chat y streaming de alta calidad como alternativa autoalojada a Discord.
 
+## Montar tu propio servidor
+
+Necesitas Docker. Después ejecuta el instalador:
+- **Linux, macOS o WSL:** `./instalar.sh`
+- **Windows:** doble clic en `instalar.cmd`
+
+Se abre un asistente en el navegador que pregunta:
+- cómo te llegan las conexiones (puertos abiertos, AirVPN o solo red local);
+- tu dominio y certificado (Cloudflare, DuckDNS, otro dominio o solo IP);
+- los puertos;
+- las actividades opcionales (navegador compartido, Jellyfin).
+
+Luego genera la configuración y arranca todo. Guía completa en [docs/autoalojar.md](docs/autoalojar.md).
+
 ## Objetivos iniciales
 
 - **Audio, video y transmisión de alta calidad:** Mejor bitrate, menor latencia y mayor calidad que el nivel gratuito de Discord.

@@ -1,0 +1,4 @@
+# Reto HTTP-01 de Let's Encrypt: Caddy responde en el puerto 80 (compose/puerto-80.yml).
+tls {
+	issuer acme
+}

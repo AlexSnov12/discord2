@@ -6,3 +6,6 @@ desktop/linux/AppRun text eol=lf
 *.yaml text eol=lf
 Caddyfile text eol=lf
 Dockerfile text eol=lf
+# Lanzadores de Windows: CRLF para cmd.exe y PowerShell 5.1.
+/instalar.cmd text eol=crlf
+/instalar.ps1 text eol=crlf

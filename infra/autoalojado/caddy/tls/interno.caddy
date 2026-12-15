@@ -1,0 +1,2 @@
+# Certificado de la CA interna de Caddy: para una IP o un nombre de la red local.
+tls internal
