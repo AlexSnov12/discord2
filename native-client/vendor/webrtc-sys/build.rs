@@ -179,6 +179,7 @@ fn main() {
                     .file("src/nvidia/nvidia_encoder_factory.cpp")
                     .file("src/nvidia/cuda_context.cpp")
                     .define("NOMINMAX", None)
+                    .define("WIN32_LEAN_AND_MEAN", None)
                     .define("USE_NVIDIA_VIDEO_CODEC", "1");
             }
 
