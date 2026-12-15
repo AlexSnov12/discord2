@@ -1,0 +1,54 @@
+# Caddyfile del modo autoalojado (lo monta infra/autoalojado/compose/base.yml en lugar de
+# infra/caddy/Caddyfile). Un solo dominio; el certificado depende de TLS_MODE:
+#   cloudflare  reto DNS-01 con CLOUDFLARE_API_TOKEN (no necesita los puertos 80/443)
+#   duckdns     reto DNS-01 con DUCKDNS_TOKEN
+#   http        reto HTTP-01 de Let's Encrypt (puerto 80 abierto hacia este equipo)
+#   interno     certificado propio de Caddy (solo IP o red local; el navegador avisará)
+# El bloque (discord2) es copia exacta del de infra/caddy/Caddyfile: scripts/tests/autoalojado.test.sh
+# comprueba que no se separen.
+{
+	auto_https disable_redirects
+	# El 80 de la red compartida es del contenedor frontend: el reto HTTP-01 se atiende en el 8081
+	# (compose/puerto-80.yml publica 80 -> 8081).
+	http_port 8081
+	# Al entrar por IP (modo sin dominio) el cliente no envía SNI: usar el certificado del sitio.
+	default_sni {$SITE_DOMAIN}
+}
+
+(discord2) {
+	@backend {
+		path /api/* /ws
+	}
+	handle @backend {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	handle_path /livekit/* {
+		reverse_proxy 127.0.0.1:7880
+	}
+
+	redir /neko /neko/ 308
+	handle_path /neko/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	@allowed_downloads path /download/*.AppImage /download/*.exe /download/*.blockmap /download/latest.yml /download/latest-linux.yml
+	handle @allowed_downloads {
+		uri strip_prefix /download
+		root * /srv/releases
+		header Content-Disposition attachment
+		file_server
+	}
+	handle /download/* {
+		respond "Not found" 404
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:80
+	}
+}
+
+{$SITE_DOMAIN}:{$AIRVPN_PORT_HTTPS} {
+	import /etc/caddy/tls/{$TLS_MODE}.caddy
+	import discord2
+}

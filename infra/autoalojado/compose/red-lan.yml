@@ -1,0 +1,8 @@
+# Solo red local (pruebas o una casa sin puertos abiertos): se añade encima de red-directa.yml.
+# LiveKit anuncia la IP de la LAN del servidor (SITE_DOMAIN debe ser esa IP) en vez de la pública.
+services:
+  livekit:
+    environment:
+      - NODE_IP=${SITE_DOMAIN}
+    volumes:
+      - ./infra/autoalojado/livekit/lan.yaml:/etc/livekit.yaml:ro

@@ -1,0 +1,24 @@
+# Capa común del modo autoalojado. La añade el asistente (./instalar.sh) en COMPOSE_FILE, encima de
+# docker-compose.yml, que no cambia: la instalación original (AirVPN + Cloudflare) sigue igual.
+# Requiere Docker Compose 2.24 o superior (!reset / !override).
+services:
+  caddy:
+    environment:
+      # Cómo saca Caddy el certificado: cloudflare | duckdns | http | interno (infra/autoalojado/caddy/tls/).
+      - TLS_MODE=${TLS_MODE:-cloudflare}
+    volumes:
+      # Mismo destino que en docker-compose.yml: Compose sustituye el Caddyfile original.
+      - ./infra/autoalojado/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/autoalojado/caddy/tls:/etc/caddy/tls:ro
+
+  # Navegador compartido opcional: solo arranca con el perfil «neko» en COMPOSE_PROFILES.
+  neko:
+    profiles: ["neko"]
+    # Sin GPU por defecto (codifica por CPU). La capa gpu.yml vuelve a montar /dev/dri.
+    devices: !reset []
+    environment:
+      - LIBVA_DRIVER_NAME=
+
+  # Actualizador de DNS opcional: solo con el perfil «ddns» (capas tls-cloudflare.yml / tls-duckdns.yml).
+  ddns:
+    profiles: ["ddns"]

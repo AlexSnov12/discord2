@@ -1,0 +1,33 @@
+# Sin VPN: el servidor recibe las conexiones directamente (puertos abiertos en el router, o un VPS).
+# Sustituye gluetun por un contenedor mínimo que solo aporta la red compartida y publica los puertos;
+# conserva el nombre de servicio «gluetun» para que los demás servicios (network_mode: service:gluetun),
+# sus depends_on y el vigilante sigan funcionando sin cambios.
+services:
+  gluetun:
+    image: alpine:3.22
+    container_name: discord2-red
+    entrypoint: ["sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $$!; done"]
+    command: !reset []
+    cap_add: !reset []
+    devices: !reset []
+    environment: !reset []
+    volumes: !reset []
+    ports: !override
+      - "${AIRVPN_PORT_HTTPS}:${AIRVPN_PORT_HTTPS}/tcp"
+      # LiveKit (voz y vídeo): un solo puerto para UDP y TCP.
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/udp"
+      - "${AIRVPN_PORT_LIVEKIT}:${AIRVPN_PORT_LIVEKIT}/tcp"
+      # Neko (navegador compartido). Si no se usa Neko no hace falta abrirlo en el router.
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/udp"
+      - "${AIRVPN_PORT_NEKO}:${AIRVPN_PORT_NEKO}/tcp"
+      # Sin las métricas de LiveKit (6789) en el anfitrión: chocarían con otro LiveKit del mismo equipo.
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  livekit:
+    volumes:
+      # Sin túnel tun0: LiveKit escucha en la red del contenedor y descubre la IP pública por STUN.
+      - ./infra/autoalojado/livekit/internet.yaml:/etc/livekit.yaml:ro

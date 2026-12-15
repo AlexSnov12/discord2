@@ -1,0 +1,16 @@
+# LiveKit solo para la red local (compose/red-lan.yml): sin STUN; anuncia NODE_IP (la IP de la LAN
+# del servidor, que compose/red-lan.yml toma de SITE_DOMAIN).
+port: 7880
+prometheus_port: 6789
+
+rtc:
+  use_external_ip: false
+
+room:
+  max_participants: 20
+  empty_timeout: 300
+  departure_timeout: 20
+  enable_remote_unmute: true
+
+logging:
+  level: info

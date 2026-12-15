@@ -1,0 +1,5 @@
+# Mantiene el subdominio de DuckDNS con la IP pública (perfil «ddns»).
+services:
+  ddns:
+    environment:
+      - 'CONFIG={"settings":[{"provider":"duckdns","domain":"${DUCKDNS_DOMAIN}","token":"${DUCKDNS_TOKEN}","ip_version":"ipv4"}]}'

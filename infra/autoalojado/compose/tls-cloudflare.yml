@@ -1,0 +1,6 @@
+# Mantiene el registro A de SITE_DOMAIN en Cloudflare con la IP pública (perfil «ddns»).
+# Con VPN es la IP de salida de AirVPN; sin VPN, la de casa.
+services:
+  ddns:
+    environment:
+      - 'CONFIG={"settings":[{"provider":"cloudflare","zone_identifier":"${CLOUDFLARE_ZONE_ID}","domain":"${SITE_DOMAIN}","ttl":60,"token":"${CLOUDFLARE_API_TOKEN}","ip_version":"ipv4","proxied":false}]}'

@@ -1,0 +1,7 @@
+# Neko con codificación por GPU (VA-API). Solo Linux con /dev/dri; en Windows (Docker Desktop) no existe.
+services:
+  neko:
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - LIBVA_DRIVER_NAME=${NEKO_LIBVA_DRIVER:-radeonsi}
