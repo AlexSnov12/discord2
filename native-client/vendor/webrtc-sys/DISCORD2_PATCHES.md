@@ -204,3 +204,18 @@ from git history.
     system driver DLLs, opens a CUDA encode session, and checks its H.264 codec GUID.
     The screen-share selector tries VAAPI first, then NVENC, then software VP8.
     NVDEC is excluded from the Windows build.
+
+16. **Media Foundation hardware H.264 on Windows.** The Windows build includes
+    `src/media_foundation/`. It enumerates hardware MFTs by adapter LUID
+    with MFTEnum2 when available and uses MFTEnumEx as the general fallback.
+    A low-resolution NV12 encode probe verifies that a driver actually
+    produces output before the generic `Hardware` backend is advertised.
+    The engine prefers VAAPI and NVENC, then this H.264 backend, then VP8.
+    The MFT consumes system-memory NV12 with bounded asynchronous input,
+    pending frame timestamps, bitrate changes and key-frame requests. Large
+    bitrate changes reopen the probed hardware MFT because legacy Intel
+    Quick Sync can accept a new target while continuing to encode at the old
+    bitrate. The next frame is forced to be an IDR.
+    Optional Media Foundation functions are resolved from the system DLL at
+    runtime. The existing same-codec WebRTC software fallback covers runtime
+    errors. See `docs/mediciones-pantalla-compartida.md` for verification.

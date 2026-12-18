@@ -135,7 +135,8 @@ Fichero: `%APPDATA%\discord2-desktop\logs\native-client.log` (rota a `native-cli
 en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
 
 1. `Screen-share encoder selected` → `available=[...]`, `codec`, `backend`. `Vaapi` = GPU (vaon12/D3D12);
-   `Nvenc` = GPU NVIDIA (NVENC directo).
+   `Nvenc` = GPU NVIDIA (NVENC directo). En Windows, `Hardware` sin los dos
+   anteriores = codificador H.264 de hardware de Media Foundation.
    `VP8`/`Auto` = software (más CPU; se limita a 1080p30 con `DISCORD2_SOFTWARE_SHARE_MAX`).
    `Software VP8 screen share: limiting resolution/fps for CPU` confirma la caída a software.
 2. `native capture stats` (cada 5 s):
@@ -206,6 +207,40 @@ codificación efectiva, comparte un juego o vídeo con un espectador y busca `NV
 NVENC initialized` y `encoded_fps` mayor que cero con la implementación `NVIDIA H264 Encoder`
 en `screen-share sender stats`. El campo `hardware=true` del resumen indica lo que se
 solicitó, incluso si WebRTC acaba usando su respaldo por software.
+
+### Media Foundation en Windows 10 y 11
+
+Si vaon12 y NVENC no están disponibles, el motor busca transformaciones (MFT)
+de codificación H.264 por hardware registradas por los controladores Intel, AMD
+o NVIDIA. Se consulta cada adaptador según el orden de DXGI existente
+(`DISCORD2_ENCODER_GPU`), con una búsqueda general al final. Se abre una sesión
+NV12 → H.264 de 640×360 y se exige una muestra codificada para anunciar el
+backend. Si faltan Media Foundation o controladores compatibles, se usa VP8
+por CPU. Si falla un codificador de hardware después de negociar H.264, WebRTC
+puede continuar con su respaldo H.264 por software.
+
+Con el binario de Windows recién compilado, `--probe-video-encoder` puede
+devolver `codec=H264 backend=Hardware`. Durante una transmisión real,
+`screen-share sender stats` debe mostrar `Media Foundation H264 (<nombre del
+MFT>)` y fotogramas codificados. Probar 720p30 y 1080p60, cambios de bitrate
+por congestión, petición de fotograma clave al entrar otro espectador,
+inicio/parada repetidos y equipos sin hardware de codificación. La primera
+implementación mantiene la captura I420 de WebRTC y convierte a NV12 en RAM.
+El SDK de Windows proporciona las interfaces de Media Foundation. En Windows N,
+la disponibilidad de este backend depende de los componentes multimedia instalados.
+
+Prueba local aislada en Windows 10 con Intel HD 630 + GTX 1050: el MFT de
+NVIDIA rechazó la activación y se seleccionó Intel Quick Sync. El código
+`mf_session.cpp` entregó 600 de 600 fotogramas NV12 a 1280×720, con frecuencia
+configurada de 60 fps. El Intel HD 630 aceptaba actualizaciones de bitrate
+sin aplicarlas. Se conserva la actualización directa para cambios pequeños y
+se reabre el MFT para cambios sustanciales respecto a su bitrate de arranque
+(−25 % o +50 %) o cuando el controlador rechaza la actualización. Se descartan
+los metadatos pendientes de la sesión anterior y se fuerza un fotograma clave.
+La prueba de 4 a 2 Mbps verificó que el caudal codificado se estabilizó cerca
+del objetivo nuevo. FFmpeg decodificó los 600 fotogramas sin errores.
+Falta validar el motor completo con
+MSVC y una llamada real, además de probar AMD y Windows 11.
 
 ### Calidad de imagen (2.5.1)
 

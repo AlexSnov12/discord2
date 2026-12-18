@@ -1,4 +1,4 @@
-//! GPU adapter selection for the hardware H.264 encoder and process priority while sharing.
+//! GPU adapter selection for hardware H.264 encoders and process priority while sharing.
 //!
 //! On Windows the VAAPI encoder runs on Microsoft's D3D12 libva driver (vaon12). Upstream
 //! opened it with `vaGetDisplayWin32(nullptr)`, i.e. the *default* adapter. On a hybrid laptop
@@ -28,7 +28,7 @@ use tracing::info;
 #[cfg(windows)]
 use tracing::warn;
 
-/// Env var read by `vaapi_display_win32.cpp`: ordered candidate LUIDs.
+/// Env var read by vaon12 and Media Foundation: ordered candidate LUIDs.
 pub const ADAPTER_LUIDS_ENV: &str = "DISCORD2_VAAPI_ADAPTER_LUIDS";
 /// Env var written by `vaapi_display_win32.cpp`: LUID it opened, or `default`.
 pub const ADAPTER_SELECTED_ENV: &str = "DISCORD2_VAAPI_ADAPTER_SELECTED";
@@ -184,7 +184,7 @@ pub fn enumerate_adapters() -> Vec<GpuAdapter> {
 
 static ADAPTERS: std::sync::OnceLock<Vec<GpuAdapter>> = std::sync::OnceLock::new();
 
-/// Enumerates the GPUs once, logs them and tells the vaon12 display which adapters to try.
+/// Enumerates the GPUs once, logs them and tells Windows H.264 backends which adapters to try.
 /// Must run before the first `VideoEncoderBackend::list_available()` / peer connection
 /// factory (it is called from `main`). No-op outside Windows.
 pub fn configure_encoder_adapter() {
@@ -222,9 +222,9 @@ pub fn configure_encoder_adapter() {
             info!(
                 order = ?order.iter().map(|a| format!("{} ({})", a.name, a.luid_string())).collect::<Vec<_>>(),
                 override_spec = ?override_spec,
-                "H.264 encoder GPU candidates (first with D3D12 H.264 encode wins)"
+                "H.264 encoder GPU candidates (vaon12 and Media Foundation)"
             );
-            // Read by vaapi_display_win32.cpp; set before any encoder or factory exists.
+            // Read by vaon12 and Media Foundation before any encoder or factory exists.
             std::env::set_var(ADAPTER_LUIDS_ENV, value);
         }
     }

@@ -1591,7 +1591,8 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
 /// * On Windows: `Vaapi` runs on Microsoft's D3D12 driver (`vaon12`, any GPU with D3D12
 ///   video encode — AMD, Intel and NVIDIA alike), so `Vaapi` (vaon12) is selected ahead of
 ///   `Nvenc` even on NVIDIA GPUs when `vaon12` is available; `Nvenc` is only used if
-///   `Vaapi` is unavailable. Both backends have a same-codec software fallback if
+///   `Vaapi` is unavailable. Media Foundation (`Hardware`) is the next candidate
+///   if neither is available. All three have a same-codec software fallback if
 ///   encoder initialization fails after selection.
 ///
 /// Machines without a reported GPU backend keep software VP8, capped by default to
@@ -1607,6 +1608,11 @@ fn choose_screen_share_encoder(
                 return (VideoCodec::H264, hw);
             }
         }
+    }
+    // On Windows a generic Hardware entry without VAAPI/NVENC means a
+    // hardware Media Foundation H.264 MFT was successfully probed.
+    if cfg!(windows) && !force_software && available.contains(&VideoEncoderBackend::Hardware) {
+        return (VideoCodec::H264, VideoEncoderBackend::Hardware);
     }
     (VideoCodec::VP8, VideoEncoderBackend::Auto)
 }
@@ -1643,7 +1649,7 @@ pub(crate) fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
         force_software,
         "Screen-share encoder selected"
     );
-    if chosen.1 != VideoEncoderBackend::Nvenc {
+    if chosen.1 == VideoEncoderBackend::Vaapi || chosen.1 == VideoEncoderBackend::Auto {
         crate::gpu::log_selected_encoder_adapter(&format!("{:?}", chosen.1));
     }
     chosen
@@ -2737,15 +2743,19 @@ mod tests {
             choose_screen_share_encoder(&[Auto, Software, PreEncoded, Vaapi, Hardware], false),
             (VideoCodec::H264, Vaapi)
         ));
-        // vaon12 missing or without H.264 encode: no specific backend is listed, and the
-        // generic `Hardware` entry alone must not select H.264 (it has no encoder behind it
-        // on desktop), so the share stays on software VP8.
+        // No hardware backend available: stay on software VP8.
         assert!(matches!(
             choose_screen_share_encoder(&[Auto, Software, PreEncoded], false),
             (VideoCodec::VP8, Auto)
         ));
+        let generic = choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], false);
+        if cfg!(windows) {
+            assert!(matches!(generic, (VideoCodec::H264, Hardware)));
+        } else {
+            assert!(matches!(generic, (VideoCodec::VP8, Auto)));
+        }
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], false),
+            choose_screen_share_encoder(&[Auto, Software, Hardware], true),
             (VideoCodec::VP8, Auto)
         ));
         let opts = screen_share_publish_options(

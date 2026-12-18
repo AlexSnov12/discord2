@@ -153,8 +153,14 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dxgi");
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
+            println!("cargo:rustc-link-lib=dylib=mfuuid");
 
             builder.flag("/std:c++20").flag("/EHsc");
+            builder
+                .define("NOMINMAX", None)
+                .define("WIN32_LEAN_AND_MEAN", None)
+                .file("src/media_foundation/mf_session.cpp")
+                .file("src/media_foundation/mf_encoder_factory.cpp");
 
             // NVENC directly through the installed NVIDIA driver. Only build-time
             // headers/import library are needed. The engine delay-loads nvcuda.dll.
@@ -178,8 +184,6 @@ fn main() {
                     .file("src/nvidia/h265_encoder_impl.cpp")
                     .file("src/nvidia/nvidia_encoder_factory.cpp")
                     .file("src/nvidia/cuda_context.cpp")
-                    .define("NOMINMAX", None)
-                    .define("WIN32_LEAN_AND_MEAN", None)
                     .define("USE_NVIDIA_VIDEO_CODEC", "1");
             }
 
