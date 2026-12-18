@@ -23,3 +23,8 @@ conversión exacta y deja al motor decidir el respaldo en CPU si falla. Retiene
 la textura de salida NV12, su textura de lectura y, si fuese necesaria, una
 textura de entrada auxiliar. La lectura usa el paso de fila de D3D11 para
 empaquetar los planos Y y UV, con `Unmap` garantizado tras cada `Map` exitoso.
+
+`process_texture` permite al motor usar la salida NV12 sin mapearla. La
+textura de lectura se crea bajo demanda cuando se utiliza la ruta de RAM.
+El puntero devuelto es prestado: el consumidor copia la superficie dentro
+de D3D11 antes de que el procesador pueda volver a escribirla.

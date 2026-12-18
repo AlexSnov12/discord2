@@ -410,6 +410,10 @@ pub struct CaptureCounters {
     pub staging_allocations: AtomicU64,
     #[cfg(target_os = "windows")]
     pub gpu_readbacks: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub dxgi_frames: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub dxgi_pool_full: AtomicU64,
 }
 
 impl CaptureCounters {
@@ -481,6 +485,10 @@ impl CaptureCounters {
             staging_allocations: take(&self.staging_allocations),
             #[cfg(target_os = "windows")]
             gpu_readback_fps: take(&self.gpu_readbacks) as f64 / secs,
+            #[cfg(target_os = "windows")]
+            dxgi_fps: take(&self.dxgi_frames) as f64 / secs,
+            #[cfg(target_os = "windows")]
+            dxgi_pool_full: take(&self.dxgi_pool_full),
             // More than 10 % of the admitted frames lost to a slow converter or pump.
             converter_overloaded: admitted > 0
                 && (stale_dropped + channel_full) * 10 > admitted,
@@ -511,6 +519,10 @@ pub struct CaptureReport {
     pub staging_allocations: u64,
     #[cfg(target_os = "windows")]
     pub gpu_readback_fps: f64,
+    #[cfg(target_os = "windows")]
+    pub dxgi_fps: f64,
+    #[cfg(target_os = "windows")]
+    pub dxgi_pool_full: u64,
     pub converter_overloaded: bool,
 }
 

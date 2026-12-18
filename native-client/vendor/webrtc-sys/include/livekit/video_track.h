@@ -30,6 +30,9 @@
 #include "rtc_base/synchronization/mutex.h"
 #include "rtc_base/timestamp_aligner.h"
 #include "rust/cxx.h"
+#ifdef _WIN32
+#include "livekit/dxgi_frame.h"
+#endif
 
 namespace livekit_ffi {
 class VideoTrack;
@@ -121,6 +124,9 @@ class VideoTrackSource {
     mutable webrtc::Mutex mutex_;
     webrtc::TimestampAligner timestamp_aligner_;
     VideoResolution resolution_;
+#ifdef _WIN32
+    std::unique_ptr<DxgiScaler> dxgi_scaler_;
+#endif
     std::shared_ptr<PacketTrailerHandler> packet_trailer_handler_;
     std::shared_ptr<std::atomic<bool>> keyframe_request_flag_ =
         std::make_shared<std::atomic<bool>>(false);

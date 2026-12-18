@@ -24,6 +24,9 @@
 #include "api/video/i010_buffer.h"
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame_buffer.h"
+#ifdef _WIN32
+#include "livekit/dxgi_frame.h"
+#endif
 
 namespace livekit_ffi {
 class VideoFrameBuffer;
@@ -79,6 +82,10 @@ class VideoFrameBuffer {
  protected:
   webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer_;
 };
+
+#ifdef _WIN32
+std::unique_ptr<VideoFrameBuffer> new_dxgi_video_buffer(const std::shared_ptr<DxgiFrame>& frame);
+#endif
 
 class PlanarYuvBuffer : public VideoFrameBuffer {
  public:

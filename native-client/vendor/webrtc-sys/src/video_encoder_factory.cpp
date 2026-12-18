@@ -71,6 +71,13 @@ namespace {
 constexpr char kBackendParameter[] = "x-livekit-video-encoder-backend";
 constexpr char kPreferredHwEncoderEnv[] = "LIVEKIT_PREFERRED_HW_ENCODER";
 
+#if defined(_WIN32)
+bool PreferMediaFoundation() {
+  const char* setting = std::getenv("DISCORD2_VIDEO_ENCODER");
+  return setting && std::string_view(setting) == "media-foundation";
+}
+#endif
+
 enum class PreferredHwEncoder {
   kNvenc,
   kVaapi,
@@ -340,6 +347,15 @@ rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   backends.push_back(VideoEncoderBackend::Software);
   backends.push_back(VideoEncoderBackend::PreEncoded);
 
+#if defined(_WIN32)
+  // Explicit diagnostic selection lets the DXGI path be exercised even on
+  // systems with NVENC/vaon12. Normal automatic priority stays unchanged.
+  if (PreferMediaFoundation() && webrtc::MediaFoundationEncoderFactory::IsSupported()) {
+    backends.push_back(VideoEncoderBackend::Hardware);
+    return backends;
+  }
+#endif
+
   bool has_hardware_backend = false;
   bool hardware_backend_listed = false;
 
@@ -409,6 +425,14 @@ VideoEncoderFactory::InternalFactory::InternalFactory() {
 
   AddJetsonFactory(factories_);
 
+#if defined(_WIN32)
+  const bool prefer_mf = PreferMediaFoundation() && webrtc::MediaFoundationEncoderFactory::IsSupported();
+  if (prefer_mf) {
+    AddBackendFactory(factories_, VideoEncoderBackend::Hardware,
+        std::make_unique<webrtc::MediaFoundationEncoderFactory>());
+  }
+#endif
+
   const PreferredHwEncoderConfig preferred_hw_encoder =
       GetPreferredHwEncoderConfig();
   if (preferred_hw_encoder.encoder == PreferredHwEncoder::kVaapi) {
@@ -421,7 +445,7 @@ VideoEncoderFactory::InternalFactory::InternalFactory() {
 #if defined(_WIN32)
   // Hardware is the SDK's generic backend. On Windows it also represents the
   // Media Foundation H.264 MFT, after the existing vendor-specific factories.
-  if (webrtc::MediaFoundationEncoderFactory::IsSupported()) {
+  if (!prefer_mf && webrtc::MediaFoundationEncoderFactory::IsSupported()) {
     AddBackendFactory(factories_, VideoEncoderBackend::Hardware,
         std::make_unique<webrtc::MediaFoundationEncoderFactory>());
   }

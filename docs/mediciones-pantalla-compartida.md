@@ -198,6 +198,56 @@ del margen de cuatro niveles de la prueba sintética respecto de libyuv.
 Queda pendiente la ejecución del test Rust en el entorno MSVC completo y una
 llamada real para medir CPU, RAM y fps.
 
+### Windows: superficies NV12 directamente a Media Foundation (fase 3.1)
+
+Cuando el codificador que se seleccionó es Media Foundation, WGC puede conservar
+la salida NV12 de la fase anterior en D3D11. Se entrega mediante `kNative` de
+WebRTC y se usa `IMFDXGIDeviceManager` con el mismo dispositivo de captura.
+La búsqueda del MFT DXGI se restringe al LUID de ese adaptador y exige
+`MF_SA_D3D11_AWARE`. Cada muestra se crea con `MFCreateDXGISurfaceBuffer` e
+`IMFTrackedSample`. La textura permanece ocupada hasta que el MFT libera la
+muestra. El pool se limita a 16 superficies por tamaño y descarta fotogramas
+si todas están en uso. El fotograma de repetición estático conserva su
+referencia, y los cambios de resolución no destruyen superficies todavía usadas.
+
+El escalado NV12 de las capas simulcast se efectúa en D3D11 si el controlador
+admite la transformación. El adaptador de WebRTC también puede escalar una
+superficie completa en GPU. Los recortes reales y la vista previa BMP pueden
+requerir lectura a CPU, igual que cualquier codificador que pida I420. Si el
+MFT rechaza las superficies, se reabre el codificador de memoria con un
+fotograma clave y se continúa la transmisión. NVENC y vaon12 conservan sus
+rutas anteriores; la entrada directa de esos codificadores es otra etapa.
+
+`DISCORD2_WGC_GPU_DIRECT=0` desactiva la fase 3.1, dejando activa la segunda
+fase salvo que se desactive también la conversión GPU. Para probarla en un
+equipo que selecciona NVENC o vaon12 por prioridad, iniciar el motor con
+`DISCORD2_VIDEO_ENCODER=media-foundation`. El selector conserva la prioridad
+automática habitual si no se solicita este modo o no hay un MFT utilizable.
+En una llamada real:
+
+- `dxgi_fps` en `native capture stats` indica fotogramas enviados desde la
+  captura mediante texturas nativas. `dxgi_pool_full` cuenta descartes por
+  contrapresión y las métricas de readback de la captura deberían acercarse
+  a cero en la ruta directa. Estas métricas no incluyen lecturas solicitadas
+  después por WebRTC, vistas previas o fallbacks del codificador.
+- `Media Foundation H264 DXGI (...) accepted a GPU NV12 surface` confirma que
+  el MFT aceptó una muestra DXGI. Comparar `encoded_fps`, bitrate, capas activas,
+  CPU, memoria y vídeo recibido con la segunda fase forzada.
+- `Media Foundation DXGI unavailable` indica que el MFT volvió a NV12 en
+  memoria. `WGC DXGI transport unavailable` indica la vuelta a la fase 2 en
+  la captura. El nombre del codificador en las estadísticas distingue DXGI
+  de Media Foundation con memoria. Probar además iniciar/detener, reanudar
+  espectadores, cambios de tamaño y bitrate y clientes en Windows 10 y 11.
+
+La prueba local independiente de las API en Windows 10 verificó un MFT
+Intel HD 630 con superficies NV12 DXGI de 640×360: 64 muestras enviadas,
+60 fotogramas H.264 recibidos y 64 muestras liberadas tras cerrar el flujo.
+También se verificó el escalado NV12 en ese dispositivo con tres combinaciones
+de tamaño y cuatro colores, sin diferencias respecto a los valores de entrada.
+El adaptador NVIDIA GTX 1050 no ofreció un MFT D3D11-aware utilizable en esa
+prueba. Se conserva la ruta alternativa para dicho caso. Estas comprobaciones
+no sustituyen una llamada real con el motor completo.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 

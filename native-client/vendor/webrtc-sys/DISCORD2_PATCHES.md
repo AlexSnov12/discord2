@@ -219,3 +219,24 @@ from git history.
     Optional Media Foundation functions are resolved from the system DLL at
     runtime. The existing same-codec WebRTC software fallback covers runtime
     errors. See `docs/mediciones-pantalla-compartida.md` for verification.
+
+## Windows: superficies DXGI para Media Foundation
+
+`dxgi_frame.cpp` mantiene pools acotados de texturas NV12 y escala las capas
+en la GPU. `DxgiVideoFrameBuffer` transporta la propiedad como `kNative`, con
+conversión I420 bajo demanda. Media Foundation negocia el MFT del adaptador
+de la textura, configura su administrador DXGI y conserva cada superficie
+mediante el callback de `IMFTrackedSample`. Si falla, se reabre la ruta de
+memoria y se fuerza un fotograma clave. Se conserva la adaptación de WebRTC.
+
+Prueba de hardware independiente (`test/dxgi_media_foundation_test.cc`), en
+una consola MSVC desde este directorio:
+
+```powershell
+cl /std:c++20 /EHsc /DNOMINMAX /Iinclude test/dxgi_media_foundation_test.cc src/dxgi_frame.cpp src/media_foundation/mf_session.cpp /link d3d11.lib dxgi.lib ole32.lib oleaut32.lib mfuuid.lib strmiids.lib
+.\dxgi_media_foundation_test.exe
+```
+
+Comprueba saturación/reutilización del pool, escalado NV12 y emisión de 60
+fotogramas mediante Media Foundation; devuelve 77 si el hardware no admite
+la ruta necesaria.

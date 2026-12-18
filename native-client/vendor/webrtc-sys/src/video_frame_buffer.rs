@@ -45,6 +45,22 @@ pub mod ffi {
         type NV12Buffer;
         type PlatformImageBuffer;
 
+        #[cfg(target_os = "windows")]
+        type DxgiFrame;
+        #[cfg(target_os = "windows")]
+        type DxgiFramePool;
+        #[cfg(target_os = "windows")]
+        fn new_dxgi_frame_pool() -> UniquePtr<DxgiFramePool>;
+        #[cfg(target_os = "windows")]
+        #[cxx_name = "Copy"]
+        unsafe fn copy_dxgi_frame(self: Pin<&mut DxgiFramePool>, texture_address: usize, status: &mut i32) -> SharedPtr<DxgiFrame>;
+        #[cfg(target_os = "windows")]
+        fn width(self: &DxgiFrame) -> u32;
+        #[cfg(target_os = "windows")]
+        fn height(self: &DxgiFrame) -> u32;
+        #[cfg(target_os = "windows")]
+        fn new_dxgi_video_buffer(frame: &SharedPtr<DxgiFrame>) -> UniquePtr<VideoFrameBuffer>;
+
         fn buffer_type(self: &VideoFrameBuffer) -> VideoFrameBufferType;
         fn width(self: &VideoFrameBuffer) -> u32;
         fn height(self: &VideoFrameBuffer) -> u32;
@@ -178,3 +194,7 @@ impl_thread_safety!(ffi::I422Buffer, Send + Sync);
 impl_thread_safety!(ffi::I444Buffer, Send + Sync);
 impl_thread_safety!(ffi::I010Buffer, Send + Sync);
 impl_thread_safety!(ffi::NV12Buffer, Send + Sync);
+#[cfg(target_os = "windows")]
+impl_thread_safety!(ffi::DxgiFrame, Send + Sync);
+#[cfg(target_os = "windows")]
+impl_thread_safety!(ffi::DxgiFramePool, Send);

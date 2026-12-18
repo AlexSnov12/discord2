@@ -29,6 +29,7 @@ use super::{
 
 struct CaptureFlags {
     fps: u32,
+    direct_gpu: bool,
     max_width: u32,
     max_height: u32,
     resolution_cap: ResolutionCap,
@@ -45,6 +46,7 @@ struct CaptureHandler {
     pacer: FramePacer,
     readback: StagingReadback,
     gpu_readback: Option<GpuVideoReadback>,
+    dxgi_pool: Option<livekit::webrtc::native::DxgiFramePool>,
     failures: FailureStreak,
 }
 
@@ -52,7 +54,7 @@ impl CaptureHandler {
     fn read_pixels(
         &mut self,
         frame: &Frame<'_>,
-    ) -> Result<(PendingPixels, ReadbackInfo), windows_capture::frame::Error> {
+    ) -> Result<Option<(PendingPixels, Option<ReadbackInfo>)>, windows_capture::frame::Error> {
         let mut data = Vec::new();
         if let Some(gpu) = &mut self.gpu_readback {
             let (max_w, max_h) = self.flags.resolution_cap.bounds(
@@ -60,16 +62,33 @@ impl CaptureHandler {
                 self.flags.max_height,
             );
             let (width, height) = fit_target_dimensions(frame.width(), frame.height(), max_w, max_h);
+            if let Some(pool) = &mut self.dxgi_pool {
+                match gpu.process_texture(frame, width, height, self.flags.fps) {
+                    Ok(address) => match unsafe { pool.copy(address) } {
+                        Ok(Some(texture)) => {
+                            self.flags.counters.dxgi_frames.fetch_add(1, Relaxed);
+                            return Ok(Some((PendingPixels::Dxgi(texture), None)));
+                        }
+                        Ok(None) => {
+                            self.flags.counters.dxgi_pool_full.fetch_add(1, Relaxed);
+                            return Ok(None);
+                        }
+                        Err(hr) => warn!(hresult = hr, "WGC DXGI transport unavailable; using NV12 readback"),
+                    },
+                    Err(err) => warn!(error = %err, "WGC DXGI conversion unavailable; using readback"),
+                }
+                self.dxgi_pool = None;
+            }
             match gpu.read(frame, width, height, self.flags.fps, &mut data) {
                 Ok(result) => {
                     if result.recreated {
                         info!(width, height, "WGC GPU conversion: D3D11 BGRA to NV12");
                     }
                     self.flags.counters.gpu_readbacks.fetch_add(1, Relaxed);
-                    return Ok((
+                    return Ok(Some((
                         PendingPixels::Nv12 { width, height, data },
-                        result,
-                    ));
+                        Some(result),
+                    )));
                 }
                 Err(err) => {
                     // Retry the very same frame through the known CPU path.
@@ -81,7 +100,7 @@ impl CaptureHandler {
             }
         }
         let result = self.readback.read(frame, &mut data)?;
-        Ok((PendingPixels::Bgra(data), result))
+        Ok(Some((PendingPixels::Bgra(data), Some(result))))
     }
 }
 
@@ -90,12 +109,15 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     type Error = anyhow::Error;
 
     fn new(context: CaptureContext<Self::Flags>) -> Result<Self> {
+        let gpu_enabled = std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() != Ok("0");
+        let direct = gpu_enabled && context.flags.direct_gpu &&
+            std::env::var("DISCORD2_WGC_GPU_DIRECT").as_deref() != Ok("0");
         Ok(Self {
             pacer: FramePacer::new(context.flags.fps),
             flags: context.flags,
             readback: StagingReadback::default(),
-            gpu_readback: (std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() != Ok("0"))
-                .then(GpuVideoReadback::default),
+            gpu_readback: gpu_enabled.then(GpuVideoReadback::default),
+            dxgi_pool: direct.then(livekit::webrtc::native::DxgiFramePool::default),
             failures: FailureStreak::default(),
         })
     }
@@ -125,10 +147,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
 
         let (pixels, result) = match self.read_pixels(frame) {
-            Ok(result) => {
+            Ok(Some(result)) => {
                 self.failures.reset();
                 result
             }
+            Ok(None) => return Ok(()),
             Err(err) => {
                 if self.failures.record(received) {
                     self.flags.slot.close();
@@ -140,11 +163,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 return Ok(());
             }
         };
-        self.flags.counters.record_readback(
-            result.bytes,
-            received.elapsed(),
-            result.recreated,
-        );
+        if let Some(result) = result {
+            self.flags.counters.record_readback(result.bytes, received.elapsed(), result.recreated);
+        }
         // No unbounded scap channel between the compositor and this mailbox.
         // A slow converter sees the newest available admitted frame.
         if self.flags.slot.put(PendingFrame {
@@ -216,6 +237,7 @@ pub(super) fn run_capture_thread(
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     running: Arc<AtomicBool>,
     ready_tx: &std::sync::mpsc::Sender<Result<()>>,
+    direct_gpu: bool,
 ) -> Result<()> {
     let slot = Arc::new(LatestSlot::new());
     let counters = Arc::new(CaptureCounters::default());
@@ -223,6 +245,7 @@ pub(super) fn run_capture_thread(
     let rest_mode = CaptureRestMode::from_env();
     let flags = CaptureFlags {
         fps: config.fps.max(1),
+        direct_gpu,
         max_width: if config.width == 0 { u32::MAX } else { config.width },
         max_height: if config.height == 0 { u32::MAX } else { config.height },
         resolution_cap: config.resolution_cap.clone(),

@@ -1,4 +1,5 @@
 #include "mf_session.h"
+#include "livekit/dxgi_frame.h"
 
 #include <windows.h>
 #include <mfapi.h>
@@ -7,6 +8,7 @@
 #include <mftransform.h>
 #include <codecapi.h>
 #include <strmif.h>
+#include <dxgi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +17,7 @@
 #include <limits>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -55,6 +58,35 @@ class ComApartment {
   HRESULT hr_;
 };
 
+// IMFTrackedSample calls this when the actual sample is released by the MFT.
+// Keeping the pool lease here prevents texture reuse while encoding is pending.
+class SurfaceLease final : public IMFAsyncCallback {
+ public:
+  explicit SurfaceLease(std::shared_ptr<DxgiFrame> frame) : frame_(std::move(frame)) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    if (!IsEqualIID(iid, IID_IUnknown) && !IsEqualIID(iid, __uuidof(IMFAsyncCallback))) return E_NOINTERFACE;
+    *out = static_cast<IMFAsyncCallback*>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG refs = --refs_;
+    if (!refs) delete this;
+    return refs;
+  }
+  HRESULT STDMETHODCALLTYPE GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Invoke(IMFAsyncResult*) override {
+    frame_.reset();
+    return S_OK;
+  }
+ private:
+  std::atomic<ULONG> refs_{1};
+  std::shared_ptr<DxgiFrame> frame_;
+};
+
 // Optional on Windows N without Media Feature Pack. Resolve only from the
 // system directory and keep the DLL loaded for the lifetime of the process.
 struct MfApi {
@@ -70,6 +102,10 @@ struct MfApi {
   decltype(&MFCreateSample) sample = Get<decltype(sample)>("MFCreateSample");
   decltype(&MFCreateAlignedMemoryBuffer) aligned_buffer =
       Get<decltype(aligned_buffer)>("MFCreateAlignedMemoryBuffer");
+  decltype(&MFCreateDXGIDeviceManager) device_manager = Get<decltype(device_manager)>("MFCreateDXGIDeviceManager");
+  decltype(&MFCreateDXGISurfaceBuffer) surface_buffer = Get<decltype(surface_buffer)>("MFCreateDXGISurfaceBuffer");
+  using TrackedSample = HRESULT (WINAPI*)(IMFTrackedSample**);
+  TrackedSample tracked_sample = Get<TrackedSample>("MFCreateTrackedSample");
   decltype(&MFTEnumEx) enumerate = Get<decltype(enumerate)>("MFTEnumEx");
   using Enum2 = HRESULT (WINAPI*)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*,
       const MFT_REGISTER_TYPE_INFO*, IMFAttributes*, IMFActivate***, UINT32*);
@@ -205,6 +241,8 @@ struct MfSession::Impl {
   ComPtr<IMFTransform> transform;
   ComPtr<IMFMediaEventGenerator> events;
   ComPtr<ICodecAPI> codec;
+  ComPtr<ID3D11Device> dxgi_device;
+  ComPtr<IMFDXGIDeviceManager> dxgi_manager;
   DWORD input_id = 0, output_id = 0;
   MFT_OUTPUT_STREAM_INFO output_info{};
   MFT_INPUT_STREAM_INFO input_info{};
@@ -230,6 +268,8 @@ struct MfSession::Impl {
       transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
       transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
     }
+    if (transform && dxgi_manager)
+      transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
     events.reset();
     codec.reset();
     // Hardware MFTs implement IMFShutdown. Closing the activation also releases
@@ -237,6 +277,8 @@ struct MfSession::Impl {
     if (activation) activation->ShutdownObject();
     transform.reset();
     activation.reset();
+    dxgi_manager.reset();
+    dxgi_device.reset();
     streaming = false;
     first_input = true;
     input_requests = 0;
@@ -259,7 +301,7 @@ struct MfSession::Impl {
   }
 
   bool Configure(ComPtr<IMFActivate> candidate, uint32_t width, uint32_t height,
-                 uint32_t fps, uint32_t bitrate) {
+                 uint32_t fps, uint32_t bitrate, ID3D11Device* device) {
     CloseEncoder();
     activation = std::move(candidate);
     name = FriendlyName(activation.get());
@@ -271,6 +313,19 @@ struct MfSession::Impl {
         Failed(transform->QueryInterface(__uuidof(IMFMediaEventGenerator), events.PutVoid()), "event generator") ||
         Failed(transform->QueryInterface(IID_ICodecAPI, codec.PutVoid()), "ICodecAPI"))
       return false;
+    if (device) {
+      const auto& api = Api();
+      UINT32 aware = 0;
+      UINT reset_token = 0;
+      if (!api.device_manager || !api.surface_buffer || !api.tracked_sample ||
+          FAILED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware)) || !aware ||
+          Failed(api.device_manager(&reset_token, dxgi_manager.Put()), "DXGI device manager") ||
+          Failed(dxgi_manager->ResetDevice(device, reset_token), "DXGI ResetDevice") ||
+          Failed(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+              reinterpret_cast<ULONG_PTR>(dxgi_manager.get())), "set D3D manager")) return false;
+      device->AddRef();
+      dxgi_device.reset(device);
+    }
     DWORD inputs = 0, outputs = 0;
     if (FAILED(transform->GetStreamCount(&inputs, &outputs)) || inputs != 1 || outputs != 1)
       return false;
@@ -390,8 +445,20 @@ bool MfSession::Open(uint32_t width, uint32_t height, uint32_t fps, uint32_t bit
   return OpenInternal(width, height, fps, bitrate, false);
 }
 
+bool MfSession::OpenDxgi(uint32_t width, uint32_t height, uint32_t fps,
+                         uint32_t bitrate, ID3D11Device* device) {
+  if (!device) return false;
+  device->AddRef();
+  ComPtr<ID3D11Device> keep_alive(device);
+  return OpenInternal(width, height, fps, bitrate, false, device);
+}
+
+ID3D11Device* MfSession::DxgiDevice() const {
+  return impl_ ? impl_->dxgi_device.get() : nullptr;
+}
+
 bool MfSession::OpenInternal(uint32_t width, uint32_t height, uint32_t fps,
-                             uint32_t bitrate, bool verify_output) {
+                             uint32_t bitrate, bool verify_output, ID3D11Device* device) {
   impl_.reset();
   ComApartment apartment;
   const auto& api = Api();
@@ -412,7 +479,7 @@ bool MfSession::OpenInternal(uint32_t width, uint32_t height, uint32_t fps,
   auto try_adapters = [&](const LUID* luid, const std::string* only_name = nullptr) {
     for (auto& candidate : Enumerate(luid)) {
       if (only_name && FriendlyName(candidate.get()) != *only_name) continue;
-      if (!impl->Configure(std::move(candidate), width, height, fps, bitrate)) {
+      if (!impl->Configure(std::move(candidate), width, height, fps, bitrate, device)) {
         std::clog << "Media Foundation: " << impl->name << " rejected the configuration\n";
         continue;
       }
@@ -441,6 +508,18 @@ bool MfSession::OpenInternal(uint32_t width, uint32_t height, uint32_t fps,
     }
     return false;
   };
+  if (device) {
+    // A D3D11 texture is valid only on its own adapter. Do not fall through
+    // to the general MFT list, which may select the other GPU in a laptop.
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (FAILED(device->QueryInterface(__uuidof(IDXGIDevice), dxgi.PutVoid())) ||
+        FAILED(dxgi->GetAdapter(adapter.Put())) || FAILED(adapter->GetDesc(&desc)) ||
+        !try_adapters(&desc.AdapterLuid)) return false;
+    impl_ = std::move(impl);
+    return true;
+  }
   // Prefer the MFT that actually produced video, not one that merely accepted
   // its input/output types. A second search allows for changed session limits,
   // resolutions or disconnected adapters.
@@ -500,16 +579,36 @@ MfRateUpdate MfSession::SetBitrate(uint32_t bitrate) {
   const auto height = impl_->height;
   const auto fps = impl_->fps;
   std::clog << "Media Foundation: reopening H.264 MFT for " << bitrate << " bps\n";
+  if (auto* device = DxgiDevice()) {
+    if (OpenDxgi(width, height, fps, bitrate, device)) return MfRateUpdate::Reopened;
+    std::clog << "Media Foundation: DXGI reopen failed, falling back to system memory\n";
+  }
   return Open(width, height, fps, bitrate) ? MfRateUpdate::Reopened : MfRateUpdate::Failed;
 }
 
 bool MfSession::Encode(const std::vector<uint8_t>& nv12, int64_t timestamp,
                        int64_t duration, bool key_frame, bool& accepted,
                        std::vector<MfEncodedFrame>& output, int wait_ms) {
+  return EncodeInput(&nv12, {}, timestamp, duration, key_frame, accepted, output, wait_ms);
+}
+
+bool MfSession::EncodeDxgi(const std::shared_ptr<DxgiFrame>& frame, int64_t timestamp,
+                           int64_t duration, bool key_frame, bool& accepted,
+                           std::vector<MfEncodedFrame>& output, int wait_ms) {
+  return EncodeInput(nullptr, frame, timestamp, duration, key_frame, accepted, output, wait_ms);
+}
+
+bool MfSession::EncodeInput(const std::vector<uint8_t>* nv12, const std::shared_ptr<DxgiFrame>& dxgi,
+                           int64_t timestamp, int64_t duration, bool key_frame, bool& accepted,
+                           std::vector<MfEncodedFrame>& output, int wait_ms) {
   ComApartment apartment;
   accepted = false;
-  if (!apartment.valid() || !impl_ || nv12.size() != impl_->frame_size) return false;
+  if (!apartment.valid() || !impl_) return false;
   auto& s = *impl_;
+  if (dxgi) {
+    if (dxgi->device() != s.dxgi_device.get() || dxgi->width() != s.width || dxgi->height() != s.height)
+      return false;
+  } else if (!nv12 || s.dxgi_device || nv12->size() != s.frame_size) return false;
   const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
   do {
     if (!s.Pump(output)) return false;
@@ -522,15 +621,25 @@ bool MfSession::Encode(const std::vector<uint8_t>& nv12, int64_t timestamp,
   ComPtr<IMFSample> sample;
   ComPtr<IMFMediaBuffer> buffer;
   const auto& api = Api();
-  if (FAILED(api.sample(sample.Put())) ||
-      FAILED(api.aligned_buffer(std::max<DWORD>(static_cast<DWORD>(nv12.size()), s.input_info.cbSize),
+  if (dxgi) {
+    ComPtr<IMFTrackedSample> tracked;
+    if (Failed(api.tracked_sample(tracked.Put()), "tracked sample") ||
+        Failed(tracked->QueryInterface(__uuidof(IMFSample), sample.PutVoid()), "tracked IMFSample") ||
+        Failed(api.surface_buffer(__uuidof(ID3D11Texture2D), dxgi->texture(), 0, FALSE, buffer.Put()),
+               "DXGI surface buffer")) return false;
+    ComPtr<IMFAsyncCallback> lease(new (std::nothrow) SurfaceLease(dxgi));
+    if (!lease || Failed(tracked->SetAllocator(lease.get(), nullptr), "track DXGI sample")) return false;
+  } else {
+    if (FAILED(api.sample(sample.Put())) ||
+      FAILED(api.aligned_buffer(std::max<DWORD>(static_cast<DWORD>(nv12->size()), s.input_info.cbSize),
           s.input_info.cbAlignment ? s.input_info.cbAlignment - 1 : 0, buffer.Put())))
-    return false;
-  BYTE* bytes = nullptr;
-  if (FAILED(buffer->Lock(&bytes, nullptr, nullptr))) return false;
-  std::memcpy(bytes, nv12.data(), nv12.size());
-  buffer->Unlock();
-  if (FAILED(buffer->SetCurrentLength(static_cast<DWORD>(nv12.size()))) ||
+      return false;
+    BYTE* bytes = nullptr;
+    if (FAILED(buffer->Lock(&bytes, nullptr, nullptr))) return false;
+    std::memcpy(bytes, nv12->data(), nv12->size());
+    buffer->Unlock();
+  }
+  if (FAILED(buffer->SetCurrentLength(static_cast<DWORD>(s.frame_size))) ||
       FAILED(sample->AddBuffer(buffer.get())) ||
       FAILED(sample->SetSampleTime(timestamp)) || FAILED(sample->SetSampleDuration(duration)) ||
       (s.first_input && FAILED(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE))) ||

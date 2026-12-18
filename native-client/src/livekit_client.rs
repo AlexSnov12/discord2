@@ -801,9 +801,10 @@ impl LiveKitClient {
         let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
         let capture_cfg = config.clone();
         let application_audio = audio_mode == ScreenShareAudioMode::Application;
+        let direct_gpu = cfg!(target_os = "windows") && encoder.1 == VideoEncoderBackend::Hardware;
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut capture_session =
-            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio))
+            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio, direct_gpu))
                 .await
                 .map_err(|e| anyhow!("Screen capture start task panicked: {e}"))?
                 .context("Failed to start native screen capture")?;
@@ -1897,6 +1898,16 @@ async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_al
 
 /// Hands one I420 frame to the encoder. Returns `false` for malformed frames.
 fn push_frame(video_source: &NativeVideoSource, frame: &CapturedI420Frame) -> bool {
+    #[cfg(target_os = "windows")]
+    if let Some(texture) = &frame.dxgi {
+        video_source.capture_frame(&VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: frame.timestamp_us as i64,
+            frame_metadata: None,
+            buffer: texture.video_buffer(),
+        });
+        return true;
+    }
     let Some(buffer) = i420_buffer_from_frame(frame) else {
         warn!(
             width = frame.width,
@@ -1919,6 +1930,26 @@ fn encode_i420_preview_bmp_data_url(
     frame: &CapturedI420Frame,
     max_width: u32,
 ) -> Option<(u32, u32, String)> {
+    #[cfg(target_os = "windows")]
+    if let Some(texture) = &frame.dxgi {
+        use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
+        let buffer = texture.video_buffer().to_i420();
+        let (sy, su, sv) = buffer.strides();
+        let (y, u, v) = buffer.data();
+        let w = frame.width as usize;
+        let h = frame.height as usize;
+        let packed = |data: &[u8], stride: u32, width: usize, height: usize| -> Vec<u8> {
+            data.chunks(stride as usize).take(height).flat_map(|row| row[..width].iter().copied()).collect()
+        };
+        let cpu = CapturedI420Frame {
+            width: frame.width, height: frame.height, timestamp_us: frame.timestamp_us,
+            y: packed(y, sy, w, h),
+            u: packed(u, su, w.div_ceil(2), h.div_ceil(2)),
+            v: packed(v, sv, w.div_ceil(2), h.div_ceil(2)),
+            dxgi: None,
+        };
+        return encode_i420_preview_bmp_data_url(&cpu, max_width);
+    }
     let src_w = frame.width as usize;
     let src_h = frame.height as usize;
     let cw = src_w.div_ceil(2);
@@ -2466,6 +2497,8 @@ mod tests {
             u: vec![2; 4],
             v: vec![3; 4],
             timestamp_us: 0,
+            #[cfg(target_os = "windows")]
+            dxgi: None,
         };
         let bad = CapturedI420Frame {
             y: vec![1; 8],
@@ -2882,6 +2915,8 @@ mod tests {
             u: vec![128; 320 * 180],
             v: vec![128; 320 * 180],
             timestamp_us: 0,
+            #[cfg(target_os = "windows")]
+            dxgi: None,
         };
         let (pw, ph, url) = encode_i420_preview_bmp_data_url(&frame, 320).expect("valid preview");
         assert_eq!((pw, ph), (320, 180));

@@ -1,5 +1,6 @@
 #include "mf_encoder_factory.h"
 #include "mf_session.h"
+#include "livekit/dxgi_video_frame_buffer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -42,7 +43,6 @@ class MediaFoundationEncoder final : public VideoEncoder {
     implementation_ = "Media Foundation H264 (" + session_->Name() + ")";
     RTC_LOG(LS_INFO) << implementation_ << " initialized: " << width_ << "x"
                      << height_ << " @ " << fps_ << "fps";
-    nv12_.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
     return WEBRTC_VIDEO_CODEC_OK;
   }
 
@@ -61,6 +61,10 @@ class MediaFoundationEncoder final : public VideoEncoder {
     sending_ = true;
     force_keyframe_ = true;
     rate_failed_ = false;
+    dxgi_disabled_ = false;
+    dxgi_logged_ = false;
+    scaler_.reset();
+    last_dxgi_.reset();
     return WEBRTC_VIDEO_CODEC_OK;
   }
 
@@ -77,15 +81,16 @@ class MediaFoundationEncoder final : public VideoEncoder {
     if (!sending_) force_keyframe_ = true;
     sending_ = true;
     if (bitrate != applied_bitrate_) {
+      const bool was_dxgi = session_->DxgiDevice() != nullptr;
       const auto update = session_->SetBitrate(bitrate);
       rate_failed_ = update == livekit_ffi::MfRateUpdate::Failed;
       if (!rate_failed_) applied_bitrate_ = bitrate;
       if (update == livekit_ffi::MfRateUpdate::Reopened) {
-        frames_.clear();
-        sps_.clear();
-        pps_.clear();
-        force_keyframe_ = true;
-        implementation_ = "Media Foundation H264 (" + session_->Name() + ")";
+        if (was_dxgi && !session_->DxgiDevice()) {
+          dxgi_disabled_ = true;
+          if (auto last = last_dxgi_.lock()) last->DisableDirect();
+        }
+        ResetOutput();
       }
     }
   }
@@ -99,13 +104,36 @@ class MediaFoundationEncoder final : public VideoEncoder {
     if (types && !types->empty() && (*types)[0] == VideoFrameType::kVideoFrameKey)
       force_keyframe_ = true;
 
-    auto buffer = frame.video_frame_buffer()->ToI420();
-    if (!buffer || buffer->width() != width_ || buffer->height() != height_)
-      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
-    if (libyuv::I420ToNV12(buffer->DataY(), buffer->StrideY(), buffer->DataU(),
-        buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
-        nv12_.data(), width_, nv12_.data() + static_cast<size_t>(width_) * height_,
-        width_, width_, height_) != 0) return Fail("I420 to NV12 failed");
+    auto native = livekit_ffi::DxgiVideoFrameBuffer::FromNative(frame.video_frame_buffer().get());
+    std::shared_ptr<livekit_ffi::DxgiFrame> surface;
+    if (native && !dxgi_disabled_) {
+      if (native->width() == width_ && native->height() == height_) {
+        surface = native->frame();
+      } else {
+        if (!scaler_) scaler_ = std::make_unique<livekit_ffi::DxgiScaler>();
+        int32_t status = 0;
+        surface = scaler_->Scale(native->frame(), width_, height_, status);
+        if (!surface && status == S_FALSE) return WEBRTC_VIDEO_CODEC_OK;
+        if (!surface) {
+          RTC_LOG(LS_WARNING) << "DXGI simulcast scaling unavailable; using CPU for this layer";
+          dxgi_disabled_ = true;
+          scaler_.reset();
+        }
+      }
+    }
+    if (surface && session_->DxgiDevice() != surface->device()) {
+      if (session_->OpenDxgi(width_, height_, fps_, applied_bitrate_, surface->device())) {
+        ResetOutput();
+      } else if (!FallbackToMemory(surface)) {
+        return Fail("DXGI and system-memory MFT configuration failed");
+      }
+    } else if (!surface && session_->DxgiDevice()) {
+      // Adaptation may require a CPU-scaled layer. Keep that encoder on the
+      // regular path for this configuration without disabling other layers.
+      dxgi_disabled_ = true;
+      if (!session_->Open(width_, height_, fps_, applied_bitrate_)) return Fail("system-memory MFT configuration failed");
+      ResetOutput();
+    }
 
     // Asynchronous MFTs may return a previously submitted frame. Keep only
     // its metadata, keyed by MF's 100 ns timestamp, never by arrival order.
@@ -123,14 +151,39 @@ class MediaFoundationEncoder final : public VideoEncoder {
     image.content_type_ = VideoContentType::UNSPECIFIED;
     image.timing_.flags = VideoSendTiming::kInvalid;
     image.SetColorSpace(frame.color_space());
-    frames_.emplace(timestamp, std::move(image));
-
     std::vector<livekit_ffi::MfEncodedFrame> output;
     bool accepted = false;
-    if (!session_->Encode(nv12_, timestamp, duration, force_keyframe_, accepted, output))
-      return Fail("hardware MFT failed or stalled");
-    if (accepted) force_keyframe_ = false;
-    else frames_.erase(timestamp);
+    if (session_->DxgiDevice()) {
+      last_dxgi_ = surface;
+      if (!session_->EncodeDxgi(surface, timestamp, duration, force_keyframe_, accepted, output)) {
+        output.clear();
+        if (!FallbackToMemory(surface)) return Fail("DXGI fallback MFT configuration failed");
+      } else if (accepted && !dxgi_logged_) {
+        RTC_LOG(LS_INFO) << implementation_ << " accepted a GPU NV12 surface";
+        dxgi_logged_ = true;
+      }
+    }
+    if (!session_->DxgiDevice()) {
+      auto buffer = frame.video_frame_buffer()->ToI420();
+      if (!buffer) return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+      if (native && (buffer->width() != width_ || buffer->height() != height_)) {
+        auto scaled = I420Buffer::Create(width_, height_);
+        scaled->ScaleFrom(*buffer);
+        buffer = scaled;
+      }
+      if (buffer->width() != width_ || buffer->height() != height_) return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+      nv12_.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
+      if (libyuv::I420ToNV12(buffer->DataY(), buffer->StrideY(), buffer->DataU(),
+          buffer->StrideU(), buffer->DataV(), buffer->StrideV(),
+          nv12_.data(), width_, nv12_.data() + static_cast<size_t>(width_) * height_,
+          width_, width_, height_) != 0) return Fail("I420 to NV12 failed");
+      if (!session_->Encode(nv12_, timestamp, duration, force_keyframe_, accepted, output))
+        return Fail("hardware MFT failed or stalled");
+    }
+    if (accepted) {
+      frames_.emplace(timestamp, std::move(image));
+      force_keyframe_ = false;
+    }
     for (auto& packet : output) {
       auto it = frames_.find(packet.timestamp);
       if (it == frames_.end()) continue;  // Paused stream, old output.
@@ -146,7 +199,7 @@ class MediaFoundationEncoder final : public VideoEncoder {
     EncoderInfo info;
     info.implementation_name = implementation_;
     info.is_hardware_accelerated = true;
-    info.supports_native_handle = false;
+    info.supports_native_handle = true;
     info.supports_simulcast = false;
     info.scaling_settings = ScalingSettings::kOff;
     info.preferred_pixel_formats = {VideoFrameBuffer::Type::kI420};
@@ -154,6 +207,26 @@ class MediaFoundationEncoder final : public VideoEncoder {
   }
 
  private:
+  void ResetOutput() {
+    frames_.clear();
+    sps_.clear();
+    pps_.clear();
+    force_keyframe_ = true;
+    dxgi_logged_ = false;
+    implementation_ = session_->DxgiDevice() ? "Media Foundation H264 DXGI (" : "Media Foundation H264 (";
+    implementation_ += session_->Name() + ")";
+  }
+
+  bool FallbackToMemory(const std::shared_ptr<livekit_ffi::DxgiFrame>& surface) {
+    RTC_LOG(LS_WARNING) << "Media Foundation DXGI unavailable; continuing with system-memory NV12";
+    surface->DisableDirect();
+    dxgi_disabled_ = true;
+    scaler_.reset();
+    if (!session_->Open(width_, height_, fps_, applied_bitrate_)) return false;
+    ResetOutput();
+    return true;
+  }
+
   int32_t Fail(const char* reason) {
     RTC_LOG(LS_WARNING) << implementation_ << ": " << reason;
     Release();
@@ -220,6 +293,9 @@ class MediaFoundationEncoder final : public VideoEncoder {
   uint32_t applied_bitrate_ = 0, fps_ = 30;
   int64_t next_timestamp_ = 0;
   bool sending_ = true, force_keyframe_ = true, rate_failed_ = false;
+  bool dxgi_disabled_ = false, dxgi_logged_ = false;
+  std::unique_ptr<livekit_ffi::DxgiScaler> scaler_;
+  std::weak_ptr<livekit_ffi::DxgiFrame> last_dxgi_;
 };
 }  // namespace
 

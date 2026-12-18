@@ -159,6 +159,8 @@ fn main() {
             builder
                 .define("NOMINMAX", None)
                 .define("WIN32_LEAN_AND_MEAN", None)
+                .file("src/dxgi_frame.cpp")
+                .file("src/dxgi_video_frame_buffer.cpp")
                 .file("src/media_foundation/mf_session.cpp")
                 .file("src/media_foundation/mf_encoder_factory.cpp");
 

@@ -337,9 +337,11 @@ impl Default for CaptureConfig {
     }
 }
 
-/// Planar I420 (YUV 4:2:0) frame produced by the native capture thread.
+/// Frame produced by native capture. Windows may carry an immutable DXGI
+/// surface instead of CPU planes when Media Foundation is selected.
 ///
-/// `y.len() == width * height`, `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
+/// For CPU frames, `y.len() == width * height` and
+/// `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
 #[derive(Debug, Clone)]
 pub struct CapturedI420Frame {
     pub width: u32,
@@ -348,6 +350,8 @@ pub struct CapturedI420Frame {
     pub u: Vec<u8>,
     pub v: Vec<u8>,
     pub timestamp_us: u64,
+    #[cfg(target_os = "windows")]
+    pub dxgi: Option<livekit::webrtc::native::DxgiFrame>,
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +394,7 @@ impl ScreenCaptureSession {
         config: CaptureConfig,
         frame_tx: mpsc::Sender<CapturedI420Frame>,
         #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] application_audio: bool,
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] direct_gpu: bool,
     ) -> Result<Self> {
         if !Self::is_supported() {
             bail!("Native screen capture is not supported on this host/session");
@@ -430,7 +435,10 @@ impl ScreenCaptureSession {
                                 crate::system_audio::WindowAudioTarget::from_capture_target(target.as_ref()),
                             );
                         }
-                        run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
+                        run_capture_thread(config, target, frame_tx, running_clone, &ready_tx,
+                            #[cfg(target_os = "windows")]
+                            direct_gpu,
+                        )
                     }
                 }))
                 .unwrap_or_else(|panic| Err(anyhow!("Screen capture backend panicked: {}", panic_message(&panic))));
@@ -501,6 +509,8 @@ enum PendingPixels {
     Bgra(Vec<u8>),
     #[cfg(target_os = "windows")]
     Nv12 { width: u32, height: u32, data: Vec<u8> },
+    #[cfg(target_os = "windows")]
+    Dxgi(livekit::webrtc::native::DxgiFrame),
 }
 
 /// macOS capture through `scap`.
@@ -715,12 +725,14 @@ fn run_convert_thread(
             );
             #[cfg(target_os = "windows")]
             let line = format!(
-                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={} gpu_readback_fps={:.1}",
+                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={} gpu_readback_fps={:.1} dxgi_fps={:.1} dxgi_pool_full={}",
                 report.readback_fps,
                 report.readback_mib_s,
                 report.readback_ms_avg,
                 report.staging_allocations,
                 report.gpu_readback_fps,
+                report.dxgi_fps,
+                report.dxgi_pool_full,
             );
             if report.converter_overloaded {
                 warn!(
@@ -775,6 +787,8 @@ fn run_convert_thread(
         let src_w = frame.width;
         let src_h = frame.height;
         let received = frame.received;
+        #[cfg(target_os = "windows")]
+        let mut dxgi = None;
         let (dst_w, dst_h, planes, scalar) = match frame.pixels {
             PendingPixels::Bgra(data) => {
                 let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
@@ -798,13 +812,22 @@ fn run_convert_thread(
                 };
                 (width, height, planes, false)
             }
+            #[cfg(target_os = "windows")]
+            PendingPixels::Dxgi(texture) => {
+                let width = texture.width();
+                let height = texture.height();
+                dxgi = Some(texture);
+                (width, height, (Vec::new(), Vec::new(), Vec::new()), false)
+            }
         };
         if dims != Some((src_w, src_h, dst_w, dst_h)) {
             info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
             dims = Some((src_w, src_h, dst_w, dst_h));
         }
         let (y, u, v) = planes;
-        repeats.push(FrameRepeatDetector::fingerprint(&y));
+        if !y.is_empty() {
+            repeats.push(FrameRepeatDetector::fingerprint(&y));
+        }
         let converted = Instant::now();
 
         let video_frame = CapturedI420Frame {
@@ -815,6 +838,8 @@ fn run_convert_thread(
             v,
             // Capture time (before Windows readback, or on macOS hand-over).
             timestamp_us: pacing::monotonic_timestamp_us(received),
+            #[cfg(target_os = "windows")]
+            dxgi,
         };
 
         match frame_tx.try_send(video_frame) {

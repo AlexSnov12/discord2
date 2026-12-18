@@ -67,6 +67,30 @@ impl GpuVideoReadback {
         size: VideoSize,
         output: &mut Vec<u8>,
     ) -> Result<ReadbackInfo, Error> {
+        let recreated = self.prepare(device, context, size)?;
+        let pipeline = self.pipeline.as_mut().ok_or(Error::InvalidSize)?;
+        pipeline.blit(context, source)?;
+        let allocated = pipeline.readback(context, output)?;
+        Ok(ReadbackInfo { bytes: output.len(), recreated: recreated || allocated })
+    }
+
+    /// Process on the capture device without mapping to CPU. The returned
+    /// address is borrowed until the next operation or drop of this cache.
+    /// Consumers must synchronously copy or retain the contents before reuse.
+    pub fn process_texture(
+        &mut self, frame: &Frame<'_>, width: u32, height: u32, fps: u32,
+    ) -> Result<usize, Error> {
+        if frame.color_format() != ColorFormat::Bgra8 {
+            return Err(Error::UnsupportedVideoConversion);
+        }
+        let size = VideoSize { source: (frame.width(), frame.height()), output: (width, height), fps };
+        self.prepare(frame.d3d_device, frame.context, size)?;
+        let pipeline = self.pipeline.as_mut().ok_or(Error::InvalidSize)?;
+        pipeline.blit(frame.context, &frame.frame_texture)?;
+        Ok(pipeline.output.as_raw() as usize)
+    }
+
+    fn prepare(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, size: VideoSize) -> Result<bool, Error> {
         let (width, height) = size.output;
         if size.source.0 == 0
             || size.source.1 == 0
@@ -87,9 +111,7 @@ impl GpuVideoReadback {
         if recreated {
             self.pipeline = Some(Pipeline::new(device, context, size)?);
         }
-        let pipeline = self.pipeline.as_mut().ok_or(Error::InvalidSize)?;
-        pipeline.convert(context, source, output)?;
-        Ok(ReadbackInfo { bytes: output.len(), recreated })
+        Ok(recreated)
     }
 }
 
@@ -102,7 +124,7 @@ struct Pipeline {
     processor: ID3D11VideoProcessor,
     output: ID3D11Texture2D,
     output_view: ID3D11VideoProcessorOutputView,
-    staging: ID3D11Texture2D,
+    staging: Option<ID3D11Texture2D>,
     // Some capture surfaces cannot be used as a video processor input view.
     // For those drivers, retain one compatible GPU texture and its view.
     input_copy: Option<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
@@ -175,10 +197,6 @@ impl Pipeline {
                 &output, &enumerator, &view_desc, Some(&mut output_view),
             )?;
         }
-        desc.BindFlags = 0;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        let staging = create_texture(device, &desc)?;
         Ok(Self {
             size,
             device: device.clone(),
@@ -188,7 +206,7 @@ impl Pipeline {
             processor,
             output,
             output_view: output_view.ok_or(Error::InvalidSize)?,
-            staging,
+            staging: None,
             input_copy: None,
         })
     }
@@ -232,11 +250,10 @@ impl Pipeline {
         view.ok_or(Error::InvalidSize)
     }
 
-    fn convert(
+    fn blit(
         &mut self,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
-        output: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let input = self.input_view(context, source)?;
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {
@@ -251,14 +268,25 @@ impl Pipeline {
         };
         // The generated struct uses ManuallyDrop for COM pointers.
         drop(ManuallyDrop::into_inner(stream.pInputSurface));
-        result?;
+        Ok(result?)
+    }
+
+    fn readback(&mut self, context: &ID3D11DeviceContext, output: &mut Vec<u8>) -> Result<bool, Error> {
+        let (width, height) = self.size.output;
+        let allocated = self.staging.is_none();
+        if allocated {
+            let mut desc = texture_desc(width, height, DXGI_FORMAT_NV12);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            self.staging = Some(create_texture(&self.device, &desc)?);
+        }
+        let staging = self.staging.as_ref().ok_or(Error::InvalidSize)?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
-            context.CopyResource(&self.staging, &self.output);
-            context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            context.CopyResource(staging, &self.output);
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         }
-        let _mapping = ReadMapping { context, texture: &self.staging };
-        let (width, height) = self.size.output;
+        let _mapping = ReadMapping { context, texture: staging };
         let pitch = mapped.RowPitch as usize;
         // NV12 stores h Y rows followed by h/2 UV rows at the same pitch.
         let rows = height as usize + height as usize / 2;
@@ -270,7 +298,8 @@ impl Pipeline {
             return Err(Error::InvalidSize);
         }
         let bytes = unsafe { slice::from_raw_parts(mapped.pData.cast::<u8>(), len) };
-        copy_packed_rows(bytes, width as usize, pitch, rows, output)
+        copy_packed_rows(bytes, width as usize, pitch, rows, output)?;
+        Ok(allocated)
     }
 }
 
