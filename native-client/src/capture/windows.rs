@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use windows_capture::{
     capture::{CaptureControl, Context as CaptureContext, GraphicsCaptureApiHandler},
-    frame::{Frame, StagingReadback},
+    frame::{Frame, GpuVideoReadback, ReadbackInfo, StagingReadback},
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
     settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings, Settings},
@@ -23,14 +23,17 @@ use windows_capture::{
 
 use super::{
     pacing::{CaptureCounters, FramePacer, LatestSlot},
-    run_convert_thread, CaptureConfig, CaptureRest, CaptureRestMode, CapturedI420Frame,
-    FailureStreak, PendingBgraFrame,
+    fit_target_dimensions, run_convert_thread, CaptureConfig, CaptureRest, CaptureRestMode,
+    CapturedI420Frame, FailureStreak, PendingFrame, PendingPixels, ResolutionCap,
 };
 
 struct CaptureFlags {
     fps: u32,
+    max_width: u32,
+    max_height: u32,
+    resolution_cap: ResolutionCap,
     running: Arc<AtomicBool>,
-    slot: Arc<LatestSlot<PendingBgraFrame>>,
+    slot: Arc<LatestSlot<PendingFrame>>,
     counters: Arc<CaptureCounters>,
     rest: CaptureRest,
     rest_mode: CaptureRestMode,
@@ -41,7 +44,45 @@ struct CaptureHandler {
     flags: CaptureFlags,
     pacer: FramePacer,
     readback: StagingReadback,
+    gpu_readback: Option<GpuVideoReadback>,
     failures: FailureStreak,
+}
+
+impl CaptureHandler {
+    fn read_pixels(
+        &mut self,
+        frame: &Frame<'_>,
+    ) -> Result<(PendingPixels, ReadbackInfo), windows_capture::frame::Error> {
+        let mut data = Vec::new();
+        if let Some(gpu) = &mut self.gpu_readback {
+            let (max_w, max_h) = self.flags.resolution_cap.bounds(
+                self.flags.max_width,
+                self.flags.max_height,
+            );
+            let (width, height) = fit_target_dimensions(frame.width(), frame.height(), max_w, max_h);
+            match gpu.read(frame, width, height, self.flags.fps, &mut data) {
+                Ok(result) => {
+                    if result.recreated {
+                        info!(width, height, "WGC GPU conversion: D3D11 BGRA to NV12");
+                    }
+                    self.flags.counters.gpu_readbacks.fetch_add(1, Relaxed);
+                    return Ok((
+                        PendingPixels::Nv12 { width, height, data },
+                        result,
+                    ));
+                }
+                Err(err) => {
+                    // Retry the very same frame through the known CPU path.
+                    // Release the GPU pipeline and avoid repeatedly probing a
+                    // failing driver during the current share.
+                    warn!(error = %err, "WGC GPU conversion unavailable; using BGRA readback and CPU conversion for this share");
+                    self.gpu_readback = None;
+                }
+            }
+        }
+        let result = self.readback.read(frame, &mut data)?;
+        Ok((PendingPixels::Bgra(data), result))
+    }
 }
 
 impl GraphicsCaptureApiHandler for CaptureHandler {
@@ -53,6 +94,8 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             pacer: FramePacer::new(context.flags.fps),
             flags: context.flags,
             readback: StagingReadback::default(),
+            gpu_readback: (std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() != Ok("0"))
+                .then(GpuVideoReadback::default),
             failures: FailureStreak::default(),
         })
     }
@@ -81,8 +124,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             return Ok(());
         }
 
-        let mut data = Vec::new();
-        let result = match self.readback.read(frame, &mut data) {
+        let (pixels, result) = match self.read_pixels(frame) {
             Ok(result) => {
                 self.failures.reset();
                 result
@@ -105,10 +147,10 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         );
         // No unbounded scap channel between the compositor and this mailbox.
         // A slow converter sees the newest available admitted frame.
-        if self.flags.slot.put(PendingBgraFrame {
+        if self.flags.slot.put(PendingFrame {
             width,
             height,
-            data,
+            pixels,
             received,
         }) {
             if self.flags.rest_mode != CaptureRestMode::Off && self.flags.rest.is_resting() {
@@ -181,6 +223,9 @@ pub(super) fn run_capture_thread(
     let rest_mode = CaptureRestMode::from_env();
     let flags = CaptureFlags {
         fps: config.fps.max(1),
+        max_width: if config.width == 0 { u32::MAX } else { config.width },
+        max_height: if config.height == 0 { u32::MAX } else { config.height },
+        resolution_cap: config.resolution_cap.clone(),
         running: Arc::clone(&running),
         slot: Arc::clone(&slot),
         counters: Arc::clone(&counters),
@@ -195,7 +240,7 @@ pub(super) fn run_capture_thread(
         max_width = config.width,
         max_height = config.height,
         source_id = ?config.source_id,
-        "Native screen capture started (WGC; pacing before readback, reusable staging texture)"
+        "Native screen capture started (WGC; GPU conversion when supported, pacing before readback)"
     );
     let converter = {
         let slot = Arc::clone(&slot);
@@ -236,4 +281,45 @@ pub(super) fn run_capture_thread(
     capture_result.map_err(|err| anyhow!("Windows Graphics Capture stopped with an error: {err}"))?;
     info!("Native screen capture stopped");
     Ok(())
+}
+
+/// Convert the packed NV12 plane layout to I420 without a color conversion
+/// or resize on the CPU. Both chroma planes must be exactly quarter-size.
+pub(super) fn nv12_to_i420(
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return None;
+    }
+    let y_len = (width as usize).checked_mul(height as usize)?;
+    if data.len() != y_len.checked_add(y_len / 2)? {
+        return None;
+    }
+    let (y, uv) = data.split_at(y_len);
+    let mut u = Vec::with_capacity(y_len / 4);
+    let mut v = Vec::with_capacity(y_len / 4);
+    for pair in uv.chunks_exact(2) {
+        u.push(pair[0]);
+        v.push(pair[1]);
+    }
+    Some((y.to_vec(), u, v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nv12_unpack_preserves_luma_and_chroma_order() {
+        let data = [16, 17, 18, 19, 20, 21, 22, 23, 101, 201, 102, 202];
+        assert_eq!(
+            nv12_to_i420(&data, 4, 2),
+            Some((data[..8].to_vec(), vec![101, 102], vec![201, 202])),
+        );
+        assert!(nv12_to_i420(&data[..11], 4, 2).is_none());
+        assert!(nv12_to_i420(&data, 3, 2).is_none());
+        assert!(nv12_to_i420(&data, 0, 2).is_none());
+    }
 }

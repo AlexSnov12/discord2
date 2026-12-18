@@ -128,9 +128,9 @@ a RAM en BGRA, sin relleno de filas, y se entrega al conversor libyuv mediante
 del conversor para disponer del último fotograma al volver un espectador.
 
 Ejemplo teórico con una pantalla que entrega 144 fps a 1080p y una transmisión
-a 60 fps: se leen aproximadamente 475 MiB/s de píxeles BGRA en lugar de
-1.139 MiB/s (un 58 % menos). El ahorro real depende de los fotogramas que
-entregue WGC. La conversión BGRA → I420 todavía se realiza en CPU.
+a 60 fps: la primera fase reduce la lectura a aproximadamente 475 MiB/s de
+píxeles BGRA en lugar de 1.139 MiB/s (un 58 % menos). El ahorro real depende
+de los fotogramas que entregue WGC.
 
 Para verificarlo en Windows 10 y 11, compartir primero un monitor y luego una
 ventana en movimiento a 30 y 60 fps, redimensionar la ventana, minimizarla y
@@ -149,6 +149,54 @@ codificador, contenido y espectador.
   conservan. El test `staging_texture_is_reused_and_remapped_after_resize` de la
   biblioteca vendorizada comprueba textura, contenido y redimensionado en un
   equipo con D3D11, y requiere ejecución explícita de los tests ignorados.
+
+### Windows: conversión y escalado mediante el procesador de vídeo D3D11
+
+La segunda fase comprueba en el dispositivo de captura WGC si el controlador
+admite la conversión de BGRA a NV12 BT.601 de rango limitado. Se escala a la
+resolución seleccionada (incluido el límite dinámico por ancho de banda) antes
+de leer los píxeles en RAM. Intel, AMD y NVIDIA usan la misma API y la elección
+depende de las capacidades del dispositivo, sin listas de modelos.
+
+Se reutilizan el procesador, la textura NV12 de salida y su textura de lectura.
+Se vuelven a crear cuando cambia la resolución de entrada o salida. Si la
+superficie de captura no admite una vista de vídeo, se usa una copia auxiliar
+dentro del mismo dispositivo D3D11. La CPU solo separa los canales U y V de
+NV12 y copia el plano Y para entregar I420 a WebRTC. El codificador se elige
+como hasta ahora. Durante el reposo se conserva el fotograma más reciente
+convertido por GPU y se detiene su paso al codificador.
+
+Si falla cualquiera de las operaciones de vídeo D3D11, el mismo fotograma se
+procesa por la ruta BGRA/libyuv de la primera fase y esta se conserva durante
+esa transmisión. `DISCORD2_WGC_GPU_CONVERSION=0` permite forzar la ruta CPU
+para comparar el rendimiento.
+
+Una lectura 1080p60 NV12 supone unos 178 MiB/s de píxeles empaquetados frente
+a 475 MiB/s BGRA, una reducción teórica del 62,5 %. Al transmitir 1080p desde
+un monitor 1440p, el escalado previo reduce además la resolución leída. El
+paso entre RAM y el codificador todavía existe.
+
+En Windows 10 y 11 probar monitor y ventana, perfiles de 30/60 fps, cambio
+de tamaño y adaptación de resolución. Comparar colores de barras, texto y
+vídeo, fps y CPU/RAM con el modo CPU forzado. En `native capture stats`:
+
+- `gpu_readback_fps` próximo a `readback_fps` confirma la ruta NV12 de GPU.
+- `readback_mib_s` debe bajar según la resolución NV12 de salida. La medida
+  `readback_ms_avg` incluye el procesamiento de vídeo y la espera de GPU.
+- `staging_allocations` incluye la creación de la textura de lectura NV12;
+  debe estabilizarse a cero si se mantienen las resoluciones.
+- `WGC GPU conversion unavailable` indica una caída a CPU. El test ignorado
+  `gpu_conversion_preserves_color_scales_and_reuses_textures` utiliza texturas
+  sintéticas y comprueba colores, escalado y reutilización en hardware real.
+
+Prueba local independiente de las llamadas D3D11 (Windows 10, Intel HD 630
+y NVIDIA GTX 1050): ambas GPU anunciaron la conversión exacta y procesaron
+negro, rojo, verde y blanco a tres combinaciones de tamaño de entrada y salida.
+Se comprobó la lectura NV12 con paso de fila alineado (64 bytes en Intel,
+128 en NVIDIA). El blanco resultó Y=237 en Intel y Y=235 en NVIDIA, dentro
+del margen de cuatro niveles de la prueba sintética respecto de libyuv.
+Queda pendiente la ejecución del test Rust en el entorno MSVC completo y una
+llamada real para medir CPU, RAM y fps.
 
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.

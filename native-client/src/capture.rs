@@ -1,7 +1,8 @@
 //! Cross-platform OS screen and window capture abstraction.
 //!
 //! - **Windows**: Windows Graphics Capture through `windows-capture`, pacing
-//!   on the GPU-side callback before staging readback. `scap` lists sources.
+//!   and optional D3D11 video conversion/scaling before staging readback.
+//!   `scap` lists sources.
 //! - **macOS**: `scap` (ScreenCaptureKit).
 //! - **Linux**: own panic-free xdg-desktop-portal ScreenCast + PipeWire
 //!   implementation in [`linux`] (Wayland & X11). `scap` is not used on Linux
@@ -244,7 +245,8 @@ impl ResolutionCap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRestMode {
     /// Linux: pause the PipeWire stream, so the compositor stops capturing and copying
-    /// frames. Windows/macOS: keep only the newest frame, unconverted. Default.
+    /// frames. Windows/macOS: keep only the newest frame and pause CPU
+    /// conversion and publishing. Default.
     Pause,
     /// Keep receiving frames but do not convert them (Linux fallback if a compositor
     /// misbehaves after a pause). Same as `Pause` on Windows/macOS.
@@ -485,13 +487,20 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "unknown panic".to_string())
 }
 
-/// A BGRA frame read back from the capture backend and owned by the converter.
+/// Latest frame read back from the capture backend and owned by the converter.
 #[cfg(not(target_os = "linux"))]
-struct PendingBgraFrame {
+struct PendingFrame {
     width: u32,
     height: u32,
-    data: Vec<u8>,
+    pixels: PendingPixels,
     received: std::time::Instant,
+}
+
+#[cfg(not(target_os = "linux"))]
+enum PendingPixels {
+    Bgra(Vec<u8>),
+    #[cfg(target_os = "windows")]
+    Nv12 { width: u32, height: u32, data: Vec<u8> },
 }
 
 /// macOS capture through `scap`.
@@ -527,7 +536,7 @@ fn run_capture_thread(
     let mut capturer =
         Capturer::build(options).map_err(|e| anyhow!("Failed to build scap Capturer: {e:?}"))?;
 
-    let slot: Arc<pacing::LatestSlot<PendingBgraFrame>> = Arc::new(pacing::LatestSlot::new());
+    let slot: Arc<pacing::LatestSlot<PendingFrame>> = Arc::new(pacing::LatestSlot::new());
     let counters = Arc::new(pacing::CaptureCounters::default());
     // Frames replaced in the slot while resting (T2): not "stale drops", nobody wanted them.
     let rested = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -572,10 +581,10 @@ fn run_capture_thread(
                     counters.paced_out.fetch_add(1, Relaxed);
                     continue;
                 }
-                if slot.put(PendingBgraFrame {
+                if slot.put(PendingFrame {
                     width: frame.width as u32,
                     height: frame.height as u32,
-                    data: frame.data,
+                    pixels: PendingPixels::Bgra(frame.data),
                     received,
                 }) {
                     if rest_mode != CaptureRestMode::Off && config.rest.is_resting() {
@@ -645,17 +654,18 @@ impl FailureStreak {
     }
 }
 
-/// Converter half of [`run_capture_thread`]: newest BGRA frame -> I420 (libyuv, scalar
-/// fallback) -> video pump, plus the periodic `native capture stats` log line.
+/// Converter half of [`run_capture_thread`]: newest BGRA or GPU-converted NV12
+/// frame -> I420 -> video pump, plus the periodic `native capture stats` log line.
 ///
-/// While resting (no simulcast layer active, T2) it converts nothing: the drain thread
+/// While resting (no simulcast layer active, T2) the CPU converter sleeps: capture
 /// keeps replacing the newest frame in the slot, so the first conversion after the rest
 /// is the current screen, without waiting for the next change. Windows reads
-/// at most the configured cadence even while conversion is resting.
+/// and optionally converts on the GPU at most at the configured cadence while
+/// the CPU converter is resting.
 #[cfg(not(target_os = "linux"))]
 fn run_convert_thread(
     config: CaptureConfig,
-    slot: Arc<pacing::LatestSlot<PendingBgraFrame>>,
+    slot: Arc<pacing::LatestSlot<PendingFrame>>,
     counters: Arc<pacing::CaptureCounters>,
     rested: Arc<std::sync::atomic::AtomicU64>,
     rest_mode: CaptureRestMode,
@@ -705,11 +715,12 @@ fn run_convert_thread(
             );
             #[cfg(target_os = "windows")]
             let line = format!(
-                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={}",
+                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={} gpu_readback_fps={:.1}",
                 report.readback_fps,
                 report.readback_mib_s,
                 report.readback_ms_avg,
                 report.staging_allocations,
+                report.gpu_readback_fps,
             );
             if report.converter_overloaded {
                 warn!(
@@ -764,30 +775,34 @@ fn run_convert_thread(
         let src_w = frame.width;
         let src_h = frame.height;
         let received = frame.received;
-        let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
-        let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+        let (dst_w, dst_h, planes, scalar) = match frame.pixels {
+            PendingPixels::Bgra(data) => {
+                let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
+                let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+                let stride = data.len() / src_h as usize;
+                let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
+                    &data, src_w, src_h, stride, PixelLayout::BGRX, dst_w, dst_h,
+                ) {
+                    Some(planes) => (planes, false),
+                    None => (bgra_to_i420_scaled(&data, src_w, src_h, dst_w, dst_h), true),
+                };
+                (dst_w, dst_h, planes, scalar)
+            }
+            #[cfg(target_os = "windows")]
+            PendingPixels::Nv12 { width, height, data } => {
+                // The callback already scaled and converted on the GPU. The
+                // only work on the CPU is unpacking UV into WebRTC's I420 planes.
+                let Some(planes) = windows::nv12_to_i420(&data, width, height) else {
+                    warn!(width, height, "Invalid packed NV12 capture frame");
+                    continue;
+                };
+                (width, height, planes, false)
+            }
+        };
         if dims != Some((src_w, src_h, dst_w, dst_h)) {
             info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
             dims = Some((src_w, src_h, dst_w, dst_h));
         }
-        // Windows readback packs the rows. Other backends may return padding.
-        let stride = frame.data.len() / src_h as usize;
-        let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
-            &frame.data,
-            src_w,
-            src_h,
-            stride,
-            PixelLayout::BGRX,
-            dst_w,
-            dst_h,
-        ) {
-            Some(planes) => (planes, false),
-            None => (
-                bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h),
-                true,
-            ),
-        };
-        drop(frame);
         let (y, u, v) = planes;
         repeats.push(FrameRepeatDetector::fingerprint(&y));
         let converted = Instant::now();

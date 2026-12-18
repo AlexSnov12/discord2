@@ -392,7 +392,7 @@ pub struct CaptureCounters {
     pub sent: AtomicU64,
     /// Converted frames dropped because the video pump channel was full.
     pub channel_full: AtomicU64,
-    /// Sum / max of BGRA -> I420 conversion time, microseconds.
+    /// Sum / max of CPU frame preparation time, microseconds.
     pub convert_us_sum: AtomicU64,
     pub convert_us_max: AtomicU64,
     /// Sum / max of backend hand-over -> video pump latency, microseconds.
@@ -408,6 +408,8 @@ pub struct CaptureCounters {
     pub readback_us: AtomicU64,
     #[cfg(target_os = "windows")]
     pub staging_allocations: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub gpu_readbacks: AtomicU64,
 }
 
 impl CaptureCounters {
@@ -477,6 +479,8 @@ impl CaptureCounters {
             readback_ms_avg: take(&self.readback_us) as f64 / readbacks.max(1) as f64 / 1000.0,
             #[cfg(target_os = "windows")]
             staging_allocations: take(&self.staging_allocations),
+            #[cfg(target_os = "windows")]
+            gpu_readback_fps: take(&self.gpu_readbacks) as f64 / secs,
             // More than 10 % of the admitted frames lost to a slow converter or pump.
             converter_overloaded: admitted > 0
                 && (stale_dropped + channel_full) * 10 > admitted,
@@ -505,6 +509,8 @@ pub struct CaptureReport {
     pub readback_ms_avg: f64,
     #[cfg(target_os = "windows")]
     pub staging_allocations: u64,
+    #[cfg(target_os = "windows")]
+    pub gpu_readback_fps: f64,
     pub converter_overloaded: bool,
 }
 
@@ -927,15 +933,18 @@ mod tests {
         let counters = CaptureCounters::default();
         counters.record_readback(1_048_576, Duration::from_millis(2), true);
         counters.record_readback(1_048_576, Duration::from_millis(4), false);
+        counters.gpu_readbacks.store(1, Ordering::Relaxed);
         let report = counters.take_report(Duration::from_secs(2));
         assert_eq!(report.readback_fps, 1.0);
         assert_eq!(report.readback_mib_s, 1.0);
         assert_eq!(report.readback_ms_avg, 3.0);
         assert_eq!(report.staging_allocations, 1);
+        assert_eq!(report.gpu_readback_fps, 0.5);
         let report = counters.take_report(Duration::from_secs(2));
         assert_eq!(report.readback_fps, 0.0);
         assert_eq!(report.readback_mib_s, 0.0);
         assert_eq!(report.staging_allocations, 0);
+        assert_eq!(report.gpu_readback_fps, 0.0);
     }
 
     #[test]

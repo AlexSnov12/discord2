@@ -16,3 +16,10 @@ El búfer de CPU se copia por filas sin relleno y se desmapea incluso si falla
 la lectura. El búfer auxiliar genérico de la biblioteca se reserva bajo demanda.
 El pool WGC descarta los tamaños vacíos y libera el fotograma anterior antes
 de recrearse al cambiar de tamaño.
+
+`GpuVideoReadback` convierte y escala BGRA a NV12 BT.601 de rango limitado
+con el procesador de vídeo D3D11 del dispositivo de captura. Comprueba la
+conversión exacta y deja al motor decidir el respaldo en CPU si falla. Retiene
+la textura de salida NV12, su textura de lectura y, si fuese necesaria, una
+textura de entrada auxiliar. La lectura usa el paso de fila de D3D11 para
+empaquetar los planos Y y UV, con `Unmap` garantizado tras cada `Map` exitoso.

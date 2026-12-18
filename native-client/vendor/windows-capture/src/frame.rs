@@ -25,6 +25,10 @@ use crate::{
     settings::ColorFormat,
 };
 
+#[path = "video_processor.rs"]
+mod video_processor;
+pub use video_processor::GpuVideoReadback;
+
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error("Invalid frame or box size")]
@@ -33,6 +37,8 @@ pub enum Error {
     AllocationError(#[from] std::collections::TryReserveError),
     #[error("This color format is not supported for saving as image")]
     UnsupportedFormat,
+    #[error("D3D11 video processor does not support BGRA to limited-range BT.601 NV12")]
+    UnsupportedVideoConversion,
     #[error("Failed to encode image buffer to image bytes with specified format: {0}")]
     ImageEncoderError(#[from] encoder::ImageEncoderError),
     #[error("IO error: {0}")]
