@@ -1,7 +1,8 @@
 //! Cross-platform OS screen and window capture abstraction.
 //!
-//! - **Windows / macOS**: `scap` (Windows Graphics Capture / DXGI Desktop
-//!   Duplication, ScreenCaptureKit).
+//! - **Windows**: Windows Graphics Capture through `windows-capture`, pacing
+//!   on the GPU-side callback before staging readback. `scap` lists sources.
+//! - **macOS**: `scap` (ScreenCaptureKit).
 //! - **Linux**: own panic-free xdg-desktop-portal ScreenCast + PipeWire
 //!   implementation in [`linux`] (Wayland & X11). `scap` is not used on Linux
 //!   because it panics on portal/PipeWire failures and takes the whole
@@ -21,9 +22,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 use anyhow::{anyhow, bail, Context, Result};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use scap::capturer::{Capturer, Options};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use scap::frame::{Frame, FrameType};
 #[cfg(not(target_os = "linux"))]
 use scap::Target;
@@ -35,6 +36,10 @@ use tracing::{error, warn};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use self::windows::run_capture_thread;
 pub mod pacing;
 
 /// Prefix used for display (monitor) source identifiers, e.g. `display:1`.
@@ -363,7 +368,15 @@ impl ScreenCaptureSession {
         {
             linux::is_supported()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            windows_capture::graphics_capture_api::GraphicsCaptureApi::is_supported()
+                .unwrap_or_else(|err| {
+                    warn!(error = %err, "Windows Graphics Capture support check failed");
+                    false
+                })
+        }
+        #[cfg(target_os = "macos")]
         {
             scap::is_supported()
         }
@@ -472,23 +485,25 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "unknown panic".to_string())
 }
 
-/// A BGRA frame handed over by `scap`, stamped when the drain thread received it.
+/// A BGRA frame read back from the capture backend and owned by the converter.
 #[cfg(not(target_os = "linux"))]
 struct PendingBgraFrame {
-    frame: scap::frame::BGRAFrame,
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
     received: std::time::Instant,
 }
 
-/// Windows / macOS capture through `scap`.
+/// macOS capture through `scap`.
 ///
-/// `scap` queues every OS frame in an unbounded channel and (on Windows) ignores
-/// `Options::fps`, so a converter slower than the compositor used to build an ever-growing
+/// `scap` queues OS frames in an unbounded channel, so a converter slower than
+/// capture used to build an ever-growing
 /// backlog: seconds of delay and frames played back stretched ("slow motion"). This thread
 /// now only drains that channel as fast as it fills, paces frames to the requested fps and
 /// parks the newest one in a one-element [`pacing::LatestSlot`]; a separate converter
 /// thread takes whatever is newest, so a slow conversion drops stale frames instead of
 /// queueing them. Every [`pacing::CAPTURE_STATS_INTERVAL`] it logs `native capture stats`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn run_capture_thread(
     config: CaptureConfig,
     target: Option<Target>,
@@ -503,8 +518,6 @@ fn run_capture_thread(
     let options = Options {
         fps,
         show_cursor: config.show_cursor,
-        // On Windows the WGC backend starts with the system border. It changes
-        // that same session after three seconds only with Windows consent.
         show_highlight: false,
         target,
         output_type: FrameType::BGRAFrame,
@@ -559,7 +572,12 @@ fn run_capture_thread(
                     counters.paced_out.fetch_add(1, Relaxed);
                     continue;
                 }
-                if slot.put(PendingBgraFrame { frame, received }) {
+                if slot.put(PendingBgraFrame {
+                    width: frame.width as u32,
+                    height: frame.height as u32,
+                    data: frame.data,
+                    received,
+                }) {
                     if rest_mode != CaptureRestMode::Off && config.rest.is_resting() {
                         rested.fetch_add(1, Relaxed);
                     } else {
@@ -632,8 +650,8 @@ impl FailureStreak {
 ///
 /// While resting (no simulcast layer active, T2) it converts nothing: the drain thread
 /// keeps replacing the newest frame in the slot, so the first conversion after the rest
-/// is the current screen, without waiting for the next change. (`scap` still reads every
-/// WGC frame back to the CPU; only the conversion and everything after it rest.)
+/// is the current screen, without waiting for the next change. Windows reads
+/// at most the configured cadence even while conversion is resting.
 #[cfg(not(target_os = "linux"))]
 fn run_convert_thread(
     config: CaptureConfig,
@@ -685,6 +703,14 @@ fn run_convert_thread(
                 if rest_started.is_some() { "on" } else { "off" },
                 rested.swap(0, Relaxed),
             );
+            #[cfg(target_os = "windows")]
+            let line = format!(
+                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={}",
+                report.readback_fps,
+                report.readback_mib_s,
+                report.readback_ms_avg,
+                report.staging_allocations,
+            );
             if report.converter_overloaded {
                 warn!(
                     stats = %line,
@@ -720,7 +746,7 @@ fn run_convert_thread(
             continue;
         }
 
-        let Some(PendingBgraFrame { frame, received }) = slot.take(Duration::from_millis(100))
+        let Some(frame) = slot.take(Duration::from_millis(100))
         else {
             if slot.is_closed() || !running.load(Relaxed) {
                 break;
@@ -735,15 +761,16 @@ fn run_convert_thread(
         }
 
         let started = Instant::now();
-        let src_w = frame.width as u32;
-        let src_h = frame.height as u32;
+        let src_w = frame.width;
+        let src_h = frame.height;
+        let received = frame.received;
         let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
         let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
         if dims != Some((src_w, src_h, dst_w, dst_h)) {
             info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
             dims = Some((src_w, src_h, dst_w, dst_h));
         }
-        // Rows may be padded (uncropped WGC buffers): derive the stride from the length.
+        // Windows readback packs the rows. Other backends may return padding.
         let stride = frame.data.len() / src_h as usize;
         let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
             &frame.data,
@@ -771,7 +798,7 @@ fn run_convert_thread(
             y,
             u,
             v,
-            // Capture time (when scap handed the frame over), on a monotonic clock.
+            // Capture time (before Windows readback, or on macOS hand-over).
             timestamp_us: pacing::monotonic_timestamp_us(received),
         };
 

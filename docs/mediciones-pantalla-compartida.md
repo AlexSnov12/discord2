@@ -116,6 +116,40 @@ Desde 2.5.0 (`native-client/src/capture.rs`, `capture/pacing.rs`):
 - Otro hilo convierte con **libyuv** (SIMD, igual que Linux; la escalar queda de reserva).
 - Marca de tiempo = momento en que `scap` entregó el fotograma, con reloj monotónico.
 
+### Windows: descarte antes de la lectura de GPU y textura reutilizable
+
+La captura de Windows usa ahora directamente el callback de Windows Graphics
+Capture (`native-client/src/capture/windows.rs`). `FramePacer` admite los
+fotogramas a la frecuencia seleccionada antes de `CopyResource` y `Map`.
+Cada sesión reutiliza una textura auxiliar D3D11 de lectura hasta que cambian
+las dimensiones, el formato o el dispositivo. El fotograma admitido se copia
+a RAM en BGRA, sin relleno de filas, y se entrega al conversor libyuv mediante
+`LatestSlot`. Se sigue leyendo a la frecuencia seleccionada durante el reposo
+del conversor para disponer del último fotograma al volver un espectador.
+
+Ejemplo teórico con una pantalla que entrega 144 fps a 1080p y una transmisión
+a 60 fps: se leen aproximadamente 475 MiB/s de píxeles BGRA en lugar de
+1.139 MiB/s (un 58 % menos). El ahorro real depende de los fotogramas que
+entregue WGC. La conversión BGRA → I420 todavía se realiza en CPU.
+
+Para verificarlo en Windows 10 y 11, compartir primero un monitor y luego una
+ventana en movimiento a 30 y 60 fps, redimensionar la ventana, minimizarla y
+restaurarla. Comparar con la versión anterior usando el mismo equipo, resolución,
+codificador, contenido y espectador.
+
+- `readback_fps` debe acercarse como máximo a `target_fps`; en una pantalla de
+  alta frecuencia, `paced_out` indica las lecturas evitadas.
+- `readback_mib_s` contabiliza los píxeles BGRA empaquetados que llegaron a RAM;
+  `readback_ms_avg` mide el tiempo medio de lectura, incluida la espera de GPU.
+- `staging_allocations` cuenta las texturas auxiliares creadas en cada intervalo
+  de 5 s. En una sesión estable debería ser 0 tras la primera asignación.
+  Un cambio de tamaño puede provocar nuevas asignaciones.
+- Contrastar los fps enviados, la latencia, el CPU y la RAM del motor y comprobar
+  que la imagen, el encuadre, el cursor y el control autorizado del borde se
+  conservan. El test `staging_texture_is_reused_and_remapped_after_resize` de la
+  biblioteca vendorizada comprueba textura, contenido y redimensionado en un
+  equipo con D3D11, y requiere ejecución explícita de los tests ignorados.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 

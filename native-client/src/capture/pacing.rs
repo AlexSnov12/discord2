@@ -6,11 +6,12 @@
 //! queue grows forever: frames reach WebRTC seconds late and, because they are timestamped
 //! when dequeued, they play back stretched ("slow motion") while memory climbs.
 //!
-//! The pieces here keep that path real-time and are platform-independent so they are unit
+//! Windows now uses the same pacing before readback in its WGC callback.
+//! The pieces here keep capture real-time and are platform-independent so they are unit
 //! tested on Linux:
 //! - [`FramePacer`]: admits frames at most at the requested fps (WGC runs at the monitor
 //!   refresh rate, e.g. 144 Hz, regardless of what we asked for).
-//! - [`LatestSlot`]: a one-element mailbox between the thread that drains the backend and
+//! - [`LatestSlot`]: a one-element mailbox between the capture backend and
 //!   the converter. A new frame replaces an unconsumed one, so the newest frame always wins
 //!   and nothing ever queues up.
 //! - [`CaptureCounters`] / [`CaptureReport`]: periodic `native capture stats` log line.
@@ -20,7 +21,7 @@
 //! - [`DeliveryMetrics`] / [`DeliverySummary`]: PipeWire delivery cadence, `pts` age/jitter,
 //!   upstream sequence gaps and shared-memory bandwidth telemetry (E3 measurement).
 
-// Linux (PipeWire) uses the pacer and the counters; the mailbox is only for scap.
+// Linux (PipeWire) uses the pacer and the counters; the mailbox is for Windows/macOS.
 #![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -399,9 +400,27 @@ pub struct CaptureCounters {
     pub latency_us_max: AtomicU64,
     /// Frames converted with the scalar fallback instead of libyuv.
     pub scalar_conversions: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub readbacks: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub readback_bytes: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub readback_us: AtomicU64,
+    #[cfg(target_os = "windows")]
+    pub staging_allocations: AtomicU64,
 }
 
 impl CaptureCounters {
+    #[cfg(target_os = "windows")]
+    pub fn record_readback(&self, bytes: usize, elapsed: Duration, recreated: bool) {
+        self.readbacks.fetch_add(1, Ordering::Relaxed);
+        self.readback_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.readback_us.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+        if recreated {
+            self.staging_allocations.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn record_sent(&self, convert: Duration, latency: Duration, scalar: bool) {
         let c = convert.as_micros() as u64;
         let l = latency.as_micros() as u64;
@@ -429,6 +448,8 @@ impl CaptureCounters {
         let latency_max = take(&self.latency_us_max);
         let scalar = take(&self.scalar_conversions);
         let secs = elapsed.as_secs_f64().max(1e-3);
+        #[cfg(target_os = "windows")]
+        let readbacks = take(&self.readbacks);
         let avg_ms = |sum: u64| {
             if sent == 0 {
                 0.0
@@ -448,6 +469,14 @@ impl CaptureCounters {
             latency_ms_avg: avg_ms(latency_sum),
             latency_ms_max: latency_max as f64 / 1000.0,
             scalar_conversions: scalar,
+            #[cfg(target_os = "windows")]
+            readback_fps: readbacks as f64 / secs,
+            #[cfg(target_os = "windows")]
+            readback_mib_s: take(&self.readback_bytes) as f64 / secs / 1_048_576.0,
+            #[cfg(target_os = "windows")]
+            readback_ms_avg: take(&self.readback_us) as f64 / readbacks.max(1) as f64 / 1000.0,
+            #[cfg(target_os = "windows")]
+            staging_allocations: take(&self.staging_allocations),
             // More than 10 % of the admitted frames lost to a slow converter or pump.
             converter_overloaded: admitted > 0
                 && (stale_dropped + channel_full) * 10 > admitted,
@@ -468,6 +497,14 @@ pub struct CaptureReport {
     pub latency_ms_avg: f64,
     pub latency_ms_max: f64,
     pub scalar_conversions: u64,
+    #[cfg(target_os = "windows")]
+    pub readback_fps: f64,
+    #[cfg(target_os = "windows")]
+    pub readback_mib_s: f64,
+    #[cfg(target_os = "windows")]
+    pub readback_ms_avg: f64,
+    #[cfg(target_os = "windows")]
+    pub staging_allocations: u64,
     pub converter_overloaded: bool,
 }
 
@@ -882,6 +919,23 @@ mod tests {
         // Counters were reset.
         let r = c.take_report(Duration::from_secs(5));
         assert_eq!((r.sent_fps, r.converter_overloaded), (0.0, false));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn report_measures_successful_readbacks_and_staging_reuse() {
+        let counters = CaptureCounters::default();
+        counters.record_readback(1_048_576, Duration::from_millis(2), true);
+        counters.record_readback(1_048_576, Duration::from_millis(4), false);
+        let report = counters.take_report(Duration::from_secs(2));
+        assert_eq!(report.readback_fps, 1.0);
+        assert_eq!(report.readback_mib_s, 1.0);
+        assert_eq!(report.readback_ms_avg, 3.0);
+        assert_eq!(report.staging_allocations, 1);
+        let report = counters.take_report(Duration::from_secs(2));
+        assert_eq!(report.readback_fps, 0.0);
+        assert_eq!(report.readback_mib_s, 0.0);
+        assert_eq!(report.staging_allocations, 0);
     }
 
     #[test]
