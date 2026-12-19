@@ -13,9 +13,10 @@ constexpr size_t kMaxSurfaces = 16;
 
 DxgiFrame::DxgiFrame(ID3D11Device* device, ID3D11Texture2D* texture,
                      uint32_t width, uint32_t height,
-                     std::shared_ptr<std::atomic<bool>> enabled)
+                     std::shared_ptr<std::atomic<bool>> enabled,
+                     std::shared_ptr<DxgiReadbackCache> readback)
     : device_(device), texture_(texture), width_(width), height_(height),
-      enabled_(std::move(enabled)) {
+      enabled_(std::move(enabled)), readback_(std::move(readback)) {
   device_->AddRef();
   texture_->AddRef();
 }
@@ -42,6 +43,7 @@ std::shared_ptr<DxgiFrame> DxgiFramePool::Copy(size_t address, int32_t& status) 
   if (!frames_.empty() && (frames_.front()->device() != device.get() ||
       frames_.front()->width() != desc.Width || frames_.front()->height() != desc.Height)) {
     frames_.clear();  // Consumers still own any in-flight surfaces from the old size.
+    readback_ = std::make_shared<DxgiReadbackCache>();
   }
   if (frames_.empty()) {
     // The capture callback and WebRTC/MF share this immediate context.
@@ -69,7 +71,8 @@ std::shared_ptr<DxgiFrame> DxgiFramePool::Copy(size_t address, int32_t& status) 
     }
     ComOwner<ID3D11Texture2D> texture(raw_texture);
     if (FAILED(status) || !texture) return nullptr;
-    frame = std::make_shared<DxgiFrame>(device.get(), texture.get(), desc.Width, desc.Height, enabled_);
+    frame = std::make_shared<DxgiFrame>(device.get(), texture.get(), desc.Width, desc.Height,
+                                        enabled_, readback_);
     frames_.push_back(frame);
   }
   context->CopyResource(frame->texture(), source);

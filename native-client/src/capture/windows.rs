@@ -1,9 +1,10 @@
 //! Windows Graphics Capture using the already patched windows-capture library.
 //! Decide which frames to read while they are still GPU textures.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +33,75 @@ const FRAME_PENDING: u8 = 0;
 const FRAME_GPU: u8 = 1;
 const FRAME_READBACK: u8 = 2;
 
+// The newest-frame mailbox and converter can each hold one readback. Keep
+// at most two spare allocations and recycle on every path, including drops.
+const MAX_SPARE_READBACKS: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadbackLayout {
+    Bgra,
+    Nv12,
+}
+
+#[derive(Default)]
+struct ReadbackBuffers {
+    key: Option<(u32, u32, ReadbackLayout)>,
+    available: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl ReadbackBuffers {
+    fn take(&mut self, width: u32, height: u32, layout: ReadbackLayout) -> ReadbackBuffer {
+        let key = (width, height, layout);
+        if self.key != Some(key) {
+            // Outstanding leases stay valid. On resizing or changing layout,
+            // their memory returns to the old pool, which is then dropped.
+            self.available = Arc::new(Mutex::new(Vec::new()));
+            self.key = Some(key);
+        }
+        let bytes = self.available.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
+        ReadbackBuffer {
+            bytes,
+            available: Arc::clone(&self.available),
+        }
+    }
+}
+
+/// An owned packed readback, returned only when the mailbox/converter is done.
+pub(super) struct ReadbackBuffer {
+    bytes: Vec<u8>,
+    available: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Deref for ReadbackBuffer {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
+}
+
+impl DerefMut for ReadbackBuffer {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.bytes
+    }
+}
+
+impl Drop for ReadbackBuffer {
+    fn drop(&mut self) {
+        if self.bytes.capacity() == 0 {
+            return;
+        }
+        let mut available = self.available.lock().unwrap_or_else(|e| e.into_inner());
+        if available.len() < MAX_SPARE_READBACKS {
+            self.bytes.clear();
+            available.push(std::mem::take(&mut self.bytes));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CaptureFlags {
     fps: u32,
@@ -55,6 +125,7 @@ struct CaptureHandler {
     readback: StagingReadback,
     gpu_readback: Option<GpuVideoReadback>,
     dxgi_pool: Option<livekit::webrtc::native::DxgiFramePool>,
+    readback_buffers: ReadbackBuffers,
     failures: FailureStreak,
 }
 
@@ -63,7 +134,6 @@ impl CaptureHandler {
         &mut self,
         frame: &Frame<'_>,
     ) -> Result<Option<(PendingPixels, Option<ReadbackInfo>)>, windows_capture::frame::Error> {
-        let mut data = Vec::new();
         if let Some(gpu) = &mut self.gpu_readback {
             let (max_w, max_h) = self.flags.resolution_cap.bounds(
                 self.flags.max_width,
@@ -87,6 +157,7 @@ impl CaptureHandler {
                 }
                 self.dxgi_pool = None;
             }
+            let mut data = self.readback_buffers.take(width, height, ReadbackLayout::Nv12);
             match gpu.read(frame, width, height, self.flags.fps, &mut data) {
                 Ok(result) => {
                     if result.recreated {
@@ -107,6 +178,7 @@ impl CaptureHandler {
                 }
             }
         }
+        let mut data = self.readback_buffers.take(frame.width(), frame.height(), ReadbackLayout::Bgra);
         let result = self.readback.read(frame, &mut data)?;
         Ok(Some((PendingPixels::Bgra(data), Some(result))))
     }
@@ -130,6 +202,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             readback: StagingReadback::default(),
             gpu_readback: gpu_enabled.then(GpuVideoReadback::default),
             dxgi_pool: direct.then(livekit::webrtc::native::DxgiFramePool::default),
+            readback_buffers: ReadbackBuffers::default(),
             failures: FailureStreak::default(),
         })
     }
@@ -406,6 +479,43 @@ pub(super) fn nv12_to_i420(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_memory_is_reused_only_after_the_consumer_releases_it() {
+        let mut pool = ReadbackBuffers::default();
+        let mut first = pool.take(16, 16, ReadbackLayout::Nv12);
+        first.resize(384, 17);
+        let address = first.as_ptr();
+        let mut second = pool.take(16, 16, ReadbackLayout::Nv12);
+        second.resize(384, 33);
+        assert_ne!(second.as_ptr(), address);
+        assert_eq!(first[0], 17);
+        // The mailbox dropping a stale frame returns its allocation too.
+        drop(first);
+        let reused = pool.take(16, 16, ReadbackLayout::Nv12);
+        assert_eq!(reused.as_ptr(), address);
+        assert!(reused.is_empty());
+        assert_eq!(second[0], 33);
+    }
+
+    #[test]
+    fn readback_pool_drops_old_sizes_and_bounds_spare_memory() {
+        let mut pool = ReadbackBuffers::default();
+        let mut old = pool.take(16, 16, ReadbackLayout::Nv12);
+        old.resize(384, 17);
+        let old_pool = Arc::downgrade(&pool.available);
+        let mut current = (0..4).map(|_| {
+            let mut buffer = pool.take(32, 32, ReadbackLayout::Bgra);
+            assert_eq!(buffer.capacity(), 0);
+            buffer.resize(4096, 33);
+            buffer
+        }).collect::<Vec<_>>();
+        assert_eq!(old[0], 17);
+        current.clear();
+        assert_eq!(pool.available.lock().unwrap().len(), MAX_SPARE_READBACKS);
+        drop(old);
+        assert!(old_pool.upgrade().is_none());
+    }
 
     #[test]
     fn nv12_unpack_preserves_luma_and_chroma_order() {

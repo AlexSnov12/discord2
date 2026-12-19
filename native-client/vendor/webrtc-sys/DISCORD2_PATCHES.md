@@ -260,3 +260,25 @@ cl /std:c++20 /EHsc /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Iinclude /Isrc/nvidia/NvCo
 Usa un dispositivo NVIDIA explícito y texturas sintéticas, verifica 120
 fotogramas a 720p60, 60 a 360p60 mediante `DxgiScaler`, y cambia bitrate a mitad
 de cada secuencia. Puede recibir una ruta de salida para el H.264 de 720p.
+
+## Windows: reutilización de lectura DXGI e I420 (fase 3.3)
+
+`DxgiFramePool` asigna una caché por dispositivo/tamaño, compartida por las
+superficies que siguen en vuelo. `DxgiVideoFrameBuffer::ToI420` crea la textura
+staging solo cuando hace falta, la reutiliza con exclusión mutua y emplea
+`VideoFrameBufferPool` para reciclar hasta cuatro búferes I420 que ya no tienen
+consumidores. Un búfer adicional de uso temporal permite continuar si los
+cuatro están ocupados. Si falla la lectura, se libera la textura y se conserva
+el tratamiento anterior (fotograma negro y desactivación de la ruta directa).
+NVENC y MF reutilizan sus búferes I420 de escalado de respaldo. La fábrica CXX
+permanece en `video_frame_buffer.cpp` y el lector DXGI puede probarse sin las
+cabeceras generadas por Rust.
+
+`test/dxgi_readback_test.cc` es una prueba de hardware que requiere las
+cabeceras y la biblioteca estática WebRTC de la misma versión que el motor,
+además de D3D11. Compilar junto a `src/dxgi_frame.cpp` y
+`src/dxgi_video_frame_buffer.cpp`, usando las rutas de include de `build.rs`
+(WebRTC, abseil y libyuv). Verifica reutilización de RAM, orden Y/U/V, lectura
+concurrente, saturación y conservación de fotogramas después de redimensionar,
+cambiar de dispositivo o destruir el pool. Devuelve 77 si la ruta D3D11 NV12
+no está disponible. Revisar también los totales de staging del log.

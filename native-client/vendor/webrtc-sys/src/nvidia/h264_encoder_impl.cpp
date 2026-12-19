@@ -342,6 +342,7 @@ int32_t NvidiaH264EncoderImpl::Release() {
   dxgi_logged_ = false;
   dxgi_scaler_.reset();
   last_dxgi_.reset();
+  scaled_i420_ = nullptr;
 #endif
   if (cu_scaled_array_) {
     cuArrayDestroy(cu_scaled_array_);
@@ -460,9 +461,13 @@ int32_t NvidiaH264EncoderImpl::Encode(
     if (!frame_buffer) return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
 #ifdef _WIN32
     if (frame_buffer->width() != configuration_.width || frame_buffer->height() != configuration_.height) {
-      auto scaled = I420Buffer::Create(configuration_.width, configuration_.height);
-      scaled->ScaleFrom(*frame_buffer);
-      frame_buffer = scaled;
+      if (!scaled_i420_ || scaled_i420_->width() != configuration_.width ||
+          scaled_i420_->height() != configuration_.height) {
+        scaled_i420_ = I420Buffer::Create(configuration_.width, configuration_.height);
+      }
+      // CopyI420BufferToDeviceFrame consumes the pixels during this Encode call.
+      scaled_i420_->ScaleFrom(*frame_buffer);
+      frame_buffer = scaled_i420_;
     }
 #endif
     if (configuration_.width != frame_buffer->width() || configuration_.height != frame_buffer->height())

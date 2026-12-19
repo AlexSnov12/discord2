@@ -5,16 +5,28 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace livekit_ffi {
+
+class DxgiReadbackBuffers;
+
+// Shared by the frames of one pool/device/size. The GPU-only path never
+// allocates readback textures or CPU pixel buffers. Keep the WebRTC-specific
+// resources opaque so the standalone D3D11 encoders need no WebRTC linkage.
+struct DxgiReadbackCache {
+  std::mutex mutex;
+  std::shared_ptr<DxgiReadbackBuffers> buffers;
+};
 
 // Immutable NV12 surface while any consumer holds a shared_ptr. The pool may
 // reuse it only after WebRTC and all asynchronous MFT samples release it.
 class DxgiFrame {
  public:
   DxgiFrame(ID3D11Device* device, ID3D11Texture2D* texture, uint32_t width,
-            uint32_t height, std::shared_ptr<std::atomic<bool>> enabled);
+            uint32_t height, std::shared_ptr<std::atomic<bool>> enabled,
+            std::shared_ptr<DxgiReadbackCache> readback);
   ~DxgiFrame();
   DxgiFrame(const DxgiFrame&) = delete;
   DxgiFrame& operator=(const DxgiFrame&) = delete;
@@ -22,6 +34,7 @@ class DxgiFrame {
   ID3D11Texture2D* texture() const { return texture_; }
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
+  const std::shared_ptr<DxgiReadbackCache>& readback_cache() const { return readback_; }
   void DisableDirect() const { enabled_->store(false); }
 
  private:
@@ -29,6 +42,7 @@ class DxgiFrame {
   ID3D11Texture2D* texture_;
   uint32_t width_, height_;
   std::shared_ptr<std::atomic<bool>> enabled_;
+  std::shared_ptr<DxgiReadbackCache> readback_;
 };
 
 class DxgiFramePool {
@@ -38,6 +52,7 @@ class DxgiFramePool {
 
  private:
   std::shared_ptr<std::atomic<bool>> enabled_ = std::make_shared<std::atomic<bool>>(true);
+  std::shared_ptr<DxgiReadbackCache> readback_ = std::make_shared<DxgiReadbackCache>();
   std::vector<std::shared_ptr<DxgiFrame>> frames_;
 };
 

@@ -88,6 +88,7 @@ class NvidiaH264EncoderImpl : public VideoEncoder {
   bool dxgi_logged_ = false;
   std::unique_ptr<livekit_ffi::DxgiScaler> dxgi_scaler_;
   std::weak_ptr<livekit_ffi::DxgiFrame> last_dxgi_;
+  webrtc::scoped_refptr<I420Buffer> scaled_i420_;
 #endif
  private:
   const webrtc::Environment& env_;

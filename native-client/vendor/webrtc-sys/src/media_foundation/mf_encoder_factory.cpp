@@ -65,6 +65,7 @@ class MediaFoundationEncoder final : public VideoEncoder {
     dxgi_logged_ = false;
     scaler_.reset();
     last_dxgi_.reset();
+    scaled_i420_ = nullptr;
     return WEBRTC_VIDEO_CODEC_OK;
   }
 
@@ -167,9 +168,12 @@ class MediaFoundationEncoder final : public VideoEncoder {
       auto buffer = frame.video_frame_buffer()->ToI420();
       if (!buffer) return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
       if (native && (buffer->width() != width_ || buffer->height() != height_)) {
-        auto scaled = I420Buffer::Create(width_, height_);
-        scaled->ScaleFrom(*buffer);
-        buffer = scaled;
+        if (!scaled_i420_ || scaled_i420_->width() != width_ || scaled_i420_->height() != height_) {
+          scaled_i420_ = I420Buffer::Create(width_, height_);
+        }
+        // The I420 pixels are converted to the session's NV12 input below.
+        scaled_i420_->ScaleFrom(*buffer);
+        buffer = scaled_i420_;
       }
       if (buffer->width() != width_ || buffer->height() != height_) return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
       nv12_.resize(static_cast<size_t>(width_) * height_ * 3 / 2);
@@ -296,6 +300,7 @@ class MediaFoundationEncoder final : public VideoEncoder {
   bool dxgi_disabled_ = false, dxgi_logged_ = false;
   std::unique_ptr<livekit_ffi::DxgiScaler> scaler_;
   std::weak_ptr<livekit_ffi::DxgiFrame> last_dxgi_;
+  scoped_refptr<I420Buffer> scaled_i420_;
 };
 }  // namespace
 

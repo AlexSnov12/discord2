@@ -15,6 +15,9 @@
  */
 
 #include "livekit/video_frame_buffer.h"
+#ifdef _WIN32
+#include "livekit/dxgi_video_frame_buffer.h"
+#endif
 
 #include "api/make_ref_counted.h"
 
@@ -23,6 +26,12 @@ namespace livekit_ffi {
 VideoFrameBuffer::VideoFrameBuffer(
     webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer)
     : buffer_(std::move(buffer)) {}
+
+#ifdef _WIN32
+std::unique_ptr<VideoFrameBuffer> new_dxgi_video_buffer(const std::shared_ptr<DxgiFrame>& frame) {
+  return std::make_unique<VideoFrameBuffer>(webrtc::make_ref_counted<DxgiVideoFrameBuffer>(frame));
+}
+#endif
 
 VideoFrameBufferType VideoFrameBuffer::buffer_type() const {
   return static_cast<VideoFrameBufferType>(buffer_->type());

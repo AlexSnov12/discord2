@@ -328,6 +328,53 @@ AMD+NVIDIA, Intel+AMD, dos NVIDIA y una sola GPU. Compartir pantalla en cada
 monitor y una ventana en movimiento; comprobar cambios de tamaño, cerrar y
 reiniciar la captura, y comparar los logs y el rendimiento durante una llamada.
 
+### Windows: reutilización de memoria de respaldo (fase 3.3)
+
+Cuando WebRTC solicita `ToI420()` de una textura NV12 nativa (por ejemplo, por
+un codificador de respaldo), se reutiliza una textura D3D11 de lectura por
+pool, dispositivo y tamaño. Se crea bajo demanda y se desmapea tras cada
+lectura. Las llamadas concurrentes se serializan en esa caché. Se reutilizan
+hasta cuatro búferes I420 mediante `VideoFrameBufferPool` de WebRTC cuando
+ningún consumidor conserva una referencia. Si están ocupados, se usa un
+búfer temporal para preservar el fotograma. Al cambiar de tamaño/dispositivo,
+los fotogramas antiguos conservan sus recursos hasta que dejan de usarlos.
+NVENC y Media Foundation también reutilizan el búfer de escalado I420 de cada
+codificador mientras dure su configuración.
+
+En WGC, las lecturas NV12 y BGRA mantienen hasta dos asignaciones de RAM
+libres para reutilizar; cada una se devuelve al terminar de convertir, descartar
+o reemplazar su fotograma en el buzón. Al cambiar las dimensiones o el formato,
+las asignaciones antiguas se liberan cuando termina el último usuario. La
+ruta directa GPU no requiere estas asignaciones de píxeles.
+
+El bloqueo de `Map` sigue siendo necesario cuando un consumidor necesita los
+píxeles en RAM. La mejora evita creación recurrente de texturas y asignaciones,
+sin cambiar resolución, calidad ni ritmo de captura. En el log del motor:
+
+- `DXGI fallback staging allocated` debe aparecer una vez por caché activa
+  cuando empieza la lectura de respaldo, salvo fallos o cambio de tamaño/GPU.
+- `DXGI fallback readback totals` aparece al liberar la caché, con `readbacks`,
+  `staging_allocations` y `uncached_i420` (asignaciones temporales si los cuatro
+  buffers estaban ocupados).
+- `native capture stats` continúa contando las lecturas WGC y el ritmo de vídeo.
+  Las lecturas bajo demanda de WebRTC quedan reflejadas en el total DXGI anterior.
+
+Comparar una llamada real en Windows 10/11 con resolución y fuente idénticas,
+incluyendo una transmisión con respaldo CPU/NV12, cambios de tamaño de ventana
+y varios niveles simulcast. Medir CPU, memoria y fps del codificador sin asumir
+un porcentaje de mejora antes de medir. Las pruebas de regresión cubren
+reutilización de las asignaciones WGC y liberación al cambiar el tamaño. La
+prueba `native-client/vendor/webrtc-sys/test/dxgi_readback_test.cc` comprueba
+los píxeles de varias texturas, lectores simultáneos, saturación de búferes y
+el ciclo de vida al cambiar de tamaño/dispositivo.
+
+Comprobaciones locales de la fase 3.3: las dos pruebas aisladas de reutilización
+de búferes WGC pasaron. Una prueba D3D11 independiente confirmó que las
+texturas del mismo dispositivo/tamaño comparten caché, que se crea otra al
+redimensionar o cambiar de dispositivo y que la anterior se libera al entregar
+su última superficie. Quedan pendientes la prueba que enlaza WebRTC y las
+mediciones de una llamada real con el motor completo.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 

@@ -506,9 +506,12 @@ struct PendingFrame {
 
 #[cfg(not(target_os = "linux"))]
 enum PendingPixels {
+    #[cfg(not(target_os = "windows"))]
     Bgra(Vec<u8>),
     #[cfg(target_os = "windows")]
-    Nv12 { width: u32, height: u32, data: Vec<u8> },
+    Bgra(windows::ReadbackBuffer),
+    #[cfg(target_os = "windows")]
+    Nv12 { width: u32, height: u32, data: windows::ReadbackBuffer },
     #[cfg(target_os = "windows")]
     Dxgi(livekit::webrtc::native::DxgiFrame),
 }
