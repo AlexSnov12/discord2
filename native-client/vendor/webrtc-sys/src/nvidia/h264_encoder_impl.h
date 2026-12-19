@@ -20,6 +20,14 @@
 #include "modules/video_coding/svc/scalable_video_controller.h"
 #include "modules/video_coding/utility/quality_scaler.h"
 
+#ifdef _WIN32
+struct ID3D11Device;
+namespace livekit_ffi {
+class DxgiFrame;
+class DxgiScaler;
+}
+#endif
+
 namespace webrtc {
 
 class NvidiaH264EncoderImpl : public VideoEncoder {
@@ -68,6 +76,19 @@ class NvidiaH264EncoderImpl : public VideoEncoder {
                               const ::webrtc::VideoFrame& inputFrame);
   // Discord 2 (patch 12): push configuration_'s bitrate/fps to NVENC.
   void ReconfigureRates();
+  bool OpenSession(
+#ifdef _WIN32
+      ID3D11Device* device = nullptr
+#endif
+  );
+  void CloseSession();
+#ifdef _WIN32
+  bool FallbackToCuda(const std::shared_ptr<livekit_ffi::DxgiFrame>& failed_surface);
+  bool dxgi_disabled_ = false;
+  bool dxgi_logged_ = false;
+  std::unique_ptr<livekit_ffi::DxgiScaler> dxgi_scaler_;
+  std::weak_ptr<livekit_ffi::DxgiFrame> last_dxgi_;
+#endif
  private:
   const webrtc::Environment& env_;
   EncodedImageCallback* encoded_image_callback_ = nullptr;

@@ -801,7 +801,8 @@ impl LiveKitClient {
         let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
         let capture_cfg = config.clone();
         let application_audio = audio_mode == ScreenShareAudioMode::Application;
-        let direct_gpu = cfg!(target_os = "windows") && encoder.1 == VideoEncoderBackend::Hardware;
+        let direct_gpu = cfg!(target_os = "windows") && matches!(encoder.1,
+            VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc);
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut capture_session =
             tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio, direct_gpu))
@@ -1599,11 +1600,18 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
 /// Machines without a reported GPU backend keep software VP8, capped by default to
 /// 1920x1080@30 via `DISCORD2_SOFTWARE_SHARE_MAX` (accepts `WxH@FPS` or `off`/`none`).
 /// `DISCORD2_VIDEO_ENCODER=software` forces the software path (troubleshooting).
+/// On Windows `nvenc` selects NVIDIA explicitly if that backend is available.
 fn choose_screen_share_encoder(
     available: &[VideoEncoderBackend],
-    force_software: bool,
+    requested: &str,
 ) -> (VideoCodec, VideoEncoderBackend) {
+    let force_software = requested.eq_ignore_ascii_case("software");
     if !force_software {
+        if cfg!(windows) && requested.eq_ignore_ascii_case("nvenc")
+            && available.contains(&VideoEncoderBackend::Nvenc)
+        {
+            return (VideoCodec::H264, VideoEncoderBackend::Nvenc);
+        }
         for hw in [VideoEncoderBackend::Vaapi, VideoEncoderBackend::Nvenc] {
             if available.contains(&hw) {
                 return (VideoCodec::H264, hw);
@@ -1638,10 +1646,9 @@ fn encoder_choice((codec, backend): (VideoCodec, VideoEncoderBackend)) -> crate:
 pub(crate) fn screen_share_encoder() -> (VideoCodec, VideoEncoderBackend) {
     let available: Vec<VideoEncoderBackend> =
         VideoEncoderBackend::list_available().into_iter().collect();
-    let force_software = std::env::var("DISCORD2_VIDEO_ENCODER")
-        .map(|v| v.eq_ignore_ascii_case("software"))
-        .unwrap_or(false);
-    let chosen = choose_screen_share_encoder(&available, force_software);
+    let requested = std::env::var("DISCORD2_VIDEO_ENCODER").unwrap_or_default();
+    let force_software = requested.eq_ignore_ascii_case("software");
+    let chosen = choose_screen_share_encoder(&available, &requested);
     info!(
         ?available,
         codec = ?chosen.0,
@@ -2756,39 +2763,39 @@ mod tests {
     fn screen_share_prefers_gpu_h264_and_falls_back_to_software_vp8() {
         use VideoEncoderBackend::*;
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, Vaapi, Hardware], false),
+            choose_screen_share_encoder(&[Auto, Software, Vaapi, Hardware], ""),
             (VideoCodec::H264, Vaapi)
         ));
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, Nvenc, Hardware], false),
+            choose_screen_share_encoder(&[Auto, Software, Nvenc, Hardware], ""),
             (VideoCodec::H264, Nvenc)
         ));
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software], false),
+            choose_screen_share_encoder(&[Auto, Software], ""),
             (VideoCodec::VP8, Auto)
         ));
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, Vaapi], true),
+            choose_screen_share_encoder(&[Auto, Software, Vaapi], "software"),
             (VideoCodec::VP8, Auto)
         ));
         // Windows: list_available() as reported with the vaon12 DLLs and a D3D12 encoder.
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, PreEncoded, Vaapi, Hardware], false),
+            choose_screen_share_encoder(&[Auto, Software, PreEncoded, Vaapi, Hardware], ""),
             (VideoCodec::H264, Vaapi)
         ));
         // No hardware backend available: stay on software VP8.
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, PreEncoded], false),
+            choose_screen_share_encoder(&[Auto, Software, PreEncoded], ""),
             (VideoCodec::VP8, Auto)
         ));
-        let generic = choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], false);
+        let generic = choose_screen_share_encoder(&[Auto, Software, PreEncoded, Hardware], "");
         if cfg!(windows) {
             assert!(matches!(generic, (VideoCodec::H264, Hardware)));
         } else {
             assert!(matches!(generic, (VideoCodec::VP8, Auto)));
         }
         assert!(matches!(
-            choose_screen_share_encoder(&[Auto, Software, Hardware], true),
+            choose_screen_share_encoder(&[Auto, Software, Hardware], "software"),
             (VideoCodec::VP8, Auto)
         ));
         let opts = screen_share_publish_options(
@@ -2801,6 +2808,17 @@ mod tests {
         );
         assert!(matches!(opts.video_codec, VideoCodec::H264));
         assert_eq!(opts.video_encoder, Vaapi);
+    }
+
+    #[test]
+    fn nvenc_override_preserves_automatic_fallback() {
+        use VideoEncoderBackend::*;
+        let available = [Auto, Software, Vaapi, Nvenc, Hardware];
+        assert_eq!(choose_screen_share_encoder(&available, ""), (VideoCodec::H264, Vaapi));
+        let expected = if cfg!(windows) { Nvenc } else { Vaapi };
+        assert_eq!(choose_screen_share_encoder(&available, "NVENC"), (VideoCodec::H264, expected));
+        assert_eq!(choose_screen_share_encoder(&[Auto, Software, Vaapi], "nvenc"), (VideoCodec::H264, Vaapi));
+        assert_eq!(choose_screen_share_encoder(&[Auto, Software], "nvenc"), (VideoCodec::VP8, Auto));
     }
 
     #[test]

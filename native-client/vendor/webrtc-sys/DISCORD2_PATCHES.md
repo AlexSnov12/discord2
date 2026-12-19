@@ -240,3 +240,23 @@ cl /std:c++20 /EHsc /DNOMINMAX /Iinclude test/dxgi_media_foundation_test.cc src/
 Comprueba saturación/reutilización del pool, escalado NV12 y emisión de 60
 fotogramas mediante Media Foundation; devuelve 77 si el hardware no admite
 la ruta necesaria.
+
+## Windows: NVENC con entrada Direct3D 11 (fase 3.2.1)
+
+`nvenc_d3d11.cpp` añade una sesión NVENC con texturas NV12 GPU-only, utilizando
+el mismo dispositivo NVIDIA que la captura. Las ranuras de entrada registradas
+se reutilizan mediante una copia GPU→GPU; se conserva el control de salida del
+SDK y la selección CUDA de respaldo. Se comprueban los errores de inicio y de
+espera del SDK para poder recuperar una sesión DirectX fallida. Las rutas Linux,
+H.265 y otros codificadores conservan su entrada habitual.
+
+Prueba de hardware independiente desde este directorio en una consola MSVC:
+
+```powershell
+cl /std:c++20 /EHsc /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Iinclude /Isrc/nvidia/NvCodec/include /Isrc/nvidia/NvCodec/NvCodec test/nvenc_d3d11_test.cc src/nvidia/nvenc_d3d11.cpp src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoder.cpp src/dxgi_frame.cpp /link ws2_32.lib
+.\nvenc_d3d11_test.exe
+```
+
+Usa un dispositivo NVIDIA explícito y texturas sintéticas, verifica 120
+fotogramas a 720p60, 60 a 360p60 mediante `DxgiScaler`, y cambia bitrate a mitad
+de cada secuencia. Puede recibir una ruta de salida para el H.264 de 720p.

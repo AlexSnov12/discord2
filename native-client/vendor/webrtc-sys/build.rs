@@ -182,6 +182,7 @@ fn main() {
                     .include("src/nvidia/NvCodec/NvCodec")
                     .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoder.cpp")
                     .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoderCuda.cpp")
+                    .file("src/nvidia/nvenc_d3d11.cpp")
                     .file("src/nvidia/h264_encoder_impl.cpp")
                     .file("src/nvidia/h265_encoder_impl.cpp")
                     .file("src/nvidia/nvidia_encoder_factory.cpp")

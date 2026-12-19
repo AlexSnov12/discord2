@@ -215,10 +215,10 @@ admite la transformación. El adaptador de WebRTC también puede escalar una
 superficie completa en GPU. Los recortes reales y la vista previa BMP pueden
 requerir lectura a CPU, igual que cualquier codificador que pida I420. Si el
 MFT rechaza las superficies, se reabre el codificador de memoria con un
-fotograma clave y se continúa la transmisión. NVENC y vaon12 conservan sus
-rutas anteriores; la entrada directa de esos codificadores es otra etapa.
+fotograma clave y se continúa la transmisión. En la fase 3.1, NVENC y vaon12
+conservaron sus rutas anteriores.
 
-`DISCORD2_WGC_GPU_DIRECT=0` desactiva la fase 3.1, dejando activa la segunda
+`DISCORD2_WGC_GPU_DIRECT=0` desactiva el transporte directo, dejando activa la segunda
 fase salvo que se desactive también la conversión GPU. Para probarla en un
 equipo que selecciona NVENC o vaon12 por prioridad, iniciar el motor con
 `DISCORD2_VIDEO_ENCODER=media-foundation`. El selector conserva la prioridad
@@ -247,6 +247,52 @@ de tamaño y cuatro colores, sin diferencias respecto a los valores de entrada.
 El adaptador NVIDIA GTX 1050 no ofreció un MFT D3D11-aware utilizable en esa
 prueba. Se conserva la ruta alternativa para dicho caso. Estas comprobaciones
 no sustituyen una llamada real con el motor completo.
+
+### Windows: superficies NV12 para NVENC Direct3D 11 (fase 3.2.1)
+
+El codificador H.264 NVIDIA acepta ahora los fotogramas `kNative` producidos
+por WGC. Si pertenecen a un dispositivo NVIDIA, abre una sesión NVENC DirectX
+sobre **ese mismo dispositivo D3D11**. Las texturas NV12 de entrada son recursos
+GPU-only registrados y reutilizados por NVENC. La copia entre la superficie de
+captura y la ranura de entrada se realiza con `CopyResource` en la GPU. NVENC
+recupera la ranura después de codificar y desmapearla; no hay descarga de
+píxeles a RAM. Las capas de simulcast pueden escalar mediante `DxgiScaler`.
+
+Se mantienen la configuración de H.264, la petición de fotogramas clave y el
+control dinámico de bitrate/fps. La sesión D3D11 se inicializa sin lookahead ni
+fotogramas B para que cada paquete corresponda al fotograma entregado. Si la
+creación del dispositivo, el escalado, la entrada GPU o una actualización de
+bitrate falla, se conserva o reabre la sesión NVENC CUDA, se fuerza un IDR al
+reabrir y se usa la ruta de memoria anterior. La captura también vuelve a la
+lectura NV12 cuando el dispositivo de origen no es NVIDIA. Si el escalado falla
+solo para una capa, las otras pueden conservar las texturas nativas.
+
+`DISCORD2_VIDEO_ENCODER=nvenc` permite elegir explícitamente NVENC si está
+disponible para comparar con la ruta automática habitual. Con
+`DISCORD2_WGC_GPU_DIRECT=0` se fuerza el transporte anterior. En el registro:
+
+- `NVIDIA H264 NVENC D3D11 encoded a GPU NV12 surface` confirma la codificación
+  directa y `NVIDIA H264 NVENC D3D11` identifica la implementación.
+- `dxgi_fps` en `native capture stats` refleja la entrega de texturas de captura.
+  `readback_mib_s` debe acercarse a 0 si funciona la ruta GPU. La vista previa
+  BMP y las conversiones solicitadas por WebRTC pueden generar lecturas aparte.
+- `NVENC D3D11 capture adapter is not NVIDIA; using CUDA upload` indica que
+  la captura está en otro adaptador. `NVENC D3D11 unavailable` indica un fallo
+  al activar o utilizar la sesión DirectX y el respaldo CUDA.
+
+Esta etapa no cambia el adaptador que selecciona Windows Graphics Capture.
+En equipos híbridos donde WGC usa Intel/AMD y NVENC usa NVIDIA se mantiene la
+ruta CUDA. La selección coordinada de adaptadores pertenece a la fase 3.2.2.
+La prueba aislada `nvenc_d3d11_test.cc` crea expresamente un dispositivo
+NVIDIA y verifica la codificación, el escalado de capa y la reconfiguración de
+bitrate.
+
+Prueba local en Windows 10 con GTX 1050: se codificaron los 120 fotogramas
+NV12 a 720p60 y los 60 escalados a 360p60, sin paquetes pendientes al finalizar.
+Se rechazó una textura de otro dispositivo D3D11 antes de copiarla. FFprobe
+confirmó los 120 fotogramas H.264 (2 I y 118 P). El respaldo CUDA también
+produjo y permitió decodificar los 180 fotogramas esperados. Queda pendiente
+comprobar una llamada real con el motor completo en Windows 10 y 11.
 
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
