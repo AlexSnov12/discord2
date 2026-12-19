@@ -79,6 +79,10 @@ class VAAPIH264EncoderWrapper : public VideoEncoder {
   std::vector<uint8_t> parameter_sets_;
   // Discord 2: slot in discord2_encoder_stats (-1: none).
   int stats_slot_ = -1;
+#ifdef _WIN32
+  uint64_t nv12_frames_ = 0;
+  uint64_t i420_frames_ = 0;
+#endif
   const SdpVideoFormat format_;
   H264Profile profile_ = H264Profile::kProfileConstrainedBaseline;
   H264Level level_ = H264Level::kLevel1_b;

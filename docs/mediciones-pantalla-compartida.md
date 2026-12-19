@@ -425,6 +425,56 @@ fotogramas CPU en un programa aislado con Tokio local (1.54.2) y un emisor
 de prueba, sin WebRTC. Comprueban que se entrega la imagen aunque no lleguen
 más fotogramas y que el *worker* se cierra al cancelar el envío de vídeo.
 
+### Windows: conservar NV12 hasta VAOn12 (fase 3.5.1)
+
+Cuando el codificador de pantalla seleccionado es VAAPI/VAOn12 y WGC convierte
+el fotograma a NV12 en la GPU, la lectura empaquetada se copia una sola vez a
+un `NV12Buffer` de WebRTC. El búfer de lectura de WGC vuelve a su pool tras la
+copia. La captura, el envío y las repeticiones de imágenes estáticas comparten
+el búfer inmutable de WebRTC; no se separan los canales U/V en tres planos I420.
+La adaptación de tamaño y las capas simulcast pueden escalar NV12 mediante
+el `Scale` del propio búfer de WebRTC.
+
+El codificador VAAPI de Windows acepta ambos formatos, anunciando NV12 como
+preferente. Pasa los planos Y y UV y sus strides reales a `Encode` con
+`VA_FOURCC_NV12`. Si la imagen de superficie del driver también es NV12, se
+copian los dos planos sin intercalar el croma otra vez. Cuando el driver
+expone una imagen planar I420/YV12, `CopyToImage` hace solo la conversión
+necesaria para esa imagen. La ruta BGRA/I420 y la conversión `ToI420()` para
+cualquier otro formato siguen disponibles. Los demás codificadores conservan
+sus rutas de captura y pueden convertir NV12 a I420 si WebRTC recurre a ellos.
+La miniatura local de la fase 3.4 lee Y/UV intercalados con sus strides, sin
+desempaquetar el fotograma completo cuando ya está en RAM.
+
+Esta fase mantiene la transferencia de lectura D3D11→RAM y la carga a VAOn12;
+elimina la separación UV de Rust, la copia intermedia a I420 y la intercalación
+redundante al cargar una imagen NV12. El volumen de transferencia de la GPU
+depende de la ruta del driver y la resolución; la interoperabilidad D3D12
+directa pertenece a la fase 3.5.2.
+
+Diagnóstico:
+
+- `DISCORD2_VAON12_NV12=0` fuerza la ruta anterior I420 para comparar con
+  la misma fuente, resolución, fps, bitrate y adaptador.
+- `WGC preserving NV12 for VAOn12` confirma la entrega NV12 desde captura.
+- `VAOn12 NV12 input` y `VAOn12 I420 input` identifican el formato recibido
+  por cada capa. `VAOn12 NV12 upload into NV12` confirma la copia de dos planos,
+  mientras que `I420`/`YV12` en esa línea indica conversión para el driver.
+- `VAOn12 input totals` registra los fotogramas codificados por formato al
+  cerrar o reiniciar un codificador. Comparar los totales de todas las capas,
+  las líneas de estadísticas, CPU, RAM, fps y vídeo recibido en Windows 10 y
+  11, idealmente con Intel, AMD y NVIDIA. Revisar también una fuente que usa
+  la lectura BGRA de respaldo y la vista previa sin una sesión espectadora.
+
+Comprobaciones locales: pasaron tres pruebas independientes de distribución
+NV12/I420 y miniatura con UV intercalados y strides distintos, incluyendo
+datos inválidos. La captura y la ruta Rust de publicación/miniatura superaron
+un `cargo check --tests` aislado en Windows con las declaraciones Rust reales
+de libwebrtc y webrtc-sys, sin enlazar WebRTC ni VAOn12. Se amplió la prueba
+`surface_upload_test.cpp` para verificar NV12 con pitches distintos, salida
+planar I420/YV12 y tamaños pequeños o impares. Queda pendiente ejecutar esa
+prueba con libva/libyuv y medir una transmisión con el motor completo.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 

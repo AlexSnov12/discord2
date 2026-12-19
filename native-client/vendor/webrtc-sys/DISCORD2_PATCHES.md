@@ -298,3 +298,16 @@ GPU cuando el escalador está disponible, valores Y/U/V, retorno a lectura
 completa por CPU, independencia de la caché del codificador y cambios de
 dispositivo/tamaño. La compilación y las dependencias son las de la prueba
 de lectura DXGI de la fase 3.3.
+
+## Windows: entrada NV12 para VAOn12 (fase 3.5.1)
+
+El `VAAPIH264EncoderWrapper` de Windows anuncia NV12 e I420 y pasa los dos
+planos Y/UV directamente a `VaapiH264EncoderWrapper::Encode` si el búfer que
+recibe de WebRTC es NV12. Se mantienen los strides reales, el escalado de
+WebRTC y el respaldo I420. El cargador de superficies del parche 13 realiza
+una copia plana para una imagen NV12 y convierte solo cuando el driver expone
+I420/YV12. El log `VAOn12 NV12 upload into ...` registra el formato de destino,
+y `VAOn12 input totals` permite comprobar las entradas NV12 e I420 de cada
+instancia al cerrar. No cambia la carga de texturas mediante D3D12 ni la
+prioridad de los codificadores. `surface_upload_test.cpp` añade verificaciones
+de pitches independientes, formatos de imagen planares y datos de croma.

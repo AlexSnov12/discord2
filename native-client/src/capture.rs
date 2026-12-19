@@ -14,7 +14,8 @@
 //! intermediate RGBA buffer is ever allocated. The resulting
 //! [`CapturedI420Frame`] can be copied straight into a LiveKit `I420Buffer`
 //! for `NativeVideoSource`, where `libwebrtc` handles (hardware-accelerated
-//! when available) H.264 encoding.
+//! when available) H.264 encoding. Windows can also deliver DXGI textures
+//! or packed NV12 directly, depending on the selected encoder.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -338,7 +339,7 @@ impl Default for CaptureConfig {
 }
 
 /// Frame produced by native capture. Windows may carry an immutable DXGI
-/// surface instead of CPU planes when Media Foundation is selected.
+/// surface or a shared WebRTC NV12 buffer rather than I420 planes.
 ///
 /// For CPU frames, `y.len() == width * height` and
 /// `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
@@ -352,6 +353,8 @@ pub struct CapturedI420Frame {
     pub timestamp_us: u64,
     #[cfg(target_os = "windows")]
     pub dxgi: Option<livekit::webrtc::native::DxgiFrame>,
+    #[cfg(target_os = "windows")]
+    pub nv12: Option<Arc<livekit::webrtc::video_frame::NV12Buffer>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -388,8 +391,8 @@ impl ScreenCaptureSession {
         }
     }
 
-    /// Starts native screen capture on a dedicated thread and sends I420
-    /// frames to `frame_tx`.
+    /// Starts native screen capture on a dedicated thread and sends frames
+    /// to `frame_tx` in the selected capture format.
     pub fn start(
         config: CaptureConfig,
         frame_tx: mpsc::Sender<CapturedI420Frame>,
@@ -684,6 +687,7 @@ fn run_convert_thread(
     rest_mode: CaptureRestMode,
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     running: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")] preserve_nv12: bool,
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::{Duration, Instant};
@@ -694,6 +698,8 @@ fn run_convert_thread(
     let mut last_report = Instant::now();
     let mut dims: Option<(u32, u32, u32, u32)> = None;
     let mut rest_started: Option<Instant> = None;
+    #[cfg(target_os = "windows")]
+    let mut logged_nv12 = false;
 
     loop {
         if last_report.elapsed() >= pacing::CAPTURE_STATS_INTERVAL {
@@ -792,6 +798,8 @@ fn run_convert_thread(
         let received = frame.received;
         #[cfg(target_os = "windows")]
         let mut dxgi = None;
+        #[cfg(target_os = "windows")]
+        let mut nv12 = None;
         let (dst_w, dst_h, planes, scalar) = match frame.pixels {
             PendingPixels::Bgra(data) => {
                 let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
@@ -807,13 +815,27 @@ fn run_convert_thread(
             }
             #[cfg(target_os = "windows")]
             PendingPixels::Nv12 { width, height, data } => {
-                // The callback already scaled and converted on the GPU. The
-                // only work on the CPU is unpacking UV into WebRTC's I420 planes.
-                let Some(planes) = windows::nv12_to_i420(&data, width, height) else {
-                    warn!(width, height, "Invalid packed NV12 capture frame");
-                    continue;
+                // The callback already scaled and converted on the GPU. VAOn12
+                // can receive its interleaved UV plane as-is through WebRTC.
+                let native = if preserve_nv12 {
+                    windows::nv12_video_buffer(&data, width, height)
+                } else {
+                    None
                 };
-                (width, height, planes, false)
+                if let Some(buffer) = native {
+                    if !logged_nv12 {
+                        info!(width, height, "WGC preserving NV12 for VAOn12");
+                        logged_nv12 = true;
+                    }
+                    nv12 = Some(Arc::new(buffer));
+                    (width, height, (Vec::new(), Vec::new(), Vec::new()), false)
+                } else {
+                    let Some(planes) = windows::nv12_to_i420(&data, width, height) else {
+                        warn!(width, height, "Invalid packed NV12 capture frame");
+                        continue;
+                    };
+                    (width, height, planes, false)
+                }
             }
             #[cfg(target_os = "windows")]
             PendingPixels::Dxgi(texture) => {
@@ -831,6 +853,10 @@ fn run_convert_thread(
         if !y.is_empty() {
             repeats.push(FrameRepeatDetector::fingerprint(&y));
         }
+        #[cfg(target_os = "windows")]
+        if let Some(buffer) = &nv12 {
+            repeats.push(FrameRepeatDetector::fingerprint(buffer.data().0));
+        }
         let converted = Instant::now();
 
         let video_frame = CapturedI420Frame {
@@ -843,6 +869,8 @@ fn run_convert_thread(
             timestamp_us: pacing::monotonic_timestamp_us(received),
             #[cfg(target_os = "windows")]
             dxgi,
+            #[cfg(target_os = "windows")]
+            nv12,
         };
 
         match frame_tx.try_send(video_frame) {

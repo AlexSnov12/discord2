@@ -70,7 +70,8 @@ static int upload_surface_yuv(VADisplay va_dpy,
                               int src_fourcc,
                               int src_width,
                               int src_height,
-                              const livekit_ffi::surface_upload::SourcePlanes& src) {
+                              const livekit_ffi::surface_upload::SourcePlanes& src,
+                              uint32_t& image_fourcc) {
   VAImage surface_image;
   uint8_t* surface_p = NULL;
   bool derived = true;
@@ -103,6 +104,7 @@ static int upload_surface_yuv(VADisplay va_dpy,
       static_cast<uint32_t>(src_fourcc), src, src_width, src_height,
       surface_image.format.fourcc, surface_p, surface_image.offsets,
       surface_image.pitches);
+  image_fourcc = surface_image.format.fourcc;
   vaUnmapBuffer(va_dpy, surface_image.buf);
   if (!copied) {
     RTC_LOG(LS_ERROR) << "VAAPI: cannot upload fourcc " << src_fourcc
@@ -1835,6 +1837,9 @@ void VaapiH264EncoderWrapper::Destroy() {
   context_->context_id = VA_INVALID_ID;
   memset((void*)context_.get(), 0, sizeof(VA264Context));
   initialized_ = false;
+#ifdef _WIN32
+  nv12_image_fourcc_ = 0;
+#endif
 }
 
 bool VaapiH264EncoderWrapper::Initialize(int width,
@@ -1955,14 +1960,21 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
       context_->src_surface[context_->current_frame_encoding % SURFACE_NUM];
   const livekit_ffi::surface_upload::SourcePlanes planes = {
       y, stride_y, u, stride_u, v, stride_v};
+  uint32_t image_fourcc = 0;
   int retv = upload_surface_yuv(context_->va_dpy, surface, fourcc,
                                 context_->config.frame_width,
-                                context_->config.frame_height, planes);
+                                context_->config.frame_height, planes, image_fourcc);
 
   if (retv != 0) {
     RTC_LOG(LS_ERROR) << "Failed to upload surface";
     return false;
   }
+#ifdef _WIN32
+  if (fourcc == VA_FOURCC_NV12 && image_fourcc != nv12_image_fourcc_) {
+    nv12_image_fourcc_ = image_fourcc;
+    RTC_LOG(LS_INFO) << "VAOn12 NV12 upload into " << fourcc_to_string(image_fourcc);
+  }
+#endif
 
   encoding2display_order(
       context_->current_frame_encoding, context_->config.intra_period,

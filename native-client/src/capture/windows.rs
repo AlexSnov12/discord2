@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use livekit::options::VideoEncoderBackend;
+use livekit::webrtc::video_frame::NV12Buffer;
 use scap::Target;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -337,6 +338,8 @@ pub(super) fn run_capture_thread(
     let rested = Arc::new(AtomicU64::new(0));
     let rest_mode = CaptureRestMode::from_env();
     let direct_gpu = matches!(encoder_backend, VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc);
+    let preserve_nv12 = encoder_backend == VideoEncoderBackend::Vaapi &&
+        std::env::var("DISCORD2_VAON12_NV12").as_deref() != Ok("0");
     // Each attempt owns its mailbox and counters: closing a failed WGC
     // session must never close the mailbox of the replacement session.
     let new_flags = || CaptureFlags {
@@ -409,6 +412,7 @@ pub(super) fn run_capture_thread(
         max_width = config.width,
         max_height = config.height,
         source_id = ?config.source_id,
+        preserve_nv12,
         "Native screen capture started (WGC; GPU conversion when supported, pacing before readback)"
     );
     let converter = {
@@ -417,7 +421,7 @@ pub(super) fn run_capture_thread(
         thread::Builder::new()
             .name("native-screen-convert".to_string())
             .spawn(move || {
-                run_convert_thread(config, slot, counters, rested, rest_mode, frame_tx, running)
+                run_convert_thread(config, slot, counters, rested, rest_mode, frame_tx, running, preserve_nv12)
             })
     };
     let converter = match converter {
@@ -459,16 +463,9 @@ pub(super) fn nv12_to_i420(
     width: u32,
     height: u32,
 ) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
-        return None;
-    }
-    let y_len = (width as usize).checked_mul(height as usize)?;
-    if data.len() != y_len.checked_add(y_len / 2)? {
-        return None;
-    }
-    let (y, uv) = data.split_at(y_len);
-    let mut u = Vec::with_capacity(y_len / 4);
-    let mut v = Vec::with_capacity(y_len / 4);
+    let (y, uv) = packed_nv12_planes(data, width, height)?;
+    let mut u = Vec::with_capacity(uv.len() / 2);
+    let mut v = Vec::with_capacity(uv.len() / 2);
     for pair in uv.chunks_exact(2) {
         u.push(pair[0]);
         v.push(pair[1]);
@@ -476,9 +473,62 @@ pub(super) fn nv12_to_i420(
     Some((y.to_vec(), u, v))
 }
 
+fn packed_nv12_planes(data: &[u8], width: u32, height: u32) -> Option<(&[u8], &[u8])> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return None;
+    }
+    let y_len = (width as usize).checked_mul(height as usize)?;
+    if data.len() != y_len.checked_add(y_len / 2)? {
+        return None;
+    }
+    Some(data.split_at(y_len))
+}
+
+/// Copy the packed WGC readback into WebRTC-owned NV12 once. The readback
+/// lease can be recycled immediately, even while the encoder or simulcast
+/// adapter retains the WebRTC buffer.
+pub(super) fn nv12_video_buffer(data: &[u8], width: u32, height: u32) -> Option<NV12Buffer> {
+    let (y, uv) = packed_nv12_planes(data, width, height)?;
+    let mut buffer = NV12Buffer::new(width, height);
+    if buffer.strides() != (width, width) {
+        return None;
+    }
+    let (dst_y, dst_uv) = buffer.data_mut();
+    if dst_y.len() != y.len() || dst_uv.len() != uv.len() {
+        return None;
+    }
+    dst_y.copy_from_slice(y);
+    dst_uv.copy_from_slice(uv);
+    Some(buffer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_nv12_planes_preserve_interleaved_chroma_and_reject_invalid_input() {
+        let data = [16, 17, 18, 19, 20, 21, 22, 23, 101, 201, 102, 202];
+        assert_eq!(packed_nv12_planes(&data, 4, 2), Some((&data[..8], &data[8..])));
+        assert!(packed_nv12_planes(&data[..11], 4, 2).is_none());
+        assert!(packed_nv12_planes(&data, 3, 2).is_none());
+        assert!(packed_nv12_planes(&data, 4, 0).is_none());
+    }
+
+    #[test]
+    fn web_rtc_nv12_buffer_keeps_order_and_tight_strides() {
+        use livekit::webrtc::video_frame::{VideoBuffer, VideoBufferType};
+        use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
+        let data = [16, 17, 18, 19, 20, 21, 22, 23, 101, 201, 102, 202];
+        let mut buffer = nv12_video_buffer(&data, 4, 2).unwrap();
+        assert_eq!(buffer.strides(), (4, 4));
+        assert_eq!(buffer.data(), (&data[..8], &data[8..]));
+        let scaled = buffer.scale(2, 2);
+        assert_eq!(scaled.buffer_type(), VideoBufferType::NV12);
+        assert_eq!((scaled.width(), scaled.height()), (2, 2));
+        let planar = buffer.to_i420();
+        assert_eq!(planar.data(), (&data[..8], &[101, 102][..], &[201, 202][..]));
+    }
 
     #[test]
     fn readback_memory_is_reused_only_after_the_consumer_releases_it() {

@@ -162,6 +162,9 @@ class VaapiH264EncoderWrapper {
   std::unique_ptr<VaapiDisplay> va_display_;
   bool initialized_ = false;
   bool last_frame_idr_ = false;
+#ifdef _WIN32
+  uint32_t nv12_image_fourcc_ = 0;
+#endif
 };
 
 }  // namespace livekit_ffi

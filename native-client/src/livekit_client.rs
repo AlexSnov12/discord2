@@ -2001,7 +2001,7 @@ async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_al
     }
 }
 
-/// Hands one I420 frame to the encoder. Returns `false` for malformed frames.
+/// Hands one captured frame to the encoder. Returns `false` for malformed frames.
 fn push_frame(video_source: &NativeVideoSource, frame: &CapturedI420Frame) -> bool {
     #[cfg(target_os = "windows")]
     if let Some(texture) = &frame.dxgi {
@@ -2010,6 +2010,18 @@ fn push_frame(video_source: &NativeVideoSource, frame: &CapturedI420Frame) -> bo
             timestamp_us: frame.timestamp_us as i64,
             frame_metadata: None,
             buffer: texture.video_buffer(),
+        });
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(buffer) = &frame.nv12 {
+        // The converter already filled WebRTC's NV12 buffer. Keep it on idle
+        // repeats as well: the SDK retains the underlying ref-counted pixels.
+        video_source.capture_frame(&VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: frame.timestamp_us as i64,
+            frame_metadata: None,
+            buffer: buffer.as_ref(),
         });
         return true;
     }
@@ -2053,6 +2065,13 @@ fn encode_windows_preview(
     max_width: u32,
 ) -> Option<PreviewImage> {
     use livekit::webrtc::video_frame::VideoBuffer;
+    if let Some(buffer) = &frame.nv12 {
+        let source_size = (buffer.width(), buffer.height());
+        let size = preview_dimensions(source_size.0, source_size.1, max_width)?;
+        let (y, uv) = buffer.data();
+        let (sy, suv) = buffer.strides();
+        return encode_preview_nv12_planes(source_size, y, uv, (sy as usize, suv as usize), size);
+    }
     let Some(texture) = &frame.dxgi else {
         return encode_i420_preview_bmp_data_url(frame, max_width);
     };
@@ -2087,6 +2106,35 @@ fn encode_preview_bmp_planes(
     strides: [usize; 3],
     output_size: (u32, u32),
 ) -> Option<PreviewImage> {
+    encode_preview_bmp_with_chroma_step(source_size, planes, strides, output_size, 1)
+}
+
+/// Sample interleaved UV directly, so optional thumbnails do not unpack a
+/// full-size NV12 frame merely to produce a 360-pixel-wide image.
+#[cfg(any(target_os = "windows", test))]
+fn encode_preview_nv12_planes(
+    source_size: (u32, u32),
+    y: &[u8],
+    uv: &[u8],
+    strides: (usize, usize),
+    output_size: (u32, u32),
+) -> Option<PreviewImage> {
+    encode_preview_bmp_with_chroma_step(
+        source_size,
+        [y, uv, uv.get(1..)?],
+        [strides.0, strides.1, strides.1],
+        output_size,
+        2,
+    )
+}
+
+fn encode_preview_bmp_with_chroma_step(
+    source_size: (u32, u32),
+    planes: [&[u8]; 3],
+    strides: [usize; 3],
+    output_size: (u32, u32),
+    chroma_step: usize,
+) -> Option<PreviewImage> {
     let (src_w, src_h) = (source_size.0 as usize, source_size.1 as usize);
     let (pw, ph) = output_size;
     let cw = src_w.div_ceil(2);
@@ -2094,10 +2142,15 @@ fn encode_preview_bmp_planes(
     if src_w < 2 || src_h < 2 || pw < 2 || ph < 2 {
         return None;
     }
+    let chroma_row = cw.checked_mul(chroma_step)?;
+    if strides[1] < chroma_row || strides[2] < chroma_row {
+        return None;
+    }
+    let chroma_span = (cw - 1).checked_mul(chroma_step)?.checked_add(1)?;
     for (data, stride, (width, height)) in [
         (planes[0], strides[0], (src_w, src_h)),
-        (planes[1], strides[1], (cw, chh)),
-        (planes[2], strides[2], (cw, chh)),
+        (planes[1], strides[1], (chroma_span, chh)),
+        (planes[2], strides[2], (chroma_span, chh)),
     ] {
         if stride < width || data.len() < stride.checked_mul(height - 1)?.checked_add(width)? {
             return None;
@@ -2136,7 +2189,7 @@ fn encode_preview_bmp_planes(
         let cy = sy / 2;
         for px in 0..pw as usize {
             let sx = (px * src_w) / pw as usize;
-            let cx = sx / 2;
+            let cx = (sx / 2) * chroma_step;
             let y = planes[0][sy * strides[0] + sx] as i32 - 16;
             let u = planes[1][cy * strides[1] + cx] as i32 - 128;
             let v = planes[2][cy * strides[2] + cx] as i32 - 128;
@@ -2640,6 +2693,8 @@ mod tests {
             timestamp_us: 0,
             #[cfg(target_os = "windows")]
             dxgi: None,
+            #[cfg(target_os = "windows")]
+            nv12: None,
         };
         let bad = CapturedI420Frame {
             y: vec![1; 8],
@@ -3069,6 +3124,8 @@ mod tests {
             timestamp_us: 0,
             #[cfg(target_os = "windows")]
             dxgi: None,
+            #[cfg(target_os = "windows")]
+            nv12: None,
         };
         let (pw, ph, url) = encode_i420_preview_bmp_data_url(&frame, 320).expect("valid preview");
         assert_eq!((pw, ph), (320, 180));
@@ -3111,6 +3168,19 @@ mod tests {
         assert!(encode_preview_bmp_planes((4, 4), [&y, &u, &v], [3, 2, 2], (3, 3)).is_none());
     }
 
+    #[test]
+    fn preview_bmp_samples_interleaved_nv12_with_the_original_chroma_order() {
+        let y = [16, 30, 80, 235, 17, 31, 81, 234, 18, 32, 82, 233, 19, 33, 83, 232];
+        let u = [70, 110, 120, 150];
+        let v = [160, 180, 150, 70];
+        let uv = [70, 160, 110, 180, 255, 255, 120, 150, 150, 70];
+        let expected = encode_preview_bmp_planes((4, 4), [&y, &u, &v], [4, 2, 2], (3, 3));
+        assert!(expected.is_some());
+        assert_eq!(encode_preview_nv12_planes((4, 4), &y, &uv, (4, 6), (3, 3)), expected);
+        assert!(encode_preview_nv12_planes((4, 4), &y, &uv[..9], (4, 6), (3, 3)).is_none());
+        assert!(encode_preview_nv12_planes((4, 4), &y, &uv, (4, 3), (3, 3)).is_none());
+    }
+
     #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn windows_preview_worker_encodes_cpu_frame_and_stops_when_dropped() {
@@ -3123,6 +3193,7 @@ mod tests {
             u: vec![128; 320 * 180],
             v: vec![128; 320 * 180],
             dxgi: None,
+            nv12: None,
         });
         worker.submit(Arc::clone(&frame));
         let image = tokio::time::timeout(std::time::Duration::from_secs(3), images.recv())
@@ -3132,5 +3203,24 @@ mod tests {
         drop(worker);
         assert!(tokio::time::timeout(std::time::Duration::from_secs(3), images.recv())
             .await.unwrap().is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_preview_accepts_nv12_without_i420_planes() {
+        use livekit::webrtc::video_frame::NV12Buffer;
+        let mut buffer = NV12Buffer::new(4, 4);
+        let (y, uv) = buffer.data_mut();
+        y.copy_from_slice(&[16, 30, 80, 235, 17, 31, 81, 234, 18, 32, 82, 233, 19, 33, 83, 232]);
+        uv.copy_from_slice(&[70, 160, 110, 180, 120, 150, 150, 70]);
+        let frame = CapturedI420Frame {
+            width: 4, height: 4, timestamp_us: 0,
+            y: Vec::new(), u: Vec::new(), v: Vec::new(), dxgi: None,
+            nv12: Some(Arc::new(buffer)),
+        };
+        let mut reader = livekit::webrtc::native::DxgiPreviewReader::default();
+        let (w, h, url) = encode_windows_preview(&frame, &mut reader, true, 4).unwrap();
+        assert_eq!((w, h), (4, 4));
+        assert!(url.starts_with("data:image/bmp;base64,Qk"));
     }
 }
