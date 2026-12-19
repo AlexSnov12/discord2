@@ -17,6 +17,9 @@
 
 #include "h264_parameter_sets.h"
 #include "vaapi_h264_encoder_wrapper.h"
+#ifdef _WIN32
+#include "livekit/dxgi_frame.h"
+#endif
 
 namespace webrtc {
 
@@ -79,6 +82,13 @@ class VAAPIH264EncoderWrapper : public VideoEncoder {
   std::vector<uint8_t> parameter_sets_;
   // Discord 2: slot in discord2_encoder_stats (-1: none).
   int stats_slot_ = -1;
+#ifdef _WIN32
+  std::unique_ptr<livekit_ffi::DxgiScaler> dxgi_scaler_;
+  uint64_t dxgi_frames_ = 0;
+  bool dxgi_disabled_ = false;
+  uint64_t nv12_frames_ = 0;
+  uint64_t i420_frames_ = 0;
+#endif
   const SdpVideoFormat format_;
   H264Profile profile_ = H264Profile::kProfileConstrainedBaseline;
   H264Level level_ = H264Level::kLevel1_b;

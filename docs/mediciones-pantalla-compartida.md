@@ -116,6 +116,504 @@ Desde 2.5.0 (`native-client/src/capture.rs`, `capture/pacing.rs`):
 - Otro hilo convierte con **libyuv** (SIMD, igual que Linux; la escalar queda de reserva).
 - Marca de tiempo = momento en que `scap` entregó el fotograma, con reloj monotónico.
 
+### Windows: descarte antes de la lectura de GPU y textura reutilizable
+
+La captura de Windows usa ahora directamente el callback de Windows Graphics
+Capture (`native-client/src/capture/windows.rs`). `FramePacer` admite los
+fotogramas a la frecuencia seleccionada antes de `CopyResource` y `Map`.
+Cada sesión reutiliza una textura auxiliar D3D11 de lectura hasta que cambian
+las dimensiones, el formato o el dispositivo. El fotograma admitido se copia
+a RAM en BGRA, sin relleno de filas, y se entrega al conversor libyuv mediante
+`LatestSlot`. Se sigue leyendo a la frecuencia seleccionada durante el reposo
+del conversor para disponer del último fotograma al volver un espectador.
+
+Ejemplo teórico con una pantalla que entrega 144 fps a 1080p y una transmisión
+a 60 fps: la primera fase reduce la lectura a aproximadamente 475 MiB/s de
+píxeles BGRA en lugar de 1.139 MiB/s (un 58 % menos). El ahorro real depende
+de los fotogramas que entregue WGC.
+
+Para verificarlo en Windows 10 y 11, compartir primero un monitor y luego una
+ventana en movimiento a 30 y 60 fps, redimensionar la ventana, minimizarla y
+restaurarla. Comparar con la versión anterior usando el mismo equipo, resolución,
+codificador, contenido y espectador.
+
+- `readback_fps` debe acercarse como máximo a `target_fps`; en una pantalla de
+  alta frecuencia, `paced_out` indica las lecturas evitadas.
+- `readback_mib_s` contabiliza los píxeles BGRA empaquetados que llegaron a RAM;
+  `readback_ms_avg` mide el tiempo medio de lectura, incluida la espera de GPU.
+- `staging_allocations` cuenta las texturas auxiliares creadas en cada intervalo
+  de 5 s. En una sesión estable debería ser 0 tras la primera asignación.
+  Un cambio de tamaño puede provocar nuevas asignaciones.
+- Contrastar los fps enviados, la latencia, el CPU y la RAM del motor y comprobar
+  que la imagen, el encuadre, el cursor y el control autorizado del borde se
+  conservan. El test `staging_texture_is_reused_and_remapped_after_resize` de la
+  biblioteca vendorizada comprueba textura, contenido y redimensionado en un
+  equipo con D3D11, y requiere ejecución explícita de los tests ignorados.
+
+### Windows: conversión y escalado mediante el procesador de vídeo D3D11
+
+La segunda fase comprueba en el dispositivo de captura WGC si el controlador
+admite la conversión de BGRA a NV12 BT.601 de rango limitado. Se escala a la
+resolución seleccionada (incluido el límite dinámico por ancho de banda) antes
+de leer los píxeles en RAM. Intel, AMD y NVIDIA usan la misma API y la elección
+depende de las capacidades del dispositivo, sin listas de modelos.
+
+Se reutilizan el procesador, la textura NV12 de salida y su textura de lectura.
+Se vuelven a crear cuando cambia la resolución de entrada o salida. Si la
+superficie de captura no admite una vista de vídeo, se usa una copia auxiliar
+dentro del mismo dispositivo D3D11. La CPU solo separa los canales U y V de
+NV12 y copia el plano Y para entregar I420 a WebRTC. El codificador se elige
+como hasta ahora. Durante el reposo se conserva el fotograma más reciente
+convertido por GPU y se detiene su paso al codificador.
+
+Si falla cualquiera de las operaciones de vídeo D3D11, el mismo fotograma se
+procesa por la ruta BGRA/libyuv de la primera fase y esta se conserva durante
+esa transmisión. `DISCORD2_WGC_GPU_CONVERSION=0` permite forzar la ruta CPU
+para comparar el rendimiento.
+
+Una lectura 1080p60 NV12 supone unos 178 MiB/s de píxeles empaquetados frente
+a 475 MiB/s BGRA, una reducción teórica del 62,5 %. Al transmitir 1080p desde
+un monitor 1440p, el escalado previo reduce además la resolución leída. El
+paso entre RAM y el codificador todavía existe.
+
+En Windows 10 y 11 probar monitor y ventana, perfiles de 30/60 fps, cambio
+de tamaño y adaptación de resolución. Comparar colores de barras, texto y
+vídeo, fps y CPU/RAM con el modo CPU forzado. En `native capture stats`:
+
+- `gpu_readback_fps` próximo a `readback_fps` confirma la ruta NV12 de GPU.
+- `readback_mib_s` debe bajar según la resolución NV12 de salida. La medida
+  `readback_ms_avg` incluye el procesamiento de vídeo y la espera de GPU.
+- `staging_allocations` incluye la creación de la textura de lectura NV12;
+  debe estabilizarse a cero si se mantienen las resoluciones.
+- `WGC GPU conversion unavailable` indica una caída a CPU. El test ignorado
+  `gpu_conversion_preserves_color_scales_and_reuses_textures` utiliza texturas
+  sintéticas y comprueba colores, escalado y reutilización en hardware real.
+
+Prueba local independiente de las llamadas D3D11 (Windows 10, Intel HD 630
+y NVIDIA GTX 1050): ambas GPU anunciaron la conversión exacta y procesaron
+negro, rojo, verde y blanco a tres combinaciones de tamaño de entrada y salida.
+Se comprobó la lectura NV12 con paso de fila alineado (64 bytes en Intel,
+128 en NVIDIA). El blanco resultó Y=237 en Intel y Y=235 en NVIDIA, dentro
+del margen de cuatro niveles de la prueba sintética respecto de libyuv.
+Queda pendiente la ejecución del test Rust en el entorno MSVC completo y una
+llamada real para medir CPU, RAM y fps.
+
+### Windows: superficies NV12 directamente a Media Foundation (fase 3.1)
+
+Cuando el codificador que se seleccionó es Media Foundation, WGC puede conservar
+la salida NV12 de la fase anterior en D3D11. Se entrega mediante `kNative` de
+WebRTC y se usa `IMFDXGIDeviceManager` con el mismo dispositivo de captura.
+La búsqueda del MFT DXGI se restringe al LUID de ese adaptador y exige
+`MF_SA_D3D11_AWARE`. Cada muestra se crea con `MFCreateDXGISurfaceBuffer` e
+`IMFTrackedSample`. La textura permanece ocupada hasta que el MFT libera la
+muestra. El pool se limita a 16 superficies por tamaño y descarta fotogramas
+si todas están en uso. El fotograma de repetición estático conserva su
+referencia, y los cambios de resolución no destruyen superficies todavía usadas.
+
+El escalado NV12 de las capas simulcast se efectúa en D3D11 si el controlador
+admite la transformación. El adaptador de WebRTC también puede escalar una
+superficie completa en GPU. Los recortes reales y la vista previa BMP pueden
+requerir lectura a CPU, igual que cualquier codificador que pida I420. Si el
+MFT rechaza las superficies, se reabre el codificador de memoria con un
+fotograma clave y se continúa la transmisión. En la fase 3.1, NVENC y vaon12
+conservaron sus rutas anteriores.
+
+`DISCORD2_WGC_GPU_DIRECT=0` desactiva el transporte directo, dejando activa la segunda
+fase salvo que se desactive también la conversión GPU. Para probarla en un
+equipo que selecciona NVENC o vaon12 por prioridad, iniciar el motor con
+`DISCORD2_VIDEO_ENCODER=media-foundation`. El selector conserva la prioridad
+automática habitual si no se solicita este modo o no hay un MFT utilizable.
+En una llamada real:
+
+- `dxgi_fps` en `native capture stats` indica fotogramas enviados desde la
+  captura mediante texturas nativas. `dxgi_pool_full` cuenta descartes por
+  contrapresión y las métricas de readback de la captura deberían acercarse
+  a cero en la ruta directa. Estas métricas no incluyen lecturas solicitadas
+  después por WebRTC, vistas previas o fallbacks del codificador.
+- `Media Foundation H264 DXGI (...) accepted a GPU NV12 surface` confirma que
+  el MFT aceptó una muestra DXGI. Comparar `encoded_fps`, bitrate, capas activas,
+  CPU, memoria y vídeo recibido con la segunda fase forzada.
+- `Media Foundation DXGI unavailable` indica que el MFT volvió a NV12 en
+  memoria. `WGC DXGI transport unavailable` indica la vuelta a la fase 2 en
+  la captura. El nombre del codificador en las estadísticas distingue DXGI
+  de Media Foundation con memoria. Probar además iniciar/detener, reanudar
+  espectadores, cambios de tamaño y bitrate y clientes en Windows 10 y 11.
+
+La prueba local independiente de las API en Windows 10 verificó un MFT
+Intel HD 630 con superficies NV12 DXGI de 640×360: 64 muestras enviadas,
+60 fotogramas H.264 recibidos y 64 muestras liberadas tras cerrar el flujo.
+También se verificó el escalado NV12 en ese dispositivo con tres combinaciones
+de tamaño y cuatro colores, sin diferencias respecto a los valores de entrada.
+El adaptador NVIDIA GTX 1050 no ofreció un MFT D3D11-aware utilizable en esa
+prueba. Se conserva la ruta alternativa para dicho caso. Estas comprobaciones
+no sustituyen una llamada real con el motor completo.
+
+### Windows: superficies NV12 para NVENC Direct3D 11 (fase 3.2.1)
+
+El codificador H.264 NVIDIA acepta ahora los fotogramas `kNative` producidos
+por WGC. Si pertenecen a un dispositivo NVIDIA, abre una sesión NVENC DirectX
+sobre **ese mismo dispositivo D3D11**. Las texturas NV12 de entrada son recursos
+GPU-only registrados y reutilizados por NVENC. La copia entre la superficie de
+captura y la ranura de entrada se realiza con `CopyResource` en la GPU. NVENC
+recupera la ranura después de codificar y desmapearla; no hay descarga de
+píxeles a RAM. Las capas de simulcast pueden escalar mediante `DxgiScaler`.
+
+Se mantienen la configuración de H.264, la petición de fotogramas clave y el
+control dinámico de bitrate/fps. La sesión D3D11 se inicializa sin lookahead ni
+fotogramas B para que cada paquete corresponda al fotograma entregado. Si la
+creación del dispositivo, el escalado, la entrada GPU o una actualización de
+bitrate falla, se conserva o reabre la sesión NVENC CUDA, se fuerza un IDR al
+reabrir y se usa la ruta de memoria anterior. La captura también vuelve a la
+lectura NV12 cuando el dispositivo de origen no es NVIDIA. Si el escalado falla
+solo para una capa, las otras pueden conservar las texturas nativas.
+
+`DISCORD2_VIDEO_ENCODER=nvenc` permite elegir explícitamente NVENC si está
+disponible para comparar con la ruta automática habitual. Con
+`DISCORD2_WGC_GPU_DIRECT=0` se fuerza el transporte anterior. En el registro:
+
+- `NVIDIA H264 NVENC D3D11 encoded a GPU NV12 surface` confirma la codificación
+  directa y `NVIDIA H264 NVENC D3D11` identifica la implementación.
+- `dxgi_fps` en `native capture stats` refleja la entrega de texturas de captura.
+  `readback_mib_s` debe acercarse a 0 si funciona la ruta GPU. La vista previa
+  BMP y las conversiones solicitadas por WebRTC pueden generar lecturas aparte.
+- `NVENC D3D11 capture adapter is not NVIDIA; using CUDA upload` indica que
+  la captura está en otro adaptador. `NVENC D3D11 unavailable` indica un fallo
+  al activar o utilizar la sesión DirectX y el respaldo CUDA.
+
+En la fase 3.2.1 se utilizaba el adaptador predeterminado de Windows Graphics
+Capture y, si no era NVIDIA, se mantenía la ruta CUDA.
+La prueba aislada `nvenc_d3d11_test.cc` crea expresamente un dispositivo
+NVIDIA y verifica la codificación, el escalado de capa y la reconfiguración de
+bitrate.
+
+Prueba local en Windows 10 con GTX 1050: se codificaron los 120 fotogramas
+NV12 a 720p60 y los 60 escalados a 360p60, sin paquetes pendientes al finalizar.
+Se rechazó una textura de otro dispositivo D3D11 antes de copiarla. FFprobe
+confirmó los 120 fotogramas H.264 (2 I y 118 P). El respaldo CUDA también
+produjo y permitió decodificar los 180 fotogramas esperados. Queda pendiente
+comprobar una llamada real con el motor completo en Windows 10 y 11.
+
+### Windows: selección coordinada de GPU (fase 3.2.2)
+
+En equipos híbridos, el motor intenta crear el dispositivo WGC en el mismo
+adaptador que superó la prueba de H.264 de NVENC o Media Foundation (si su MFT
+admite D3D11). NVENC ordena los dispositivos CUDA por su LUID de DXGI, siguiendo
+`DISCORD2_ENCODER_GPU` y `DISCORD2_VAAPI_ADAPTER_LUIDS`, y prueba H.264 en cada
+candidato hasta encontrar uno compatible. Su contexto CUDA de respaldo utiliza
+el mismo dispositivo que superó la prueba. La enumeración DXGI también funciona
+en sistemas sin `IDXGIFactory6` mediante `IDXGIFactory1`.
+
+Si falla el inicio en el adaptador preferido o en tres segundos no llega una
+primera textura GPU válida, se cierra esa sesión y se reintenta la misma fuente
+con el adaptador predeterminado. Las rutas NV12/BGRA de lectura y CUDA/MF de
+respaldo siguen disponibles. Windows puede realizar una copia interna entre
+adaptadores según el compositor y la conexión física del monitor. Las texturas
+D3D11 normales no se comparten directamente entre distintas GPU.
+
+Para comparar, `DISCORD2_WGC_GPU_ADAPTER=default` mantiene la selección de WGC
+anterior, incluso con el transporte GPU activado. Las variables
+`DISCORD2_WGC_GPU_DIRECT=0` y `DISCORD2_WGC_GPU_CONVERSION=0` también desactivan
+la selección coordinada. Los LUID se obtienen por arranque y no deben guardarse
+como preferencias permanentes. En los logs, comparar:
+
+- `NVENC H.264 selected CUDA ordinal` y `WGC preferred encoder adapter` con
+  el LUID de `WGC capture GPU selected`.
+- `Preferred WGC adapter ... retrying on the default adapter` indica recuperación
+  automática. Revisar el último LUID de captura y las estadísticas de codificación.
+- `dxgi_fps`, `readback_mib_s`, `encoded_fps`, CPU y RAM durante la misma captura
+  con y sin selección coordinada.
+
+Validación pendiente con el motor completo: Windows 10 y 11 con Intel+NVIDIA,
+AMD+NVIDIA, Intel+AMD, dos NVIDIA y una sola GPU. Compartir pantalla en cada
+monitor y una ventana en movimiento; comprobar cambios de tamaño, cerrar y
+reiniciar la captura, y comparar los logs y el rendimiento durante una llamada.
+
+### Windows: reutilización de memoria de respaldo (fase 3.3)
+
+Cuando WebRTC solicita `ToI420()` de una textura NV12 nativa (por ejemplo, por
+un codificador de respaldo), se reutiliza una textura D3D11 de lectura por
+pool, dispositivo y tamaño. Se crea bajo demanda y se desmapea tras cada
+lectura. Las llamadas concurrentes se serializan en esa caché. Se reutilizan
+hasta cuatro búferes I420 mediante `VideoFrameBufferPool` de WebRTC cuando
+ningún consumidor conserva una referencia. Si están ocupados, se usa un
+búfer temporal para preservar el fotograma. Al cambiar de tamaño/dispositivo,
+los fotogramas antiguos conservan sus recursos hasta que dejan de usarlos.
+NVENC y Media Foundation también reutilizan el búfer de escalado I420 de cada
+codificador mientras dure su configuración.
+
+En WGC, las lecturas NV12 y BGRA mantienen hasta dos asignaciones de RAM
+libres para reutilizar; cada una se devuelve al terminar de convertir, descartar
+o reemplazar su fotograma en el buzón. Al cambiar las dimensiones o el formato,
+las asignaciones antiguas se liberan cuando termina el último usuario. La
+ruta directa GPU no requiere estas asignaciones de píxeles.
+
+El bloqueo de `Map` sigue siendo necesario cuando un consumidor necesita los
+píxeles en RAM. La mejora evita creación recurrente de texturas y asignaciones,
+sin cambiar resolución, calidad ni ritmo de captura. En el log del motor:
+
+- `DXGI fallback staging allocated` debe aparecer una vez por caché activa
+  cuando empieza la lectura de respaldo, salvo fallos o cambio de tamaño/GPU.
+- `DXGI fallback readback totals` aparece al liberar la caché, con `readbacks`,
+  `staging_allocations` y `uncached_i420` (asignaciones temporales si los cuatro
+  buffers estaban ocupados).
+- `native capture stats` continúa contando las lecturas WGC y el ritmo de vídeo.
+  Las lecturas bajo demanda de WebRTC quedan reflejadas en el total DXGI anterior.
+
+Comparar una llamada real en Windows 10/11 con resolución y fuente idénticas,
+incluyendo una transmisión con respaldo CPU/NV12, cambios de tamaño de ventana
+y varios niveles simulcast. Medir CPU, memoria y fps del codificador sin asumir
+un porcentaje de mejora antes de medir. Las pruebas de regresión cubren
+reutilización de las asignaciones WGC y liberación al cambiar el tamaño. La
+prueba `native-client/vendor/webrtc-sys/test/dxgi_readback_test.cc` comprueba
+los píxeles de varias texturas, lectores simultáneos, saturación de búferes y
+el ciclo de vida al cambiar de tamaño/dispositivo.
+
+Comprobaciones locales de la fase 3.3: las dos pruebas aisladas de reutilización
+de búferes WGC pasaron. Una prueba D3D11 independiente confirmó que las
+texturas del mismo dispositivo/tamaño comparten caché, que se crea otra al
+redimensionar o cambiar de dispositivo y que la anterior se libera al entregar
+su última superficie. Quedan pendientes la prueba que enlaza WebRTC y las
+mediciones de una llamada real con el motor completo.
+
+### Windows: miniatura local con escalado GPU (fase 3.4)
+
+La miniatura BMP es el respaldo para la interfaz si no puede recibir el vídeo
+mediante su sesión espectadora WebRTC. Se mantiene el evento
+`screen_preview_frame`, el ancho máximo de 360 px y el intervalo de solicitud
+de 250 ms. El vídeo principal conserva su resolución, fps y codificadores.
+
+En Windows, `native-screen-preview` recibe las imágenes solicitadas mediante
+un buzón de un solo fotograma (se reemplaza la anterior si sigue pendiente).
+El envío de vídeo a LiveKit continúa mientras se prepara la miniatura. El
+`DxgiPreviewReader` tiene su propio escalador D3D11 y caché de lectura/I420.
+Si el fotograma está en GPU, reduce primero la textura NV12 a dimensiones
+pares y lee solo la miniatura. Conserva las dimensiones BMP originales incluso
+con relaciones de aspecto que producen una altura impar. El BMP lee los
+planos directamente con sus strides reales sin repaquetar los planos completos.
+
+Si el escalador o la lectura de la miniatura GPU falla, se lee la textura
+original con una caché independiente y se reduce por CPU. El fotograma del
+codificador sigue disponible y su transporte directo sigue activo. Las
+capturas que ya están en RAM generan la miniatura desde sus planos I420. Si
+la lectura de respaldo falla también, se omite esa miniatura. Al parar la
+transmisión se cierra el buzón y desaparece el receptor de resultados, junto
+con la tarea activa que publica los eventos.
+
+Diagnóstico y comparación A/B:
+
+- `DISCORD2_WGC_GPU_PREVIEW=0` fuerza la lectura de la imagen original para
+  la miniatura CPU sin cambiar la ruta del codificador.
+- `DXGI preview GPU scaled 1920x1080 to 360x202` confirma la reducción en GPU.
+  `DXGI preview staging allocated` registra las dimensiones de lectura.
+- `DXGI preview GPU unavailable; using CPU preview readback` indica uso del
+  respaldo. Los totales de lectura incluyen `packed_bytes` (NV12 empaquetado,
+  sin el posible relleno del stride D3D11).
+- En 1080p, una lectura NV12 empaquetada pasa teóricamente de 3.110.400 a
+  109.080 bytes por miniatura de 360×202. Comparar CPU/RAM, fps del juego y
+  vídeo recibido en condiciones iguales con la miniatura de respaldo activa.
+
+Comprobaciones locales: pasaron tres pruebas BMP aisladas en Rust (dimensiones,
+relación de aspecto, strides y datos truncados). El escalador D3D11 real produjo
+una textura NV12 de 360×202 desde 1920×1080 y conservó los valores Y/U/V y la
+reutilización de la textura. Queda pendiente ejecutar el lector integrado con
+WebRTC y comprobar una llamada completa en Windows 10 y 11. La prueba
+`dxgi_readback_test.cc` cubre también la miniatura GPU/CPU, su caché separada y
+los cambios de dimensiones/dispositivo.
+
+Dos pruebas adicionales del *worker* y del envío de resultados pasaron con
+fotogramas CPU en un programa aislado con Tokio local (1.54.2) y un emisor
+de prueba, sin WebRTC. Comprueban que se entrega la imagen aunque no lleguen
+más fotogramas y que el *worker* se cierra al cancelar el envío de vídeo.
+
+### Windows: conservar NV12 hasta VAOn12 (fase 3.5.1)
+
+Cuando el codificador de pantalla seleccionado es VAAPI/VAOn12 y WGC convierte
+el fotograma a NV12 en la GPU, la lectura empaquetada se copia una sola vez a
+un `NV12Buffer` de WebRTC. El búfer de lectura de WGC vuelve a su pool tras la
+copia. La captura, el envío y las repeticiones de imágenes estáticas comparten
+el búfer inmutable de WebRTC; no se separan los canales U/V en tres planos I420.
+La adaptación de tamaño y las capas simulcast pueden escalar NV12 mediante
+el `Scale` del propio búfer de WebRTC.
+
+El codificador VAAPI de Windows acepta ambos formatos, anunciando NV12 como
+preferente. Pasa los planos Y y UV y sus strides reales a `Encode` con
+`VA_FOURCC_NV12`. Si la imagen de superficie del driver también es NV12, se
+copian los dos planos sin intercalar el croma otra vez. Cuando el driver
+expone una imagen planar I420/YV12, `CopyToImage` hace solo la conversión
+necesaria para esa imagen. La ruta BGRA/I420 y la conversión `ToI420()` para
+cualquier otro formato siguen disponibles. Los demás codificadores conservan
+sus rutas de captura y pueden convertir NV12 a I420 si WebRTC recurre a ellos.
+La miniatura local de la fase 3.4 lee Y/UV intercalados con sus strides, sin
+desempaquetar el fotograma completo cuando ya está en RAM.
+
+Esta fase mantiene la transferencia de lectura D3D11→RAM y la carga a VAOn12;
+elimina la separación UV de Rust, la copia intermedia a I420 y la intercalación
+redundante al cargar una imagen NV12. El volumen de transferencia de la GPU
+depende de la ruta del driver y la resolución; la interoperabilidad D3D12
+directa pertenece a la fase 3.5.2.
+
+Diagnóstico:
+
+- `DISCORD2_VAON12_NV12=0` fuerza la ruta anterior I420 para comparar con
+  la misma fuente, resolución, fps, bitrate y adaptador.
+- `WGC preserving NV12 for VAOn12` confirma la entrega NV12 desde captura.
+- `VAOn12 NV12 input` y `VAOn12 I420 input` identifican el formato recibido
+  por cada capa. `VAOn12 NV12 upload into NV12` confirma la copia de dos planos,
+  mientras que `I420`/`YV12` en esa línea indica conversión para el driver.
+- `VAOn12 input totals` registra los fotogramas codificados por formato al
+  cerrar o reiniciar un codificador. Comparar los totales de todas las capas,
+  las líneas de estadísticas, CPU, RAM, fps y vídeo recibido en Windows 10 y
+  11, idealmente con Intel, AMD y NVIDIA. Revisar también una fuente que usa
+  la lectura BGRA de respaldo y la vista previa sin una sesión espectadora.
+
+Comprobaciones locales: pasaron tres pruebas independientes de distribución
+NV12/I420 y miniatura con UV intercalados y strides distintos, incluyendo
+datos inválidos. La captura y la ruta Rust de publicación/miniatura superaron
+un `cargo check --tests` aislado en Windows con las declaraciones Rust reales
+de libwebrtc y webrtc-sys, sin enlazar WebRTC ni VAOn12. Se amplió la prueba
+`surface_upload_test.cpp` para verificar NV12 con pitches distintos, salida
+planar I420/YV12 y tamaños pequeños o impares. Queda pendiente ejecutar esa
+prueba con libva/libyuv y medir una transmisión con el motor completo.
+
+### Windows: prueba aislada de interoperabilidad VAOn12 (fase 3.5.2.1)
+
+`native-client/vendor/webrtc-sys/test/vaon12_d3d11_interop_test.cc` prueba el
+contrato de la futura ruta directa con el paquete NuGet fijado en
+`.github/workflows/build-native-client.yml` (1.0.2). Recorre los adaptadores
+físicos de DXGI y crea D3D11, D3D12 y el display VA con el mismo LUID. El
+programa usa una textura NV12 D3D12 en un heap compartido de tipo `DEFAULT`,
+abierta en D3D11 con `OpenSharedResource1` e importada en VAOn12 con
+`VA_SURFACE_ATTRIB_MEM_TYPE_NTHANDLE`.
+
+El procesador de vídeo D3D11 genera ocho fotogramas alternando dos colores
+y convierte BGRA a NV12 en la GPU. `CopyResource` copia NV12 a la textura
+compartida. Una fence D3D12 abierta en D3D11 confirma que la escritura terminó
+antes de `vaBeginPicture`; `vaSyncSurface` (o `vaSyncSurface2` cuando está
+disponible) y la lectura del bitstream permiten reutilizar la textura después
+de cada codificación. La prueba no usa texturas staging, `vaPutImage` ni
+`vaMapBuffer` sobre una imagen sin comprimir. Solo lee el H.264 comprimido.
+Comprueba también las dimensiones y el formato de la textura abierta.
+Si el driver no anuncia un perfil H.264 con CQP, prueba la misma superficie
+como entrada del procesador de vídeo VA y sincroniza la superficie de salida
+antes de reutilizarla. Este recorrido confirma la aceptación y el uso de la
+textura compartida por las API de VAOn12; se marca como `PARTIAL` porque no
+produce H.264 ni permite comprobar los colores decodificados.
+
+Para reproducirla en Windows 10 u 11, desde PowerShell con las herramientas
+de Visual Studio x64 y el SDK de Windows disponibles, usar los encabezados,
+bibliotecas y DLL del mismo paquete NuGet del workflow:
+
+```powershell
+$va = $env:DISCORD2_LIBVA_WIN32_DIR
+$src = (Resolve-Path 'native-client/vendor/webrtc-sys/test/vaon12_d3d11_interop_test.cc').Path
+$shared = (Resolve-Path 'native-client/vendor/webrtc-sys/src/vaapi/vaon12_shared_input.cpp').Path
+$out = Join-Path $env:TEMP 'd2-vaon12-interop'
+New-Item -ItemType Directory -Force $out | Out-Null
+Push-Location $out
+try {
+    & cl /nologo /EHsc /std:c++20 /DNOMINMAX "/I$va\include" $src $shared /link "/LIBPATH:$va\lib" d3d11.lib d3d12.lib dxgi.lib va.lib va_win32.lib /OUT:vaon12-interop.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Error al compilar la prueba' }
+    Copy-Item "$va\bin\*.dll" .
+    .\vaon12-interop.exe interop
+    $result = $LASTEXITCODE
+} finally { Pop-Location }
+```
+
+La prueba escribe `interop-<índice-adaptador>.h264`. El código 0 indica que
+se obtuvo un bitstream de ocho fotogramas en al menos un adaptador sin fallos
+en los demás; 77 indica que ninguno pudo probar H.264 CQP (aunque los
+procesadores de vídeo VA disponibles aceptaron y procesaron las texturas);
+1 identifica un fallo de interoperabilidad o codificación. La salida incluye el LUID y el
+paso exacto si una API devuelve error. Para confirmar que las dos imágenes
+llegaron completas al codificador, decodificar cada archivo con FFmpeg:
+
+```powershell
+ffmpeg -v info -xerror -i "$out\interop-0.h264" -vf 'signalstats,metadata=print' -f null NUL
+```
+
+Debe haber ocho fotogramas a 1280×720, con YAVG alternando aproximadamente
+63 y 184, UAVG alto/bajo y VAVG bajo/alto. Los valores pueden variar con
+la conversión de espacio de color y la cuantización H.264. Un bitstream
+válido con fotogramas repetidos o croma incorrecto sigue siendo un fallo.
+
+Comprobación local en Windows 10 22H2 (compilación 19045.6466) con los
+encabezados, las bibliotecas y las DLL reales de NuGet 1.0.2 (SHA256
+verificado) y Zig 0.13.0:
+
+| Adaptador | NV12 compartido D3D11/D3D12 y fence | Importación en VAOn12 | Procesamiento VA | H.264 VA |
+|---|---|---|---|---|
+| Intel HD Graphics 630 | Correcto | Correcto | 8 fotogramas | Sin entrypoint de codificación |
+| NVIDIA GeForce GTX 1050 | Correcto | Correcto | 8 fotogramas | Sin entrypoint de codificación |
+
+Ambos adaptadores anunciaron `ExtendedNV12SharedTextureSupported=1` y el
+driver de VA fue Mesa Gallium 23.3.0-devel, VA-API 1.19. La prueba terminó
+con código 77, dos resultados parciales y cero errores de API. Queda por
+validar el bitstream y los colores con una GPU que anuncie H.264 por VAOn12,
+además de repetir las pruebas en Windows 11 y en AMD. Estos resultados no
+constituyen una medición del ahorro de CPU/RAM en una llamada real.
+
+Esta prueba valida el intercambio dentro de un mismo adaptador y la
+codificación secuencial cuando está disponible. La selección de ruta de producción, las capas
+simulcast y la reutilización en paralelo pertenecen a la fase 3.5.2.2.
+
+### Windows: entrada directa experimental de VAOn12 (fase 3.5.2.2)
+
+La ruta VAOn12 habitual sigue siendo NV12 por RAM (fase 3.5.1). Para probar
+la entrada nativa, arrancar la aplicación de escritorio desde un entorno con
+`DISCORD2_VAON12_DIRECT=1`. El selector existente prioriza VAAPI cuando está
+disponible; confirmar `backend=Vaapi` en `Screen-share encoder selected`. Esta opción
+solo actúa cuando se encuentra un codificador H.264 por VAOn12 con LUID
+conocido. Se respetan también `DISCORD2_VAON12_NV12=0`,
+`DISCORD2_WGC_GPU_DIRECT=0` y `DISCORD2_WGC_GPU_CONVERSION=0`, que desactivan
+la ruta experimental. Quitar la variable o ponerla en `0` vuelve al modo
+normal al reiniciar la aplicación.
+
+Cada codificador de capa mantiene una textura NV12 compartida D3D12 e
+importada en el contexto VA. El dispositivo D3D11 de captura debe pertenecer
+al mismo LUID; si hay dos GPU, WGC intenta usar la GPU elegida por el
+codificador. El escalador DXGI prepara las dimensiones de cada capa antes
+de copiar en GPU. Si la superficie H.264 requiere relleno hasta múltiplos de
+16, se inicializa el margen en NV12 y se copia el rectángulo visible, también
+en GPU. La fence confirma la escritura antes de que VA lea la textura y la
+sincronización VA confirma la codificación antes de reutilizarla. No se
+mapean los píxeles del fotograma en esta ruta, aunque la miniatura opcional
+puede efectuar su propia lectura reducida.
+
+Si el LUID difiere, falla la importación, la copia o el escalado, se abandona
+la ruta directa y la captura vuelve a entregar NV12 por RAM. El fotograma
+nativo que ya estaba en vuelo puede leerse como NV12 usando el staging
+reutilizable. Si falla una codificación directa, se libera el contexto antes
+de intentar de nuevo con el contexto de memoria, usando las tasas actuales
+y un IDR nuevo. Si tampoco se puede inicializar VA, se permite a WebRTC
+recurrir a su codificador de respaldo. No se permite compartir texturas
+entre adaptadores distintos por esta ruta.
+
+Diagnóstico en `native-client.log`:
+
+- `VAOn12 direct GPU NV12 encoded` confirma la primera codificación de cada capa.
+- `VAOn12 input totals` incluye `dxgi_frames`, `nv12_frames` e `i420_frames`.
+- `VAOn12 direct import unavailable`, `VAOn12 direct copy unavailable`,
+  `VAOn12 direct encode failed` y `VAOn12 direct unavailable; reverting to NV12 readback`
+  permiten localizar las transiciones al respaldo. Comparar con la misma
+  transmisión sin la variable, revisando `native capture stats`, CPU, RAM, GPU,
+  bitrate, resolución y vídeo recibido.
+
+La prueba aislada de la fase 3.5.2.1 utiliza ahora el mismo código
+`Vaon12SharedInput` que el motor. Compilar también con `/DD2_TEST_360P` para
+probar 640×360 sobre una superficie de 640×368; comprueba además que el
+adaptador externo se rechaza antes de copiar cuando hay dos GPU. En Windows
+10 22H2 con el paquete VAOn12 1.0.2, Intel HD 630 y GTX 1050 procesaron ocho
+fotogramas por adaptador en 720p y ocho en 360p (32 en total); se rechazó
+correctamente el adaptador ajeno en ambas resoluciones. Los dos ensayos
+devolvieron 77 porque ninguna GPU ofreció la codificación H.264 VA.
+La comprobación de tipos Rust de captura y selección de GPU pasó en un
+proyecto temporal con los enlaces Rust reales, sin enlazar el motor. El
+envoltorio VA y la selección del display se comprobaron con los encabezados
+VA reales y declaraciones auxiliares para logging y libyuv, sin WebRTC C++.
+La codificación H.264 y la recuperación real en una llamada siguen pendientes
+de una prueba del motor completo con una GPU VAOn12 compatible, así como las
+mediciones en Windows 11 y AMD. Por eso la opción está desactivada por defecto.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 
@@ -135,7 +633,8 @@ Fichero: `%APPDATA%\discord2-desktop\logs\native-client.log` (rota a `native-cli
 en Linux `~/.config/discord2-desktop/logs/`). Cada línea lleva la hora en UTC.
 
 1. `Screen-share encoder selected` → `available=[...]`, `codec`, `backend`. `Vaapi` = GPU (vaon12/D3D12);
-   `Nvenc` = GPU NVIDIA (NVENC directo).
+   `Nvenc` = GPU NVIDIA (NVENC directo). En Windows, `Hardware` sin los dos
+   anteriores = codificador H.264 de hardware de Media Foundation.
    `VP8`/`Auto` = software (más CPU; se limita a 1080p30 con `DISCORD2_SOFTWARE_SHARE_MAX`).
    `Software VP8 screen share: limiting resolution/fps for CPU` confirma la caída a software.
 2. `native capture stats` (cada 5 s):
@@ -206,6 +705,40 @@ codificación efectiva, comparte un juego o vídeo con un espectador y busca `NV
 NVENC initialized` y `encoded_fps` mayor que cero con la implementación `NVIDIA H264 Encoder`
 en `screen-share sender stats`. El campo `hardware=true` del resumen indica lo que se
 solicitó, incluso si WebRTC acaba usando su respaldo por software.
+
+### Media Foundation en Windows 10 y 11
+
+Si vaon12 y NVENC no están disponibles, el motor busca transformaciones (MFT)
+de codificación H.264 por hardware registradas por los controladores Intel, AMD
+o NVIDIA. Se consulta cada adaptador según el orden de DXGI existente
+(`DISCORD2_ENCODER_GPU`), con una búsqueda general al final. Se abre una sesión
+NV12 → H.264 de 640×360 y se exige una muestra codificada para anunciar el
+backend. Si faltan Media Foundation o controladores compatibles, se usa VP8
+por CPU. Si falla un codificador de hardware después de negociar H.264, WebRTC
+puede continuar con su respaldo H.264 por software.
+
+Con el binario de Windows recién compilado, `--probe-video-encoder` puede
+devolver `codec=H264 backend=Hardware`. Durante una transmisión real,
+`screen-share sender stats` debe mostrar `Media Foundation H264 (<nombre del
+MFT>)` y fotogramas codificados. Probar 720p30 y 1080p60, cambios de bitrate
+por congestión, petición de fotograma clave al entrar otro espectador,
+inicio/parada repetidos y equipos sin hardware de codificación. La primera
+implementación mantiene la captura I420 de WebRTC y convierte a NV12 en RAM.
+El SDK de Windows proporciona las interfaces de Media Foundation. En Windows N,
+la disponibilidad de este backend depende de los componentes multimedia instalados.
+
+Prueba local aislada en Windows 10 con Intel HD 630 + GTX 1050: el MFT de
+NVIDIA rechazó la activación y se seleccionó Intel Quick Sync. El código
+`mf_session.cpp` entregó 600 de 600 fotogramas NV12 a 1280×720, con frecuencia
+configurada de 60 fps. El Intel HD 630 aceptaba actualizaciones de bitrate
+sin aplicarlas. Se conserva la actualización directa para cambios pequeños y
+se reabre el MFT para cambios sustanciales respecto a su bitrate de arranque
+(−25 % o +50 %) o cuando el controlador rechaza la actualización. Se descartan
+los metadatos pendientes de la sesión anterior y se fuerza un fotograma clave.
+La prueba de 4 a 2 Mbps verificó que el caudal codificado se estabilizó cerca
+del objetivo nuevo. FFmpeg decodificó los 600 fotogramas sin errores.
+Falta validar el motor completo con
+MSVC y una llamada real, además de probar AMD y Windows 11.
 
 ### Calidad de imagen (2.5.1)
 

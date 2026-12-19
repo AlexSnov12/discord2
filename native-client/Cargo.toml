@@ -64,3 +64,4 @@ strip = false
 webrtc-sys = { path = "vendor/webrtc-sys" }
 livekit = { path = "vendor/livekit" }
 windows-capture = { path = "vendor/windows-capture" }
+libwebrtc = { path = "vendor/libwebrtc" }

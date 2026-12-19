@@ -405,6 +405,7 @@ class NvEncoder {
    * shared library.
    */
   void LoadNvEncApi();
+  void UnloadNvEncApi();
 
   /**
    *  @brief This is a private function which is used to get the output packets

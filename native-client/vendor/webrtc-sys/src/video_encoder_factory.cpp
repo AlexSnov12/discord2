@@ -56,6 +56,10 @@
 #include "vaapi/vaapi_encoder_factory.h"
 #endif
 
+#if defined(_WIN32)
+#include "media_foundation/mf_encoder_factory.h"
+#endif
+
 #if defined(USE_JETSON_VIDEO_CODEC)
 #include "jetson/jetson_encoder_factory.h"
 #endif
@@ -66,6 +70,13 @@ namespace {
 
 constexpr char kBackendParameter[] = "x-livekit-video-encoder-backend";
 constexpr char kPreferredHwEncoderEnv[] = "LIVEKIT_PREFERRED_HW_ENCODER";
+
+#if defined(_WIN32)
+bool PreferMediaFoundation() {
+  const char* setting = std::getenv("DISCORD2_VIDEO_ENCODER");
+  return setting && std::string_view(setting) == "media-foundation";
+}
+#endif
 
 enum class PreferredHwEncoder {
   kNvenc,
@@ -308,8 +319,12 @@ static std::unique_ptr<webrtc::VideoEncoder> WithSoftwareFallback(
   // Discord 2 (patch 12): NVENC too. Its InitEncode() fails when the GPU is out
   // of encode sessions (GeForce limit) or the driver is too old, and upstream
   // then left the track without video.
-  if (!hw_encoder || (backend != VideoEncoderBackend::Vaapi &&
-                      backend != VideoEncoderBackend::Nvenc)) {
+  bool wrap = backend == VideoEncoderBackend::Vaapi ||
+              backend == VideoEncoderBackend::Nvenc;
+#if defined(_WIN32)
+  wrap = wrap || backend == VideoEncoderBackend::Hardware;
+#endif
+  if (!hw_encoder || !wrap) {
     return hw_encoder;
   }
   auto sw_format =
@@ -331,6 +346,15 @@ rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   backends.push_back(VideoEncoderBackend::Auto);
   backends.push_back(VideoEncoderBackend::Software);
   backends.push_back(VideoEncoderBackend::PreEncoded);
+
+#if defined(_WIN32)
+  // Explicit diagnostic selection lets the DXGI path be exercised even on
+  // systems with NVENC/vaon12. Normal automatic priority stays unchanged.
+  if (PreferMediaFoundation() && webrtc::MediaFoundationEncoderFactory::IsSupported()) {
+    backends.push_back(VideoEncoderBackend::Hardware);
+    return backends;
+  }
+#endif
 
   bool has_hardware_backend = false;
   bool hardware_backend_listed = false;
@@ -366,6 +390,12 @@ rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   }
 #endif
 
+#if defined(_WIN32)
+  if (!has_hardware_backend && webrtc::MediaFoundationEncoderFactory::IsSupported()) {
+    has_hardware_backend = true;
+  }
+#endif
+
   if (has_hardware_backend && !hardware_backend_listed) {
     backends.push_back(VideoEncoderBackend::Hardware);
   }
@@ -395,6 +425,14 @@ VideoEncoderFactory::InternalFactory::InternalFactory() {
 
   AddJetsonFactory(factories_);
 
+#if defined(_WIN32)
+  const bool prefer_mf = PreferMediaFoundation() && webrtc::MediaFoundationEncoderFactory::IsSupported();
+  if (prefer_mf) {
+    AddBackendFactory(factories_, VideoEncoderBackend::Hardware,
+        std::make_unique<webrtc::MediaFoundationEncoderFactory>());
+  }
+#endif
+
   const PreferredHwEncoderConfig preferred_hw_encoder =
       GetPreferredHwEncoderConfig();
   if (preferred_hw_encoder.encoder == PreferredHwEncoder::kVaapi) {
@@ -404,6 +442,14 @@ VideoEncoderFactory::InternalFactory::InternalFactory() {
     AddNvencFactory(factories_, preferred_hw_encoder.explicitly_set);
     AddVaapiFactory(factories_, false);
   }
+#if defined(_WIN32)
+  // Hardware is the SDK's generic backend. On Windows it also represents the
+  // Media Foundation H.264 MFT, after the existing vendor-specific factories.
+  if (!prefer_mf && webrtc::MediaFoundationEncoderFactory::IsSupported()) {
+    AddBackendFactory(factories_, VideoEncoderBackend::Hardware,
+        std::make_unique<webrtc::MediaFoundationEncoderFactory>());
+  }
+#endif
 }
 
 std::vector<webrtc::SdpVideoFormat>

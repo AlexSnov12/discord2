@@ -89,7 +89,7 @@ bool CudaContext::IsAvailable() {
   return load_cuda_modules() && check_cuda_device();
 }
 
-bool CudaContext::Initialize() {
+bool CudaContext::Initialize(int device_ordinal) {
   // Initialize CUDA context
 
   bool success = load_cuda_modules();
@@ -130,7 +130,7 @@ bool CudaContext::Initialize() {
     return false;
   }
 
-  CUCTX_CUDA_CALL_ERROR(cuDeviceGet(&cu_device, 0));
+  CUCTX_CUDA_CALL_ERROR(cuDeviceGet(&cu_device, device_ordinal));
 
   char device_name[80];
   CUCTX_CUDA_CALL_ERROR(

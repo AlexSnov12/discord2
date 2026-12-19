@@ -162,8 +162,8 @@ impl GraphicsCaptureApi {
         // Create capture session
         let session = frame_pool.CreateCaptureSession(&item)?;
 
-        // Preallocate memory
-        let mut buffer = vec![0u8; 3840 * 2160 * 4];
+        // Only handlers that need to remove row padding allocate this buffer.
+        let mut buffer = Vec::new();
 
         // Indicates if the capture is closed
         let halt = Arc::new(AtomicBool::new(false));
@@ -228,6 +228,27 @@ impl GraphicsCaptureApi {
                 // Get frame content size
                 let frame_content_size = frame.ContentSize()?;
 
+                // Minimized windows can temporarily report an empty size.
+                if frame_content_size.Width <= 0 || frame_content_size.Height <= 0 {
+                    return Ok(());
+                }
+                if frame_content_size.Width != last_size.Width
+                    || frame_content_size.Height != last_size.Height
+                {
+                    // Release the old pool's frame before recreating resources.
+                    frame.Close()?;
+                    drop(frame);
+                    let device = &direct3d_device_recreate;
+                    frame_pool_recreate.Recreate(
+                        &device.0,
+                        pixel_format,
+                        1,
+                        frame_content_size,
+                    )?;
+                    last_size = frame_content_size;
+                    return Ok(());
+                }
+
                 // Get frame surface
                 let frame_surface = frame.Surface()?;
 
@@ -239,23 +260,6 @@ impl GraphicsCaptureApi {
                 // Get texture settings
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 unsafe { frame_texture.GetDesc(&mut desc) }
-
-                // Check if the size has been changed
-                if frame_content_size.Width != last_size.Width
-                    || frame_content_size.Height != last_size.Height
-                {
-                    let direct3d_device_recreate = &direct3d_device_recreate;
-                    frame_pool_recreate.Recreate(
-                        &direct3d_device_recreate.0,
-                        pixel_format,
-                        1,
-                        frame_content_size,
-                    )?;
-
-                    last_size = frame_content_size;
-
-                    return Ok(());
-                }
 
                 // Set width & height
                 let texture_width = desc.Width;

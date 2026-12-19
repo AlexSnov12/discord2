@@ -58,22 +58,36 @@ static void CheckSize(int w, int h) {
                      offsets, pitches));
   assert(got2 == want);
 
-  // NV12 source into NV12 (the future capture format): plain copy.
+  // NV12 source into NV12: plain copy, with independent source pitches.
+  const int sy_nv12 = w + 11;
+  const int suv_nv12 = cw * 2 + 17;
+  std::vector<uint8_t> y_nv12(sy_nv12 * h, 0xCC), uv_nv12(suv_nv12 * ch, 0xCC);
+  ReferenceI420ToNV12(src, w, h, y_nv12.data(), sy_nv12, uv_nv12.data(), suv_nv12);
   std::vector<uint8_t> got3(size, 0xAA);
-  SourcePlanes nv12 = {want.data(), static_cast<int>(pitch),
-                       want.data() + offsets[1], static_cast<int>(pitch),
-                       nullptr, 0};
+  SourcePlanes nv12 = {y_nv12.data(), sy_nv12, uv_nv12.data(), suv_nv12, nullptr, 0};
   assert(CopyToImage(VA_FOURCC_NV12, nv12, w, h, VA_FOURCC_NV12, got3.data(),
                      offsets, pitches));
   assert(got3 == want);
 
-  // I420 image (vaCreateImage fallback on some drivers): planar copy.
+  // I420 image exposed by some drivers: planar copy.
   const uint32_t cp = static_cast<uint32_t>((cw + 31) & ~31);
   const uint32_t off_i420[3] = {0, pitch * h, pitch * h + cp * ch};
   const uint32_t pit_i420[3] = {pitch, cp, cp};
   std::vector<uint8_t> img(off_i420[2] + cp * ch, 0);
   assert(CopyToImage(VA_FOURCC_I420, src, w, h, VA_FOURCC_I420, img.data(),
                      off_i420, pit_i420));
+  // The VA driver may unexpectedly expose a planar surface. Only then split
+  // the NV12 chroma planes, and preserve padding and U/V order in both layouts.
+  std::vector<uint8_t> from_nv12(img.size(), 0);
+  assert(CopyToImage(VA_FOURCC_NV12, nv12, w, h, VA_FOURCC_I420, from_nv12.data(),
+                     off_i420, pit_i420));
+  assert(from_nv12 == img);
+  std::vector<uint8_t> yv12_expected(img.size(), 0xAA), yv12_actual(img.size(), 0xAA);
+  assert(CopyToImage(VA_FOURCC_I420, src, w, h, VA_FOURCC_YV12, yv12_expected.data(),
+                     off_i420, pit_i420));
+  assert(CopyToImage(VA_FOURCC_NV12, nv12, w, h, VA_FOURCC_YV12, yv12_actual.data(),
+                     off_i420, pit_i420));
+  assert(yv12_actual == yv12_expected);
   for (int r = 0; r < ch; r++)
     for (int j = 0; j < cw; j++) {
       assert(img[off_i420[1] + r * cp + j] == U[r * su + j]);

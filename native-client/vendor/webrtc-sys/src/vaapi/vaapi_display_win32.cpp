@@ -182,10 +182,12 @@ VaapiDisplayWin32::VaapiDisplayWin32() : va_display_(nullptr) {
 
 bool VaapiDisplayWin32::Open() {
   std::lock_guard<std::mutex> lock(g_adapter_mutex);
+  adapter_luid_.reset();
   if (g_selected_luid) {
     LUID luid = *g_selected_luid;
     va_display_ = TryOpen(&luid);
     if (va_display_) {
+      adapter_luid_ = luid;
       return true;
     }
     g_selected_luid.reset();
@@ -194,6 +196,7 @@ bool VaapiDisplayWin32::Open() {
     va_display_ = TryOpen(&candidate);
     if (va_display_) {
       g_selected_luid = candidate;
+      adapter_luid_ = candidate;
       std::string selected = FormatLuid(candidate);
       SetEnvironmentVariableA(kAdapterSelectedEnv, selected.c_str());
       RTC_LOG(LS_INFO) << "vaon12 H.264 encoder on adapter " << selected;
@@ -217,6 +220,7 @@ bool VaapiDisplayWin32::isOpen() const {
 void VaapiDisplayWin32::Close() {
   // vaTerminate() is called by the owner (the encoder wrapper, or IsSupported()).
   va_display_ = nullptr;
+  adapter_luid_.reset();
 }
 
 }  // namespace livekit_ffi

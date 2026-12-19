@@ -1,7 +1,9 @@
 //! Cross-platform OS screen and window capture abstraction.
 //!
-//! - **Windows / macOS**: `scap` (Windows Graphics Capture / DXGI Desktop
-//!   Duplication, ScreenCaptureKit).
+//! - **Windows**: Windows Graphics Capture through `windows-capture`, pacing
+//!   and optional D3D11 video conversion/scaling before staging readback.
+//!   `scap` lists sources.
+//! - **macOS**: `scap` (ScreenCaptureKit).
 //! - **Linux**: own panic-free xdg-desktop-portal ScreenCast + PipeWire
 //!   implementation in [`linux`] (Wayland & X11). `scap` is not used on Linux
 //!   because it panics on portal/PipeWire failures and takes the whole
@@ -12,7 +14,8 @@
 //! intermediate RGBA buffer is ever allocated. The resulting
 //! [`CapturedI420Frame`] can be copied straight into a LiveKit `I420Buffer`
 //! for `NativeVideoSource`, where `libwebrtc` handles (hardware-accelerated
-//! when available) H.264 encoding.
+//! when available) H.264 encoding. Windows can also deliver DXGI textures
+//! or packed NV12 directly, depending on the selected encoder.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -21,9 +24,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 use anyhow::{anyhow, bail, Context, Result};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use scap::capturer::{Capturer, Options};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use scap::frame::{Frame, FrameType};
 #[cfg(not(target_os = "linux"))]
 use scap::Target;
@@ -35,6 +38,10 @@ use tracing::{error, warn};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use self::windows::run_capture_thread;
 pub mod pacing;
 
 /// Prefix used for display (monitor) source identifiers, e.g. `display:1`.
@@ -239,7 +246,8 @@ impl ResolutionCap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRestMode {
     /// Linux: pause the PipeWire stream, so the compositor stops capturing and copying
-    /// frames. Windows/macOS: keep only the newest frame, unconverted. Default.
+    /// frames. Windows/macOS: keep only the newest frame and pause CPU
+    /// conversion and publishing. Default.
     Pause,
     /// Keep receiving frames but do not convert them (Linux fallback if a compositor
     /// misbehaves after a pause). Same as `Pause` on Windows/macOS.
@@ -330,9 +338,11 @@ impl Default for CaptureConfig {
     }
 }
 
-/// Planar I420 (YUV 4:2:0) frame produced by the native capture thread.
+/// Frame produced by native capture. Windows may carry an immutable DXGI
+/// surface or a shared WebRTC NV12 buffer rather than I420 planes.
 ///
-/// `y.len() == width * height`, `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
+/// For CPU frames, `y.len() == width * height` and
+/// `u.len() == v.len() == ceil(width/2) * ceil(height/2)`.
 #[derive(Debug, Clone)]
 pub struct CapturedI420Frame {
     pub width: u32,
@@ -341,6 +351,10 @@ pub struct CapturedI420Frame {
     pub u: Vec<u8>,
     pub v: Vec<u8>,
     pub timestamp_us: u64,
+    #[cfg(target_os = "windows")]
+    pub dxgi: Option<livekit::webrtc::native::DxgiFrame>,
+    #[cfg(target_os = "windows")]
+    pub nv12: Option<Arc<livekit::webrtc::video_frame::NV12Buffer>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -363,18 +377,27 @@ impl ScreenCaptureSession {
         {
             linux::is_supported()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            windows_capture::graphics_capture_api::GraphicsCaptureApi::is_supported()
+                .unwrap_or_else(|err| {
+                    warn!(error = %err, "Windows Graphics Capture support check failed");
+                    false
+                })
+        }
+        #[cfg(target_os = "macos")]
         {
             scap::is_supported()
         }
     }
 
-    /// Starts native screen capture on a dedicated thread and sends I420
-    /// frames to `frame_tx`.
+    /// Starts native screen capture on a dedicated thread and sends frames
+    /// to `frame_tx` in the selected capture format.
     pub fn start(
         config: CaptureConfig,
         frame_tx: mpsc::Sender<CapturedI420Frame>,
         #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] application_audio: bool,
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] encoder_backend: livekit::options::VideoEncoderBackend,
     ) -> Result<Self> {
         if !Self::is_supported() {
             bail!("Native screen capture is not supported on this host/session");
@@ -415,7 +438,10 @@ impl ScreenCaptureSession {
                                 crate::system_audio::WindowAudioTarget::from_capture_target(target.as_ref()),
                             );
                         }
-                        run_capture_thread(config, target, frame_tx, running_clone, &ready_tx)
+                        run_capture_thread(config, target, frame_tx, running_clone, &ready_tx,
+                            #[cfg(target_os = "windows")]
+                            encoder_backend,
+                        )
                     }
                 }))
                 .unwrap_or_else(|panic| Err(anyhow!("Screen capture backend panicked: {}", panic_message(&panic))));
@@ -472,23 +498,37 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "unknown panic".to_string())
 }
 
-/// A BGRA frame handed over by `scap`, stamped when the drain thread received it.
+/// Latest frame read back from the capture backend and owned by the converter.
 #[cfg(not(target_os = "linux"))]
-struct PendingBgraFrame {
-    frame: scap::frame::BGRAFrame,
+struct PendingFrame {
+    width: u32,
+    height: u32,
+    pixels: PendingPixels,
     received: std::time::Instant,
 }
 
-/// Windows / macOS capture through `scap`.
+#[cfg(not(target_os = "linux"))]
+enum PendingPixels {
+    #[cfg(not(target_os = "windows"))]
+    Bgra(Vec<u8>),
+    #[cfg(target_os = "windows")]
+    Bgra(windows::ReadbackBuffer),
+    #[cfg(target_os = "windows")]
+    Nv12 { width: u32, height: u32, data: windows::ReadbackBuffer },
+    #[cfg(target_os = "windows")]
+    Dxgi(livekit::webrtc::native::DxgiFrame),
+}
+
+/// macOS capture through `scap`.
 ///
-/// `scap` queues every OS frame in an unbounded channel and (on Windows) ignores
-/// `Options::fps`, so a converter slower than the compositor used to build an ever-growing
+/// `scap` queues OS frames in an unbounded channel, so a converter slower than
+/// capture used to build an ever-growing
 /// backlog: seconds of delay and frames played back stretched ("slow motion"). This thread
 /// now only drains that channel as fast as it fills, paces frames to the requested fps and
 /// parks the newest one in a one-element [`pacing::LatestSlot`]; a separate converter
 /// thread takes whatever is newest, so a slow conversion drops stale frames instead of
 /// queueing them. Every [`pacing::CAPTURE_STATS_INTERVAL`] it logs `native capture stats`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn run_capture_thread(
     config: CaptureConfig,
     target: Option<Target>,
@@ -503,8 +543,6 @@ fn run_capture_thread(
     let options = Options {
         fps,
         show_cursor: config.show_cursor,
-        // On Windows the WGC backend starts with the system border. It changes
-        // that same session after three seconds only with Windows consent.
         show_highlight: false,
         target,
         output_type: FrameType::BGRAFrame,
@@ -514,7 +552,7 @@ fn run_capture_thread(
     let mut capturer =
         Capturer::build(options).map_err(|e| anyhow!("Failed to build scap Capturer: {e:?}"))?;
 
-    let slot: Arc<pacing::LatestSlot<PendingBgraFrame>> = Arc::new(pacing::LatestSlot::new());
+    let slot: Arc<pacing::LatestSlot<PendingFrame>> = Arc::new(pacing::LatestSlot::new());
     let counters = Arc::new(pacing::CaptureCounters::default());
     // Frames replaced in the slot while resting (T2): not "stale drops", nobody wanted them.
     let rested = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -559,7 +597,12 @@ fn run_capture_thread(
                     counters.paced_out.fetch_add(1, Relaxed);
                     continue;
                 }
-                if slot.put(PendingBgraFrame { frame, received }) {
+                if slot.put(PendingFrame {
+                    width: frame.width as u32,
+                    height: frame.height as u32,
+                    pixels: PendingPixels::Bgra(frame.data),
+                    received,
+                }) {
                     if rest_mode != CaptureRestMode::Off && config.rest.is_resting() {
                         rested.fetch_add(1, Relaxed);
                     } else {
@@ -627,22 +670,24 @@ impl FailureStreak {
     }
 }
 
-/// Converter half of [`run_capture_thread`]: newest BGRA frame -> I420 (libyuv, scalar
-/// fallback) -> video pump, plus the periodic `native capture stats` log line.
+/// Converter half of [`run_capture_thread`]: newest BGRA or GPU-converted NV12
+/// frame -> I420 -> video pump, plus the periodic `native capture stats` log line.
 ///
-/// While resting (no simulcast layer active, T2) it converts nothing: the drain thread
+/// While resting (no simulcast layer active, T2) the CPU converter sleeps: capture
 /// keeps replacing the newest frame in the slot, so the first conversion after the rest
-/// is the current screen, without waiting for the next change. (`scap` still reads every
-/// WGC frame back to the CPU; only the conversion and everything after it rest.)
+/// is the current screen, without waiting for the next change. Windows reads
+/// and optionally converts on the GPU at most at the configured cadence while
+/// the CPU converter is resting.
 #[cfg(not(target_os = "linux"))]
 fn run_convert_thread(
     config: CaptureConfig,
-    slot: Arc<pacing::LatestSlot<PendingBgraFrame>>,
+    slot: Arc<pacing::LatestSlot<PendingFrame>>,
     counters: Arc<pacing::CaptureCounters>,
     rested: Arc<std::sync::atomic::AtomicU64>,
     rest_mode: CaptureRestMode,
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     running: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")] preserve_nv12: bool,
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::{Duration, Instant};
@@ -653,6 +698,8 @@ fn run_convert_thread(
     let mut last_report = Instant::now();
     let mut dims: Option<(u32, u32, u32, u32)> = None;
     let mut rest_started: Option<Instant> = None;
+    #[cfg(target_os = "windows")]
+    let mut logged_nv12 = false;
 
     loop {
         if last_report.elapsed() >= pacing::CAPTURE_STATS_INTERVAL {
@@ -684,6 +731,17 @@ fn run_convert_thread(
                 back,
                 if rest_started.is_some() { "on" } else { "off" },
                 rested.swap(0, Relaxed),
+            );
+            #[cfg(target_os = "windows")]
+            let line = format!(
+                "{line} readback_fps={:.1} readback_mib_s={:.1} readback_ms_avg={:.1} staging_allocations={} gpu_readback_fps={:.1} dxgi_fps={:.1} dxgi_pool_full={}",
+                report.readback_fps,
+                report.readback_mib_s,
+                report.readback_ms_avg,
+                report.staging_allocations,
+                report.gpu_readback_fps,
+                report.dxgi_fps,
+                report.dxgi_pool_full,
             );
             if report.converter_overloaded {
                 warn!(
@@ -720,7 +778,7 @@ fn run_convert_thread(
             continue;
         }
 
-        let Some(PendingBgraFrame { frame, received }) = slot.take(Duration::from_millis(100))
+        let Some(frame) = slot.take(Duration::from_millis(100))
         else {
             if slot.is_closed() || !running.load(Relaxed) {
                 break;
@@ -735,34 +793,70 @@ fn run_convert_thread(
         }
 
         let started = Instant::now();
-        let src_w = frame.width as u32;
-        let src_h = frame.height as u32;
-        let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
-        let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+        let src_w = frame.width;
+        let src_h = frame.height;
+        let received = frame.received;
+        #[cfg(target_os = "windows")]
+        let mut dxgi = None;
+        #[cfg(target_os = "windows")]
+        let mut nv12 = None;
+        let (dst_w, dst_h, planes, scalar) = match frame.pixels {
+            PendingPixels::Bgra(data) => {
+                let (cap_w, cap_h) = config.resolution_cap.bounds(max_w, max_h);
+                let (dst_w, dst_h) = fit_target_dimensions(src_w, src_h, cap_w, cap_h);
+                let stride = data.len() / src_h as usize;
+                let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
+                    &data, src_w, src_h, stride, PixelLayout::BGRX, dst_w, dst_h,
+                ) {
+                    Some(planes) => (planes, false),
+                    None => (bgra_to_i420_scaled(&data, src_w, src_h, dst_w, dst_h), true),
+                };
+                (dst_w, dst_h, planes, scalar)
+            }
+            #[cfg(target_os = "windows")]
+            PendingPixels::Nv12 { width, height, data } => {
+                // The callback already scaled and converted on the GPU. VAOn12
+                // can receive its interleaved UV plane as-is through WebRTC.
+                let native = if preserve_nv12 {
+                    windows::nv12_video_buffer(&data, width, height)
+                } else {
+                    None
+                };
+                if let Some(buffer) = native {
+                    if !logged_nv12 {
+                        info!(width, height, "WGC preserving NV12 for VAOn12");
+                        logged_nv12 = true;
+                    }
+                    nv12 = Some(Arc::new(buffer));
+                    (width, height, (Vec::new(), Vec::new(), Vec::new()), false)
+                } else {
+                    let Some(planes) = windows::nv12_to_i420(&data, width, height) else {
+                        warn!(width, height, "Invalid packed NV12 capture frame");
+                        continue;
+                    };
+                    (width, height, planes, false)
+                }
+            }
+            #[cfg(target_os = "windows")]
+            PendingPixels::Dxgi(texture) => {
+                let width = texture.width();
+                let height = texture.height();
+                dxgi = Some(texture);
+                (width, height, (Vec::new(), Vec::new(), Vec::new()), false)
+            }
+        };
         if dims != Some((src_w, src_h, dst_w, dst_h)) {
             info!(src_w, src_h, dst_w, dst_h, "Native screen capture frame size");
             dims = Some((src_w, src_h, dst_w, dst_h));
         }
-        // Rows may be padded (uncropped WGC buffers): derive the stride from the length.
-        let stride = frame.data.len() / src_h as usize;
-        let (planes, scalar) = match packed_rgb_to_i420_scaled_simd(
-            &frame.data,
-            src_w,
-            src_h,
-            stride,
-            PixelLayout::BGRX,
-            dst_w,
-            dst_h,
-        ) {
-            Some(planes) => (planes, false),
-            None => (
-                bgra_to_i420_scaled(&frame.data, src_w, src_h, dst_w, dst_h),
-                true,
-            ),
-        };
-        drop(frame);
         let (y, u, v) = planes;
-        repeats.push(FrameRepeatDetector::fingerprint(&y));
+        if !y.is_empty() {
+            repeats.push(FrameRepeatDetector::fingerprint(&y));
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(buffer) = &nv12 {
+            repeats.push(FrameRepeatDetector::fingerprint(buffer.data().0));
+        }
         let converted = Instant::now();
 
         let video_frame = CapturedI420Frame {
@@ -771,8 +865,12 @@ fn run_convert_thread(
             y,
             u,
             v,
-            // Capture time (when scap handed the frame over), on a monotonic clock.
+            // Capture time (before Windows readback, or on macOS hand-over).
             timestamp_us: pacing::monotonic_timestamp_us(received),
+            #[cfg(target_os = "windows")]
+            dxgi,
+            #[cfg(target_os = "windows")]
+            nv12,
         };
 
         match frame_tx.try_send(video_frame) {

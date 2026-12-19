@@ -12,11 +12,12 @@ use windows::{
     Win32::Graphics::{
         Direct3D11::{
             ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
-            D3D11_CPU_ACCESS_WRITE, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ_WRITE,
+            D3D11_CPU_ACCESS_WRITE, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_READ_WRITE,
             D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
         },
         Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC},
     },
+    core::Interface,
 };
 
 use crate::{
@@ -24,12 +25,20 @@ use crate::{
     settings::ColorFormat,
 };
 
+#[path = "video_processor.rs"]
+mod video_processor;
+pub use video_processor::GpuVideoReadback;
+
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
-    #[error("Invalid box size")]
+    #[error("Invalid frame or box size")]
     InvalidSize,
+    #[error("Failed to allocate the readback buffer: {0}")]
+    AllocationError(#[from] std::collections::TryReserveError),
     #[error("This color format is not supported for saving as image")]
     UnsupportedFormat,
+    #[error("D3D11 video processor does not support BGRA to limited-range BT.601 NV12")]
+    UnsupportedVideoConversion,
     #[error("Failed to encode image buffer to image bytes with specified format: {0}")]
     ImageEncoderError(#[from] encoder::ImageEncoderError),
     #[error("IO error: {0}")]
@@ -46,6 +55,218 @@ pub enum ImageFormat {
     Tiff,
     Bmp,
     JpegXr,
+}
+
+/// Captured bytes and whether this readback needed a new staging texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadbackInfo {
+    pub bytes: usize,
+    pub recreated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StagingKey {
+    width: u32,
+    height: u32,
+    format: ColorFormat,
+}
+
+struct StagingTexture {
+    device: ID3D11Device,
+    texture: ID3D11Texture2D,
+    key: StagingKey,
+}
+
+/// Discord 2: one reusable CPU-readable texture per capture handler.
+///
+/// Run the pacing check before calling `read`. Only an admitted frame needs
+/// a GPU copy and a Map. The CPU output is tightly packed and owns its data,
+/// so it can be sent to another thread after the WGC callback ends.
+#[derive(Default)]
+pub struct StagingReadback {
+    staging: Option<StagingTexture>,
+}
+
+impl StagingReadback {
+    pub fn read(&mut self, frame: &Frame<'_>, output: &mut Vec<u8>) -> Result<ReadbackInfo, Error> {
+        let key = StagingKey {
+            width: frame.width(),
+            height: frame.height(),
+            format: frame.color_format(),
+        };
+        self.read_texture(frame.d3d_device, frame.context, &frame.frame_texture, key, output)
+    }
+
+    fn read_texture(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        key: StagingKey,
+        output: &mut Vec<u8>,
+    ) -> Result<ReadbackInfo, Error> {
+        let width_bytes = (key.width as usize)
+            .checked_mul(bytes_per_pixel(key.format))
+            .filter(|width| *width > 0)
+            .ok_or(Error::InvalidSize)?;
+        if key.height == 0 {
+            return Err(Error::InvalidSize);
+        }
+
+        // Check the device identity as well as the dimensions and format so
+        // a cache reused across sessions never copies between D3D devices.
+        let recreated = self.staging.as_ref().is_none_or(|cached| {
+            cached.key != key || cached.device.as_raw() != device.as_raw()
+        });
+        if recreated {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: key.width,
+                Height: key.height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT(key.format as i32),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut texture = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+            self.staging = Some(StagingTexture {
+                device: device.clone(),
+                texture: texture.ok_or(Error::InvalidSize)?,
+                key,
+            });
+        }
+        let texture = &self.staging.as_ref().ok_or(Error::InvalidSize)?.texture;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            context.CopyResource(texture, source);
+            context.Map(texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        }
+        // A successful Map must always be paired with Unmap, including error
+        // paths. No reference to mapped GPU memory can leave this function.
+        let _mapping = ReadMapping { context, texture };
+        let pitch = mapped.RowPitch as usize;
+        let mapped_len = pitch
+            .checked_mul(key.height as usize - 1)
+            .and_then(|size| size.checked_add(width_bytes))
+            .filter(|size| *size <= isize::MAX as usize)
+            .ok_or(Error::InvalidSize)?;
+        if mapped.pData.is_null() || pitch < width_bytes {
+            return Err(Error::InvalidSize);
+        }
+        let bytes = unsafe { slice::from_raw_parts(mapped.pData.cast::<u8>(), mapped_len) };
+        copy_packed_rows(bytes, width_bytes, pitch, key.height as usize, output)?;
+        Ok(ReadbackInfo { bytes: output.len(), recreated })
+    }
+}
+
+struct ReadMapping<'a> {
+    context: &'a ID3D11DeviceContext,
+    texture: &'a ID3D11Texture2D,
+}
+
+impl Drop for ReadMapping<'_> {
+    fn drop(&mut self) {
+        unsafe { self.context.Unmap(self.texture, 0) };
+    }
+}
+
+const fn bytes_per_pixel(format: ColorFormat) -> usize {
+    match format {
+        ColorFormat::Rgba16F => 8,
+        ColorFormat::Rgba8 | ColorFormat::Bgra8 => 4,
+    }
+}
+
+fn copy_packed_rows(
+    bytes: &[u8],
+    width_bytes: usize,
+    pitch: usize,
+    height: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), Error> {
+    if width_bytes == 0 || height == 0 || pitch < width_bytes {
+        return Err(Error::InvalidSize);
+    }
+    let source_len = pitch.checked_mul(height - 1)
+        .and_then(|size| size.checked_add(width_bytes))
+        .ok_or(Error::InvalidSize)?;
+    let packed_len = width_bytes.checked_mul(height).ok_or(Error::InvalidSize)?;
+    if bytes.len() < source_len {
+        return Err(Error::InvalidSize);
+    }
+    output.clear();
+    output.try_reserve(packed_len)?;
+    if pitch == width_bytes {
+        output.extend_from_slice(&bytes[..packed_len]);
+    } else {
+        for y in 0..height {
+            let start = y * pitch;
+            output.extend_from_slice(&bytes[start..start + width_bytes]);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod readback_tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_SUBRESOURCE_DATA, D3D11_USAGE_DEFAULT,
+    };
+
+    #[test]
+    fn packed_rows_skip_padding_and_handle_changes_in_size() {
+        // The final row deliberately has no trailing padding in the slice.
+        let padded = [1, 2, 3, 4, 99, 99, 5, 6, 7, 8];
+        let mut output = Vec::with_capacity(16);
+        copy_packed_rows(&padded, 4, 6, 2, &mut output).unwrap();
+        assert_eq!(output, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let capacity = output.capacity();
+        copy_packed_rows(&[9, 10, 11, 12], 4, 4, 1, &mut output).unwrap();
+        assert_eq!(output, [9, 10, 11, 12]);
+        assert_eq!(output.capacity(), capacity);
+        assert!(copy_packed_rows(&padded, 4, 3, 2, &mut output).is_err());
+        assert!(copy_packed_rows(&padded[..8], 4, 6, 2, &mut output).is_err());
+        assert!(copy_packed_rows(&padded, 4, 6, 0, &mut output).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a Windows D3D11 hardware device"]
+    fn staging_texture_is_reused_and_remapped_after_resize() {
+        let (device, context) = crate::d3d11::create_d3d_device().unwrap();
+        let mut cache = StagingReadback::default();
+        let mut output = Vec::new();
+        for (width, height, value, recreated) in
+            [(65, 32, 7, true), (65, 32, 19, false), (128, 64, 23, true), (128, 64, 31, false)]
+        {
+            let bytes = vec![value; width as usize * height as usize * 4];
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT(ColorFormat::Bgra8 as i32),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                ..Default::default()
+            };
+            let initial = D3D11_SUBRESOURCE_DATA {
+                pSysMem: bytes.as_ptr().cast(),
+                SysMemPitch: width * 4,
+                SysMemSlicePitch: 0,
+            };
+            let mut texture = None;
+            unsafe { device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture)).unwrap() };
+            let key = StagingKey { width, height, format: ColorFormat::Bgra8 };
+            let info = cache.read_texture(&device, &context, &texture.unwrap(), key, &mut output).unwrap();
+            assert_eq!(info, ReadbackInfo { bytes: bytes.len(), recreated });
+            assert_eq!(output, bytes);
+        }
+    }
 }
 
 /// Represents a frame captured from a graphics capture item.
@@ -479,7 +700,7 @@ impl<'a> FrameBuffer<'a> {
     #[must_use]
     #[inline]
     pub const fn has_padding(&self) -> bool {
-        self.width * 4 != self.row_pitch
+        self.width as usize * bytes_per_pixel(self.color_format) != self.row_pitch as usize
     }
 
     /// Get the raw pixel data with possible padding.
@@ -507,7 +728,7 @@ impl<'a> FrameBuffer<'a> {
         };
 
         let frame_size = (self.width * self.height * multiplyer) as usize;
-        if self.buffer.capacity() < frame_size {
+        if self.buffer.len() < frame_size {
             self.buffer.resize(frame_size, 0);
         }
 

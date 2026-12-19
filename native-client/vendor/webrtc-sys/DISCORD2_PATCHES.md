@@ -204,3 +204,110 @@ from git history.
     system driver DLLs, opens a CUDA encode session, and checks its H.264 codec GUID.
     The screen-share selector tries VAAPI first, then NVENC, then software VP8.
     NVDEC is excluded from the Windows build.
+
+16. **Media Foundation hardware H.264 on Windows.** The Windows build includes
+    `src/media_foundation/`. It enumerates hardware MFTs by adapter LUID
+    with MFTEnum2 when available and uses MFTEnumEx as the general fallback.
+    A low-resolution NV12 encode probe verifies that a driver actually
+    produces output before the generic `Hardware` backend is advertised.
+    The engine prefers VAAPI and NVENC, then this H.264 backend, then VP8.
+    The MFT consumes system-memory NV12 with bounded asynchronous input,
+    pending frame timestamps, bitrate changes and key-frame requests. Large
+    bitrate changes reopen the probed hardware MFT because legacy Intel
+    Quick Sync can accept a new target while continuing to encode at the old
+    bitrate. The next frame is forced to be an IDR.
+    Optional Media Foundation functions are resolved from the system DLL at
+    runtime. The existing same-codec WebRTC software fallback covers runtime
+    errors. See `docs/mediciones-pantalla-compartida.md` for verification.
+
+## Windows: superficies DXGI para Media Foundation
+
+`dxgi_frame.cpp` mantiene pools acotados de texturas NV12 y escala las capas
+en la GPU. `DxgiVideoFrameBuffer` transporta la propiedad como `kNative`, con
+conversión I420 bajo demanda. Media Foundation negocia el MFT del adaptador
+de la textura, configura su administrador DXGI y conserva cada superficie
+mediante el callback de `IMFTrackedSample`. Si falla, se reabre la ruta de
+memoria y se fuerza un fotograma clave. Se conserva la adaptación de WebRTC.
+
+Prueba de hardware independiente (`test/dxgi_media_foundation_test.cc`), en
+una consola MSVC desde este directorio:
+
+```powershell
+cl /std:c++20 /EHsc /DNOMINMAX /Iinclude test/dxgi_media_foundation_test.cc src/dxgi_frame.cpp src/media_foundation/mf_session.cpp /link d3d11.lib dxgi.lib ole32.lib oleaut32.lib mfuuid.lib strmiids.lib
+.\dxgi_media_foundation_test.exe
+```
+
+Comprueba saturación/reutilización del pool, escalado NV12 y emisión de 60
+fotogramas mediante Media Foundation; devuelve 77 si el hardware no admite
+la ruta necesaria.
+
+## Windows: NVENC con entrada Direct3D 11 (fase 3.2.1)
+
+`nvenc_d3d11.cpp` añade una sesión NVENC con texturas NV12 GPU-only, utilizando
+el mismo dispositivo NVIDIA que la captura. Las ranuras de entrada registradas
+se reutilizan mediante una copia GPU→GPU; se conserva el control de salida del
+SDK y la selección CUDA de respaldo. Se comprueban los errores de inicio y de
+espera del SDK para poder recuperar una sesión DirectX fallida. Las rutas Linux,
+H.265 y otros codificadores conservan su entrada habitual.
+
+Prueba de hardware independiente desde este directorio en una consola MSVC:
+
+```powershell
+cl /std:c++20 /EHsc /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Iinclude /Isrc/nvidia/NvCodec/include /Isrc/nvidia/NvCodec/NvCodec test/nvenc_d3d11_test.cc src/nvidia/nvenc_d3d11.cpp src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoder.cpp src/dxgi_frame.cpp /link ws2_32.lib
+.\nvenc_d3d11_test.exe
+```
+
+Usa un dispositivo NVIDIA explícito y texturas sintéticas, verifica 120
+fotogramas a 720p60, 60 a 360p60 mediante `DxgiScaler`, y cambia bitrate a mitad
+de cada secuencia. Puede recibir una ruta de salida para el H.264 de 720p.
+
+## Windows: reutilización de lectura DXGI e I420 (fase 3.3)
+
+`DxgiFramePool` asigna una caché por dispositivo/tamaño, compartida por las
+superficies que siguen en vuelo. `DxgiVideoFrameBuffer::ToI420` crea la textura
+staging solo cuando hace falta, la reutiliza con exclusión mutua y emplea
+`VideoFrameBufferPool` para reciclar hasta cuatro búferes I420 que ya no tienen
+consumidores. Un búfer adicional de uso temporal permite continuar si los
+cuatro están ocupados. Si falla la lectura, se libera la textura y se conserva
+el tratamiento anterior (fotograma negro y desactivación de la ruta directa).
+NVENC y MF reutilizan sus búferes I420 de escalado de respaldo. La fábrica CXX
+permanece en `video_frame_buffer.cpp` y el lector DXGI puede probarse sin las
+cabeceras generadas por Rust.
+
+`test/dxgi_readback_test.cc` es una prueba de hardware que requiere las
+cabeceras y la biblioteca estática WebRTC de la misma versión que el motor,
+además de D3D11. Compilar junto a `src/dxgi_frame.cpp` y
+`src/dxgi_video_frame_buffer.cpp`, usando las rutas de include de `build.rs`
+(WebRTC, abseil y libyuv). Verifica reutilización de RAM, orden Y/U/V, lectura
+concurrente, saturación y conservación de fotogramas después de redimensionar,
+cambiar de dispositivo o destruir el pool. Devuelve 77 si la ruta D3D11 NV12
+no está disponible. Revisar también los totales de staging del log.
+
+## Windows: escalado de vista previa en GPU (fase 3.4)
+
+`DxgiPreviewReader` reutiliza `DxgiScaler` para generar una textura NV12 de
+vista previa, con una caché de lectura propia. En el puente CXX devuelve I420
+con las dimensiones realmente leídas, reducidas si el escalado funcionó o
+las originales si fue necesario el respaldo. Una lectura de miniatura fallida
+devuelve un resultado vacío y conserva el transporte directo del codificador.
+El motor utiliza este lector solo en el *worker* de miniaturas. La variable
+`DISCORD2_WGC_GPU_PREVIEW=0` permite comparar la lectura completa por CPU.
+
+`test/dxgi_readback_test.cc` añade comprobaciones de miniaturas pequeñas en
+GPU cuando el escalador está disponible, valores Y/U/V, retorno a lectura
+completa por CPU, independencia de la caché del codificador y cambios de
+dispositivo/tamaño. La compilación y las dependencias son las de la prueba
+de lectura DXGI de la fase 3.3.
+
+## Windows: entrada NV12 para VAOn12 (fase 3.5.1)
+
+El `VAAPIH264EncoderWrapper` de Windows anuncia NV12 e I420 y pasa los dos
+planos Y/UV directamente a `VaapiH264EncoderWrapper::Encode` si el búfer que
+recibe de WebRTC es NV12. Se mantienen los strides reales, el escalado de
+WebRTC y el respaldo I420. El cargador de superficies del parche 13 realiza
+una copia plana para una imagen NV12 y convierte solo cuando el driver expone
+I420/YV12. El log `VAOn12 NV12 upload into ...` registra el formato de destino,
+y `VAOn12 input totals` permite comprobar las entradas NV12 e I420 de cada
+instancia al cerrar. No cambia la carga de texturas mediante D3D12 ni la
+prioridad de los codificadores. `surface_upload_test.cpp` añade verificaciones
+de pitches independientes, formatos de imagen planares y datos de croma.

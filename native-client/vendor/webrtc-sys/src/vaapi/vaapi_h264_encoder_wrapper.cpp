@@ -70,7 +70,8 @@ static int upload_surface_yuv(VADisplay va_dpy,
                               int src_fourcc,
                               int src_width,
                               int src_height,
-                              const livekit_ffi::surface_upload::SourcePlanes& src) {
+                              const livekit_ffi::surface_upload::SourcePlanes& src,
+                              uint32_t& image_fourcc) {
   VAImage surface_image;
   uint8_t* surface_p = NULL;
   bool derived = true;
@@ -103,6 +104,7 @@ static int upload_surface_yuv(VADisplay va_dpy,
       static_cast<uint32_t>(src_fourcc), src, src_width, src_height,
       surface_image.format.fourcc, surface_p, surface_image.offsets,
       surface_image.pitches);
+  image_fourcc = surface_image.format.fourcc;
   vaUnmapBuffer(va_dpy, surface_image.buf);
   if (!copied) {
     RTC_LOG(LS_ERROR) << "VAAPI: cannot upload fourcc " << src_fourcc
@@ -1001,7 +1003,7 @@ static int init_va(VA264Context* context, VADisplay va_dpy) {
   return 0;
 }
 
-static int setup_encode(VA264Context* context) {
+static int setup_encode(VA264Context* context, VASurfaceID& shared_surface) {
   VAStatus va_status;
   VASurfaceID* tmp_surfaceid;
   int codedbuf_size, i;
@@ -1011,7 +1013,7 @@ static int setup_encode(VA264Context* context) {
                              &context->config_attrib[0],
                              context->config_attrib_num, &context->config_id);
 
-  if (context->config_id == VA_INVALID_ID) {
+  if (va_status != VA_STATUS_SUCCESS || context->config_id == VA_INVALID_ID) {
     RTC_LOG(LS_ERROR) << "vaCreateConfig failed va_status = " << va_status;
     return -1;
   }
@@ -1036,18 +1038,29 @@ static int setup_encode(VA264Context* context) {
     return -1;
   }
 
-  tmp_surfaceid = new VASurfaceID[2 * SURFACE_NUM];
+  tmp_surfaceid = new VASurfaceID[2 * SURFACE_NUM + 1];
   assert(tmp_surfaceid);
   memcpy(tmp_surfaceid, context->src_surface,
          SURFACE_NUM * sizeof(VASurfaceID));
   memcpy(tmp_surfaceid + SURFACE_NUM, context->ref_surface,
          SURFACE_NUM * sizeof(VASurfaceID));
 
-  /* Create a context for this encode pipe */
+  /* Include the experimental input in the context's render target list. */
+  int target_count = 2 * SURFACE_NUM;
+  if (shared_surface != VA_INVALID_SURFACE) tmp_surfaceid[target_count++] = shared_surface;
   va_status = vaCreateContext(
       context->va_dpy, context->config_id, context->frame_width_mbaligned,
       context->frame_height_mbaligned, VA_PROGRESSIVE, tmp_surfaceid,
-      2 * SURFACE_NUM, &context->context_id);
+      target_count, &context->context_id);
+
+  if (va_status != VA_STATUS_SUCCESS && shared_surface != VA_INVALID_SURFACE) {
+    RTC_LOG(LS_WARNING) << "VAOn12 rejected imported surface in encode context; using CPU upload";
+    shared_surface = VA_INVALID_SURFACE;
+    context->context_id = VA_INVALID_ID;
+    va_status = vaCreateContext(context->va_dpy, context->config_id,
+        context->frame_width_mbaligned, context->frame_height_mbaligned,
+        VA_PROGRESSIVE, tmp_surfaceid, 2 * SURFACE_NUM, &context->context_id);
+  }
 
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaCreateContext failed va_status = " << va_status;
@@ -1803,38 +1816,53 @@ namespace livekit_ffi {
 VaapiH264EncoderWrapper::VaapiH264EncoderWrapper()
     : va_display_(std::make_unique<VaapiDisplay>()) {
   context_ = std::make_unique<VA264Context>();
-  memset((void*)context_.get(), 0, sizeof(VA264Context));
+  ResetContext();
 }
 
-VaapiH264EncoderWrapper::~VaapiH264EncoderWrapper() {}
+VaapiH264EncoderWrapper::~VaapiH264EncoderWrapper() { Destroy(); }
+
+void VaapiH264EncoderWrapper::ResetContext() {
+  memset((void*)context_.get(), 0, sizeof(VA264Context));
+  context_->config_id = context_->context_id = VA_INVALID_ID;
+  for (int i = 0; i < SURFACE_NUM; ++i) {
+    context_->src_surface[i] = context_->ref_surface[i] = VA_INVALID_SURFACE;
+    context_->coded_buf[i] = VA_INVALID_ID;
+  }
+}
 
 void VaapiH264EncoderWrapper::Destroy() {
   if (context_->va_dpy) {
-    vaDestroySurfaces(context_->va_dpy, &context_->src_surface[0], SURFACE_NUM);
-    vaDestroySurfaces(context_->va_dpy, &context_->ref_surface[0], SURFACE_NUM);
+    destroy_misc_buffers(context_.get());
+    for (int i = 0; i < SURFACE_NUM; ++i) {
+      if (context_->coded_buf[i] != VA_INVALID_ID) vaDestroyBuffer(context_->va_dpy, context_->coded_buf[i]);
+    }
+    if (context_->context_id != VA_INVALID_ID) vaDestroyContext(context_->va_dpy, context_->context_id);
+    for (int i = 0; i < SURFACE_NUM; ++i) {
+      if (context_->src_surface[i] != VA_INVALID_SURFACE) vaDestroySurfaces(context_->va_dpy, &context_->src_surface[i], 1);
+      if (context_->ref_surface[i] != VA_INVALID_SURFACE) vaDestroySurfaces(context_->va_dpy, &context_->ref_surface[i], 1);
+    }
+    if (context_->config_id != VA_INVALID_ID) vaDestroyConfig(context_->va_dpy, context_->config_id);
   }
+#ifdef _WIN32
+  shared_input_.reset();
+  direct_failed_ = false;
+#endif
 
   if (context_->encoded_buffer) {
     free(context_->encoded_buffer);
     context_->encoded_buffer = nullptr;
   }
 
-  for (int i = 0; i < SURFACE_NUM; i++) {
-    vaDestroyBuffer(context_->va_dpy, context_->coded_buf[i]);
-  }
-
-  vaDestroyContext(context_->va_dpy, context_->context_id);
-  vaDestroyConfig(context_->va_dpy, context_->config_id);
-
   if (va_display_->isOpen()) {
     vaTerminate(va_display_->display());
     va_display_->Close();
   }
 
-  context_->va_dpy = nullptr;
-  context_->context_id = VA_INVALID_ID;
-  memset((void*)context_.get(), 0, sizeof(VA264Context));
+  ResetContext();
   initialized_ = false;
+#ifdef _WIN32
+  nv12_image_fourcc_ = 0;
+#endif
 }
 
 bool VaapiH264EncoderWrapper::Initialize(int width,
@@ -1846,7 +1874,8 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
                                          int frame_rate,
                                          VAProfile profile,
                                          int rc_mode,
-                                         int min_qp) {
+                                         int min_qp,
+                                         bool enable_direct) {
   // Discord 2 (patch 14): init_va() resets this from the profile actually used
   // (CAVLC for Constrained Baseline).
   context_->config.h264_entropy_mode = 1;  // cabac
@@ -1904,6 +1933,7 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
   // the buffer to receive the encoded frames from encodeImage
   context_->encoded_buffer = (uint8_t*)malloc(
       context_->frame_width_mbaligned * context_->frame_height_mbaligned * 3);
+  if (!context_->encoded_buffer) return false;
 
   if (!va_display_->isOpen()) {
     if (!va_display_->Open()) {
@@ -1914,16 +1944,43 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
   }
 
   if (init_va(context_.get(), va_display_->display()) != VA_STATUS_SUCCESS) {
-    free(context_->encoded_buffer);
-    context_->encoded_buffer = nullptr;
+    Destroy();
     return false;
   }
 
-  if (setup_encode(context_.get()) != VA_STATUS_SUCCESS) {
-    free(context_->encoded_buffer);
-    context_->encoded_buffer = nullptr;
+  VASurfaceID shared_surface = VA_INVALID_SURFACE;
+#ifdef _WIN32
+  if (enable_direct && va_display_->adapter_luid()) {
+    auto input = std::make_unique<Vaon12SharedInput>();
+    std::string error;
+    if (input->Open(context_->va_dpy, *va_display_->adapter_luid(),
+                    context_->frame_width_mbaligned, context_->frame_height_mbaligned, error)) {
+      shared_surface = input->surface();
+      shared_input_ = std::move(input);
+    } else {
+      RTC_LOG(LS_WARNING) << "VAOn12 direct import unavailable: " << error;
+    }
+  }
+#else
+  (void)enable_direct;
+#endif
+  if (setup_encode(context_.get(), shared_surface) != VA_STATUS_SUCCESS) {
+#ifdef _WIN32
+    if (shared_input_) {
+      RTC_LOG(LS_WARNING) << "VAOn12 direct encoder initialization failed; retrying memory encoder";
+      const VA264Config config = context_->config;
+      Destroy();
+      return Initialize(config.frame_width, config.frame_height, config.bitrate,
+                        config.intra_period, config.intra_idr_period, config.ip_period,
+                        config.frame_rate, config.h264_profile, config.rc_mode, config.minimal_qp, false);
+    }
+#endif
+    Destroy();
     return false;
   }
+#ifdef _WIN32
+  if (shared_surface == VA_INVALID_SURFACE) shared_input_.reset();
+#endif
 
   // reset sps/pps/slice params
   memset(&context_->seq_param, 0, sizeof(context_->seq_param));
@@ -1943,26 +2000,76 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
                                      int stride_v,
                                      bool forceIDR,
                                      std::vector<uint8_t>& encoded) {
-  last_frame_idr_ = false;
-  if (forceIDR) {
-    // reset the sequence to start with a new IDR regardless of layout
-    context_->current_frame_num = context_->current_frame_display =
-        context_->current_frame_encoding = 0;
-  }
-
-  uint8_t* output = context_->encoded_buffer;
+  BeginFrame(forceIDR);
   VASurfaceID surface =
       context_->src_surface[context_->current_frame_encoding % SURFACE_NUM];
   const livekit_ffi::surface_upload::SourcePlanes planes = {
       y, stride_y, u, stride_u, v, stride_v};
+  uint32_t image_fourcc = 0;
   int retv = upload_surface_yuv(context_->va_dpy, surface, fourcc,
                                 context_->config.frame_width,
-                                context_->config.frame_height, planes);
+                                context_->config.frame_height, planes, image_fourcc);
 
   if (retv != 0) {
     RTC_LOG(LS_ERROR) << "Failed to upload surface";
     return false;
   }
+#ifdef _WIN32
+  if (fourcc == VA_FOURCC_NV12 && image_fourcc != nv12_image_fourcc_) {
+    nv12_image_fourcc_ = image_fourcc;
+    RTC_LOG(LS_INFO) << "VAOn12 NV12 upload into " << fourcc_to_string(image_fourcc);
+  }
+#endif
+
+  return EncodePicture(VA_INVALID_SURFACE, encoded);
+}
+
+void VaapiH264EncoderWrapper::BeginFrame(bool forceIDR) {
+  last_frame_idr_ = false;
+  if (forceIDR) {
+    context_->current_frame_num = context_->current_frame_display =
+        context_->current_frame_encoding = 0;
+  }
+}
+
+#ifdef _WIN32
+bool VaapiH264EncoderWrapper::EncodeDxgi(ID3D11Texture2D* texture, bool forceIDR,
+                                        std::vector<uint8_t>& encoded, bool& restarted) {
+  restarted = false;
+  if (!DirectAvailable()) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  if (texture) texture->GetDesc(&desc);
+  if (desc.Width != static_cast<unsigned>(context_->config.frame_width) ||
+      desc.Height != static_cast<unsigned>(context_->config.frame_height)) {
+    RTC_LOG(LS_WARNING) << "VAOn12 direct input dimensions differ from encode configuration";
+    direct_failed_ = true;
+    return false;
+  }
+  std::string error;
+  if (!shared_input_->Copy(texture, error)) {
+    RTC_LOG(LS_WARNING) << "VAOn12 direct copy unavailable: " << error;
+    direct_failed_ = true;
+    return false;
+  }
+  BeginFrame(forceIDR);
+  if (EncodePicture(shared_input_->surface(), encoded) && !encoded.empty()) return true;
+
+  // Submission may have partially modified the DPB. Rebuild the normal VA
+  // session with current rates before retrying this frame as an IDR.
+  RTC_LOG(LS_WARNING) << "VAOn12 direct encode failed; restarting memory encoder";
+  const VA264Config config = context_->config;
+  Destroy();
+  restarted = true;
+  Initialize(config.frame_width, config.frame_height, config.bitrate,
+             config.intra_period, config.intra_idr_period, config.ip_period,
+             config.frame_rate, config.h264_profile, config.rc_mode, config.minimal_qp, false);
+  encoded.clear();
+  return false;
+}
+#endif
+
+bool VaapiH264EncoderWrapper::EncodePicture(VASurfaceID surface, std::vector<uint8_t>& encoded) {
+  uint8_t* output = context_->encoded_buffer;
 
   encoding2display_order(
       context_->current_frame_encoding, context_->config.intra_period,
@@ -1976,9 +2083,9 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
     context_->current_idr_display = context_->current_frame_display;
   }
 
-  VAStatus va_status = vaBeginPicture(
-      context_->va_dpy, context_->context_id,
-      context_->src_surface[(context_->current_frame_display % SURFACE_NUM)]);
+  const bool direct = surface != VA_INVALID_SURFACE;
+  if (!direct) surface = context_->src_surface[context_->current_frame_display % SURFACE_NUM];
+  VAStatus va_status = vaBeginPicture(context_->va_dpy, context_->context_id, surface);
 
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaBeginPicture failed va_status = " << va_status;
@@ -1986,20 +2093,21 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
   }
 
   // render sequence and picture parameters
+  int render_error = 0;
   if (context_->current_frame_type == FRAME_IDR) {
-    render_sequence(context_.get());
-    render_picture(context_.get());
+    render_error |= render_sequence(context_.get());
+    render_error |= render_picture(context_.get());
     if (context_->h264_packedheader) {
-      render_packedsequence(context_.get());
-      render_packedpicture(context_.get());
+      render_error |= render_packedsequence(context_.get());
+      render_error |= render_packedpicture(context_.get());
     }
   } else {
     if (context_->rates_dirty) {
-      render_rate_control(context_.get());
+      render_error |= render_rate_control(context_.get());
     }
-    render_picture(context_.get());
+    render_error |= render_picture(context_.get());
   }
-  render_slice(context_.get());
+  render_error |= render_slice(context_.get());
 
   va_status = vaEndPicture(context_->va_dpy, context_->context_id);
   destroy_misc_buffers(context_.get());
@@ -2008,14 +2116,19 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
     RTC_LOG(LS_ERROR) << "vaEndPicture failed va_status = " << va_status;
     return false;
   }
-  va_status = vaSyncSurface(
-      context_->va_dpy,
-      context_->src_surface[context_->current_frame_display % SURFACE_NUM]);
+#ifdef _WIN32
+  if (direct) {
+    va_status = vaSyncSurface2(context_->va_dpy, surface, 5000000000ULL);
+    if (va_status == VA_STATUS_ERROR_UNIMPLEMENTED) va_status = vaSyncSurface(context_->va_dpy, surface);
+  } else
+#endif
+  va_status = vaSyncSurface(context_->va_dpy, surface);
 
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaSyncSurface failed va_status = " << va_status;
     return false;
   }
+  if (direct && render_error != 0) return false;
   VACodedBufferSegment* buf_list = NULL;
   uint32_t coded_size = 0;
 
@@ -2028,14 +2141,22 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
     return false;
   }
   while (buf_list != NULL) {
+    if (direct && (!buf_list->buf ||
+        (buf_list->status & (VA_CODED_BUF_STATUS_BAD_BITSTREAM | VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW |
+                             VA_CODED_BUF_STATUS_SLICE_OVERFLOW_MASK)) ||
+        buf_list->size > static_cast<size_t>(context_->frame_width_mbaligned) * context_->frame_height_mbaligned * 3 - coded_size)) {
+      vaUnmapBuffer(context_->va_dpy, context_->coded_buf[context_->current_frame_display % SURFACE_NUM]);
+      return false;
+    }
     memcpy(&output[coded_size], buf_list->buf, buf_list->size);
     coded_size += buf_list->size;
     buf_list = (VACodedBufferSegment*)buf_list->next;
   }
 
-  vaUnmapBuffer(
+  va_status = vaUnmapBuffer(
       context_->va_dpy,
       context_->coded_buf[context_->current_frame_display % SURFACE_NUM]);
+  if (direct && (va_status != VA_STATUS_SUCCESS || !coded_size)) return false;
 
   update_ReferenceFrames(context_.get());
 

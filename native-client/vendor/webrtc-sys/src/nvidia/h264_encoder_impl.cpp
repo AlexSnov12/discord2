@@ -1,4 +1,8 @@
 #include "h264_encoder_impl.h"
+#ifdef _WIN32
+#include "livekit/dxgi_video_frame_buffer.h"
+#include "nvenc_d3d11.h"
+#endif
 
 #include <algorithm>
 #include <limits>
@@ -222,48 +226,14 @@ int32_t NvidiaH264EncoderImpl::InitEncode(
   configuration_.target_bps = codec_.startBitrate * 1000;
   configuration_.max_bps = codec_.maxBitrate * 1000;
 
-  const CUresult result = cuCtxSetCurrent(cu_context_);
-  if (result != CUDA_SUCCESS) {
-    return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
-  }
-
-  // Opening a session, querying the preset and starting the encoder can all
-  // fail. Return an error to WebRTC so it can start the software fallback.
-  try {
-    if (cu_memory_type_ != CU_MEMORYTYPE_DEVICE) {
-      RTC_DCHECK_NOTREACHED();
-      return WEBRTC_VIDEO_CODEC_ERROR;
-    }
-    encoder_ = std::make_unique<NvEncoderCuda>(cu_context_, codec_.width,
-                                               codec_.height, nv_format_, 0);
-
-    nv_initialize_params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
-    nv_encode_config_.version = NV_ENC_CONFIG_VER;
-    nv_initialize_params_.encodeConfig = &nv_encode_config_;
-    encoder_->CreateDefaultEncoderParams(&nv_initialize_params_,
-                                         NV_ENC_CODEC_H264_GUID,
-                                         NV_ENC_PRESET_P4_GUID,
-                                         NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
-
-    nv_initialize_params_.bufferFormat = nv_format_;
-    nv_encode_config_.profileGUID = nv_profile_guid_;
-    nv_encode_config_.gopLength = NVENC_INFINITE_GOPLENGTH;
-    nv_encode_config_.frameIntervalP = 1;
-    nv_encode_config_.encodeCodecConfig.h264Config.level = nv_enc_level_;
-    nv_encode_config_.encodeCodecConfig.h264Config.idrPeriod =
-        NVENC_INFINITE_GOPLENGTH;
-    nv_encode_config_.rcParams.version = NV_ENC_RC_PARAMS_VER;
-    applied_bps_ = configuration_.target_bps;
-    applied_fps_ = RoundFps(configuration_.max_frame_rate);
-    ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,
-                    applied_fps_);
-    encoder_->CreateEncoder(&nv_initialize_params_);
-  } catch (const NVENCException& e) {
-    RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
-    // Discord 2: free the session so the software fallback (patch 12) starts
-    // from a clean state.
-    Release();
+  // At initialization the capture device is not known yet. Open the existing
+  // CUDA path first; a native frame can replace it with a D3D11 session.
+  if (!OpenSession()) {
+#ifdef _WIN32
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+#else
     return WEBRTC_VIDEO_CODEC_ERROR;
+#endif
   }
 
   RTC_LOG(LS_INFO) << "NVIDIA H264 NVENC initialized: "
@@ -279,6 +249,86 @@ int32_t NvidiaH264EncoderImpl::InitEncode(
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
+bool NvidiaH264EncoderImpl::OpenSession(
+#ifdef _WIN32
+    ID3D11Device* device
+#endif
+) {
+  CloseSession();  // Release the old hardware session before opening another.
+  try {
+    std::unique_ptr<NvEncoder> next;
+    auto format = nv_format_;
+#ifdef _WIN32
+    if (device) {
+      format = NV_ENC_BUFFER_FORMAT_NV12;
+      next = std::make_unique<livekit_ffi::NvencD3D11>(device, codec_.width, codec_.height);
+    } else
+#endif
+    {
+      if (cu_memory_type_ != CU_MEMORYTYPE_DEVICE || cuCtxSetCurrent(cu_context_) != CUDA_SUCCESS)
+        return false;
+      next = std::make_unique<NvEncoderCuda>(cu_context_, codec_.width, codec_.height, nv_format_, 0);
+    }
+
+    nv_initialize_params_ = {};
+    nv_encode_config_ = {};
+    nv_initialize_params_.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    nv_encode_config_.version = NV_ENC_CONFIG_VER;
+    nv_initialize_params_.encodeConfig = &nv_encode_config_;
+    next->CreateDefaultEncoderParams(&nv_initialize_params_, NV_ENC_CODEC_H264_GUID,
+        NV_ENC_PRESET_P4_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
+    nv_initialize_params_.bufferFormat = format;
+    nv_encode_config_.profileGUID = nv_profile_guid_;
+    nv_encode_config_.gopLength = NVENC_INFINITE_GOPLENGTH;
+    nv_encode_config_.frameIntervalP = 1;
+    nv_encode_config_.encodeCodecConfig.h264Config.level = nv_enc_level_;
+    nv_encode_config_.encodeCodecConfig.h264Config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+    nv_encode_config_.rcParams.version = NV_ENC_RC_PARAMS_VER;
+#ifdef _WIN32
+    if (device) {
+      // Keep the DXGI path at zero output delay. Each packet must correspond
+      // to the frame just handed to the encoder (including simulcast layers).
+      nv_encode_config_.rcParams.enableLookahead = 0;
+      nv_encode_config_.rcParams.lookaheadDepth = 0;
+    }
+#endif
+    const auto bps = configuration_.target_bps;
+    const auto fps = RoundFps(configuration_.max_frame_rate);
+    ApplyNvencRates(nv_initialize_params_, nv_encode_config_, bps, fps);
+    next->CreateEncoder(&nv_initialize_params_);
+    encoder_ = std::move(next);
+#ifdef _WIN32
+    dxgi_logged_ = false;
+#endif
+    applied_bps_ = bps;
+    applied_fps_ = fps;
+    configuration_.key_frame_request = true;
+    return true;
+  } catch (const NVENCException& e) {
+    RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
+    return false;
+  }
+}
+
+void NvidiaH264EncoderImpl::CloseSession() {
+  if (encoder_) {
+    encoder_->DestroyEncoder();
+    encoder_.reset();
+  }
+}
+
+#ifdef _WIN32
+bool NvidiaH264EncoderImpl::FallbackToCuda(const std::shared_ptr<livekit_ffi::DxgiFrame>& failed_surface) {
+  RTC_LOG(LS_WARNING) << "NVENC D3D11 unavailable; continuing with CUDA upload";
+  if (failed_surface) failed_surface->DisableDirect();
+  dxgi_disabled_ = true;
+  dxgi_logged_ = false;
+  dxgi_scaler_.reset();
+  last_dxgi_.reset();
+  return OpenSession();
+}
+#endif
+
 int32_t NvidiaH264EncoderImpl::RegisterEncodeCompleteCallback(
     EncodedImageCallback* callback) {
   encoded_image_callback_ = callback;
@@ -286,10 +336,14 @@ int32_t NvidiaH264EncoderImpl::RegisterEncodeCompleteCallback(
 }
 
 int32_t NvidiaH264EncoderImpl::Release() {
-  if (encoder_) {
-    encoder_->DestroyEncoder();
-    encoder_ = nullptr;
-  }
+  CloseSession();
+#ifdef _WIN32
+  dxgi_disabled_ = false;
+  dxgi_logged_ = false;
+  dxgi_scaler_.reset();
+  last_dxgi_.reset();
+  scaled_i420_ = nullptr;
+#endif
   if (cu_scaled_array_) {
     cuArrayDestroy(cu_scaled_array_);
     cu_scaled_array_ = nullptr;
@@ -302,6 +356,9 @@ int32_t NvidiaH264EncoderImpl::Encode(
     const std::vector<VideoFrameType>* frame_types) {
   if (!encoder_) {
     ReportError();
+#ifdef _WIN32
+    if (dxgi_disabled_) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+#endif
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
   }
   if (!encoded_image_callback_) {
@@ -312,76 +369,129 @@ int32_t NvidiaH264EncoderImpl::Encode(
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
   }
 
-  webrtc::scoped_refptr<I420BufferInterface> frame_buffer =
-      input_frame.video_frame_buffer()->ToI420();
-  if (!frame_buffer) {
-    RTC_LOG(LS_ERROR) << "Failed to convert "
-                      << VideoFrameBufferTypeToString(
-                             input_frame.video_frame_buffer()->type())
-                      << " image to I420. Can't encode frame.";
-    return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
-  }
-  RTC_CHECK(frame_buffer->type() == VideoFrameBuffer::Type::kI420);
-
-  bool is_keyframe_needed = false;
-  if (configuration_.key_frame_request && configuration_.sending) {
-    is_keyframe_needed = true;
-  }
-
-  bool send_key_frame =
-      is_keyframe_needed ||
-      (frame_types && (*frame_types)[0] == VideoFrameType::kVideoFrameKey);
-  if (send_key_frame) {
-    is_keyframe_needed = true;
-    configuration_.key_frame_request = false;
-  }
-
-  RTC_DCHECK_EQ(configuration_.width, frame_buffer->width());
-  RTC_DCHECK_EQ(configuration_.height, frame_buffer->height());
-
-  if (!configuration_.sending) {
+  if (!configuration_.sending ||
+      (frame_types && !frame_types->empty() && (*frame_types)[0] == VideoFrameType::kEmptyFrame)) {
     return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
   }
 
-  if (frame_types != nullptr) {
-    // Skip frame?
-    if ((*frame_types)[0] == VideoFrameType::kEmptyFrame) {
-      return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+  const bool key_requested = frame_types && !frame_types->empty() &&
+      (*frame_types)[0] == VideoFrameType::kVideoFrameKey;
+
+  auto make_picture_params = [&] {
+    NV_ENC_PIC_PARAMS params{};
+    params.version = NV_ENC_PIC_PARAMS_VER;
+    if (key_requested || configuration_.key_frame_request) {
+      params.encodePicFlags = NV_ENC_PIC_FLAG_FORCEINTRA |
+          NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
-  }
+    return params;
+  };
 
-  try {
-    const NvEncInputFrame* nv_enc_input_frame = encoder_->GetNextInputFrame();
+  std::vector<std::vector<uint8_t>> bit_stream;
+  bool encoded = false;
 
-    if (cu_memory_type_ == CU_MEMORYTYPE_DEVICE) {
-      CopyI420BufferToDeviceFrame(cu_context_, *frame_buffer,
-                                  *nv_enc_input_frame);
-    }
-
-    NV_ENC_PIC_PARAMS pic_params = NV_ENC_PIC_PARAMS();
-    pic_params.version = NV_ENC_PIC_PARAMS_VER;
-    pic_params.encodePicFlags = 0;
-    if (is_keyframe_needed) {
-      pic_params.encodePicFlags = NV_ENC_PIC_FLAG_FORCEINTRA |
-                                  NV_ENC_PIC_FLAG_FORCEIDR |
-                                  NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
-      configuration_.key_frame_request = false;
-    }
-
-    std::vector<std::vector<uint8_t>> bit_stream;
-    encoder_->EncodeFrame(bit_stream, &pic_params);
-
-    for (std::vector<uint8_t>& packet : bit_stream) {
-      int32_t result = ProcessEncodedFrame(packet, input_frame);
-      if (result != WEBRTC_VIDEO_CODEC_OK) {
-        return result;
+#ifdef _WIN32
+  auto* native = livekit_ffi::DxgiVideoFrameBuffer::FromNative(input_frame.video_frame_buffer().get());
+  std::shared_ptr<livekit_ffi::DxgiFrame> surface;
+  if (native && !dxgi_disabled_) {
+    const auto& capture_surface = native->frame();
+    const bool matching_session = encoder_->GetDeviceType() == NV_ENC_DEVICE_TYPE_DIRECTX &&
+        encoder_->GetDevice() == capture_surface->device();
+    if (!matching_session && !livekit_ffi::NvencD3D11::IsNvidiaDevice(capture_surface->device())) {
+      // A normal D3D11 shared texture cannot cross adapters. Keep the CUDA
+      // path when WGC could not use the preferred NVIDIA adapter.
+      RTC_LOG(LS_INFO) << "NVENC D3D11 capture adapter is not NVIDIA; using CUDA upload";
+      capture_surface->DisableDirect();
+      dxgi_disabled_ = true;
+    } else if (native->width() == configuration_.width && native->height() == configuration_.height) {
+      surface = capture_surface;
+    } else {
+      // WebRTC may pass the full native texture to each simulcast encoder.
+      if (!dxgi_scaler_) dxgi_scaler_ = std::make_unique<livekit_ffi::DxgiScaler>();
+      int32_t status = 0;
+      surface = dxgi_scaler_->Scale(capture_surface, configuration_.width,
+                                    configuration_.height, status);
+      if (!surface && status == S_FALSE) return WEBRTC_VIDEO_CODEC_OK;
+      if (!surface) {
+        RTC_LOG(LS_WARNING) << "NVENC D3D11 scaling unavailable; using CUDA for this layer";
+        dxgi_disabled_ = true;
+        dxgi_scaler_.reset();
       }
     }
-  } catch (const NVENCException& e) {
-    RTC_LOG(LS_ERROR) << "Failed EncodeFrame NvEncoder " << e.what();
-    return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
   }
 
+  if (surface) {
+    if (encoder_->GetDeviceType() != NV_ENC_DEVICE_TYPE_DIRECTX || encoder_->GetDevice() != surface->device()) {
+      if (!OpenSession(surface->device())) {
+        if (!FallbackToCuda(surface)) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+        surface.reset();
+      }
+    }
+  }
+
+  if (surface) {
+    try {
+      auto* dxgi_encoder = static_cast<livekit_ffi::NvencD3D11*>(encoder_.get());
+      dxgi_encoder->CopyTexture(surface->texture());
+      auto params = make_picture_params();
+      dxgi_encoder->EncodeFrame(bit_stream, &params);
+      if (bit_stream.size() != 1 || bit_stream.front().empty()) {
+        NVENC_THROW_ERROR("Unexpected output in zero-delay DirectX NVENC session", NV_ENC_ERR_GENERIC);
+      }
+      encoded = true;
+      last_dxgi_ = surface;
+      if (!dxgi_logged_) {
+        RTC_LOG(LS_INFO) << "NVIDIA H264 NVENC D3D11 encoded a GPU NV12 surface";
+        dxgi_logged_ = true;
+      }
+    } catch (const NVENCException& e) {
+      RTC_LOG(LS_WARNING) << "NVENC D3D11 encode failed: " << e.what();
+      bit_stream.clear();
+      if (!FallbackToCuda(surface)) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+    }
+  } else if (encoder_->GetDeviceType() == NV_ENC_DEVICE_TYPE_DIRECTX) {
+    // CPU input can arrive when WebRTC crops a frame or the native route
+    // becomes unavailable. Reopen CUDA for this encoder, preserving others.
+    if (!FallbackToCuda(nullptr)) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+  }
+#endif
+
+  if (!encoded) {
+    auto frame_buffer = input_frame.video_frame_buffer()->ToI420();
+    if (!frame_buffer) return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+#ifdef _WIN32
+    if (frame_buffer->width() != configuration_.width || frame_buffer->height() != configuration_.height) {
+      if (!scaled_i420_ || scaled_i420_->width() != configuration_.width ||
+          scaled_i420_->height() != configuration_.height) {
+        scaled_i420_ = I420Buffer::Create(configuration_.width, configuration_.height);
+      }
+      // CopyI420BufferToDeviceFrame consumes the pixels during this Encode call.
+      scaled_i420_->ScaleFrom(*frame_buffer);
+      frame_buffer = scaled_i420_;
+    }
+#endif
+    if (configuration_.width != frame_buffer->width() || configuration_.height != frame_buffer->height())
+      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+    try {
+      const NvEncInputFrame* input = encoder_->GetNextInputFrame();
+      CopyI420BufferToDeviceFrame(cu_context_, *frame_buffer, *input);
+      auto params = make_picture_params();
+      encoder_->EncodeFrame(bit_stream, &params);
+    } catch (const NVENCException& e) {
+      RTC_LOG(LS_ERROR) << "Failed EncodeFrame NvEncoder " << e.what();
+#ifdef _WIN32
+      return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+#else
+      return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+#endif
+    }
+  }
+
+  configuration_.key_frame_request = false;
+  for (auto& packet : bit_stream) {
+    int32_t result = ProcessEncodedFrame(packet, input_frame);
+    if (result != WEBRTC_VIDEO_CODEC_OK) return result;
+  }
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -439,8 +549,14 @@ int32_t NvidiaH264EncoderImpl::ProcessEncodedFrame(
 
 VideoEncoder::EncoderInfo NvidiaH264EncoderImpl::GetEncoderInfo() const {
   EncoderInfo info;
+#ifdef _WIN32
+  info.supports_native_handle = true;
+  info.implementation_name = encoder_ && encoder_->GetDeviceType() == NV_ENC_DEVICE_TYPE_DIRECTX
+      ? "NVIDIA H264 NVENC D3D11" : "NVIDIA H264 Encoder";
+#else
   info.supports_native_handle = false;
   info.implementation_name = "NVIDIA H264 Encoder";
+#endif
   info.scaling_settings = VideoEncoder::ScalingSettings::kOff;
   info.is_hardware_accelerated = true;
   info.supports_simulcast = false;
@@ -502,6 +618,13 @@ void NvidiaH264EncoderImpl::ReconfigureRates() {
   } catch (const NVENCException& e) {
     RTC_LOG(LS_WARNING) << "NVENC Reconfigure(" << bps << " bps, " << fps
                         << " fps) failed: " << e.what();
+#ifdef _WIN32
+    if (encoder_->GetDeviceType() == NV_ENC_DEVICE_TYPE_DIRECTX) {
+      // Reopening CUDA uses the current configuration_ rate and forces IDR.
+      FallbackToCuda(last_dxgi_.lock());
+      return;
+    }
+#endif
     // Keep the previous values in the encoder config so the next attempt
     // compares against what NVENC really runs with.
     ApplyNvencRates(nv_initialize_params_, nv_encode_config_, applied_bps_,

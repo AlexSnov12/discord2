@@ -1658,8 +1658,6 @@ dependencies = [
 [[package]]
 name = "libwebrtc"
 version = "0.3.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f5497ff0694ddcee8f88129c78139defa5ec3fc434c3e182906ed0a72372bd9"
 dependencies = [
  "cxx",
  "jni",

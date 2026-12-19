@@ -13,7 +13,7 @@ class CudaContext {
   static bool IsAvailable();
 
   static CudaContext* GetInstance();
-  bool Initialize();
+  bool Initialize(int device_ordinal = 0);
   bool IsInitialized() const { return cu_context_ != nullptr; }
   CUcontext GetContext() const;
 

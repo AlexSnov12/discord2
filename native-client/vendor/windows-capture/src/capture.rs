@@ -33,7 +33,7 @@ use windows::{
 use windows_future::AsyncActionCompletedHandler;
 
 use crate::{
-    d3d11::{self, create_d3d_device},
+    d3d11::{self, create_d3d_device_on_adapter},
     frame::Frame,
     graphics_capture_api::{self, GraphicsCaptureApi, InternalCaptureControl},
     settings::Settings,
@@ -232,6 +232,13 @@ pub struct Context<Flags> {
     pub device_context: ID3D11DeviceContext,
 }
 
+impl<Flags> Context<Flags> {
+    /// LUID of the device actually used by this capture session.
+    pub fn adapter_luid(&self) -> windows::core::Result<(i32, u32)> {
+        d3d11::adapter_luid(&self.device)
+    }
+}
+
 /// A trait representing a graphics capture handler.
 pub trait GraphicsCaptureApiHandler: Sized {
     /// The type of flags used to get the values from the settings.
@@ -291,7 +298,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
         let thread_id = unsafe { GetCurrentThreadId() };
 
         // Create direct3d device and context
-        let (d3d_device, d3d_device_context) = create_d3d_device()?;
+        let (d3d_device, d3d_device_context) = create_d3d_device_on_adapter(settings.adapter_luid)?;
 
         // Start capture
         let result = Arc::new(Mutex::new(None));
@@ -431,7 +438,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
                 let thread_id = unsafe { GetCurrentThreadId() };
 
                 // Create direct3d device and context
-                let (d3d_device, d3d_device_context) = create_d3d_device()?;
+                let (d3d_device, d3d_device_context) = create_d3d_device_on_adapter(settings.adapter_luid)?;
 
                 // Start capture
                 let result = Arc::new(Mutex::new(None));

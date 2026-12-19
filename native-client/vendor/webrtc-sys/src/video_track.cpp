@@ -15,6 +15,9 @@
  */
 
 #include "livekit/video_track.h"
+#ifdef _WIN32
+#include "livekit/dxgi_video_frame_buffer.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -219,8 +222,29 @@ bool VideoTrackSource::InternalSource::on_captured_frame(
   }
 
   if (adapted_width != frame.width() || adapted_height != frame.height()) {
-    buffer = buffer->CropAndScale(crop_x, crop_y, crop_width, crop_height,
-                                  adapted_width, adapted_height);
+#ifdef _WIN32
+    auto* dxgi = DxgiVideoFrameBuffer::FromNative(buffer.get());
+    // Preserve exact WebRTC cropping. The GPU scaler handles full-surface
+    // resize; a real crop still uses WebRTC's normal buffer implementation.
+    if (dxgi && crop_x == 0 && crop_y == 0 && crop_width == frame.width() && crop_height == frame.height()) {
+      if (!dxgi_scaler_) dxgi_scaler_ = std::make_unique<DxgiScaler>();
+      int32_t status = 0;
+      auto scaled = dxgi_scaler_->Scale(dxgi->frame(), adapted_width, adapted_height, status);
+      if (scaled) {
+        buffer = webrtc::make_ref_counted<DxgiVideoFrameBuffer>(std::move(scaled));
+      } else if (status == S_FALSE) {
+        return false;
+      } else {
+        dxgi->frame()->DisableDirect();
+        buffer = buffer->CropAndScale(crop_x, crop_y, crop_width, crop_height,
+                                      adapted_width, adapted_height);
+      }
+    } else
+#endif
+    {
+      buffer = buffer->CropAndScale(crop_x, crop_y, crop_width, crop_height,
+                                    adapted_width, adapted_height);
+    }
   }
 
   webrtc::VideoRotation rotation = frame.rotation();

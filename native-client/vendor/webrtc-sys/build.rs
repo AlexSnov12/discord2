@@ -153,8 +153,16 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dxgi");
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
+            println!("cargo:rustc-link-lib=dylib=mfuuid");
 
             builder.flag("/std:c++20").flag("/EHsc");
+            builder
+                .define("NOMINMAX", None)
+                .define("WIN32_LEAN_AND_MEAN", None)
+                .file("src/dxgi_frame.cpp")
+                .file("src/dxgi_video_frame_buffer.cpp")
+                .file("src/media_foundation/mf_session.cpp")
+                .file("src/media_foundation/mf_encoder_factory.cpp");
 
             // NVENC directly through the installed NVIDIA driver. Only build-time
             // headers/import library are needed. The engine delay-loads nvcuda.dll.
@@ -174,12 +182,11 @@ fn main() {
                     .include("src/nvidia/NvCodec/NvCodec")
                     .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoder.cpp")
                     .file("src/nvidia/NvCodec/NvCodec/NvEncoder/NvEncoderCuda.cpp")
+                    .file("src/nvidia/nvenc_d3d11.cpp")
                     .file("src/nvidia/h264_encoder_impl.cpp")
                     .file("src/nvidia/h265_encoder_impl.cpp")
                     .file("src/nvidia/nvidia_encoder_factory.cpp")
                     .file("src/nvidia/cuda_context.cpp")
-                    .define("NOMINMAX", None)
-                    .define("WIN32_LEAN_AND_MEAN", None)
                     .define("USE_NVIDIA_VIDEO_CODEC", "1");
             }
 
@@ -195,9 +202,11 @@ fn main() {
                     println!("cargo:rustc-link-search=native={}", libva.join("lib").display());
                     println!("cargo:rustc-link-lib=dylib=va");
                     println!("cargo:rustc-link-lib=dylib=va_win32");
+                    println!("cargo:rustc-link-lib=dylib=d3d12");
                     builder
                         .include(libva.join("include"))
                         .file("src/vaapi/vaapi_display_win32.cpp")
+                        .file("src/vaapi/vaon12_shared_input.cpp")
                         .file("src/vaapi/vaapi_h264_encoder_wrapper.cpp")
                         .file("src/vaapi/vaapi_encoder_factory.cpp")
                         .file("src/vaapi/h264_encoder_impl.cpp")

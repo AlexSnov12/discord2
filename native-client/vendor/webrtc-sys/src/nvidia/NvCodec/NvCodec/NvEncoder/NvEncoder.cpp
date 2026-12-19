@@ -51,22 +51,28 @@ NvEncoder::NvEncoder(NV_ENC_DEVICE_TYPE eDeviceType,
       m_bUseIVFContainer(bUseIVFContainer),
       m_nExtraOutputDelay(nExtraOutputDelay),
       m_hEncoder(nullptr) {
-  LoadNvEncApi();
+  try {
+    LoadNvEncApi();
 
-  if (!m_nvenc.nvEncOpenEncodeSession) {
-    m_nEncoderBuffer = 0;
-    NVENC_THROW_ERROR("EncodeAPI not found", NV_ENC_ERR_NO_ENCODE_DEVICE);
+    if (!m_nvenc.nvEncOpenEncodeSessionEx) {
+      m_nEncoderBuffer = 0;
+      NVENC_THROW_ERROR("EncodeAPI not found", NV_ENC_ERR_NO_ENCODE_DEVICE);
+    }
+
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS encodeSessionExParams = {
+        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER};
+    encodeSessionExParams.device = m_pDevice;
+    encodeSessionExParams.deviceType = m_eDeviceType;
+    encodeSessionExParams.apiVersion = NVENCAPI_VERSION;
+    void* hEncoder = NULL;
+    NVENC_API_CALL(
+        m_nvenc.nvEncOpenEncodeSessionEx(&encodeSessionExParams, &hEncoder));
+    m_hEncoder = hEncoder;
+  } catch (...) {
+    // A rejected DirectX or CUDA session must not retain the DLL reference.
+    UnloadNvEncApi();
+    throw;
   }
-
-  NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS encodeSessionExParams = {
-      NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER};
-  encodeSessionExParams.device = m_pDevice;
-  encodeSessionExParams.deviceType = m_eDeviceType;
-  encodeSessionExParams.apiVersion = NVENCAPI_VERSION;
-  void* hEncoder = NULL;
-  NVENC_API_CALL(
-      m_nvenc.nvEncOpenEncodeSessionEx(&encodeSessionExParams, &hEncoder));
-  m_hEncoder = hEncoder;
 }
 
 void NvEncoder::LoadNvEncApi() {
@@ -141,6 +147,10 @@ void NvEncoder::LoadNvEncApi() {
 
 NvEncoder::~NvEncoder() {
   DestroyHWEncoder();
+  UnloadNvEncApi();
+}
+
+void NvEncoder::UnloadNvEncApi() {
   if (m_hModule) {
 #if defined(_WIN32)
     FreeLibrary((HMODULE)m_hModule);
@@ -215,8 +225,8 @@ void NvEncoder::CreateDefaultEncoderParams(
     pIntializeParams->tuningInfo = tuningInfo;
     NV_ENC_PRESET_CONFIG presetConfig = {NV_ENC_PRESET_CONFIG_VER,
                                          {NV_ENC_CONFIG_VER}};
-    m_nvenc.nvEncGetEncodePresetConfigEx(m_hEncoder, codecGuid, presetGuid,
-                                         tuningInfo, &presetConfig);
+    NVENC_API_CALL(m_nvenc.nvEncGetEncodePresetConfigEx(m_hEncoder, codecGuid,
+                                         presetGuid, tuningInfo, &presetConfig));
     memcpy(pIntializeParams->encodeConfig, &presetConfig.presetCfg,
            sizeof(NV_ENC_CONFIG));
   } else {
@@ -392,6 +402,7 @@ void NvEncoder::CreateEncoder(const NV_ENC_INITIALIZE_PARAMS* pEncoderParams) {
     DestroyHWEncoder();
     std::cout << "nvEncInitializeEncoder API failed" << e.getErrorCode()
               << " - " << e.getErrorString() << std::endl;
+    throw;  // Do not continue creating buffers against a destroyed session.
   }
 
   m_bEncoderInitialized = true;
@@ -411,11 +422,15 @@ void NvEncoder::CreateEncoder(const NV_ENC_INITIALIZE_PARAMS* pEncoderParams) {
 
 #if defined(_WIN32)
   for (uint32_t i = 0; i < m_vpCompletionEvent.size(); i++) {
+    if (!m_initializeParams.enableEncodeAsync && !m_bIsDX12Encode) continue;
     m_vpCompletionEvent[i] = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!m_vpCompletionEvent[i]) {
+      NVENC_THROW_ERROR("Cannot create NVENC completion event", NV_ENC_ERR_OUT_OF_MEMORY);
+    }
     if (!m_bIsDX12Encode) {
       NV_ENC_EVENT_PARAMS eventParams = {NV_ENC_EVENT_PARAMS_VER};
       eventParams.completionEvent = m_vpCompletionEvent[i];
-      m_nvenc.nvEncRegisterAsyncEvent(m_hEncoder, &eventParams);
+      NVENC_API_CALL(m_nvenc.nvEncRegisterAsyncEvent(m_hEncoder, &eventParams));
     }
   }
 #endif
@@ -523,6 +538,9 @@ void NvEncoder::EncodeFrame(std::vector<std::vector<uint8_t>>& vPacket,
 
   if (nvStatus == NV_ENC_SUCCESS || nvStatus == NV_ENC_ERR_NEED_MORE_INPUT) {
     m_iToSend++;
+    if (nvStatus == NV_ENC_ERR_NEED_MORE_INPUT && m_eDeviceType == NV_ENC_DEVICE_TYPE_DIRECTX && IsZeroDelay()) {
+      NVENC_THROW_ERROR("Unexpected buffering in low-latency DirectX NVENC session", nvStatus);
+    }
     GetEncodedPacket(m_vBitstreamOutputBuffer, vPacket, true);
   } else {
     NVENC_THROW_ERROR("nvEncEncodePicture API failed", nvStatus);
@@ -809,14 +827,10 @@ void NvEncoder::WaitForCompletionEvent(int iEvent) {
   if (0U == sInitializeParams.enableEncodeAsync) {
     return;
   }
-#ifdef DEBUG
-  WaitForSingleObject(m_vpCompletionEvent[iEvent], INFINITE);
-#else
   // wait for 20s which is infinite on terms of gpu time
-  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], 20000) == WAIT_FAILED) {
+  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], 20000) != WAIT_OBJECT_0) {
     NVENC_THROW_ERROR("Failed to encode frame", NV_ENC_ERR_GENERIC);
   }
-#endif
 #endif
 }
 
@@ -980,9 +994,8 @@ int NvEncoder::GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery) {
   }
   NV_ENC_CAPS_PARAM capsParam = {NV_ENC_CAPS_PARAM_VER};
   capsParam.capsToQuery = capsToQuery;
-  int v;
-  m_nvenc.nvEncGetEncodeCaps(m_hEncoder, guidCodec, &capsParam, &v);
-  return v;
+  int v = 0;
+  return m_nvenc.nvEncGetEncodeCaps(m_hEncoder, guidCodec, &capsParam, &v) == NV_ENC_SUCCESS ? v : 0;
 }
 
 int NvEncoder::GetFrameSize() const {

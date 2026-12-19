@@ -7,6 +7,7 @@
 #endif
 #include <va/va.h>
 #include <va/va_win32.h>
+#include <optional>
 
 namespace livekit_ffi {
 
@@ -29,9 +30,11 @@ class VaapiDisplayWin32 {
 
   // Get the VAAPI display handle
   VADisplay display() const { return va_display_; }
+  const std::optional<LUID>& adapter_luid() const { return adapter_luid_; }
 
  private:
   VADisplay va_display_ = nullptr;
+  std::optional<LUID> adapter_luid_;
 };
 
 }  // namespace livekit_ffi
