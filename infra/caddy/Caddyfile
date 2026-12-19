@@ -44,6 +44,11 @@
 	import discord2
 }
 
+# Sitios propios del anfitrión que no van en el repo (p. ej. otros proyectos colgados de
+# jsnov.com): un archivo *.caddy por sitio en infra/caddy/sitios/ (ignorado por git, salvo
+# el README). Si no hay ninguno, Caddy solo avisa y sigue.
+import sitios/*.caddy
+
 # Dominio antiguo: lo siguen usando las apps instaladas para buscar actualizaciones. Retirarlo
 # cuando todas apunten a SITE_DOMAIN.
 {$DUCKDNS_DOMAIN}:{$AIRVPN_PORT_HTTPS} {

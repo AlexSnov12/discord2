@@ -72,6 +72,7 @@ services:
       - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/sitios:/etc/caddy/sitios:ro
       - ${RELEASES_DIR:-/mnt/media/Discord2}:/srv/releases:ro
       - caddy_data:/data
       - caddy_config:/config
