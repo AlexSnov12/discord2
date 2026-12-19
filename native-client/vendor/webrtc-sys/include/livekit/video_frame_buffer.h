@@ -25,7 +25,7 @@
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame_buffer.h"
 #ifdef _WIN32
-#include "livekit/dxgi_frame.h"
+#include "livekit/dxgi_video_frame_buffer.h"
 #endif
 
 namespace livekit_ffi {
@@ -85,6 +85,10 @@ class VideoFrameBuffer {
 
 #ifdef _WIN32
 std::unique_ptr<VideoFrameBuffer> new_dxgi_video_buffer(const std::shared_ptr<DxgiFrame>& frame);
+std::unique_ptr<DxgiPreviewReader> new_dxgi_preview_reader();
+std::unique_ptr<I420Buffer> read_dxgi_preview(DxgiPreviewReader& reader,
+                                            const std::shared_ptr<DxgiFrame>& frame,
+                                            uint32_t width, uint32_t height, bool prefer_gpu);
 #endif
 
 class PlanarYuvBuffer : public VideoFrameBuffer {

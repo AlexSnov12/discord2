@@ -18,10 +18,13 @@ constexpr size_t kMaxCachedI420Buffers = 4;
 // frame remains in flight.
 class DxgiReadbackBuffers {
  public:
+  explicit DxgiReadbackBuffers(const char* label = "DXGI fallback") : label_(label) {}
+
   ~DxgiReadbackBuffers() {
-    RTC_LOG(LS_INFO) << "DXGI fallback readback totals: readbacks=" << readbacks_
+    RTC_LOG(LS_INFO) << label_ << " readback totals: readbacks=" << readbacks_
                      << " staging_allocations=" << staging_allocations_
-                     << " uncached_i420=" << uncached_i420_;
+                     << " uncached_i420=" << uncached_i420_
+                     << " packed_bytes=" << packed_bytes_;
   }
 
   webrtc::scoped_refptr<webrtc::I420Buffer> AcquireI420(int width, int height) {
@@ -56,7 +59,7 @@ class DxgiReadbackBuffers {
         return false;
       }
       ++staging_allocations_;
-      RTC_LOG(LS_INFO) << "DXGI fallback staging allocated: "
+      RTC_LOG(LS_INFO) << label_ << " staging allocated: "
                        << frame.width() << "x" << frame.height();
     }
 
@@ -78,6 +81,7 @@ class DxgiReadbackBuffers {
       return false;
     }
     ++readbacks_;
+    packed_bytes_ += uint64_t(frame.width()) * frame.height() * 3 / 2;
     return true;
   }
 
@@ -93,7 +97,80 @@ class DxgiReadbackBuffers {
   uint64_t staging_allocations_ = 0;
   uint64_t readbacks_ = 0;
   uint64_t uncached_i420_ = 0;
+  uint64_t packed_bytes_ = 0;
+  const char* label_;
 };
+
+struct DxgiPreviewReader::Impl {
+  ComOwner<ID3D11Device> device;
+  uint32_t sw, sh, dw, dh;
+  bool prefer_gpu;
+  bool gpu_failed = false;
+  bool read_failed = false;
+  bool gpu_logged = false;
+  std::unique_ptr<DxgiScaler> scaler;
+  std::unique_ptr<DxgiReadbackBuffers> readback;
+
+  Impl(const DxgiFrame& source, uint32_t width, uint32_t height, bool gpu)
+      : sw(source.width()), sh(source.height()), dw(width), dh(height), prefer_gpu(gpu),
+        readback(std::make_unique<DxgiReadbackBuffers>("DXGI preview")) {
+    source.device()->AddRef();
+    device.reset(source.device());
+  }
+
+  bool Matches(const DxgiFrame& source, uint32_t width, uint32_t height, bool gpu) const {
+    return device.get() == source.device() && sw == source.width() && sh == source.height() &&
+        dw == width && dh == height && prefer_gpu == gpu;
+  }
+
+  webrtc::scoped_refptr<webrtc::I420BufferInterface> ReadPixels(const DxgiFrame& frame) {
+    auto buffer = readback->AcquireI420(frame.width(), frame.height());
+    if (!readback->Read(frame, *buffer)) return nullptr;
+    return buffer;
+  }
+};
+
+DxgiPreviewReader::DxgiPreviewReader() = default;
+DxgiPreviewReader::~DxgiPreviewReader() = default;
+
+webrtc::scoped_refptr<webrtc::I420BufferInterface> DxgiPreviewReader::Read(
+    const std::shared_ptr<DxgiFrame>& source, uint32_t width, uint32_t height, bool prefer_gpu) {
+  if (!source || !width || !height || (width & 1) || (height & 1) ||
+      width > source->width() || height > source->height()) return nullptr;
+  if (!impl_ || !impl_->Matches(*source, width, height, prefer_gpu)) {
+    impl_ = std::make_unique<Impl>(*source, width, height, prefer_gpu);
+  }
+  auto& state = *impl_;
+  if (prefer_gpu && !state.gpu_failed && (width != state.sw || height != state.sh)) {
+    if (!state.scaler) state.scaler = std::make_unique<DxgiScaler>();
+    int32_t status = E_FAIL;
+    auto scaled = state.scaler->Scale(source, width, height, status);
+    if (!scaled && status == S_FALSE) return nullptr;  // Skip a busy optional preview.
+    if (scaled) {
+      if (auto pixels = state.ReadPixels(*scaled)) {
+        if (!state.gpu_logged) {
+          RTC_LOG(LS_INFO) << "DXGI preview GPU scaled " << state.sw << "x" << state.sh
+                           << " to " << width << "x" << height;
+          state.gpu_logged = true;
+        }
+        return pixels;
+      }
+    }
+    // A failed thumbnail scaler/readback is local to this configuration.
+    // Use the source dimensions with a fresh staging cache, never the
+    // source's encoder cache, and never call DisableDirect on the source.
+    RTC_LOG(LS_WARNING) << "DXGI preview GPU unavailable; using CPU preview readback";
+    state.gpu_failed = true;
+    state.scaler.reset();
+    state.readback = std::make_unique<DxgiReadbackBuffers>("DXGI preview CPU");
+  }
+  auto result = state.ReadPixels(*source);
+  if (!result && !state.read_failed) {
+    RTC_LOG(LS_WARNING) << "DXGI preview readback unavailable; skipping preview frame";
+  }
+  state.read_failed = !result;
+  return result;
+}
 
 webrtc::scoped_refptr<webrtc::I420BufferInterface> DxgiVideoFrameBuffer::ToI420() {
   std::lock_guard<std::mutex> lock(readback_mutex_);

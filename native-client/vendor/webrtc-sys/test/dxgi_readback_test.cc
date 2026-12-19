@@ -5,6 +5,7 @@
 #include "api/video/i420_buffer.h"
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 #include <vector>
@@ -15,6 +16,7 @@ using Microsoft::WRL::ComPtr;
 using livekit_ffi::DxgiFrame;
 using livekit_ffi::DxgiFramePool;
 using livekit_ffi::DxgiVideoFrameBuffer;
+using livekit_ffi::DxgiPreviewReader;
 using CpuBuffer = webrtc::scoped_refptr<webrtc::I420BufferInterface>;
 
 ComPtr<ID3D11Device> CreateDevice() {
@@ -52,17 +54,17 @@ std::shared_ptr<DxgiFrame> Copy(DxgiFramePool& pool, ID3D11Texture2D* source) {
   return frame;
 }
 
-void Check(const CpuBuffer& buffer, int width, int height, uint8_t luma) {
+void Check(const CpuBuffer& buffer, int width, int height, uint8_t luma, int tolerance = 0) {
   assert(buffer && buffer->width() == width && buffer->height() == height);
   for (int y = 0; y < height; ++y) {
     const auto* row = buffer->DataY() + y * buffer->StrideY();
-    assert(std::all_of(row, row + width, [luma](uint8_t value) { return value == luma; }));
+    assert(std::all_of(row, row + width, [=](uint8_t value) { return std::abs(int(value) - luma) <= tolerance; }));
   }
   for (int y = 0; y < height / 2; ++y) {
     const auto* u = buffer->DataU() + y * buffer->StrideU();
     const auto* v = buffer->DataV() + y * buffer->StrideV();
-    assert(std::all_of(u, u + width / 2, [](uint8_t value) { return value == 80; }));
-    assert(std::all_of(v, v + width / 2, [](uint8_t value) { return value == 176; }));
+    assert(std::all_of(u, u + width / 2, [=](uint8_t value) { return std::abs(int(value) - 80) <= tolerance; }));
+    assert(std::all_of(v, v + width / 2, [=](uint8_t value) { return std::abs(int(value) - 176) <= tolerance; }));
   }
 }
 }  // namespace
@@ -83,6 +85,31 @@ int main() {
     auto first = pool.Copy(reinterpret_cast<size_t>(dark.Get()), status);
     if (!first) return 77;
     assert(!first->readback_cache()->buffers);  // GPU-only is still lazy.
+
+    // A CPU preview must use its own staging/I420 resources. An optional
+    // preview must never call the encoder's ToI420 or disable its direct path.
+    DxgiPreviewReader preview;
+    Check(preview.Read(first, 320, 180, false), 640, 360, 32);
+    assert(!first->readback_cache()->buffers);
+    assert(!preview.Read(first, 319, 180, true));  // NV12 requires even sizes.
+    bool can_scale = false;
+    {
+      livekit_ffi::DxgiScaler capability;
+      can_scale = bool(capability.Scale(first, 320, 180, status));
+    }
+    auto thumbnail = preview.Read(first, 320, 180, true);
+    assert(thumbnail);
+    if (can_scale) Check(thumbnail, 320, 180, 32, 2);
+    else Check(thumbnail, 640, 360, 32);
+    assert(!first->readback_cache()->buffers);
+    auto bright_preview = Copy(pool, bright.Get());
+    auto next_thumbnail = preview.Read(bright_preview, 320, 180, true);
+    assert(next_thumbnail && next_thumbnail.get() != thumbnail.get());
+    Check(next_thumbnail, thumbnail->width(), thumbnail->height(), 192, 2);
+    Check(thumbnail, thumbnail->width(), thumbnail->height(), 32, 2);
+    bright_preview.reset();
+    assert(!first->readback_cache()->buffers);
+
     const uint8_t* first_allocation = nullptr;
     {
       auto native = webrtc::make_ref_counted<DxgiVideoFrameBuffer>(first);
@@ -124,6 +151,10 @@ int main() {
 
     auto resized = Copy(pool, small.Get());
     assert(resized->readback_cache() != first->readback_cache());
+    auto resized_thumbnail = preview.Read(resized, 160, 90, true);
+    assert(resized_thumbnail);
+    Check(resized_thumbnail, resized_thumbnail->width(), resized_thumbnail->height(), 64, 2);
+    assert(!resized->readback_cache()->buffers);
     auto resized_native = webrtc::make_ref_counted<DxgiVideoFrameBuffer>(resized);
     smaller_pixels = resized_native->ToI420();
     Check(smaller_pixels, 320, 180, 64);
@@ -137,6 +168,8 @@ int main() {
     if (!other_source) return 77;
     auto other = Copy(pool, other_source.Get());
     assert(other->readback_cache() != resized->readback_cache());
+    Check(preview.Read(other, 160, 90, false), 320, 180, 100);
+    assert(!other->readback_cache()->buffers);
     auto other_native = webrtc::make_ref_counted<DxgiVideoFrameBuffer>(other);
     Check(other_native->ToI420(), 320, 180, 100);
     auto previous_device = webrtc::make_ref_counted<DxgiVideoFrameBuffer>(resized);

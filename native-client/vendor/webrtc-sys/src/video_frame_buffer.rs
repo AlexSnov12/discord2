@@ -60,6 +60,13 @@ pub mod ffi {
         fn height(self: &DxgiFrame) -> u32;
         #[cfg(target_os = "windows")]
         fn new_dxgi_video_buffer(frame: &SharedPtr<DxgiFrame>) -> UniquePtr<VideoFrameBuffer>;
+        #[cfg(target_os = "windows")]
+        type DxgiPreviewReader;
+        #[cfg(target_os = "windows")]
+        fn new_dxgi_preview_reader() -> UniquePtr<DxgiPreviewReader>;
+        #[cfg(target_os = "windows")]
+        fn read_dxgi_preview(reader: Pin<&mut DxgiPreviewReader>, frame: &SharedPtr<DxgiFrame>,
+                             width: u32, height: u32, prefer_gpu: bool) -> UniquePtr<I420Buffer>;
 
         fn buffer_type(self: &VideoFrameBuffer) -> VideoFrameBufferType;
         fn width(self: &VideoFrameBuffer) -> u32;

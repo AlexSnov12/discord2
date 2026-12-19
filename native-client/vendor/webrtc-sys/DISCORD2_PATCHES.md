@@ -282,3 +282,19 @@ además de D3D11. Compilar junto a `src/dxgi_frame.cpp` y
 concurrente, saturación y conservación de fotogramas después de redimensionar,
 cambiar de dispositivo o destruir el pool. Devuelve 77 si la ruta D3D11 NV12
 no está disponible. Revisar también los totales de staging del log.
+
+## Windows: escalado de vista previa en GPU (fase 3.4)
+
+`DxgiPreviewReader` reutiliza `DxgiScaler` para generar una textura NV12 de
+vista previa, con una caché de lectura propia. En el puente CXX devuelve I420
+con las dimensiones realmente leídas, reducidas si el escalado funcionó o
+las originales si fue necesario el respaldo. Una lectura de miniatura fallida
+devuelve un resultado vacío y conserva el transporte directo del codificador.
+El motor utiliza este lector solo en el *worker* de miniaturas. La variable
+`DISCORD2_WGC_GPU_PREVIEW=0` permite comparar la lectura completa por CPU.
+
+`test/dxgi_readback_test.cc` añade comprobaciones de miniaturas pequeñas en
+GPU cuando el escalador está disponible, valores Y/U/V, retorno a lectura
+completa por CPU, independencia de la caché del codificador y cambios de
+dispositivo/tamaño. La compilación y las dependencias son las de la prueba
+de lectura DXGI de la fase 3.3.

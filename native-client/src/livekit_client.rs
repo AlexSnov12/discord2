@@ -926,6 +926,8 @@ impl LiveKitClient {
             Err(err) => {
                 video_pump_task.abort();
                 capture_session.stop();
+                #[cfg(target_os = "windows")]
+                let _ = video_pump_task.await;
                 if let Some((capture, _)) = system_audio {
                     capture.stop();
                 }
@@ -1233,6 +1235,10 @@ async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     share.stats_task.abort();
     share.dynacast_task.abort();
     share.capture_session.stop();
+    #[cfg(target_os = "windows")]
+    // The pump is the only sender of preview events. Finish its cancellation
+    // before the stopped notification, without waiting on the preview worker.
+    let _ = share.video_pump_task.await;
     if let Err(err) = room
         .local_participant()
         .unpublish_track(&share.track_sid)
@@ -1698,6 +1704,66 @@ fn screen_share_publish_options(
 
 const PREVIEW_MAX_WIDTH: u32 = 360;
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+type PreviewImage = (u32, u32, String);
+#[cfg(target_os = "windows")]
+type PumpFrame = Arc<CapturedI420Frame>;
+#[cfg(not(target_os = "windows"))]
+type PumpFrame = CapturedI420Frame;
+
+/// The Windows thumbnail may need a synchronous D3D11 Map or CPU conversion.
+/// Keep that work off the frame pump, with at most one waiting frame. Only
+/// the pump publishes preview events, so aborting it cannot leak an old image
+/// into a new screen-share session.
+#[cfg(target_os = "windows")]
+struct WindowsPreviewWorker {
+    input: Arc<crate::capture::pacing::LatestSlot<Arc<CapturedI420Frame>>>,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsPreviewWorker {
+    fn start() -> std::io::Result<(Self, mpsc::Receiver<PreviewImage>)> {
+        let input: Arc<crate::capture::pacing::LatestSlot<Arc<CapturedI420Frame>>> =
+            Arc::new(crate::capture::pacing::LatestSlot::new());
+        let slot = Arc::clone(&input);
+        let (results, receiver) = mpsc::channel(1);
+        let _worker = std::thread::Builder::new()
+            .name("native-screen-preview".to_string())
+            .spawn(move || {
+                let mut reader = livekit::webrtc::native::DxgiPreviewReader::default();
+                let prefer_gpu = std::env::var("DISCORD2_WGC_GPU_PREVIEW").as_deref() != Ok("0");
+                while !slot.is_closed() && !results.is_closed() {
+                    let Some(frame) = slot.take(std::time::Duration::from_millis(250)) else {
+                        continue;
+                    };
+                    if slot.is_closed() || results.is_closed() {
+                        break;
+                    }
+                    if let Some(image) = encode_windows_preview(&frame, &mut reader, prefer_gpu, PREVIEW_MAX_WIDTH) {
+                        // A slow receiver can lose a thumbnail, not delay the video stream.
+                        if !slot.is_closed() {
+                            let _ = results.try_send(image);
+                        }
+                    }
+                }
+            })?;
+        Ok((Self { input }, receiver))
+    }
+
+    fn submit(&self, frame: Arc<CapturedI420Frame>) {
+        self.input.put(frame);
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsPreviewWorker {
+    fn drop(&mut self) {
+        // Do not join here: Map can still be waiting for the driver. The
+        // worker holds only its own resources and a bounded number of frames.
+        self.input.close();
+        // Drop any waiting frame even if the worker is still reading another.
+        let _ = self.input.take(std::time::Duration::ZERO);
+    }
+}
 
 /// When the screen does not change, PipeWire (KDE, GNOME) delivers no new frames. Without
 /// input the encoder sends nothing: LiveKit then reports `publish time out` and new viewers
@@ -1745,7 +1811,18 @@ async fn run_video_pump(
     rest: CaptureRest,
 ) {
     let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
-    let mut last_frame: Option<CapturedI420Frame> = None;
+    #[cfg(target_os = "windows")]
+    let (preview_worker, mut preview_results) = match preview_frames.then(WindowsPreviewWorker::start) {
+        Some(Ok((worker, receiver))) => (Some(worker), Some(receiver)),
+        Some(Err(err)) => {
+            warn!(error = %err, "Could not start optional Windows screen preview worker");
+            (None, None)
+        }
+        None => (None, None),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut preview_results: Option<mpsc::Receiver<PreviewImage>> = None;
+    let mut last_frame: Option<PumpFrame> = None;
     let mut last_sent = tokio::time::Instant::now();
     let mut clock = FrameClock::default();
     let mut idle = tokio::time::interval(IDLE_FRAME_REPEAT);
@@ -1770,7 +1847,7 @@ async fn run_video_pump(
                 if resting && !now_resting {
                     if let Some(prev) = last_frame.as_ref() {
                         let elapsed_us = last_sent.elapsed().as_micros() as u64;
-                        let mut repeat = prev.clone();
+                        let mut repeat = CapturedI420Frame::clone(prev);
                         repeat.timestamp_us = clock.stamp_repeat(prev.timestamp_us, elapsed_us);
                         if push_frame(&video_source, &repeat) {
                             last_sent = tokio::time::Instant::now();
@@ -1784,7 +1861,7 @@ async fn run_video_pump(
                 if !resting && last_sent.elapsed() >= IDLE_FRAME_REPEAT {
                     if let Some(prev) = last_frame.as_ref() {
                         let elapsed_us = last_sent.elapsed().as_micros() as u64;
-                        let mut repeat = prev.clone();
+                        let mut repeat = CapturedI420Frame::clone(prev);
                         repeat.timestamp_us = clock.stamp_repeat(prev.timestamp_us, elapsed_us);
                         if push_frame(&video_source, &repeat) {
                             last_sent = tokio::time::Instant::now();
@@ -1793,15 +1870,29 @@ async fn run_video_pump(
                 }
                 continue;
             }
+            result = async {
+                match preview_results.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some((width, height, data_url)) = result {
+                    let _ = events_tx.send(MediaEvent::ScreenPreviewFrame { width, height, data_url });
+                } else {
+                    preview_results = None;
+                }
+                continue;
+            }
         };
 
         let mut frame = frame;
         if resting {
             // Nothing is encoded: keep it only as the frame to re-send when a viewer returns.
-            last_frame = Some(frame);
+            last_frame = Some(PumpFrame::from(frame));
             continue;
         }
         frame.timestamp_us = clock.stamp(frame.timestamp_us);
+        let frame = PumpFrame::from(frame);
         if !push_frame(&video_source, &frame) {
             continue;
         }
@@ -1811,6 +1902,14 @@ async fn run_video_pump(
             && events_tx.receiver_count() > 0
             && last_preview.elapsed() >= PREVIEW_INTERVAL
         {
+            #[cfg(target_os = "windows")]
+            if let Some(worker) = &preview_worker {
+                if preview_results.is_some() {
+                    worker.submit(Arc::clone(&frame));
+                    last_preview = tokio::time::Instant::now();
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
             if let Some((width, height, data_url)) =
                 encode_i420_preview_bmp_data_url(&frame, PREVIEW_MAX_WIDTH)
             {
@@ -1935,57 +2034,93 @@ fn push_frame(video_source: &NativeVideoSource, frame: &CapturedI420Frame) -> bo
 fn encode_i420_preview_bmp_data_url(
     frame: &CapturedI420Frame,
     max_width: u32,
-) -> Option<(u32, u32, String)> {
-    #[cfg(target_os = "windows")]
-    if let Some(texture) = &frame.dxgi {
-        use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
-        let buffer = texture.video_buffer().to_i420();
-        let (sy, su, sv) = buffer.strides();
-        let (y, u, v) = buffer.data();
-        let w = frame.width as usize;
-        let h = frame.height as usize;
-        let packed = |data: &[u8], stride: u32, width: usize, height: usize| -> Vec<u8> {
-            data.chunks(stride as usize).take(height).flat_map(|row| row[..width].iter().copied()).collect()
-        };
-        let cpu = CapturedI420Frame {
-            width: frame.width, height: frame.height, timestamp_us: frame.timestamp_us,
-            y: packed(y, sy, w, h),
-            u: packed(u, su, w.div_ceil(2), h.div_ceil(2)),
-            v: packed(v, sv, w.div_ceil(2), h.div_ceil(2)),
-            dxgi: None,
-        };
-        return encode_i420_preview_bmp_data_url(&cpu, max_width);
-    }
-    let src_w = frame.width as usize;
-    let src_h = frame.height as usize;
-    let cw = src_w.div_ceil(2);
-    let chh = src_h.div_ceil(2);
-    if src_w < 2
-        || src_h < 2
-        || max_width < 2
-        || frame.y.len() < src_w * src_h
-        || frame.u.len() < cw * chh
-        || frame.v.len() < cw * chh
-    {
+) -> Option<PreviewImage> {
+    let size = preview_dimensions(frame.width, frame.height, max_width)?;
+    let stride = frame.width as usize;
+    encode_preview_bmp_planes(
+        (frame.width, frame.height),
+        [&frame.y, &frame.u, &frame.v],
+        [stride, stride.div_ceil(2), stride.div_ceil(2)],
+        size,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn encode_windows_preview(
+    frame: &CapturedI420Frame,
+    reader: &mut livekit::webrtc::native::DxgiPreviewReader,
+    prefer_gpu: bool,
+    max_width: u32,
+) -> Option<PreviewImage> {
+    use livekit::webrtc::video_frame::VideoBuffer;
+    let Some(texture) = &frame.dxgi else {
+        return encode_i420_preview_bmp_data_url(frame, max_width);
+    };
+    let (pw, ph) = preview_dimensions(texture.width(), texture.height(), max_width)?;
+    // D3D11 NV12 needs even dimensions. Preserve the exact original BMP
+    // dimensions even if an odd aspect ratio needs a final one-pixel resize.
+    let buffer = reader.read(texture, (pw & !1).max(2), (ph & !1).max(2), prefer_gpu)?;
+    let (sy, su, sv) = buffer.strides();
+    let (y, u, v) = buffer.data();
+    encode_preview_bmp_planes(
+        (buffer.width(), buffer.height()),
+        [y, u, v],
+        [sy as usize, su as usize, sv as usize],
+        (pw, ph),
+    )
+}
+
+fn preview_dimensions(width: u32, height: u32, max_width: u32) -> Option<(u32, u32)> {
+    if width < 2 || height < 2 || max_width < 2 {
         return None;
     }
+    let pw = width.min(max_width);
+    let ph = ((height as u64 * pw as u64) / width as u64).max(2) as u32;
+    Some((pw, ph))
+}
 
-    let pw = frame.width.min(max_width).max(2);
-    let ph = ((frame.height as u64 * pw as u64) / frame.width as u64).max(2) as u32;
-    let row_stride = (pw as usize * 3).div_ceil(4) * 4;
-    let pixel_bytes = row_stride * ph as usize;
-    let file_size = 54 + pixel_bytes;
+/// Encode directly from the actual I420 strides. The full-size CPU fallback
+/// does not need to allocate and repack three additional planes.
+fn encode_preview_bmp_planes(
+    source_size: (u32, u32),
+    planes: [&[u8]; 3],
+    strides: [usize; 3],
+    output_size: (u32, u32),
+) -> Option<PreviewImage> {
+    let (src_w, src_h) = (source_size.0 as usize, source_size.1 as usize);
+    let (pw, ph) = output_size;
+    let cw = src_w.div_ceil(2);
+    let chh = src_h.div_ceil(2);
+    if src_w < 2 || src_h < 2 || pw < 2 || ph < 2 {
+        return None;
+    }
+    for (data, stride, (width, height)) in [
+        (planes[0], strides[0], (src_w, src_h)),
+        (planes[1], strides[1], (cw, chh)),
+        (planes[2], strides[2], (cw, chh)),
+    ] {
+        if stride < width || data.len() < stride.checked_mul(height - 1)?.checked_add(width)? {
+            return None;
+        }
+    }
+
+    let row_stride = (pw as usize).checked_mul(3)?.div_ceil(4).checked_mul(4)?;
+    let pixel_bytes = row_stride.checked_mul(ph as usize)?;
+    let file_size = 54usize.checked_add(pixel_bytes)?;
+    let bmp_size = u32::try_from(file_size).ok()?;
+    let bmp_width = i32::try_from(pw).ok()?;
+    let bmp_height = i32::try_from(ph).ok()?;
 
     let mut bmp = Vec::with_capacity(file_size);
     bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+    bmp.extend_from_slice(&bmp_size.to_le_bytes());
     bmp.extend_from_slice(&0u32.to_le_bytes());
     bmp.extend_from_slice(&54u32.to_le_bytes());
     // DIB header (BITMAPINFOHEADER)
     bmp.extend_from_slice(&40u32.to_le_bytes());
-    bmp.extend_from_slice(&(pw as i32).to_le_bytes());
+    bmp.extend_from_slice(&bmp_width.to_le_bytes());
     // Negative height = top-down scanlines.
-    bmp.extend_from_slice(&(-(ph as i32)).to_le_bytes());
+    bmp.extend_from_slice(&(-bmp_height).to_le_bytes());
     bmp.extend_from_slice(&1u16.to_le_bytes());
     bmp.extend_from_slice(&24u16.to_le_bytes());
     bmp.extend_from_slice(&0u32.to_le_bytes());
@@ -2002,9 +2137,9 @@ fn encode_i420_preview_bmp_data_url(
         for px in 0..pw as usize {
             let sx = (px * src_w) / pw as usize;
             let cx = sx / 2;
-            let y = frame.y[sy * src_w + sx] as i32 - 16;
-            let u = frame.u[cy * cw + cx] as i32 - 128;
-            let v = frame.v[cy * cw + cx] as i32 - 128;
+            let y = planes[0][sy * strides[0] + sx] as i32 - 16;
+            let u = planes[1][cy * strides[1] + cx] as i32 - 128;
+            let v = planes[2][cy * strides[2] + cx] as i32 - 128;
             // BT.601 limited-range YUV -> RGB
             let c = y.max(0) * 298;
             let r = ((c + 409 * v + 128) >> 8).clamp(0, 255) as u8;
@@ -2938,5 +3073,64 @@ mod tests {
         let (pw, ph, url) = encode_i420_preview_bmp_data_url(&frame, 320).expect("valid preview");
         assert_eq!((pw, ph), (320, 180));
         assert!(url.starts_with("data:image/bmp;base64,Qk0"));
+    }
+
+    #[test]
+    fn preview_bmp_keeps_aspect_ratio_including_portrait_and_odd_output() {
+        assert_eq!(preview_dimensions(1920, 1080, 360), Some((360, 202)));
+        assert_eq!(preview_dimensions(1080, 1920, 360), Some((360, 640)));
+        assert_eq!(preview_dimensions(1920, 1084, 360), Some((360, 203)));
+        assert_eq!(preview_dimensions(200, 100, 360), Some((200, 100)));
+        assert_eq!(preview_dimensions(0, 1080, 360), None);
+        assert_eq!(preview_dimensions(1920, 1080, 1), None);
+        // With a 360x202 NV12 texture, retain the requested odd BMP height.
+        let y = vec![128; 360 * 202];
+        let uv = vec![128; 180 * 101];
+        let (w, h, _) = encode_preview_bmp_planes(
+            (360, 202), [&y, &uv, &uv], [360, 180, 180], (360, 203),
+        ).unwrap();
+        assert_eq!((w, h), (360, 203));
+    }
+
+    #[test]
+    fn preview_bmp_reads_padded_i420_without_copying_padding() {
+        let y = [16, 30, 80, 235, 17, 31, 81, 234, 18, 32, 82, 233, 19, 33, 83, 232];
+        let u = [70, 110, 120, 150];
+        let v = [160, 180, 150, 70];
+        let expected = encode_preview_bmp_planes((4, 4), [&y, &u, &v], [4, 2, 2], (3, 3));
+        assert!(expected.is_some());
+        let padded_y = [16, 30, 80, 235, 255, 17, 31, 81, 234, 255,
+            18, 32, 82, 233, 255, 19, 33, 83, 232];
+        let padded_u = [70, 110, 255, 120, 150];
+        let padded_v = [160, 180, 0, 0, 150, 70];
+        assert_eq!(encode_preview_bmp_planes(
+            (4, 4), [&padded_y, &padded_u, &padded_v], [5, 3, 4], (3, 3),
+        ), expected);
+        assert!(encode_preview_bmp_planes((4, 4), [&padded_y[..18], &padded_u, &padded_v],
+            [5, 3, 4], (3, 3)).is_none());
+        assert!(encode_preview_bmp_planes((4, 4), [&y, &u, &v], [3, 2, 2], (3, 3)).is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_preview_worker_encodes_cpu_frame_and_stops_when_dropped() {
+        let (worker, mut images) = WindowsPreviewWorker::start().unwrap();
+        let frame = Arc::new(CapturedI420Frame {
+            width: 640,
+            height: 360,
+            timestamp_us: 0,
+            y: vec![128; 640 * 360],
+            u: vec![128; 320 * 180],
+            v: vec![128; 320 * 180],
+            dxgi: None,
+        });
+        worker.submit(Arc::clone(&frame));
+        let image = tokio::time::timeout(std::time::Duration::from_secs(3), images.recv())
+            .await.unwrap().unwrap();
+        assert_eq!((image.0, image.1), (360, 202));
+        assert_eq!(image, encode_i420_preview_bmp_data_url(&frame, PREVIEW_MAX_WIDTH).unwrap());
+        drop(worker);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(3), images.recv())
+            .await.unwrap().is_none());
     }
 }

@@ -375,6 +375,56 @@ redimensionar o cambiar de dispositivo y que la anterior se libera al entregar
 su última superficie. Quedan pendientes la prueba que enlaza WebRTC y las
 mediciones de una llamada real con el motor completo.
 
+### Windows: miniatura local con escalado GPU (fase 3.4)
+
+La miniatura BMP es el respaldo para la interfaz si no puede recibir el vídeo
+mediante su sesión espectadora WebRTC. Se mantiene el evento
+`screen_preview_frame`, el ancho máximo de 360 px y el intervalo de solicitud
+de 250 ms. El vídeo principal conserva su resolución, fps y codificadores.
+
+En Windows, `native-screen-preview` recibe las imágenes solicitadas mediante
+un buzón de un solo fotograma (se reemplaza la anterior si sigue pendiente).
+El envío de vídeo a LiveKit continúa mientras se prepara la miniatura. El
+`DxgiPreviewReader` tiene su propio escalador D3D11 y caché de lectura/I420.
+Si el fotograma está en GPU, reduce primero la textura NV12 a dimensiones
+pares y lee solo la miniatura. Conserva las dimensiones BMP originales incluso
+con relaciones de aspecto que producen una altura impar. El BMP lee los
+planos directamente con sus strides reales sin repaquetar los planos completos.
+
+Si el escalador o la lectura de la miniatura GPU falla, se lee la textura
+original con una caché independiente y se reduce por CPU. El fotograma del
+codificador sigue disponible y su transporte directo sigue activo. Las
+capturas que ya están en RAM generan la miniatura desde sus planos I420. Si
+la lectura de respaldo falla también, se omite esa miniatura. Al parar la
+transmisión se cierra el buzón y desaparece el receptor de resultados, junto
+con la tarea activa que publica los eventos.
+
+Diagnóstico y comparación A/B:
+
+- `DISCORD2_WGC_GPU_PREVIEW=0` fuerza la lectura de la imagen original para
+  la miniatura CPU sin cambiar la ruta del codificador.
+- `DXGI preview GPU scaled 1920x1080 to 360x202` confirma la reducción en GPU.
+  `DXGI preview staging allocated` registra las dimensiones de lectura.
+- `DXGI preview GPU unavailable; using CPU preview readback` indica uso del
+  respaldo. Los totales de lectura incluyen `packed_bytes` (NV12 empaquetado,
+  sin el posible relleno del stride D3D11).
+- En 1080p, una lectura NV12 empaquetada pasa teóricamente de 3.110.400 a
+  109.080 bytes por miniatura de 360×202. Comparar CPU/RAM, fps del juego y
+  vídeo recibido en condiciones iguales con la miniatura de respaldo activa.
+
+Comprobaciones locales: pasaron tres pruebas BMP aisladas en Rust (dimensiones,
+relación de aspecto, strides y datos truncados). El escalador D3D11 real produjo
+una textura NV12 de 360×202 desde 1920×1080 y conservó los valores Y/U/V y la
+reutilización de la textura. Queda pendiente ejecutar el lector integrado con
+WebRTC y comprobar una llamada completa en Windows 10 y 11. La prueba
+`dxgi_readback_test.cc` cubre también la miniatura GPU/CPU, su caché separada y
+los cambios de dimensiones/dispositivo.
+
+Dos pruebas adicionales del *worker* y del envío de resultados pasaron con
+fotogramas CPU en un programa aislado con Tokio local (1.54.2) y un emisor
+de prueba, sin WebRTC. Comprueban que se entrega la imagen aunque no lleguen
+más fotogramas y que el *worker* se cierra al cancelar el envío de vídeo.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 

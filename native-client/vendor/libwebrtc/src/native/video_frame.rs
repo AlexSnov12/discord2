@@ -121,6 +121,36 @@ impl DxgiFrame {
     }
 }
 
+/// Session-owned optional preview processor. Creates a small GPU texture
+/// before reading pixels, or uses an independent full-size CPU readback.
+#[cfg(target_os = "windows")]
+pub struct DxgiPreviewReader {
+    handle: UniquePtr<vfb_sys::ffi::DxgiPreviewReader>,
+}
+
+#[cfg(target_os = "windows")]
+impl Default for DxgiPreviewReader {
+    fn default() -> Self {
+        Self { handle: vfb_sys::ffi::new_dxgi_preview_reader() }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl DxgiPreviewReader {
+    /// The returned dimensions are those actually read. On a GPU failure the
+    /// caller receives full-size pixels to downscale, or None on read failure.
+    pub fn read(&mut self, frame: &DxgiFrame, width: u32, height: u32, prefer_gpu: bool) -> Option<vf::I420Buffer> {
+        let sys_handle = vfb_sys::ffi::read_dxgi_preview(
+            self.handle.pin_mut(), &frame.handle, width, height, prefer_gpu,
+        );
+        if sys_handle.is_null() {
+            None
+        } else {
+            Some(vf::I420Buffer { handle: I420Buffer { sys_handle } })
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub struct DxgiFramePool {
     handle: UniquePtr<vfb_sys::ffi::DxgiFramePool>,
