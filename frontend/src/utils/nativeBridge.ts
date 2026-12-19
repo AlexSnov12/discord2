@@ -73,6 +73,8 @@ export interface NativeAudioSettings {
   input_device_id?: string;
   output_device_id?: string;
   rnnoise_enabled?: boolean;
+  /** Model of the AI noise suppression (engines before 2.8.2 ignore it and use RNNoise). */
+  ai_noise_model?: 'deepfilter' | 'rnnoise';
   stereo_music_mode?: boolean;
   voice_filters?: { noise_suppression: boolean; high_pass: boolean; gate: boolean; clarity: boolean };
 }
@@ -91,6 +93,7 @@ export function toNativeAudioSettings(settings: {
   inputDeviceId: string;
   outputDeviceId: string;
   rnnoiseEnabled: boolean;
+  aiNoiseModel?: 'deepfilter' | 'rnnoise';
   stereoMusicMode: boolean;
   noiseSuppression?: boolean;
   voiceHighPass?: boolean;
@@ -101,6 +104,7 @@ export function toNativeAudioSettings(settings: {
     input_device_id: settings.inputDeviceId || '',
     output_device_id: settings.outputDeviceId || '',
     rnnoise_enabled: settings.rnnoiseEnabled,
+    ai_noise_model: settings.aiNoiseModel ?? 'deepfilter',
     stereo_music_mode: settings.stereoMusicMode,
     voice_filters: {
       noise_suppression: settings.noiseSuppression ?? true,

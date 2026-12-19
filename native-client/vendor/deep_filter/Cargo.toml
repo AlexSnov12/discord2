@@ -1,0 +1,46 @@
+# Vendored libDF (DeepFilterNet3 real-time inference) — see DISCORD2_VENDOR.md.
+# tract pinned to the version upstream ships in its Cargo.lock (0.21.5+ changed the API).
+# Trimmed to the inference path (tract + default DFN3 model); dataset/training,
+# Python, C API and WASM code removed.
+[package]
+name = "deep_filter"
+version = "0.5.7-pre+discord2"
+authors = ["Hendrik Schröter"]
+edition = "2021"
+description = "Noise supression using deep filtering"
+repository = "https://github.com/Rikorose/DeepFilterNet"
+license = "MIT OR Apache-2.0"
+rust-version = "1.70"
+publish = false
+
+[lib]
+name = "df"
+path = "src/lib.rs"
+
+[features]
+default = ["tract", "default-model"]
+transforms = []
+logging = []
+timings = []
+tract = ["transforms", "logging"]
+default-model = []
+default-model-ll = []
+
+[dependencies]
+rustfft = "6.1"
+realfft = "3.1"
+itertools = "0.12"
+num-complex = "0.4"
+log = { version = "0.4", features = ["std"] }
+rubato = "0.14"
+thiserror = "1.0"
+anyhow = "1.0"
+ndarray = "0.15"
+crossbeam-channel = "0.5"
+rust-ini = "0.21"
+tract-core = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+tract-hir = "=0.21.4"
+flate2 = "1.0.24"
+tar = "0.4.38"

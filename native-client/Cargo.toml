@@ -15,6 +15,9 @@ cpal = "0.15"
 futures-util = "0.3"
 livekit = { version = "0.7", features = ["rustls-tls-webpki-roots"] }
 nnnoiseless = "0.5"
+# DeepFilterNet3 (vendored libDF + tract): AI noise suppression, see src/denoise_dfn.rs.
+deep_filter = { path = "vendor/deep_filter", default-features = false, features = ["tract", "default-model"] }
+ndarray = "0.15"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
@@ -65,3 +68,28 @@ webrtc-sys = { path = "vendor/webrtc-sys" }
 livekit = { path = "vendor/livekit" }
 windows-capture = { path = "vendor/windows-capture" }
 libwebrtc = { path = "vendor/libwebrtc" }
+
+# DeepFilterNet's inference (tract) is unusably slow unoptimised: keep the tests fast. tract
+# 0.21.4 also trips one of its own debug assertions on the DFN3 decoder ("duplicate name
+# /convt3/Conv.bias", upstream issue Rikorose/DeepFilterNet#538): release builds never run it.
+[profile.dev.package.tract-core]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.tract-linalg]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.tract-onnx]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.tract-hir]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.tract-pulse]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.deep_filter]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3

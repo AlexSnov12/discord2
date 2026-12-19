@@ -1,8 +1,13 @@
+/** DeepFilterNet3 (better, +30 ms) or RNNoise (lighter). The browser always uses RNNoise. */
+export type AiNoiseModel = 'deepfilter' | 'rnnoise';
+
 export interface AudioSettings {
   inputDeviceId: string;
   outputDeviceId: string;
   noiseSuppression: boolean;
   rnnoiseEnabled: boolean;
+  /** Native engine model used when `rnnoiseEnabled` ("Supresión de ruido IA") is on. */
+  aiNoiseModel: AiNoiseModel;
   echoCancellation: boolean;
   autoGainControl: boolean;
   stereoMusicMode: boolean;
@@ -17,6 +22,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   outputDeviceId: '',
   noiseSuppression: true,
   rnnoiseEnabled: false,
+  aiNoiseModel: 'deepfilter',
   echoCancellation: true,
   autoGainControl: true,
   stereoMusicMode: false,
@@ -46,6 +52,10 @@ export function loadAudioSettings(): AudioSettings {
         typeof parsed.rnnoiseEnabled === 'boolean'
           ? parsed.rnnoiseEnabled
           : DEFAULT_AUDIO_SETTINGS.rnnoiseEnabled,
+      aiNoiseModel:
+        parsed.aiNoiseModel === 'rnnoise' || parsed.aiNoiseModel === 'deepfilter'
+          ? parsed.aiNoiseModel
+          : DEFAULT_AUDIO_SETTINGS.aiNoiseModel,
       echoCancellation:
         typeof parsed.echoCancellation === 'boolean'
           ? parsed.echoCancellation
