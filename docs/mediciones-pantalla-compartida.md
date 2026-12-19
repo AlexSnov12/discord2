@@ -475,6 +475,86 @@ de libwebrtc y webrtc-sys, sin enlazar WebRTC ni VAOn12. Se amplió la prueba
 planar I420/YV12 y tamaños pequeños o impares. Queda pendiente ejecutar esa
 prueba con libva/libyuv y medir una transmisión con el motor completo.
 
+### Windows: prueba aislada de interoperabilidad VAOn12 (fase 3.5.2.1)
+
+`native-client/vendor/webrtc-sys/test/vaon12_d3d11_interop_test.cc` prueba el
+contrato de la futura ruta directa con el paquete NuGet fijado en
+`.github/workflows/build-native-client.yml` (1.0.2). Recorre los adaptadores
+físicos de DXGI y crea D3D11, D3D12 y el display VA con el mismo LUID. El
+programa usa una textura NV12 D3D12 en un heap compartido de tipo `DEFAULT`,
+abierta en D3D11 con `OpenSharedResource1` e importada en VAOn12 con
+`VA_SURFACE_ATTRIB_MEM_TYPE_NTHANDLE`.
+
+El procesador de vídeo D3D11 genera ocho fotogramas alternando dos colores
+y convierte BGRA a NV12 en la GPU. `CopyResource` copia NV12 a la textura
+compartida. Una fence D3D12 abierta en D3D11 confirma que la escritura terminó
+antes de `vaBeginPicture`; `vaSyncSurface` (o `vaSyncSurface2` cuando está
+disponible) y la lectura del bitstream permiten reutilizar la textura después
+de cada codificación. La prueba no usa texturas staging, `vaPutImage` ni
+`vaMapBuffer` sobre una imagen sin comprimir. Solo lee el H.264 comprimido.
+Comprueba también las dimensiones y el formato de la textura abierta.
+Si el driver no anuncia un perfil H.264 con CQP, prueba la misma superficie
+como entrada del procesador de vídeo VA y sincroniza la superficie de salida
+antes de reutilizarla. Este recorrido confirma la aceptación y el uso de la
+textura compartida por las API de VAOn12; se marca como `PARTIAL` porque no
+produce H.264 ni permite comprobar los colores decodificados.
+
+Para reproducirla en Windows 10 u 11, desde PowerShell con las herramientas
+de Visual Studio x64 y el SDK de Windows disponibles, usar los encabezados,
+bibliotecas y DLL del mismo paquete NuGet del workflow:
+
+```powershell
+$va = $env:DISCORD2_LIBVA_WIN32_DIR
+$src = (Resolve-Path 'native-client/vendor/webrtc-sys/test/vaon12_d3d11_interop_test.cc').Path
+$out = Join-Path $env:TEMP 'd2-vaon12-interop'
+New-Item -ItemType Directory -Force $out | Out-Null
+Push-Location $out
+try {
+    & cl /nologo /EHsc /std:c++20 "/I$va\include" $src /link "/LIBPATH:$va\lib" d3d11.lib d3d12.lib dxgi.lib va.lib va_win32.lib /OUT:vaon12-interop.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Error al compilar la prueba' }
+    Copy-Item "$va\bin\*.dll" .
+    .\vaon12-interop.exe interop
+    $result = $LASTEXITCODE
+} finally { Pop-Location }
+```
+
+La prueba escribe `interop-<índice-adaptador>.h264`. El código 0 indica que
+se obtuvo un bitstream de ocho fotogramas en al menos un adaptador sin fallos
+en los demás; 77 indica que ninguno pudo probar H.264 CQP (aunque los
+procesadores de vídeo VA disponibles aceptaron y procesaron las texturas);
+1 identifica un fallo de interoperabilidad o codificación. La salida incluye el LUID y el
+paso exacto si una API devuelve error. Para confirmar que las dos imágenes
+llegaron completas al codificador, decodificar cada archivo con FFmpeg:
+
+```powershell
+ffmpeg -v info -xerror -i "$out\interop-0.h264" -vf 'signalstats,metadata=print' -f null NUL
+```
+
+Debe haber ocho fotogramas a 1280×720, con YAVG alternando aproximadamente
+63 y 184, UAVG alto/bajo y VAVG bajo/alto. Los valores pueden variar con
+la conversión de espacio de color y la cuantización H.264. Un bitstream
+válido con fotogramas repetidos o croma incorrecto sigue siendo un fallo.
+
+Comprobación local en Windows 10 22H2 (compilación 19045.6466) con los
+encabezados, las bibliotecas y las DLL reales de NuGet 1.0.2 (SHA256
+verificado) y Zig 0.13.0:
+
+| Adaptador | NV12 compartido D3D11/D3D12 y fence | Importación en VAOn12 | Procesamiento VA | H.264 VA |
+|---|---|---|---|---|
+| Intel HD Graphics 630 | Correcto | Correcto | 8 fotogramas | Sin entrypoint de codificación |
+| NVIDIA GeForce GTX 1050 | Correcto | Correcto | 8 fotogramas | Sin entrypoint de codificación |
+
+Ambos adaptadores anunciaron `ExtendedNV12SharedTextureSupported=1` y el
+driver de VA fue Mesa Gallium 23.3.0-devel, VA-API 1.19. La prueba terminó
+con código 77, dos resultados parciales y cero errores de API. Queda por
+validar el bitstream y los colores con una GPU que anuncie H.264 por VAOn12,
+además de repetir las pruebas en Windows 11 y en AMD. Estos resultados no
+constituyen una medición del ahorro de CPU/RAM en una llamada real.
+
+Esta prueba valida el intercambio dentro de un mismo adaptador y la
+codificación secuencial cuando está disponible. La selección de ruta de producción, las capas
+simulcast y la reutilización en paralelo pertenecen a la fase 3.5.2.2.
+
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
 
