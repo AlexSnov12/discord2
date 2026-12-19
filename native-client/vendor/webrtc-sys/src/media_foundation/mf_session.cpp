@@ -1,5 +1,6 @@
 #include "mf_session.h"
 #include "livekit/dxgi_frame.h"
+#include "../windows_adapter_luid.h"
 
 #include <windows.h>
 #include <mfapi.h>
@@ -139,30 +140,6 @@ struct ProbedMft {
 std::mutex probe_mutex;
 std::optional<ProbedMft> preferred_mft;
 
-std::vector<LUID> CandidateAdapters() {
-  // Same adapter preference and override as vaon12 (set by gpu.rs).
-  const char* name = "DISCORD2_VAAPI_ADAPTER_LUIDS";
-  const DWORD length = GetEnvironmentVariableA(name, nullptr, 0);
-  if (!length) return {};
-  std::string value(length, '\0');
-  DWORD read = GetEnvironmentVariableA(name, value.data(), length);
-  if (!read || read >= length) return {};
-  value.resize(read);
-  std::istringstream stream(value);
-  std::vector<LUID> out;
-  std::string item;
-  while (std::getline(stream, item, ',')) {
-    if (item.size() != 17 || item[8] != ':') continue;
-    char* end = nullptr;
-    const auto high = std::strtoul(item.c_str(), &end, 16);
-    if (end != item.c_str() + 8) continue;
-    const auto low = std::strtoul(item.c_str() + 9, &end, 16);
-    if (end != item.c_str() + 17) continue;
-    out.push_back(LUID{static_cast<DWORD>(low), static_cast<LONG>(high)});
-  }
-  return out;
-}
-
 std::vector<ComPtr<IMFActivate>> Enumerate(const LUID* luid) {
   const auto& api = Api();
   const MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, MFVideoFormat_H264};
@@ -237,6 +214,7 @@ struct MfSession::Impl {
   CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
   bool streaming = false;
   bool first_input = true;
+  bool supports_dxgi = false;
   ComPtr<IMFActivate> activation;
   ComPtr<IMFTransform> transform;
   ComPtr<IMFMediaEventGenerator> events;
@@ -279,6 +257,7 @@ struct MfSession::Impl {
     activation.reset();
     dxgi_manager.reset();
     dxgi_device.reset();
+    supports_dxgi = false;
     streaming = false;
     first_input = true;
     input_requests = 0;
@@ -313,12 +292,13 @@ struct MfSession::Impl {
         Failed(transform->QueryInterface(__uuidof(IMFMediaEventGenerator), events.PutVoid()), "event generator") ||
         Failed(transform->QueryInterface(IID_ICodecAPI, codec.PutVoid()), "ICodecAPI"))
       return false;
+    const auto& api = Api();
+    UINT32 aware = 0;
+    supports_dxgi = api.device_manager && api.surface_buffer && api.tracked_sample &&
+        SUCCEEDED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware)) && aware;
     if (device) {
-      const auto& api = Api();
-      UINT32 aware = 0;
       UINT reset_token = 0;
-      if (!api.device_manager || !api.surface_buffer || !api.tracked_sample ||
-          FAILED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware)) || !aware ||
+      if (!supports_dxgi ||
           Failed(api.device_manager(&reset_token, dxgi_manager.Put()), "DXGI device manager") ||
           Failed(dxgi_manager->ResetDevice(device, reset_token), "DXGI ResetDevice") ||
           Failed(transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
@@ -340,7 +320,6 @@ struct MfSession::Impl {
     SetU32(codec.get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     SetU32(codec.get(), CODECAPI_AVEncMPVGOPSize, fps * 2);
     ComPtr<IMFMediaType> output, input;
-    const auto& api = Api();
     if (FAILED(api.media_type(output.Put())) ||
         !ConfigureType(output.get(), MFVideoFormat_H264, width, height, fps) ||
         FAILED(output->SetUINT32(MF_MT_AVG_BITRATE, bitrate)) ||
@@ -552,10 +531,16 @@ bool MfSession::Probe() {
   MfSession session;
   // Confirm that the driver produces an output sample, in addition to
   // advertising H.264. Use the same input format as a real screen share.
-  if (!session.OpenInternal(640, 360, 30, 1000000, true)) return false;
+  if (!session.OpenInternal(640, 360, 30, 1000000, true)) {
+    std::lock_guard<std::mutex> lock(probe_mutex);
+    ReportAdapterLuid("DISCORD2_MF_ADAPTER_SELECTED", std::nullopt);
+    return false;
+  }
   {
     std::lock_guard<std::mutex> lock(probe_mutex);
     preferred_mft = ProbedMft{session.impl_->adapter, session.Name()};
+    ReportAdapterLuid("DISCORD2_MF_ADAPTER_SELECTED",
+                      session.impl_->supports_dxgi ? session.impl_->adapter : std::nullopt);
   }
   std::clog << "Media Foundation H.264 hardware available: " << session.Name() << "\n";
   return true;

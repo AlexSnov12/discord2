@@ -39,6 +39,8 @@ pub struct Settings<Flags, T: TryInto<GraphicsCaptureItem>> {
     pub(crate) draw_border: DrawBorderSettings,
     /// The color format for the captured graphics.
     pub(crate) color_format: ColorFormat,
+    /// Optional DXGI adapter LUID (high, low) for the capture device.
+    pub(crate) adapter_luid: Option<(i32, u32)>,
     /// Additional flags for capturing graphics.
     pub(crate) flags: Flags,
 }
@@ -67,8 +69,16 @@ impl<Flags, T: TryInto<GraphicsCaptureItem>> Settings<Flags, T> {
             cursor_capture,
             draw_border,
             color_format,
+            adapter_luid: None,
             flags,
         }
+    }
+
+    /// Create the capture device on the requested adapter for this session.
+    #[must_use]
+    pub const fn with_adapter_luid(mut self, luid: Option<(i32, u32)>) -> Self {
+        self.adapter_luid = luid;
+        self
     }
 
     /// Get the item

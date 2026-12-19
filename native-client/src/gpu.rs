@@ -32,6 +32,8 @@ use tracing::warn;
 pub const ADAPTER_LUIDS_ENV: &str = "DISCORD2_VAAPI_ADAPTER_LUIDS";
 /// Env var written by `vaapi_display_win32.cpp`: LUID it opened, or `default`.
 pub const ADAPTER_SELECTED_ENV: &str = "DISCORD2_VAAPI_ADAPTER_SELECTED";
+pub const NVENC_ADAPTER_SELECTED_ENV: &str = "DISCORD2_NVENC_ADAPTER_SELECTED";
+pub const MF_ADAPTER_SELECTED_ENV: &str = "DISCORD2_MF_ADAPTER_SELECTED";
 /// User override of the encoder GPU.
 pub const ENCODER_GPU_ENV: &str = "DISCORD2_ENCODER_GPU";
 /// `normal` keeps the normal process priority while sharing.
@@ -67,6 +69,49 @@ impl GpuAdapter {
 
 pub fn format_luid(high: i32, low: u32) -> String {
     format!("{:08x}:{:08x}", high as u32, low)
+}
+
+fn parse_luid(value: &str) -> Option<(i32, u32)> {
+    let (high, low) = value.split_once(':')?;
+    if high.len() != 8 || low.len() != 8 {
+        return None;
+    }
+    Some((
+        u32::from_str_radix(high, 16).ok()? as i32,
+        u32::from_str_radix(low, 16).ok()?,
+    ))
+}
+
+fn hybrid_capture_adapter(adapters: &[GpuAdapter], selected: &str) -> Option<(i32, u32)> {
+    let luid = parse_luid(selected)?;
+    let mut hardware = adapters.iter().filter(|a| !a.software && a.vendor_id != VENDOR_MICROSOFT);
+    // A single hardware adapter already uses the same GPU by default.
+    if hardware.clone().count() > 1 && hardware.any(|a| (a.luid_high, a.luid_low) == luid) {
+        Some(luid)
+    } else {
+        None
+    }
+}
+
+/// Only direct D3D11 backends can benefit from putting WGC on the probed encoder GPU.
+/// The reported LUID is per boot and comes from the successful backend probe.
+#[cfg(windows)]
+pub fn capture_adapter_luid(backend: livekit::options::VideoEncoderBackend) -> Option<(i32, u32)> {
+    use livekit::options::VideoEncoderBackend;
+    if std::env::var("DISCORD2_WGC_GPU_ADAPTER").as_deref() == Ok("default") ||
+        std::env::var("DISCORD2_WGC_GPU_DIRECT").as_deref() == Ok("0") ||
+        std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() == Ok("0") {
+        return None;
+    }
+    let selected_env = match backend {
+        VideoEncoderBackend::Nvenc => NVENC_ADAPTER_SELECTED_ENV,
+        VideoEncoderBackend::Hardware => MF_ADAPTER_SELECTED_ENV,
+        _ => return None,
+    };
+    let selected = std::env::var(selected_env).ok()?;
+    let luid = hybrid_capture_adapter(&enumerate_adapters(), &selected)?;
+    info!(?backend, luid = %selected, "WGC preferred encoder adapter");
+    Some(luid)
 }
 
 pub fn vendor_name(vendor_id: u32) -> &'static str {
@@ -141,24 +186,31 @@ pub fn lower_priority_while_sharing(spec: Option<&str>) -> bool {
 #[cfg(windows)]
 pub fn enumerate_adapters() -> Vec<GpuAdapter> {
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE,
+        CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE,
         DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
     };
+    use windows::core::Interface;
 
-    let factory: IDXGIFactory6 = match unsafe { CreateDXGIFactory1() } {
+    let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
         Ok(f) => f,
         Err(err) => {
             warn!(error = %err, "DXGI factory unavailable; encoder GPU left to the driver");
             return Vec::new();
         }
     };
+    let preferred = factory.cast::<IDXGIFactory6>().ok();
     let mut out = Vec::new();
     for index in 0u32..16 {
-        let adapter: IDXGIAdapter1 =
-            match unsafe { factory.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) } {
-                Ok(a) => a,
-                Err(_) => break, // DXGI_ERROR_NOT_FOUND: end of the list
-            };
+        let adapter: IDXGIAdapter1 = match unsafe {
+            if let Some(preferred) = &preferred {
+                preferred.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+            } else {
+                factory.EnumAdapters1(index)
+            }
+        } {
+            Ok(a) => a,
+            Err(_) => break, // DXGI_ERROR_NOT_FOUND: end of the list
+        };
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
             continue;
         };
@@ -192,6 +244,9 @@ pub fn configure_encoder_adapter() {
         return;
     }
     let adapters = ADAPTERS.get_or_init(enumerate_adapters);
+    // These values are probe results, never persistent user preferences.
+    std::env::remove_var(NVENC_ADAPTER_SELECTED_ENV);
+    std::env::remove_var(MF_ADAPTER_SELECTED_ENV);
     for a in adapters {
         info!(
             index = a.index,
@@ -404,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn capture_uses_the_probed_luid_even_if_the_other_gpu_is_preferred() {
+        let adapters = hybrid_laptop();
+        assert_eq!(hybrid_capture_adapter(&adapters, &adapters[1].luid_string()), Some((0, 0x1001)));
+        assert_eq!(hybrid_capture_adapter(&adapters, &adapters[0].luid_string()), Some((0, 0x1000)));
+        assert_eq!(hybrid_capture_adapter(&adapters, &adapters[2].luid_string()), None);
+        assert_eq!(hybrid_capture_adapter(&adapters, "00000000:00009999"), None);
+        assert_eq!(hybrid_capture_adapter(&adapters[..1], &adapters[0].luid_string()), None);
+        assert_eq!(hybrid_capture_adapter(&adapters[1..], &adapters[1].luid_string()), None);
+    }
+
+    #[test]
     fn overrides_pick_vendor_index_name_or_default() {
         let a = hybrid_laptop();
         assert_eq!(names(&plan_encoder_adapters(&a, Some("intel")))[0], "Intel(R) HD Graphics 630");
@@ -431,6 +497,10 @@ mod tests {
         b.luid_high = -1;
         b.luid_low = 0xdead_beef;
         assert_eq!(luids_env_value(&[a, b]), "00000000:00012c3f,ffffffff:deadbeef");
+        assert_eq!(parse_luid("ffffffff:deadbeef"), Some((-1, 0xdead_beef)));
+        assert_eq!(parse_luid("default"), None);
+        assert_eq!(parse_luid("00000000:invalid!"), None);
+        assert_eq!(parse_luid("1:2"), None);
     }
 
     #[test]

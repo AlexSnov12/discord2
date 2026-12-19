@@ -2,13 +2,14 @@
 //! Decide which frames to read while they are still GPU textures.
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}},
     Arc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
+use livekit::options::VideoEncoderBackend;
 use scap::Target;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -27,6 +28,11 @@ use super::{
     CapturedI420Frame, FailureStreak, PendingFrame, PendingPixels, ResolutionCap,
 };
 
+const FRAME_PENDING: u8 = 0;
+const FRAME_GPU: u8 = 1;
+const FRAME_READBACK: u8 = 2;
+
+#[derive(Clone)]
 struct CaptureFlags {
     fps: u32,
     direct_gpu: bool,
@@ -39,6 +45,8 @@ struct CaptureFlags {
     rest: CaptureRest,
     rest_mode: CaptureRestMode,
     rested: Arc<AtomicU64>,
+    first_frame: Arc<AtomicU8>,
+    source_closed: Arc<AtomicBool>,
 }
 
 struct CaptureHandler {
@@ -109,6 +117,10 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     type Error = anyhow::Error;
 
     fn new(context: CaptureContext<Self::Flags>) -> Result<Self> {
+        match context.adapter_luid() {
+            Ok((high, low)) => info!(luid = %crate::gpu::format_luid(high, low), "WGC capture GPU selected"),
+            Err(err) => warn!(error = %err, "Could not identify WGC capture GPU"),
+        }
         let gpu_enabled = std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() != Ok("0");
         let direct = gpu_enabled && context.flags.direct_gpu &&
             std::env::var("DISCORD2_WGC_GPU_DIRECT").as_deref() != Ok("0");
@@ -168,6 +180,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
         // No unbounded scap channel between the compositor and this mailbox.
         // A slow converter sees the newest available admitted frame.
+        let first_frame_kind = if matches!(&pixels, PendingPixels::Dxgi(_)) {
+            FRAME_GPU
+        } else {
+            FRAME_READBACK
+        };
         if self.flags.slot.put(PendingFrame {
             width,
             height,
@@ -180,19 +197,24 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 self.flags.counters.stale_dropped.fetch_add(1, Relaxed);
             }
         }
+        if self.flags.first_frame.load(Relaxed) == FRAME_PENDING {
+            self.flags.first_frame.store(first_frame_kind, Release);
+        }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<()> {
+        self.flags.source_closed.store(true, Release);
         self.flags.slot.close();
         Ok(())
     }
 }
 
 fn start_capture(
-    target: Option<Target>,
+    target: Option<&Target>,
     show_cursor: bool,
     flags: CaptureFlags,
+    adapter_luid: Option<(i32, u32)>,
 ) -> Result<CaptureControl<CaptureHandler, anyhow::Error>> {
     let cursor = if show_cursor {
         // Windows includes the cursor by default, including versions before
@@ -212,21 +234,21 @@ fn start_capture(
             border,
             color,
             flags,
-        )),
+        ).with_adapter_luid(adapter_luid)),
         Some(Target::Display(display)) => CaptureHandler::start_free_threaded(Settings::new(
             Monitor::from_raw_hmonitor(display.raw_handle.0),
             cursor,
             border,
             color,
             flags,
-        )),
+        ).with_adapter_luid(adapter_luid)),
         None => CaptureHandler::start_free_threaded(Settings::new(
             Monitor::primary()?,
             cursor,
             border,
             color,
             flags,
-        )),
+        ).with_adapter_luid(adapter_luid)),
     };
     capture.map_err(|err| anyhow!("Failed to start Windows Graphics Capture: {err}"))
 }
@@ -237,27 +259,78 @@ pub(super) fn run_capture_thread(
     frame_tx: mpsc::Sender<CapturedI420Frame>,
     running: Arc<AtomicBool>,
     ready_tx: &std::sync::mpsc::Sender<Result<()>>,
-    direct_gpu: bool,
+    encoder_backend: VideoEncoderBackend,
 ) -> Result<()> {
-    let slot = Arc::new(LatestSlot::new());
-    let counters = Arc::new(CaptureCounters::default());
     let rested = Arc::new(AtomicU64::new(0));
     let rest_mode = CaptureRestMode::from_env();
-    let flags = CaptureFlags {
+    let direct_gpu = matches!(encoder_backend, VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc);
+    // Each attempt owns its mailbox and counters: closing a failed WGC
+    // session must never close the mailbox of the replacement session.
+    let new_flags = || CaptureFlags {
         fps: config.fps.max(1),
         direct_gpu,
         max_width: if config.width == 0 { u32::MAX } else { config.width },
         max_height: if config.height == 0 { u32::MAX } else { config.height },
         resolution_cap: config.resolution_cap.clone(),
         running: Arc::clone(&running),
-        slot: Arc::clone(&slot),
-        counters: Arc::clone(&counters),
+        slot: Arc::new(LatestSlot::new()),
+        counters: Arc::new(CaptureCounters::default()),
         rest: config.rest.clone(),
         rest_mode,
         rested: Arc::clone(&rested),
+        first_frame: Arc::new(AtomicU8::new(FRAME_PENDING)),
+        source_closed: Arc::new(AtomicBool::new(false)),
     };
 
-    let capture = start_capture(target, config.show_cursor, flags)?;
+    let mut flags = new_flags();
+    let preferred = crate::gpu::capture_adapter_luid(encoder_backend);
+    let preferred_capture = if let Some(luid) = preferred {
+        match start_capture(target.as_ref(), config.show_cursor, flags.clone(), Some(luid)) {
+            Ok(capture) => {
+                // Windows may accept the D3D device but never deliver a usable
+                // frame on a hybrid GPU. Only wait for the initial frame here.
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while flags.first_frame.load(Acquire) == FRAME_PENDING && !flags.slot.is_closed() &&
+                    !capture.is_finished() && running.load(Relaxed) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                if flags.first_frame.load(Acquire) == FRAME_GPU && !flags.slot.is_closed() && !capture.is_finished() {
+                    Some(capture)
+                } else {
+                    flags.slot.close();
+                    let stopped = if capture.is_finished() { capture.wait() } else { capture.stop() };
+                    if let Err(err) = stopped {
+                        warn!(error = %err, "Preferred WGC session stopped with an error");
+                    }
+                    warn!("Preferred WGC adapter delivered no initial GPU frame; retrying on the default adapter");
+                    None
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "Preferred WGC adapter failed to start; retrying on the default adapter");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let capture = match preferred_capture {
+        Some(capture) => capture,
+        None => {
+            if !running.load(Relaxed) {
+                return Err(anyhow!("Screen capture stopped during startup"));
+            }
+            if flags.source_closed.load(Acquire) {
+                return Err(anyhow!("The selected capture source closed during startup"));
+            }
+            if preferred.is_some() {
+                flags = new_flags();
+            }
+            start_capture(target.as_ref(), config.show_cursor, flags.clone(), None)?
+        }
+    };
+    let slot = flags.slot;
+    let counters = flags.counters;
     info!(
         fps = config.fps.max(1),
         max_width = config.width,

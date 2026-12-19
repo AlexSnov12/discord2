@@ -12,12 +12,63 @@
 #include "rtc_base/logging.h"
 
 #if defined(_WIN32)
-#include <windows.h>
+#include "../windows_adapter_luid.h"
+#include <mutex>
 #else
 #include <dlfcn.h>
 #endif
 
 namespace webrtc {
+
+#if defined(_WIN32)
+namespace {
+// Cache only a successful H.264 probe. All encoder factories use the same
+// ordinal, while the application's NVDEC context remains independent.
+std::mutex encoder_mutex;
+int selected_ordinal = -1;
+livekit_ffi::CudaContext encoder_context;
+
+std::optional<LUID> CudaAdapterLuid(CUdevice device) {
+  // Older or non-WDDM CUDA drivers may not expose a DXGI LUID. They still
+  // remain candidates for the existing CUDA encode/upload path.
+  const auto module = GetModuleHandleW(L"nvcuda.dll");
+  if (!module) return std::nullopt;
+  using GetLuid = CUresult(CUDAAPI*)(char*, unsigned int*, CUdevice);
+  const auto get_luid = reinterpret_cast<GetLuid>(GetProcAddress(module, "cuDeviceGetLuid"));
+  if (!get_luid) return std::nullopt;
+  char bytes[8]{};
+  unsigned int node_mask = 0;
+  if (get_luid(bytes, &node_mask, device) != CUDA_SUCCESS) return std::nullopt;
+  LUID luid{};
+  static_assert(sizeof(luid) == sizeof(bytes));
+  std::memcpy(&luid, bytes, sizeof(luid));
+  return luid;
+}
+
+std::vector<int> EncoderOrdinals() {
+  const auto preferred = livekit_ffi::CandidateAdapters();
+  int count = 0;
+  if (cuDeviceGetCount(&count) != CUDA_SUCCESS) return {};
+  struct Candidate { int ordinal; size_t rank; };
+  std::vector<Candidate> candidates;
+  for (int ordinal = 0; ordinal < count; ++ordinal) {
+    CUdevice device;
+    if (cuDeviceGet(&device, ordinal) != CUDA_SUCCESS) continue;
+    const auto luid = CudaAdapterLuid(device);
+    const auto match = std::find_if(preferred.begin(), preferred.end(), [&](const LUID& item) {
+      return luid && livekit_ffi::SameAdapter(*luid, item);
+    });
+    candidates.push_back({ordinal, static_cast<size_t>(match - preferred.begin())});
+  }
+  std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+    return a.rank < b.rank;
+  });
+  std::vector<int> ordinals;
+  for (const auto& candidate : candidates) ordinals.push_back(candidate.ordinal);
+  return ordinals;
+}
+}  // namespace
+#endif
 
 NvidiaVideoEncoderFactory::NvidiaVideoEncoderFactory() {
   std::map<std::string, std::string> baselineParameters = {
@@ -45,6 +96,10 @@ NvidiaVideoEncoderFactory::NvidiaVideoEncoderFactory() {
 NvidiaVideoEncoderFactory::~NvidiaVideoEncoderFactory() {}
 
 bool NvidiaVideoEncoderFactory::IsSupported() {
+#if defined(_WIN32)
+  std::lock_guard<std::mutex> lock(encoder_mutex);
+  if (selected_ordinal >= 0) return true;
+#endif
   if (!livekit_ffi::CudaContext::IsAvailable()) {
     RTC_LOG(LS_WARNING) << "CUDA is not available, NVENC disabled.";
     return false;
@@ -105,71 +160,86 @@ bool NvidiaVideoEncoderFactory::IsSupported() {
       break;
     }
 
-    // Try opening an encode session with CUDA device 0 to confirm the GPU
-    // actually has NVENC hardware.
+    // Verify H.264 on each Windows CUDA adapter, in the DXGI preference
+    // order. The CUDA ordinal and DXGI index need not refer to the same GPU.
     CUresult cuRes = cuInit(0);
     if (cuRes != CUDA_SUCCESS) {
       RTC_LOG(LS_WARNING) << "cuInit failed during NVENC probe.";
       break;
     }
 
-    CUdevice cuDevice;
-    cuRes = cuDeviceGet(&cuDevice, 0);
-    if (cuRes != CUDA_SUCCESS) {
-      RTC_LOG(LS_WARNING) << "cuDeviceGet failed during NVENC probe.";
-      break;
-    }
-
-    CUcontext cuCtx = nullptr;
-#if CUDA_VERSION >= 13000
-    cuRes = cuCtxCreate(&cuCtx, nullptr, 0, cuDevice);
+#if defined(_WIN32)
+    const auto ordinals = EncoderOrdinals();
 #else
-    cuRes = cuCtxCreate(&cuCtx, 0, cuDevice);
+    const std::vector<int> ordinals{0};
 #endif
-    if (cuRes != CUDA_SUCCESS || !cuCtx) {
-      RTC_LOG(LS_WARNING) << "cuCtxCreate failed during NVENC probe.";
-      break;
-    }
+    for (int ordinal : ordinals) {
+      CUdevice cuDevice;
+      cuRes = cuDeviceGet(&cuDevice, ordinal);
+      if (cuRes != CUDA_SUCCESS) {
+        RTC_LOG(LS_WARNING) << "cuDeviceGet failed during NVENC probe.";
+        continue;
+      }
 
-    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sessionParams = {
-        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER};
-    sessionParams.device = cuCtx;
-    sessionParams.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
-    sessionParams.apiVersion = NVENCAPI_VERSION;
+      CUcontext cuCtx = nullptr;
+#if CUDA_VERSION >= 13000
+      cuRes = cuCtxCreate(&cuCtx, nullptr, 0, cuDevice);
+#else
+      cuRes = cuCtxCreate(&cuCtx, 0, cuDevice);
+#endif
+      if (cuRes != CUDA_SUCCESS || !cuCtx) {
+        RTC_LOG(LS_WARNING) << "cuCtxCreate failed during NVENC probe.";
+        continue;
+      }
 
-    void* hEncoder = nullptr;
-    NVENCSTATUS nvStatus =
-        fnList.nvEncOpenEncodeSessionEx(&sessionParams, &hEncoder);
+      NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sessionParams = {
+          NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER};
+      sessionParams.device = cuCtx;
+      sessionParams.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+      sessionParams.apiVersion = NVENCAPI_VERSION;
 
-    if (nvStatus == NV_ENC_SUCCESS && hEncoder) {
-      uint32_t count = 0;
-      if (fnList.nvEncGetEncodeGUIDCount(hEncoder, &count) == NV_ENC_SUCCESS &&
-          count > 0) {
-        std::vector<GUID> codecs(count);
-        uint32_t written = 0;
-        if (fnList.nvEncGetEncodeGUIDs(hEncoder, codecs.data(), count, &written) ==
-                NV_ENC_SUCCESS &&
-            written <= codecs.size()) {
-          supported = std::any_of(codecs.begin(), codecs.begin() + written,
-                                  [](const GUID& codec) {
-                                    return std::memcmp(&codec, &NV_ENC_CODEC_H264_GUID,
-                                                       sizeof(GUID)) == 0;
-                                  });
+      void* hEncoder = nullptr;
+      NVENCSTATUS nvStatus =
+          fnList.nvEncOpenEncodeSessionEx(&sessionParams, &hEncoder);
+
+      if (nvStatus == NV_ENC_SUCCESS && hEncoder) {
+        uint32_t count = 0;
+        if (fnList.nvEncGetEncodeGUIDCount(hEncoder, &count) == NV_ENC_SUCCESS &&
+            count > 0) {
+          std::vector<GUID> codecs(count);
+          uint32_t written = 0;
+          if (fnList.nvEncGetEncodeGUIDs(hEncoder, codecs.data(), count, &written) ==
+                  NV_ENC_SUCCESS &&
+              written <= codecs.size()) {
+            supported = std::any_of(codecs.begin(), codecs.begin() + written,
+                                    [](const GUID& codec) {
+                                      return std::memcmp(&codec, &NV_ENC_CODEC_H264_GUID,
+                                                         sizeof(GUID)) == 0;
+                                    });
+          }
         }
+        fnList.nvEncDestroyEncoder(hEncoder);
+        if (!supported) {
+          RTC_LOG(LS_WARNING) << "NVENC session did not report H.264 encoding.";
+        }
+      } else {
+        char deviceName[80] = {};
+        cuDeviceGetName(deviceName, sizeof(deviceName), cuDevice);
+        RTC_LOG(LS_WARNING) << "NVENC not available on GPU \"" << deviceName
+                            << "\" (status=" << nvStatus
+                            << "). This GPU likely lacks encode hardware.";
       }
-      fnList.nvEncDestroyEncoder(hEncoder);
-      if (!supported) {
-        RTC_LOG(LS_WARNING) << "NVENC session did not report H.264 encoding.";
-      }
-    } else {
-      char deviceName[80] = {};
-      cuDeviceGetName(deviceName, sizeof(deviceName), cuDevice);
-      RTC_LOG(LS_WARNING) << "NVENC not available on GPU \"" << deviceName
-                          << "\" (status=" << nvStatus
-                          << "). This GPU likely lacks encode hardware.";
-    }
 
-    cuCtxDestroy(cuCtx);
+      cuCtxDestroy(cuCtx);
+      if (supported) {
+#if defined(_WIN32)
+        selected_ordinal = ordinal;
+        livekit_ffi::ReportAdapterLuid("DISCORD2_NVENC_ADAPTER_SELECTED", CudaAdapterLuid(cuDevice));
+        RTC_LOG(LS_INFO) << "NVENC H.264 selected CUDA ordinal " << ordinal;
+#endif
+        break;
+      }
+    }
   } while (false);
 
 #if defined(_WIN32)
@@ -191,8 +261,15 @@ std::unique_ptr<VideoEncoder> NvidiaVideoEncoderFactory::Create(
   for (const auto& supported_format : supported_formats_) {
     if (format.IsSameCodec(supported_format)) {
       if (!cu_context_) {
+#if defined(_WIN32)
+        if (!IsSupported()) return nullptr;
+        std::lock_guard<std::mutex> lock(encoder_mutex);
+        auto* context = &encoder_context;
+        if (!context->IsInitialized() && !context->Initialize(selected_ordinal)) {
+#else
         auto* context = livekit_ffi::CudaContext::GetInstance();
         if (!context->Initialize()) {
+#endif
           RTC_LOG(LS_ERROR) << "Failed to initialize CUDA context.";
           return nullptr;
         }

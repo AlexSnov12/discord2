@@ -398,7 +398,7 @@ int32_t NvidiaH264EncoderImpl::Encode(
         encoder_->GetDevice() == capture_surface->device();
     if (!matching_session && !livekit_ffi::NvencD3D11::IsNvidiaDevice(capture_surface->device())) {
       // A normal D3D11 shared texture cannot cross adapters. Keep the CUDA
-      // path for this capture instead of forcing a different GPU in phase 3.2.1.
+      // path when WGC could not use the preferred NVIDIA adapter.
       RTC_LOG(LS_INFO) << "NVENC D3D11 capture adapter is not NVIDIA; using CUDA upload";
       capture_surface->DisableDirect();
       dxgi_disabled_ = true;

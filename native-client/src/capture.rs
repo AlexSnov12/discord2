@@ -394,7 +394,7 @@ impl ScreenCaptureSession {
         config: CaptureConfig,
         frame_tx: mpsc::Sender<CapturedI420Frame>,
         #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] application_audio: bool,
-        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] direct_gpu: bool,
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] encoder_backend: livekit::options::VideoEncoderBackend,
     ) -> Result<Self> {
         if !Self::is_supported() {
             bail!("Native screen capture is not supported on this host/session");
@@ -437,7 +437,7 @@ impl ScreenCaptureSession {
                         }
                         run_capture_thread(config, target, frame_tx, running_clone, &ready_tx,
                             #[cfg(target_os = "windows")]
-                            direct_gpu,
+                            encoder_backend,
                         )
                     }
                 }))

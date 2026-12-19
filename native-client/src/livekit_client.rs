@@ -801,11 +801,10 @@ impl LiveKitClient {
         let (frame_tx, frame_rx) = mpsc::channel::<CapturedI420Frame>(4);
         let capture_cfg = config.clone();
         let application_audio = audio_mode == ScreenShareAudioMode::Application;
-        let direct_gpu = cfg!(target_os = "windows") && matches!(encoder.1,
-            VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc);
+        let capture_backend = encoder.1;
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut capture_session =
-            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio, direct_gpu))
+            tokio::task::spawn_blocking(move || ScreenCaptureSession::start(capture_cfg, frame_tx, application_audio, capture_backend))
                 .await
                 .map_err(|e| anyhow!("Screen capture start task panicked: {e}"))?
                 .context("Failed to start native screen capture")?;

@@ -280,9 +280,8 @@ disponible para comparar con la ruta automática habitual. Con
   la captura está en otro adaptador. `NVENC D3D11 unavailable` indica un fallo
   al activar o utilizar la sesión DirectX y el respaldo CUDA.
 
-Esta etapa no cambia el adaptador que selecciona Windows Graphics Capture.
-En equipos híbridos donde WGC usa Intel/AMD y NVENC usa NVIDIA se mantiene la
-ruta CUDA. La selección coordinada de adaptadores pertenece a la fase 3.2.2.
+En la fase 3.2.1 se utilizaba el adaptador predeterminado de Windows Graphics
+Capture y, si no era NVIDIA, se mantenía la ruta CUDA.
 La prueba aislada `nvenc_d3d11_test.cc` crea expresamente un dispositivo
 NVIDIA y verifica la codificación, el escalado de capa y la reconfiguración de
 bitrate.
@@ -293,6 +292,41 @@ Se rechazó una textura de otro dispositivo D3D11 antes de copiarla. FFprobe
 confirmó los 120 fotogramas H.264 (2 I y 118 P). El respaldo CUDA también
 produjo y permitió decodificar los 180 fotogramas esperados. Queda pendiente
 comprobar una llamada real con el motor completo en Windows 10 y 11.
+
+### Windows: selección coordinada de GPU (fase 3.2.2)
+
+En equipos híbridos, el motor intenta crear el dispositivo WGC en el mismo
+adaptador que superó la prueba de H.264 de NVENC o Media Foundation (si su MFT
+admite D3D11). NVENC ordena los dispositivos CUDA por su LUID de DXGI, siguiendo
+`DISCORD2_ENCODER_GPU` y `DISCORD2_VAAPI_ADAPTER_LUIDS`, y prueba H.264 en cada
+candidato hasta encontrar uno compatible. Su contexto CUDA de respaldo utiliza
+el mismo dispositivo que superó la prueba. La enumeración DXGI también funciona
+en sistemas sin `IDXGIFactory6` mediante `IDXGIFactory1`.
+
+Si falla el inicio en el adaptador preferido o en tres segundos no llega una
+primera textura GPU válida, se cierra esa sesión y se reintenta la misma fuente
+con el adaptador predeterminado. Las rutas NV12/BGRA de lectura y CUDA/MF de
+respaldo siguen disponibles. Windows puede realizar una copia interna entre
+adaptadores según el compositor y la conexión física del monitor. Las texturas
+D3D11 normales no se comparten directamente entre distintas GPU.
+
+Para comparar, `DISCORD2_WGC_GPU_ADAPTER=default` mantiene la selección de WGC
+anterior, incluso con el transporte GPU activado. Las variables
+`DISCORD2_WGC_GPU_DIRECT=0` y `DISCORD2_WGC_GPU_CONVERSION=0` también desactivan
+la selección coordinada. Los LUID se obtienen por arranque y no deben guardarse
+como preferencias permanentes. En los logs, comparar:
+
+- `NVENC H.264 selected CUDA ordinal` y `WGC preferred encoder adapter` con
+  el LUID de `WGC capture GPU selected`.
+- `Preferred WGC adapter ... retrying on the default adapter` indica recuperación
+  automática. Revisar el último LUID de captura y las estadísticas de codificación.
+- `dxgi_fps`, `readback_mib_s`, `encoded_fps`, CPU y RAM durante la misma captura
+  con y sin selección coordinada.
+
+Validación pendiente con el motor completo: Windows 10 y 11 con Intel+NVIDIA,
+AMD+NVIDIA, Intel+AMD, dos NVIDIA y una sola GPU. Compartir pantalla en cada
+monitor y una ventana en movimiento; comprobar cambios de tamaño, cerrar y
+reiniciar la captura, y comparar los logs y el rendimiento durante una llamada.
 
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.
