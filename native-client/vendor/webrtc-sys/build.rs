@@ -202,9 +202,11 @@ fn main() {
                     println!("cargo:rustc-link-search=native={}", libva.join("lib").display());
                     println!("cargo:rustc-link-lib=dylib=va");
                     println!("cargo:rustc-link-lib=dylib=va_win32");
+                    println!("cargo:rustc-link-lib=dylib=d3d12");
                     builder
                         .include(libva.join("include"))
                         .file("src/vaapi/vaapi_display_win32.cpp")
+                        .file("src/vaapi/vaon12_shared_input.cpp")
                         .file("src/vaapi/vaapi_h264_encoder_wrapper.cpp")
                         .file("src/vaapi/vaapi_encoder_factory.cpp")
                         .file("src/vaapi/h264_encoder_impl.cpp")

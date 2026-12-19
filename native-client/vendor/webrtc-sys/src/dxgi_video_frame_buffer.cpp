@@ -37,6 +37,24 @@ class DxgiReadbackBuffers {
   }
 
   bool Read(const DxgiFrame& frame, webrtc::I420Buffer& result) {
+    return ReadPixels(frame, [&](const uint8_t* y, int pitch) {
+      return libyuv::NV12ToI420(y, pitch, y + size_t(pitch) * frame.height(),
+          pitch, result.MutableDataY(), result.StrideY(), result.MutableDataU(),
+          result.StrideU(), result.MutableDataV(), result.StrideV(), frame.width(), frame.height()) == 0;
+    });
+  }
+
+  bool Read(const DxgiFrame& frame, webrtc::NV12Buffer& result) {
+    return ReadPixels(frame, [&](const uint8_t* y, int pitch) {
+      libyuv::CopyPlane(y, pitch, result.MutableDataY(), result.StrideY(), frame.width(), frame.height());
+      libyuv::CopyPlane(y + size_t(pitch) * frame.height(), pitch, result.MutableDataUV(),
+                        result.StrideUV(), frame.width(), frame.height() / 2);
+      return true;
+    });
+  }
+
+ private:
+  template <class Copy> bool ReadPixels(const DxgiFrame& frame, Copy copy) {
     if (!staging_) {
       D3D11_TEXTURE2D_DESC desc{};
       frame.texture()->GetDesc(&desc);
@@ -70,11 +88,7 @@ class DxgiReadbackBuffers {
       return false;
     }
     const auto* y = static_cast<const uint8_t*>(mapped.pData);
-    const bool success = y && mapped.RowPitch >= frame.width() &&
-        libyuv::NV12ToI420(y, mapped.RowPitch, y + size_t(mapped.RowPitch) * frame.height(),
-            mapped.RowPitch, result.MutableDataY(), result.StrideY(),
-            result.MutableDataU(), result.StrideU(), result.MutableDataV(), result.StrideV(),
-            frame.width(), frame.height()) == 0;
+    const bool success = y && mapped.RowPitch >= frame.width() && copy(y, mapped.RowPitch);
     context_->Unmap(staging_.get(), 0);
     if (!success || FAILED(frame.device()->GetDeviceRemovedReason())) {
       ResetStaging();
@@ -85,7 +99,6 @@ class DxgiReadbackBuffers {
     return true;
   }
 
- private:
   void ResetStaging() {
     staging_.reset();
     context_.reset();
@@ -175,6 +188,10 @@ webrtc::scoped_refptr<webrtc::I420BufferInterface> DxgiPreviewReader::Read(
 webrtc::scoped_refptr<webrtc::I420BufferInterface> DxgiVideoFrameBuffer::ToI420() {
   std::lock_guard<std::mutex> lock(readback_mutex_);
   if (converted_) return converted_;
+  if (nv12_) {
+    converted_ = nv12_->ToI420();
+    return converted_;
+  }
   auto& cache = *frame_->readback_cache();
   std::lock_guard<std::mutex> cache_lock(cache.mutex);
   if (!cache.buffers) cache.buffers = std::make_shared<DxgiReadbackBuffers>();
@@ -186,6 +203,18 @@ webrtc::scoped_refptr<webrtc::I420BufferInterface> DxgiVideoFrameBuffer::ToI420(
   }
   converted_ = result;
   return converted_;
+}
+
+webrtc::scoped_refptr<webrtc::NV12Buffer> DxgiVideoFrameBuffer::ReadNV12() {
+  std::lock_guard<std::mutex> lock(readback_mutex_);
+  if (nv12_) return nv12_;
+  auto& cache = *frame_->readback_cache();
+  std::lock_guard<std::mutex> cache_lock(cache.mutex);
+  if (!cache.buffers) cache.buffers = std::make_shared<DxgiReadbackBuffers>();
+  auto buffer = webrtc::NV12Buffer::Create(width(), height());
+  if (!cache.buffers->Read(*frame_, *buffer)) return nullptr;
+  nv12_ = buffer;
+  return nv12_;
 }
 
 DxgiVideoFrameBuffer* DxgiVideoFrameBuffer::FromNative(webrtc::VideoFrameBuffer* buffer) {

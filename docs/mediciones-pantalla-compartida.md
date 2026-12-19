@@ -506,11 +506,12 @@ bibliotecas y DLL del mismo paquete NuGet del workflow:
 ```powershell
 $va = $env:DISCORD2_LIBVA_WIN32_DIR
 $src = (Resolve-Path 'native-client/vendor/webrtc-sys/test/vaon12_d3d11_interop_test.cc').Path
+$shared = (Resolve-Path 'native-client/vendor/webrtc-sys/src/vaapi/vaon12_shared_input.cpp').Path
 $out = Join-Path $env:TEMP 'd2-vaon12-interop'
 New-Item -ItemType Directory -Force $out | Out-Null
 Push-Location $out
 try {
-    & cl /nologo /EHsc /std:c++20 "/I$va\include" $src /link "/LIBPATH:$va\lib" d3d11.lib d3d12.lib dxgi.lib va.lib va_win32.lib /OUT:vaon12-interop.exe
+    & cl /nologo /EHsc /std:c++20 /DNOMINMAX "/I$va\include" $src $shared /link "/LIBPATH:$va\lib" d3d11.lib d3d12.lib dxgi.lib va.lib va_win32.lib /OUT:vaon12-interop.exe
     if ($LASTEXITCODE -ne 0) { throw 'Error al compilar la prueba' }
     Copy-Item "$va\bin\*.dll" .
     .\vaon12-interop.exe interop
@@ -554,6 +555,64 @@ constituyen una medición del ahorro de CPU/RAM en una llamada real.
 Esta prueba valida el intercambio dentro de un mismo adaptador y la
 codificación secuencial cuando está disponible. La selección de ruta de producción, las capas
 simulcast y la reutilización en paralelo pertenecen a la fase 3.5.2.2.
+
+### Windows: entrada directa experimental de VAOn12 (fase 3.5.2.2)
+
+La ruta VAOn12 habitual sigue siendo NV12 por RAM (fase 3.5.1). Para probar
+la entrada nativa, arrancar la aplicación de escritorio desde un entorno con
+`DISCORD2_VAON12_DIRECT=1`. El selector existente prioriza VAAPI cuando está
+disponible; confirmar `backend=Vaapi` en `Screen-share encoder selected`. Esta opción
+solo actúa cuando se encuentra un codificador H.264 por VAOn12 con LUID
+conocido. Se respetan también `DISCORD2_VAON12_NV12=0`,
+`DISCORD2_WGC_GPU_DIRECT=0` y `DISCORD2_WGC_GPU_CONVERSION=0`, que desactivan
+la ruta experimental. Quitar la variable o ponerla en `0` vuelve al modo
+normal al reiniciar la aplicación.
+
+Cada codificador de capa mantiene una textura NV12 compartida D3D12 e
+importada en el contexto VA. El dispositivo D3D11 de captura debe pertenecer
+al mismo LUID; si hay dos GPU, WGC intenta usar la GPU elegida por el
+codificador. El escalador DXGI prepara las dimensiones de cada capa antes
+de copiar en GPU. Si la superficie H.264 requiere relleno hasta múltiplos de
+16, se inicializa el margen en NV12 y se copia el rectángulo visible, también
+en GPU. La fence confirma la escritura antes de que VA lea la textura y la
+sincronización VA confirma la codificación antes de reutilizarla. No se
+mapean los píxeles del fotograma en esta ruta, aunque la miniatura opcional
+puede efectuar su propia lectura reducida.
+
+Si el LUID difiere, falla la importación, la copia o el escalado, se abandona
+la ruta directa y la captura vuelve a entregar NV12 por RAM. El fotograma
+nativo que ya estaba en vuelo puede leerse como NV12 usando el staging
+reutilizable. Si falla una codificación directa, se libera el contexto antes
+de intentar de nuevo con el contexto de memoria, usando las tasas actuales
+y un IDR nuevo. Si tampoco se puede inicializar VA, se permite a WebRTC
+recurrir a su codificador de respaldo. No se permite compartir texturas
+entre adaptadores distintos por esta ruta.
+
+Diagnóstico en `native-client.log`:
+
+- `VAOn12 direct GPU NV12 encoded` confirma la primera codificación de cada capa.
+- `VAOn12 input totals` incluye `dxgi_frames`, `nv12_frames` e `i420_frames`.
+- `VAOn12 direct import unavailable`, `VAOn12 direct copy unavailable`,
+  `VAOn12 direct encode failed` y `VAOn12 direct unavailable; reverting to NV12 readback`
+  permiten localizar las transiciones al respaldo. Comparar con la misma
+  transmisión sin la variable, revisando `native capture stats`, CPU, RAM, GPU,
+  bitrate, resolución y vídeo recibido.
+
+La prueba aislada de la fase 3.5.2.1 utiliza ahora el mismo código
+`Vaon12SharedInput` que el motor. Compilar también con `/DD2_TEST_360P` para
+probar 640×360 sobre una superficie de 640×368; comprueba además que el
+adaptador externo se rechaza antes de copiar cuando hay dos GPU. En Windows
+10 22H2 con el paquete VAOn12 1.0.2, Intel HD 630 y GTX 1050 procesaron ocho
+fotogramas por adaptador en 720p y ocho en 360p (32 en total); se rechazó
+correctamente el adaptador ajeno en ambas resoluciones. Los dos ensayos
+devolvieron 77 porque ninguna GPU ofreció la codificación H.264 VA.
+La comprobación de tipos Rust de captura y selección de GPU pasó en un
+proyecto temporal con los enlaces Rust reales, sin enlazar el motor. El
+envoltorio VA y la selección del display se comprobaron con los encabezados
+VA reales y declaraciones auxiliares para logging y libyuv, sin WebRTC C++.
+La codificación H.264 y la recuperación real en una llamada siguen pendientes
+de una prueba del motor completo con una GPU VAOn12 compatible, así como las
+mediciones en Windows 11 y AMD. Por eso la opción está desactivada por defecto.
 
 El bitrate lo adapta libwebrtc a la estimación de ancho de banda (BWE/TWCC) del transporte; la línea
 `screen-share sender stats` muestra `target_kbps` y `bwe_kbps` para comprobarlo.

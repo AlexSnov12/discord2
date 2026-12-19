@@ -337,7 +337,8 @@ pub(super) fn run_capture_thread(
 ) -> Result<()> {
     let rested = Arc::new(AtomicU64::new(0));
     let rest_mode = CaptureRestMode::from_env();
-    let direct_gpu = matches!(encoder_backend, VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc);
+    let direct_gpu = matches!(encoder_backend, VideoEncoderBackend::Hardware | VideoEncoderBackend::Nvenc) ||
+        (encoder_backend == VideoEncoderBackend::Vaapi && crate::gpu::vaon12_direct_enabled());
     let preserve_nv12 = encoder_backend == VideoEncoderBackend::Vaapi &&
         std::env::var("DISCORD2_VAON12_NV12").as_deref() != Ok("0");
     // Each attempt owns its mailbox and counters: closing a failed WGC

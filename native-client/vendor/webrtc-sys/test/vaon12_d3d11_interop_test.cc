@@ -9,6 +9,7 @@
 #include <va/va_win32.h>
 #include <va/va_enc_h264.h>
 #include <va/va_vpp.h>
+#include "../src/vaapi/vaon12_shared_input.h"
 
 #include <cstdio>
 #include <fstream>
@@ -19,8 +20,14 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
+#ifdef D2_TEST_360P
+constexpr UINT kWidth = 640;
+constexpr UINT kHeight = 360;
+#else
 constexpr UINT kWidth = 1280;
 constexpr UINT kHeight = 720;
+#endif
+constexpr UINT kAlignedHeight = (kHeight + 15) & ~15u;
 constexpr UINT kFrames = 8;
 
 void Check(HRESULT hr, const char* step) {
@@ -37,85 +44,15 @@ void CheckVa(VAStatus status, const char* step) {
   }
 }
 
-class Handle {
- public:
-  Handle() = default;
-  ~Handle() { if (value) CloseHandle(value); }
-  Handle(const Handle&) = delete;
-  Handle& operator=(const Handle&) = delete;
-  HANDLE value = nullptr;
-};
+struct Producer {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
 
-// One D3D12 allocation, opened by D3D11 and imported by VAOn12 using the
-// same NT handle. Producer and consumer are explicitly serialized.
-struct SharedTexture {
-  ComPtr<ID3D11Device5> device;
-  ComPtr<ID3D11DeviceContext4> context;
-  ComPtr<ID3D12Device> device12;
-  ComPtr<ID3D12Resource> resource;
-  ComPtr<ID3D11Texture2D> texture;
-  ComPtr<ID3D12Fence> fence12;
-  ComPtr<ID3D11Fence> fence11;
-  Handle resource_handle, fence_handle, event;
-
-  explicit SharedTexture(IDXGIAdapter1* adapter) {
-    ComPtr<ID3D11Device> device11;
-    ComPtr<ID3D11DeviceContext> context11;
+  explicit Producer(IDXGIAdapter1* adapter) {
     Check(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                           nullptr, 0, D3D11_SDK_VERSION, &device11, nullptr, &context11),
+                           nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context),
           "D3D11CreateDevice");
-    Check(device11.As(&device), "ID3D11Device5");
-    Check(context11.As(&context), "ID3D11DeviceContext4");
-    D3D11_FEATURE_DATA_D3D11_OPTIONS4 options{};
-    const HRESULT caps = device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS4,
-                                                     &options, sizeof(options));
-    std::cout << "ExtendedNV12SharedTextureSupported="
-              << (SUCCEEDED(caps) && options.ExtendedNV12SharedTextureSupported) << '\n';
-    Check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12)),
-          "D3D12CreateDevice");
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-    D3D12_RESOURCE_DESC desc{};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = kWidth;
-    desc.Height = kHeight;
-    desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_NV12;
-    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
-    Check(device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc,
-          D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)), "D3D12 shared NV12 allocation");
-    Check(device12->CreateSharedHandle(resource.Get(), nullptr, GENERIC_ALL, nullptr,
-                                      &resource_handle.value), "D3D12 texture handle");
-    Check(device->OpenSharedResource1(resource_handle.value, IID_PPV_ARGS(&texture)),
-          "D3D11 OpenSharedResource1 NV12");
-    D3D11_TEXTURE2D_DESC opened{};
-    texture->GetDesc(&opened);
-    if (opened.Format != DXGI_FORMAT_NV12 || opened.Width != kWidth || opened.Height != kHeight ||
-        opened.Usage != D3D11_USAGE_DEFAULT || opened.CPUAccessFlags != 0) {
-      throw std::runtime_error("Unexpected shared texture description");
-    }
-    Check(device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence12)), "D3D12 shared fence");
-    Check(device12->CreateSharedHandle(fence12.Get(), nullptr, GENERIC_ALL, nullptr,
-                                      &fence_handle.value), "D3D12 fence handle");
-    Check(device->OpenSharedFence(fence_handle.value, IID_PPV_ARGS(&fence11)), "D3D11 OpenSharedFence");
-    event.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!event.value) throw std::runtime_error("CreateEventW");
-    std::cout << "D3D11/D3D12 shared NV12 and fence ready\n";
-  }
-
-  void CopyAndWait(ID3D11Texture2D* source, UINT64 frame) {
-    context->CopyResource(texture.Get(), source);
-    Check(context->Signal(fence11.Get(), frame), "D3D11 Signal");
-    context->Flush();
-    Check(fence12->SetEventOnCompletion(frame, event.value), "D3D12 SetEventOnCompletion");
-    if (WaitForSingleObject(event.value, 5000) != WAIT_OBJECT_0 ||
-        fence12->GetCompletedValue() < frame || fence12->GetCompletedValue() == UINT64_MAX) {
-      throw std::runtime_error("Shared fence did not complete");
-    }
-    Check(device->GetDeviceRemovedReason(), "D3D11 device state");
   }
 };
 
@@ -129,7 +66,7 @@ struct Pattern {
   ComPtr<ID3D11VideoProcessorInputView> input;
   ComPtr<ID3D11VideoProcessorOutputView> output;
 
-  explicit Pattern(SharedTexture& shared) {
+  explicit Pattern(Producer& shared) {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = kWidth;
     desc.Height = kHeight;
@@ -169,7 +106,7 @@ struct Pattern {
     video_context->VideoProcessorSetOutputTargetRect(processor.Get(), TRUE, &rect);
   }
 
-  void Produce(SharedTexture& shared, UINT frame) {
+  void Produce(Producer& shared, UINT frame) {
     const float dark_blue[]{0.10f, 0.20f, 0.70f, 1.0f};
     const float bright_yellow[]{0.90f, 0.80f, 0.10f, 1.0f};
     const float* color = frame % 2 == 0 ? dark_blue : bright_yellow;
@@ -178,7 +115,7 @@ struct Pattern {
     stream.Enable = TRUE;
     stream.pInputSurface = input.Get();
     Check(video_context->VideoProcessorBlt(processor.Get(), output.Get(), frame, 1, &stream), "Pattern GPU conversion");
-    shared.CopyAndWait(nv12.Get(), frame + 1);
+
   }
 };
 
@@ -187,6 +124,7 @@ struct Encoder {
   VAConfigID config = VA_INVALID_ID;
   VAContextID context = VA_INVALID_ID;
   VASurfaceID source = VA_INVALID_SURFACE, recon = VA_INVALID_SURFACE;
+  std::unique_ptr<livekit_ffi::Vaon12SharedInput> shared_input;
   VABufferID coded = VA_INVALID_ID;
   std::vector<VABufferID> parameters;
 
@@ -198,7 +136,7 @@ struct Encoder {
     if (coded != VA_INVALID_ID) vaDestroyBuffer(display, coded);
     if (context != VA_INVALID_ID) vaDestroyContext(display, context);
     if (recon != VA_INVALID_SURFACE) vaDestroySurfaces(display, &recon, 1);
-    if (source != VA_INVALID_SURFACE) vaDestroySurfaces(display, &source, 1);
+    shared_input.reset();
     if (config != VA_INVALID_ID) vaDestroyConfig(display, config);
     vaTerminate(display);
   }
@@ -237,29 +175,43 @@ struct Encoder {
     return false;
   }
 
-  void Import(HANDLE handle) {
-    VASurfaceAttrib attrs[3]{};
-    attrs[0].type = VASurfaceAttribPixelFormat;
-    attrs[0].value.type = VAGenericValueTypeInteger;
-    attrs[0].value.value.i = VA_FOURCC_NV12;
-    attrs[1].type = VASurfaceAttribMemoryType;
-    attrs[1].value.type = VAGenericValueTypeInteger;
-    attrs[1].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_NTHANDLE;
-    attrs[2].type = VASurfaceAttribExternalBufferDescriptor;
-    attrs[2].value.type = VAGenericValueTypePointer;
-    attrs[2].value.value.p = &handle;  // va_win32.h specifies HANDLE[num_surfaces].
-    for (auto& attr : attrs) attr.flags = VA_SURFACE_ATTRIB_SETTABLE;
-    CheckVa(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, kWidth, kHeight, &source, 1, attrs, 3),
-            "VAOn12 import NV12 NT handle");
+  void Import(const LUID& luid) {
+    shared_input = std::make_unique<livekit_ffi::Vaon12SharedInput>();
+    std::string error;
+    if (!shared_input->Open(display, luid, kWidth, kAlignedHeight, error)) throw std::runtime_error(error);
+    source = shared_input->surface();
     std::cout << "VAOn12 imported shared NV12 surface\n";
-    CheckVa(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, kWidth, kHeight, &recon, 1, attrs, 1),
+    CheckVa(vaCreateSurfaces(display, VA_RT_FORMAT_YUV420, kWidth, kAlignedHeight, &recon, 1, nullptr, 0),
             "VAOn12 output surface");
   }
 
+  void RejectForeignAdapter(IDXGIFactory1* factory, UINT own_index) {
+    for (UINT index = 0;; ++index) {
+      ComPtr<IDXGIAdapter1> adapter;
+      const HRESULT hr = factory->EnumAdapters1(index, &adapter);
+      if (hr == DXGI_ERROR_NOT_FOUND) return;
+      Check(hr, "Enumerate secondary adapter");
+      DXGI_ADAPTER_DESC1 desc{};
+      Check(adapter->GetDesc1(&desc), "Secondary adapter description");
+      if (index == own_index || desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+      Producer foreign(adapter.Get());
+      Pattern pattern(foreign);
+      std::string error;
+      if (shared_input->Copy(pattern.nv12.Get(), error) || error != "capture and VAOn12 adapters differ")
+        throw std::runtime_error("Foreign adapter was not rejected before copy: " + error);
+      std::cout << "Foreign adapter rejected before copying\n";
+      return;
+    }
+  }
+
+  void Copy(ID3D11Texture2D* texture) {
+    std::string error;
+    if (!shared_input->Copy(texture, error)) throw std::runtime_error(error);
+  }
   void InitH264() {
     VASurfaceID targets[]{source, recon};
-    CheckVa(vaCreateContext(display, config, kWidth, kHeight, VA_PROGRESSIVE, targets, 2, &context), "VA encode context");
-    CheckVa(vaCreateBuffer(display, context, VAEncCodedBufferType, kWidth * kHeight * 2, 1, nullptr, &coded),
+    CheckVa(vaCreateContext(display, config, kWidth, kAlignedHeight, VA_PROGRESSIVE, targets, 2, &context), "VA encode context");
+    CheckVa(vaCreateBuffer(display, context, VAEncCodedBufferType, kWidth * kAlignedHeight * 2, 1, nullptr, &coded),
             "VA coded buffer");
   }
 
@@ -286,7 +238,7 @@ struct Encoder {
   void InitVideoProcessing() {
     CheckVa(vaCreateConfig(display, VAProfileNone, VAEntrypointVideoProc,
                           nullptr, 0, &config), "VA video processing config");
-    CheckVa(vaCreateContext(display, config, kWidth, kHeight, VA_PROGRESSIVE,
+    CheckVa(vaCreateContext(display, config, kWidth, kAlignedHeight, VA_PROGRESSIVE,
                           &recon, 1, &context), "VA video processing context");
   }
 
@@ -307,7 +259,11 @@ struct Encoder {
     seq.intra_period = seq.intra_idr_period = seq.ip_period = 1;
     seq.max_num_ref_frames = 1;
     seq.picture_width_in_mbs = kWidth / 16;
-    seq.picture_height_in_mbs = kHeight / 16;
+    seq.picture_height_in_mbs = kAlignedHeight / 16;
+    if (kHeight != kAlignedHeight) {
+      seq.frame_cropping_flag = 1;
+      seq.frame_crop_bottom_offset = (kAlignedHeight - kHeight) / 2;
+    }
     seq.seq_fields.bits.chroma_format_idc = 1;
     seq.seq_fields.bits.frame_mbs_only_flag = 1;
     seq.seq_fields.bits.direct_8x8_inference_flag = 1;
@@ -324,7 +280,7 @@ struct Encoder {
     };
     for (auto& ref : pic.ReferenceFrames) invalidate(ref);
     VAEncSliceParameterBufferH264 slice{};
-    slice.num_macroblocks = (kWidth / 16) * (kHeight / 16);
+    slice.num_macroblocks = (kWidth / 16) * (kAlignedHeight / 16);
     slice.macroblock_info = VA_INVALID_ID;
     slice.slice_type = 2;  // I slice; each frame is an independent IDR.
     slice.idr_pic_id = frame % 2;
@@ -386,18 +342,17 @@ int main(int argc, char** argv) {
     std::printf("LUID=%08lx:%08lx\n", static_cast<unsigned long>(static_cast<DWORD>(desc.AdapterLuid.HighPart)),
                 static_cast<unsigned long>(desc.AdapterLuid.LowPart));
     try {
-      SharedTexture shared(adapter.Get());
+      Producer shared(adapter.Get());
       Pattern pattern(shared);
-      pattern.Produce(shared, 0);
-      std::cout << "D3D11 GPU copy completed on D3D12 fence\n";
-      // Destroy the encoder before the resource and its NT handle.
       Encoder encoder;
       encoder.Open(desc.AdapterLuid);
-      encoder.Import(shared.resource_handle.value);
+      encoder.Import(desc.AdapterLuid);
+      encoder.RejectForeignAdapter(factory.Get(), i);
       if (!encoder.ConfigureH264()) {
         encoder.InitVideoProcessing();
         for (UINT frame = 0; frame < kFrames; ++frame) {
-          if (frame != 0) pattern.Produce(shared, frame);
+          pattern.Produce(shared, frame);
+          encoder.Copy(pattern.nv12.Get());
           encoder.ProcessVideo();
         }
         std::cout << "PARTIAL: " << kFrames << " GPU frames processed by VAOn12; no H264 CQP profile/entrypoint\n";
@@ -409,7 +364,8 @@ int main(int argc, char** argv) {
       std::ofstream output(path, std::ios::binary);
       if (!output) throw std::runtime_error("Open output file");
       for (UINT frame = 0; frame < kFrames; ++frame) {
-        if (frame != 0) pattern.Produce(shared, frame);
+        pattern.Produce(shared, frame);
+        encoder.Copy(pattern.nv12.Get());
         encoder.Encode(frame, output);
       }
       output.close();

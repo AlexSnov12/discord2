@@ -26,6 +26,9 @@
 #include "../discord2_encoder_stats.h"
 #include "gop_params.h"
 #include "rate_control_params.h"
+#ifdef _WIN32
+#include "livekit/dxgi_video_frame_buffer.h"
+#endif
 
 #define VA_FOURCC_I420 0x30323449  // I420
 
@@ -162,10 +165,14 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
         std::getenv("DISCORD2_VAAPI_RC"));
     const uint32_t min_qp = livekit_ffi::rate_control::DefaultMinQp(
         screensharing, std::getenv("DISCORD2_VAAPI_MIN_QP"));
+    bool enable_direct = false;
+#ifdef _WIN32
+    enable_direct = screensharing && livekit_ffi::Vaon12DirectEnabled();
+#endif
     if (!encoder_->Initialize(codec_.width, codec_.height,
                               codec_.startBitrate * 1000, keyFrameInterval,
                               keyFrameInterval, 1, codec_.maxFramerate,
-                              va_profile, rc_mode, static_cast<int>(min_qp))) {
+                              va_profile, rc_mode, static_cast<int>(min_qp), enable_direct)) {
       RTC_LOG(LS_ERROR) << "VAAPI H264 encoder initialization failed";
       ReportError();
       return WEBRTC_VIDEO_CODEC_ERROR;
@@ -206,11 +213,15 @@ int32_t VAAPIH264EncoderWrapper::RegisterEncodeCompleteCallback(
 
 int32_t VAAPIH264EncoderWrapper::Release() {
 #ifdef _WIN32
-  if (nv12_frames_ || i420_frames_) {
+  if (dxgi_frames_ || nv12_frames_ || i420_frames_) {
     RTC_LOG(LS_INFO) << "VAOn12 input totals: " << configuration_.width << "x"
-                     << configuration_.height << " nv12_frames=" << nv12_frames_
+                     << configuration_.height << " dxgi_frames=" << dxgi_frames_
+                     << " nv12_frames=" << nv12_frames_
                      << " i420_frames=" << i420_frames_;
   }
+  dxgi_scaler_.reset();
+  dxgi_frames_ = 0;
+  dxgi_disabled_ = false;
   nv12_frames_ = 0;
   i420_frames_ = 0;
 #endif
@@ -248,65 +259,113 @@ int32_t VAAPIH264EncoderWrapper::Encode(
   if (has_frame_type && (*frame_types)[0] == VideoFrameType::kEmptyFrame) {
     return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
   }
-  const bool send_key_frame = configuration_.key_frame_request ||
+  bool send_key_frame = configuration_.key_frame_request ||
       (has_frame_type && (*frame_types)[0] == VideoFrameType::kVideoFrameKey);
 
   auto input = input_frame.video_frame_buffer();
   if (!input) return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
-#ifdef _WIN32
-  // Normally the source/SimulcastEncoderAdapter already performs this
-  // resize. NV12Buffer::Scale keeps the interleaved chroma format intact.
-  if (input->width() != configuration_.width || input->height() != configuration_.height) {
-    input = input->Scale(configuration_.width, configuration_.height);
-    if (!input) return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
-  }
-#endif
-  if (input->width() != configuration_.width || input->height() != configuration_.height) {
-    RTC_LOG(LS_ERROR) << "VAAPI input dimensions do not match the encoder configuration";
-    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
-  }
   std::vector<uint8_t> output;
   bool encoded = false;
 #ifdef _WIN32
-  if (input->type() == VideoFrameBuffer::Type::kNV12) {
-    const auto* nv12 = input->GetNV12();
-    if (!nv12 || !nv12->DataY() || !nv12->DataUV() ||
-        nv12->StrideY() < nv12->width() || nv12->StrideUV() < nv12->ChromaWidth() * 2) {
-      RTC_LOG(LS_ERROR) << "Invalid VAOn12 NV12 input";
+  if (auto* native = livekit_ffi::DxgiVideoFrameBuffer::FromNative(input.get())) {
+    auto capture_surface = native->frame();
+    if (!dxgi_disabled_ && encoder_->DirectAvailable()) {
+      auto surface = capture_surface;
+      if (native->width() != configuration_.width || native->height() != configuration_.height) {
+        if (!dxgi_scaler_) dxgi_scaler_ = std::make_unique<livekit_ffi::DxgiScaler>();
+        int32_t status = 0;
+        surface = dxgi_scaler_->Scale(capture_surface, configuration_.width, configuration_.height, status);
+        if (!surface && status == S_FALSE) return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+      }
+      if (surface) {
+        bool restarted = false;
+        encoded = encoder_->EncodeDxgi(surface->texture(), send_key_frame, output, restarted);
+        if (restarted) {
+          parameter_sets_.clear();
+          send_key_frame = true;
+        }
+        if (!encoder_->IsInitialized()) {
+          capture_surface->DisableDirect();
+          discord2::EncoderStatsFrameFailed(stats_slot_);
+          return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+        }
+      }
+    }
+    if (encoded) {
+      if (++dxgi_frames_ == 1) RTC_LOG(LS_INFO) << "VAOn12 direct GPU NV12 encoded "
+          << configuration_.width << "x" << configuration_.height;
+    } else {
+      if (!dxgi_disabled_) RTC_LOG(LS_WARNING) << "VAOn12 direct unavailable; reverting to NV12 readback";
+      dxgi_disabled_ = true;
+      capture_surface->DisableDirect();
+      dxgi_scaler_.reset();
+      auto nv12 = native->ReadNV12();
+      if (!nv12) {
+        discord2::EncoderStatsFrameFailed(stats_slot_);
+        // Capture has switched to its NV12 readback route. Drop this failed
+        // texture so the next frame can use the existing VA memory encoder.
+        if (send_key_frame) configuration_.key_frame_request = true;
+        return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+      }
+      input = nv12;
+    }
+  }
+#endif
+
+  if (!encoded) {
+#ifdef _WIN32
+    // Normally the source/SimulcastEncoderAdapter already performs this
+    // resize. NV12Buffer::Scale keeps the interleaved chroma format intact.
+    if (input->width() != configuration_.width || input->height() != configuration_.height) {
+      input = input->Scale(configuration_.width, configuration_.height);
+      if (!input) return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+    }
+#endif
+    if (input->width() != configuration_.width || input->height() != configuration_.height) {
+      RTC_LOG(LS_ERROR) << "VAAPI input dimensions do not match the encoder configuration";
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     }
-    // VA surface upload already accepts NV12, including a padded UV pitch.
-    // If the driver exposes a planar image, CopyToImage handles that layout.
-    encoded = encoder_->Encode(VA_FOURCC_NV12, nv12->DataY(), nv12->StrideY(),
-                               nv12->DataUV(), nv12->StrideUV(), nullptr, 0,
-                               send_key_frame, output);
-    if (encoded && !output.empty()) {
-      ++nv12_frames_;
-      if (nv12_frames_ == 1) {
-        RTC_LOG(LS_INFO) << "VAOn12 NV12 input " << nv12->width() << "x" << nv12->height();
-      }
-    }
-  } else
-#endif
-  {
-    auto frame_buffer = input->ToI420();
-    if (!frame_buffer || frame_buffer->width() != configuration_.width ||
-        frame_buffer->height() != configuration_.height) {
-      RTC_LOG(LS_ERROR) << "Failed to convert VAAPI input to I420";
-      return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
-    }
-    // Discord 2 (patch 13): pass the real strides (upstream assumed packed planes).
-    encoded = encoder_->Encode(VA_FOURCC_I420, frame_buffer->DataY(), frame_buffer->StrideY(),
-                               frame_buffer->DataU(), frame_buffer->StrideU(),
-                               frame_buffer->DataV(), frame_buffer->StrideV(), send_key_frame, output);
 #ifdef _WIN32
-    if (encoded && !output.empty()) {
-      ++i420_frames_;
-      if (i420_frames_ == 1) {
-        RTC_LOG(LS_INFO) << "VAOn12 I420 input " << frame_buffer->width() << "x" << frame_buffer->height();
+    if (input->type() == VideoFrameBuffer::Type::kNV12) {
+      const auto* nv12 = input->GetNV12();
+      if (!nv12 || !nv12->DataY() || !nv12->DataUV() ||
+          nv12->StrideY() < nv12->width() || nv12->StrideUV() < nv12->ChromaWidth() * 2) {
+        RTC_LOG(LS_ERROR) << "Invalid VAOn12 NV12 input";
+        return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
       }
-    }
+      // VA surface upload already accepts NV12, including a padded UV pitch.
+      // If the driver exposes a planar image, CopyToImage handles that layout.
+      encoded = encoder_->Encode(VA_FOURCC_NV12, nv12->DataY(), nv12->StrideY(),
+                                 nv12->DataUV(), nv12->StrideUV(), nullptr, 0,
+                                 send_key_frame, output);
+      if (encoded && !output.empty()) {
+        ++nv12_frames_;
+        if (nv12_frames_ == 1) {
+          RTC_LOG(LS_INFO) << "VAOn12 NV12 input " << nv12->width() << "x" << nv12->height();
+        }
+      }
+    } else
 #endif
+    {
+      auto frame_buffer = input->ToI420();
+      if (!frame_buffer || frame_buffer->width() != configuration_.width ||
+          frame_buffer->height() != configuration_.height) {
+        RTC_LOG(LS_ERROR) << "Failed to convert VAAPI input to I420";
+        return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+      }
+      // Discord 2 (patch 13): pass the real strides (upstream assumed packed planes).
+      encoded = encoder_->Encode(VA_FOURCC_I420, frame_buffer->DataY(), frame_buffer->StrideY(),
+                                 frame_buffer->DataU(), frame_buffer->StrideU(),
+                                 frame_buffer->DataV(), frame_buffer->StrideV(), send_key_frame, output);
+#ifdef _WIN32
+      if (encoded && !output.empty()) {
+        ++i420_frames_;
+        if (i420_frames_ == 1) {
+          RTC_LOG(LS_INFO) << "VAOn12 I420 input " << frame_buffer->width() << "x" << frame_buffer->height();
+        }
+      }
+#endif
+    }
   }
 
   if (!encoded || output.empty()) {
@@ -393,6 +452,7 @@ VideoEncoder::EncoderInfo VAAPIH264EncoderWrapper::GetEncoderInfo() const {
   }
   info.supports_simulcast = false;
 #ifdef _WIN32
+  info.supports_native_handle = livekit_ffi::Vaon12DirectEnabled();
   info.preferred_pixel_formats = {VideoFrameBuffer::Type::kNV12, VideoFrameBuffer::Type::kI420};
 #else
   info.preferred_pixel_formats = {VideoFrameBuffer::Type::kI420};

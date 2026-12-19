@@ -11,6 +11,7 @@
 
 #if defined(_WIN32)
 #include "vaapi_display_win32.h"
+#include "vaon12_shared_input.h"
 using VaapiDisplay = livekit_ffi::VaapiDisplayWin32;
 #elif defined(__linux__)
 #include "vaapi_display_drm.h"
@@ -105,7 +106,8 @@ class VaapiH264EncoderWrapper {
                   int frame_rate,
                   VAProfile profile,
                   int rc_mode,
-                  int min_qp);
+                  int min_qp,
+                  bool enable_direct = false);
 
   // Discord 2: rate-control mode actually configured (VA_RC_*), and QP bounds.
   int rc_mode() const { return context_ ? context_->config.rc_mode : 0; }
@@ -130,6 +132,12 @@ class VaapiH264EncoderWrapper {
               int stride_v,
               bool forceIDR,
               std::vector<uint8_t>& output);
+
+#ifdef _WIN32
+  bool EncodeDxgi(ID3D11Texture2D* texture, bool forceIDR, std::vector<uint8_t>& output,
+                  bool& restarted);
+  bool DirectAvailable() const { return shared_input_ && !direct_failed_; }
+#endif
 
   // Discord 2: remember that the rates changed so Encode() re-sends the rate
   // control parameters with the next frame. Upstream only stored them, so a new
@@ -158,12 +166,17 @@ class VaapiH264EncoderWrapper {
   void Destroy();
 
  private:
+  void BeginFrame(bool forceIDR);
+  bool EncodePicture(VASurfaceID surface, std::vector<uint8_t>& output);
+  void ResetContext();
   std::unique_ptr<VA264Context> context_;
   std::unique_ptr<VaapiDisplay> va_display_;
   bool initialized_ = false;
   bool last_frame_idr_ = false;
 #ifdef _WIN32
   uint32_t nv12_image_fourcc_ = 0;
+  std::unique_ptr<Vaon12SharedInput> shared_input_;
+  bool direct_failed_ = false;
 #endif
 };
 

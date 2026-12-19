@@ -96,6 +96,15 @@ fn hybrid_capture_adapter(adapters: &[GpuAdapter], selected: &str) -> Option<(i3
 /// Only direct D3D11 backends can benefit from putting WGC on the probed encoder GPU.
 /// The reported LUID is per boot and comes from the successful backend probe.
 #[cfg(windows)]
+pub fn vaon12_direct_enabled() -> bool {
+    std::env::var("DISCORD2_VAON12_DIRECT").as_deref() == Ok("1") &&
+        std::env::var("DISCORD2_VAON12_NV12").as_deref() != Ok("0") &&
+        std::env::var("DISCORD2_WGC_GPU_DIRECT").as_deref() != Ok("0") &&
+        std::env::var("DISCORD2_WGC_GPU_CONVERSION").as_deref() != Ok("0") &&
+        std::env::var(ADAPTER_SELECTED_ENV).ok().and_then(|value| parse_luid(&value)).is_some()
+}
+
+#[cfg(windows)]
 pub fn capture_adapter_luid(backend: livekit::options::VideoEncoderBackend) -> Option<(i32, u32)> {
     use livekit::options::VideoEncoderBackend;
     if std::env::var("DISCORD2_WGC_GPU_ADAPTER").as_deref() == Ok("default") ||
@@ -106,6 +115,7 @@ pub fn capture_adapter_luid(backend: livekit::options::VideoEncoderBackend) -> O
     let selected_env = match backend {
         VideoEncoderBackend::Nvenc => NVENC_ADAPTER_SELECTED_ENV,
         VideoEncoderBackend::Hardware => MF_ADAPTER_SELECTED_ENV,
+        VideoEncoderBackend::Vaapi if vaon12_direct_enabled() => ADAPTER_SELECTED_ENV,
         _ => return None,
     };
     let selected = std::env::var(selected_env).ok()?;
