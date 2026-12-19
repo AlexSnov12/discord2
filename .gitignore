@@ -35,3 +35,7 @@ cookies/
 
 # Modo autoalojado (./instalar.sh): archivos del chat, copias y descargas por defecto.
 /datos/
+
+# Sitios propios de Caddy que no van al repo (infra/caddy/sitios/README.md)
+infra/caddy/sitios/*
+!infra/caddy/sitios/README.md
