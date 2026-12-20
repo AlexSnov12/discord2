@@ -5,7 +5,7 @@
 # entra por eth0 (el puerto que Docker publica en 127.0.0.1 del host) no tiene socket que lo reciba.
 # Estas reglas redirigen eth0:<puerto RTC> a <IP de tun0>:<puerto RTC>, para que el AppImage del mismo
 # PC pueda publicar en local (candidato ICE 127.0.0.1) sin pasar por la VPN. Desde internet no cambia
-# nada: LiveKit sigue anunciando solo la IP de AirVPN. Ver docs/propuesta-publicar-local.md.
+# nada: LiveKit sigue anunciando solo la IP de AirVPN. Ver docs/historico/propuesta-publicar-local.md.
 set -eu
 
 port="${AIRVPN_PORT_LIVEKIT:-}"

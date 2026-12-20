@@ -7,7 +7,7 @@ services:
     container_name: discord2-gluetun
     restart: unless-stopped
     # Antes de arrancar gluetun genera las reglas DNAT que dejan publicar en local al AppImage del
-    # mismo PC (docs/propuesta-publicar-local.md). DISCORD2_LOCAL_RTC=0 las desactiva.
+    # mismo PC (docs/historico/propuesta-publicar-local.md). DISCORD2_LOCAL_RTC=0 las desactiva.
     entrypoint: ["/local-rtc-rules.sh"]
     cap_add:
       - NET_ADMIN
@@ -92,7 +92,7 @@ services:
   livekit:
     # Fijada a v1.13.11 (R2): infra/livekit/livekit.yaml ajusta claves internas de
     # rtc.congestion_control.remote_bwe (channel_observer_*). Al actualizar, validar la
-    # configuración en modo estricto y seguir docs/mediciones-pantalla-compartida.md.
+    # configuración en modo estricto y seguir docs/historico/mediciones-pantalla-compartida.md.
     image: livekit/livekit-server:v1.13.11
     container_name: discord2-livekit
     restart: unless-stopped

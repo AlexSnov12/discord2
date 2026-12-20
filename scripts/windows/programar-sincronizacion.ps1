@@ -5,7 +5,7 @@
 
       Discord2-Iniciar       Al iniciar sesión: espera a Docker Desktop, restaura el estado del
                              disco compartido si Fedora lo dejó más nuevo y levanta el stack
-                             (scripts/esperar-docker-e-iniciar.sh -> iniciar.sh).
+                             (scripts/esperar-docker-e-iniciar.sh -> scripts/iniciar.sh).
       Discord2-GuardarEstado Cada 5 minutos: copia en caliente del estado al disco compartido
                              (sincronizar-estado.sh guardar --si-corre).
       Discord2-VigilanteApagado

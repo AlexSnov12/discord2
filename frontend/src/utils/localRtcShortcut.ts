@@ -1,5 +1,5 @@
 /**
- * Local RTC shortcut (docs/propuesta-publicar-local.md).
+ * Local RTC shortcut (docs/historico/propuesta-publicar-local.md).
  *
  * The Discord 2 LiveKit server runs on the host's PC behind gluetun and only advertises the AirVPN
  * address, so media between the server and a client on that same PC went out through the ISP, into

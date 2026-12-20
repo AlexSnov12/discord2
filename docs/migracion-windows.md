@@ -65,7 +65,7 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
    ```
    La carpeta tiene que llamarse `discord2`: así el proyecto de Compose se llama `discord2` y los
    volúmenes coinciden con los respaldos (`discord2_backend_data`, …). Comprueba que los `.sh` tienen
-   finales LF (`file iniciar.sh infra/gluetun/local-rtc-rules.sh`).
+   finales LF (`file scripts/iniciar.sh infra/gluetun/local-rtc-rules.sh`).
 4. **Secretos**: copia `secrets/.env` a `~/discord2/.env` y `secrets/cookies/` a `~/discord2/cookies/`.
    Añade al final del `.env` (cambia `d` por la letra real del disco "Almacenamiento"):
    ```env
@@ -87,10 +87,10 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
    ```
    Comprueba que existe `discord2.db` en `discord2_backend_data` y que su dueño es el uid 1000.
    Si no, corrígelo: `docker run --rm -v discord2_backend_data:/d alpine chown -R 1000:1000 /d`.
-6. **Compilar y arrancar**: `./rearmar.sh --skip-tests` (compila cada imagen por separado y hace
+6. **Compilar y arrancar**: `scripts/rearmar.sh --skip-tests` (compila cada imagen por separado y hace
    `up -d`). Si quieres pasar los tests del frontend, antes instala Node 22 en Ubuntu.
 7. **Verificar**:
-   - `./estado.sh`: todo `Up`, con gluetun `healthy`.
+   - `scripts/estado.sh`: todo `Up`, con gluetun `healthy`.
    - `docker logs discord2-gluetun`: conecta a AirVPN (servidor fijo `SERVER_NAMES`, hoy `Unurgunite`)
      y aparece `local-rtc-rules: eth0:<puerto> -> <ip>`.
    - `docker logs discord2-ddns`: actualiza o confirma la IP.
@@ -107,7 +107,7 @@ reenviados de AirVPN. Las reglas del repo están en `AGENTS.md` y `CLAUDE.md`; l
 - **No dejar corriendo a la vez el servidor de Linux y el de Windows**: comparten la clave WireGuard
   y los dominios, y se pelearían por la IP. En Linux el stack quedó detenido.
 - Si gluetun se reinicia con `docker restart` directo, los demás contenedores quedan caídos con el
-  código 128: usa `./iniciar.sh` o `docker compose up -d`.
+  código 128: usa `scripts/iniciar.sh` o `docker compose up -d`.
 - Si gluetun no conecta, puede que el servidor `SERVER_NAMES` esté caído: cambia el valor en `.env`.
   Pero entonces cambia la IP pública (la seguirá el contenedor `ddns`).
 - Si `/dev/net/tun` o `NET_ADMIN` fallan en Docker Desktop, avísame antes de improvisar.
@@ -139,8 +139,8 @@ montada (`infra/*`).
    docker login ghcr.io -u AlexSnov12
    ```
 2. Haz commit y `git push` de tus cambios. Luego compila y sube las imágenes a GHCR:
-   - Solo Docker: `./rearmar.sh --push` (admite `--skip-tests`).
-   - Docker + AppImage Linux: `./publicar.sh --push` (admite `--skip-tests` y `--force-appimage`).
+   - Solo Docker: `scripts/rearmar.sh --push` (admite `--skip-tests`).
+   - Docker + AppImage Linux: `scripts/publicar.sh --push` (admite `--skip-tests` y `--force-appimage`).
    - Con `--push` **no se levanta el stack local** para no chocar con el servidor de Windows por la
      clave WireGuard y los tokens de DNS. Si quieres levantarlo también en Linux, añade `--up`.
 3. **Comprobar visibilidad privada:** al primer push los paquetes de GHCR se crean privados por
@@ -225,7 +225,7 @@ Ayúdame paso a paso a:
 2. Preparar el comando `docker login ghcr.io -u AlexSnov12` para que yo
    mismo introduzca mi PAT classic de solo lectura (`read:packages`) en la terminal.
 3. Probar `~/discord2/scripts/actualizar.sh --dry-run` y después una ejecución real,
-   revisando `~/discord2/logs/actualizar.log` y `./estado.sh`.
+   revisando `~/discord2/logs/actualizar.log` y `scripts/estado.sh`.
 4. Registrar la tarea programada en Windows con `scripts/windows/programar-actualizacion.ps1`
    y probarla con `Start-ScheduledTask`.
 
@@ -266,7 +266,7 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
 
 ### Cómo funciona
 
-- **Arrancar** (`./iniciar.sh` → `sincronizar-estado.sh levantar`): si la copia del disco no es la
+- **Arrancar** (`scripts/iniciar.sh` → `sincronizar-estado.sh levantar`): si la copia del disco no es la
   última que este sistema sincronizó (la escribió el otro), para el backend y Caddy si corrían
   (Docker los arranca solo al encender), guarda el estado local en `.sincro/previas/`, vuelca la
   copia en los volúmenes y levanta el stack. Se compara **cada componente** (base, `uploads/`,
@@ -297,7 +297,7 @@ sincronizó por última vez; `logs/sincronizar.log` registra todo.
   escribe en `.estado/.nueva-*` y se renombra al final, así un corte no deja una copia a medias.
   Si nada cambió (hash del contenido) no escribe. Tampoco escribe si la copia del disco la cambió
   el otro sistema y aquí no se restauró: eso es un conflicto.
-- **Apagar:** `./apagar.sh` guarda tras `docker compose down`. En Fedora una unidad systemd guarda
+- **Apagar:** `scripts/apagar.sh` guarda tras `docker compose down`. En Fedora una unidad systemd guarda
   al apagar el PC. En Windows lo hace la tarea `Discord2-VigilanteApagado`
   (`scripts/windows/vigilante-apagado.ps1`): una ventana invisible que Windows avisa antes que al
   resto de aplicaciones (también antes que a Docker Desktop), retiene el apagado o reinicio con el
@@ -328,12 +328,12 @@ Instala y activa `discord2-estado-arranque.service` (restaurar y levantar al arr
 powershell -ExecutionPolicy Bypass -File \\wsl$\Ubuntu\home\<usuario>\discord2\scripts\windows\programar-sincronizacion.ps1 -Usuario <usuario>
 ```
 
-Registra `Discord2-Iniciar` (al iniciar sesión: espera a Docker Desktop y ejecuta `iniciar.sh`) y
+Registra `Discord2-Iniciar` (al iniciar sesión: espera a Docker Desktop y ejecuta `scripts/iniciar.sh`) y
 `Discord2-GuardarEstado` (cada 5 minutos). Hace falta "Start Docker Desktop when you sign in" e
 iniciar sesión automáticamente o a mano: las tareas corren en la sesión del usuario.
 
 **La primera vez en Windows** sus volúmenes tienen datos antiguos y no hay sincronización previa,
-así que `iniciar.sh` lo marcará como conflicto (no pisa nada). Para adoptar la copia de Fedora:
+así que `scripts/iniciar.sh` lo marcará como conflicto (no pisa nada). Para adoptar la copia de Fedora:
 
 ```bash
 cd ~/discord2 && scripts/sincronizar-estado.sh restaurar --detener --forzar

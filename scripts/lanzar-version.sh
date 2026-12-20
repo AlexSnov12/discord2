@@ -2,15 +2,15 @@
 # Lanza una versión nueva de Discord 2 de principio a fin, desde main:
 #   1. Integra en main las ramas indicadas con --rama (merge --no-ff).
 #   2. Sube la versión de desktop/package.json y la commitea: "chore(desktop): versión X".
-#   3. Ejecuta ./publicar.sh: tests, imágenes Docker, stack local y AppImage firmado en
-#      $RELEASES_DIR. Con --ghcr usa `publicar.sh --push --up`, que además sube las imágenes a GHCR.
+#   3. Ejecuta scripts/publicar.sh: tests, imágenes Docker, stack local y AppImage firmado en
+#      $RELEASES_DIR. Con --ghcr usa `scripts/publicar.sh --push --up`, que además sube las imágenes a GHCR.
 #   4. Mueve los Discord2-*.AppImage anteriores a $RELEASES_DIR/old-releases.
 #   5. Verifica las firmas de latest.yml y latest-linux.yml.
 #   6. Crea el tag anotado vX y, con --push, sube main y el tag a GitHub.
-# Con --sin-appimage publica solo el servidor (./rearmar.sh: imágenes Docker y stack) y no toca
+# Con --sin-appimage publica solo el servidor (scripts/rearmar.sh: imágenes Docker y stack) y no toca
 # el AppImage aunque haya cambiado desktop/ o native-client/ (p. ej. solo una URL por defecto).
 # Con --sin-publicar solo hace 1, 2 y 6 (tras pasar los tests de frontend y backend): no
-# rearma el servidor ni compila el AppImage; se publica todo junto más tarde con ./publicar.sh.
+# rearma el servidor ni compila el AppImage; se publica todo junto más tarde con scripts/publicar.sh.
 # No lanza el CI de Windows (es manual: gh workflow run, solo cuando se acuerde).
 #
 # Uso:
@@ -135,14 +135,14 @@ echo "Versión ${VERSION}"
 if [ "${SIN_PUBLICAR}" -eq 1 ]; then
   paso "Etiquetando v${VERSION}"
   git tag -a "v${VERSION}" -m "${MENSAJE:-Discord 2 v${VERSION}}"
-  echo "Sin publicar: servidor y AppImage siguen en la versión anterior (usa ./publicar.sh)."
+  echo "Sin publicar: servidor y AppImage siguen en la versión anterior (usa scripts/publicar.sh)."
   paso "Listo: v${VERSION}"
   exit 0
 fi
 
 if [ "${SIN_APPIMAGE}" -eq 1 ]; then
-  paso "Publicando solo el servidor (rearmar.sh, sin AppImage)"
-  if [ "${GHCR}" -eq 1 ]; then ./rearmar.sh --push --up; else ./rearmar.sh; fi
+  paso "Publicando solo el servidor (scripts/rearmar.sh, sin AppImage)"
+  if [ "${GHCR}" -eq 1 ]; then scripts/rearmar.sh --push --up; else scripts/rearmar.sh; fi
   paso "Etiquetando v${VERSION}"
   git tag -a "v${VERSION}" -m "${MENSAJE:-Discord 2 v${VERSION}}"
   echo "AppImage sin cambios: las apps de escritorio siguen en la versión publicada antes."
@@ -151,11 +151,11 @@ if [ "${SIN_APPIMAGE}" -eq 1 ]; then
   exit 0
 fi
 
-paso "Publicando (publicar.sh)"
+paso "Publicando (scripts/publicar.sh)"
 if [ "${GHCR}" -eq 1 ]; then
-  ./publicar.sh --push --up
+  scripts/publicar.sh --push --up
 else
-  ./publicar.sh
+  scripts/publicar.sh
 fi
 
 paso "Moviendo AppImages anteriores a old-releases"

@@ -25,7 +25,7 @@ rtc:
   # recorte con la misma ventana: con dos capas (1080p + 360p) el espectador cae a 360p/500 kbps
   # unos segundos aunque su propio REMB diga 5-10 Mbps. A través del túnel AirVPN (RTT ~170 ms,
   # pérdidas sueltas sin cola) eso saltaba varias veces por sesión. Medición y criterio en
-  # docs/mediciones-pantalla-compartida.md ("Caídas a bajo bitrate"). La caída del REMB
+  # docs/historico/mediciones-pantalla-compartida.md ("Caídas a bajo bitrate"). La caída del REMB
   # (congestión real) sigue bajando la capa igual que antes.
   congestion_control:
     enabled: true

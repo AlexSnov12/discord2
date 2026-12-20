@@ -6,7 +6,7 @@
 # reinicio del daemon), esos contenedores pierden la red y salen con código 128. Su política
 # `restart` no los recupera, porque intenta arrancarlos mientras gluetun aún no está, y
 # `depends_on.restart` solo actúa cuando el reinicio lo hace Compose. Resultado: web caída
-# hasta lanzar ./iniciar.sh a mano.
+# hasta lanzar scripts/iniciar.sh a mano.
 #
 # Con `docker restart gluetun` pasa algo peor: siguen «running» pero dentro del espacio de red
 # viejo, sin conexión.
@@ -60,10 +60,10 @@ revive() {
       # Arrancó después que gluetun: comparte su red actual, está bien.
       [ "${cstart}" \> "${gstart}" ] && continue
       log "${name} sigue en la red vieja de gluetun: reiniciándolo"
-      docker restart "${c}" >/dev/null 2>&1 || log "no se pudo reiniciar ${name}; ejecuta ./iniciar.sh"
+      docker restart "${c}" >/dev/null 2>&1 || log "no se pudo reiniciar ${name}; ejecuta scripts/iniciar.sh"
     elif [ "${state}" = "exited" ] || [ "${state}" = "created" ]; then
       log "gluetun está sano y ${name} estaba parado: arrancándolo"
-      docker start "${c}" >/dev/null 2>&1 || log "no se pudo arrancar ${name}; ejecuta ./iniciar.sh"
+      docker start "${c}" >/dev/null 2>&1 || log "no se pudo arrancar ${name}; ejecuta scripts/iniciar.sh"
     fi
   done
 }

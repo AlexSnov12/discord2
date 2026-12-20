@@ -107,7 +107,7 @@ from git history.
 12. **Real key-frame type, long GOP and NVENC rate updates (audit block E, after 2.6.5)**
     (`gop_params.h`, `vaapi_h264_encoder_wrapper.{h,cpp}`, `h264_encoder_impl.cpp` in
     `src/vaapi` and `src/nvidia`, `vaapi_encoder_factory.cpp`, `video_encoder_factory.cpp`).
-    See E1, E2, E6 and O3 in `docs/auditoria-transmision.md`.
+    See E1, E2, E6 and O3 in `docs/historico/auditoria-transmision.md`.
     - **VAAPI frame type (E2/O3).** The encoder made an IDR every 5 s of frames
       (`intra_idr_period = 300` at 60 fps) but `h264_encoder_impl.cpp` labelled frames with
       `send_key_frame`, i.e. only WebRTC's requests: those periodic IDRs went out as
@@ -218,7 +218,7 @@ from git history.
     bitrate. The next frame is forced to be an IDR.
     Optional Media Foundation functions are resolved from the system DLL at
     runtime. The existing same-codec WebRTC software fallback covers runtime
-    errors. See `docs/mediciones-pantalla-compartida.md` for verification.
+    errors. See `docs/historico/mediciones-pantalla-compartida.md` for verification.
 
 ## Windows: superficies DXGI para Media Foundation
 

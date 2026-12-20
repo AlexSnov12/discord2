@@ -48,7 +48,7 @@ describe('useRoomStore whiteboard channel', () => {
     vi.stubGlobal('WebSocket', MockWebSocket);
 
     render(<Harness />);
-    // Wait for the socket itself, not only the status text: under load (full suite, publicar.sh)
+    // Wait for the socket itself, not only the status text: under load (full suite, scripts/publicar.sh)
     // the assertion could run before the mock socket was registered.
     await waitFor(() => {
       expect(sockets.length).toBeGreaterThan(0);

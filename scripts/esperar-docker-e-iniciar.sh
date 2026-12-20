@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Espera a que Docker responda (Docker Desktop tarda en arrancar tras iniciar sesión en Windows) y
-# luego ejecuta iniciar.sh, que restaura el estado del disco compartido si toca y levanta el stack.
+# luego ejecuta scripts/iniciar.sh, que restaura el estado del disco compartido si toca y levanta el stack.
 # Lo usa la tarea "Discord2-Iniciar" de scripts/windows/programar-sincronizacion.ps1.
 # Uso: esperar-docker-e-iniciar.sh [minutos máximos de espera, por defecto 15]
 set -uo pipefail
@@ -23,8 +23,8 @@ until docker info >/dev/null 2>&1; do
 done
 # Unos segundos más: Docker Desktop responde antes de terminar de recuperar sus contenedores.
 sleep 10
-echo "$(date -Iseconds) Docker responde; ejecutando iniciar.sh"
-"${ROOT_DIR}/iniciar.sh"
+echo "$(date -Iseconds) Docker responde; ejecutando scripts/iniciar.sh"
+"${ROOT_DIR}/scripts/iniciar.sh"
 rc=$?
-echo "$(date -Iseconds) iniciar.sh terminó con código ${rc}"
+echo "$(date -Iseconds) scripts/iniciar.sh terminó con código ${rc}"
 exit "${rc}"

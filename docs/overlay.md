@@ -93,7 +93,7 @@ Temas actuales (`frontend/src/overlay/topics.ts`):
 1. Si hace falta, publica los datos desde la ventana principal: `publishOverlayTopic('mi-tema', datos)` (para estado; los valores repetidos no se reenvían) o `emitOverlayEvent('mi-evento', datos)`. Añade el tipo a `topics.ts`.
 2. Escribe el componente en `frontend/src/overlay/widgets/`. Recibe `{ feed, prefs, editing }`: lee `feed.topics['mi-tema']` o se suscribe con `feed.onEvent('mi-evento', cb)`. Con `editing` muestra un marcador `.ov-card.ov-placeholder` aunque no haya datos, para poder colocarlo.
 3. Regístralo en `widgets/index.ts` con `registerOverlayWidget({ id, title, description, defaults: { enabled, x, y, opacity, size }, Component })`. Aparecerá solo en Ajustes › Overlay, con su interruptor, opacidad, tamaño y posición arrastrable.
-4. Despliega con `./rearmar.sh`: la app de escritorio no cambia.
+4. Despliega con `scripts/rearmar.sh`: la app de escritorio no cambia.
 
 Reglas para los widgets:
 
