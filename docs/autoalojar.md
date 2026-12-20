@@ -95,13 +95,34 @@ El `docker-compose.yml` original no cambia. Es la instalación del autor, con Ai
 
 | Capa | Cuándo | Qué hace |
 | --- | --- | --- |
-| `base.yml` | Siempre | Caddyfile del modo autoalojado (`TLS_MODE`), Neko y ddns como perfiles opcionales, Neko sin GPU |
+| `base.yml` | Siempre | Caddyfile del modo autoalojado (`TLS_MODE`), ddns como perfil opcional, Neko sin GPU |
 | `red-directa.yml` | Sin VPN | Cambia gluetun por un contenedor mínimo (`discord2-red`) que comparte la red y publica los puertos; LiveKit descubre la IP pública por STUN |
 | `red-lan.yml` | Solo red local | LiveKit anuncia la IP de la LAN (`NODE_IP`) |
 | `puerto-80.yml` | «Otro dominio» | Publica el 80 para el reto HTTP-01 de Let's Encrypt |
 | `tls-cloudflare.yml` / `tls-duckdns.yml` | Con actualización de DNS | El contenedor `ddns` mantiene el registro con tu IP pública |
 | `gpu.yml` | Neko con GPU (Linux) | Monta `/dev/dri` y elige el controlador VA-API |
 | `docker-compose.windows.yml` | AirVPN en Windows/macOS | Ajustes de Docker Desktop |
+
+### Neko opcional, Caddy y red compartidos
+
+Neko es un perfil de Compose (`profiles: ["neko"]`): solo arranca con `COMPOSE_PROFILES=neko`, que el asistente escribe si lo activas. Junto al perfil van dos variables del `.env` que deben coincidir con él:
+
+- `NEKO_ENABLED` (`true` por defecto): con `false` el frontend oculta el botón y el panel, el backend no intenta crear usuarios en Neko y Caddy responde 404 a `/neko/` **sin hacer proxy a nada**. Hay que ponerla a `false` si quitas el perfil: en la red de gluetun puede escuchar otro servicio en el puerto de Neko y no debe quedar expuesto por esa ruta.
+- `NEKO_PUERTO_INTERNO` (`8080`): puerto HTTP de Neko dentro de la red compartida; lo usan Neko, Caddy y el backend. Cámbialo si otro servicio ya escucha ahí.
+
+Con AirVPN, `NEKO_FIREWALL` (vacía) evita que gluetun abra `AIRVPN_PORT_NEKO` cuando no usas Neko.
+
+Para que otro proyecto reutilice el `gluetun` y el Caddy de este compose (por ejemplo con `include:`), el `.env` ofrece mecanismos genéricos, todos vacíos por defecto:
+
+| Variable | Qué hace |
+| --- | --- |
+| `VPN_PUERTOS_EXTRA` | Lista separada por comas que se añade a `FIREWALL_VPN_INPUT_PORTS` de gluetun (puertos que entran por el túnel) |
+| `VPN_PUERTOS_INTERNOS_EXTRA` | Se añade a `FIREWALL_INPUT_PORTS`: abiertos solo hacia la red Docker, no hacia el túnel |
+| `CADDY_SITIOS_DIR` | Carpeta con los `*.caddy` extra (`./infra/caddy/sitios` por defecto; ver su README) |
+| `CADDY_HTTP3` | `false` = Caddy sirve solo HTTP/1.1 y HTTP/2 y deja libre en UDP el número de `AIRVPN_PORT_HTTPS` |
+| `AIRVPN_PORT_LIVEKIT` | Puerto de LiveKit (UDP y TCP, el mismo número); cámbialo si choca |
+
+Aplican a la instalación con AirVPN (gluetun real); en los modos sin VPN los puertos se publican con `red-directa.yml`.
 
 El asistente es Node sin dependencias (`infra/autoalojado/asistente/`). Corre dentro de un contenedor `node:22-alpine` que se borra al terminar, así que en el equipo solo hace falta Docker.
 
