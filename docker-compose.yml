@@ -34,7 +34,12 @@ services:
       # Servidor AirVPN fijo (p. ej. Unurgunite) para que la IP pública no cambie en cada reinicio.
       # Vacío = cualquiera de SERVER_COUNTRIES. Si ese servidor cae, gluetun no conecta: cambiarlo en .env.
       - SERVER_NAMES=${SERVER_NAMES:-}
-      - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT},${AIRVPN_PORT_NEKO}
+      # Puertos que entran por el túnel: HTTPS, LiveKit y, salvo que NEKO_FIREWALL esté definida y vacía
+      # (Neko apagado), el de Neko; más los de VPN_PUERTOS_EXTRA (servicios de otro compose en esta red).
+      - FIREWALL_VPN_INPUT_PORTS=${AIRVPN_PORT_HTTPS},${AIRVPN_PORT_LIVEKIT}${NEKO_FIREWALL-,${AIRVPN_PORT_NEKO}}${VPN_PUERTOS_EXTRA:+,${VPN_PUERTOS_EXTRA}}
+      # Puertos abiertos solo hacia la red Docker (no hacia el túnel): para que otros contenedores de
+      # esa red lleguen a un servicio que vive en la red de gluetun. Vacío = ninguno, como hasta ahora.
+      - FIREWALL_INPUT_PORTS=${VPN_PUERTOS_INTERNOS_EXTRA:-}
       - AIRVPN_PORT_LIVEKIT=${AIRVPN_PORT_LIVEKIT}
       - DISCORD2_LOCAL_RTC=${DISCORD2_LOCAL_RTC:-1}
       # Destinos de la LAN que los contenedores de esta red pueden alcanzar fuera de la VPN
@@ -70,9 +75,16 @@ services:
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
       - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
+      - NEKO_PUERTO_INTERNO=${NEKO_PUERTO_INTERNO:-8080}
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./infra/caddy/sitios:/etc/caddy/sitios:ro
+      # Carpeta de sitios extra (*.caddy), importada al final del Caddyfile.
+      - ${CADDY_SITIOS_DIR:-./infra/caddy/sitios}:/etc/caddy/sitios:ro
+      # /neko/: neko-true.caddy hace el proxy; neko-false.caddy responde 404 sin proxy a nada.
+      # NEKO_ENABLED debe coincidir con el perfil «neko» (COMPOSE_PROFILES). Valores: true | false.
+      - ./infra/caddy/neko-${NEKO_ENABLED:-true}.caddy:/etc/caddy/neko.caddy:ro
+      # HTTP/3 (UDP en el mismo número que AIRVPN_PORT_HTTPS). CADDY_HTTP3=false: solo h1/h2. Valores: true | false.
+      - ./infra/caddy/http3-${CADDY_HTTP3:-true}.caddy:/etc/caddy/http3.caddy:ro
       - ${RELEASES_DIR:-/mnt/media/Discord2}:/srv/releases:ro
       - caddy_data:/data
       - caddy_config:/config
@@ -102,7 +114,10 @@ services:
     volumes:
       - ./infra/livekit/livekit.yaml:/etc/livekit.yaml:ro
 
+  # Opcional: solo arranca con el perfil «neko» (COMPOSE_PROFILES=neko). Con el perfil activo deben ir
+  # NEKO_ENABLED=true (valor por defecto); sin él, NEKO_ENABLED=false y NEKO_FIREWALL= (vacía).
   neko:
+    profiles: ["neko"]
     image: m1k1o/neko:chromium
     container_name: discord2-neko
     restart: unless-stopped
@@ -117,6 +132,7 @@ services:
     devices:
       - /dev/dri:/dev/dri
     environment:
+      - NEKO_SERVER_BIND=:${NEKO_PUERTO_INTERNO:-8080}
       - NEKO_SCREEN=1280x720@30
       - NEKO_VIDEO_BITRATE=1200
       # Provider `object`: the backend creates one member per Discord 2 user (name + avatar)
@@ -154,6 +170,8 @@ services:
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
       - NEKO_URL=/neko/
+      - NEKO_ENABLED=${NEKO_ENABLED:-true}
+      - NEKO_PUERTO_INTERNO=${NEKO_PUERTO_INTERNO:-8080}
       - NEKO_PASSWORD=${NEKO_PASSWORD}
       - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
       - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}

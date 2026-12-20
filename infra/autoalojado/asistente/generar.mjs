@@ -276,6 +276,9 @@ export function valoresEnv(respuestas, { existente = {}, so = 'linux' } = {}) {
     JWT_SECRET: secretos.JWT_SECRET,
     LIVEKIT_API_KEY: secretos.LIVEKIT_API_KEY,
     LIVEKIT_API_SECRET: secretos.LIVEKIT_API_SECRET,
+    // Sin Neko: /neko/ responde 404 sin proxy (Caddy) y no se abre su puerto en el cortafuegos de gluetun.
+    NEKO_ENABLED: r.neko ? 'true' : 'false',
+    NEKO_FIREWALL: vpn && r.neko ? `,${r.puertoNeko}` : '',
     // Sin Neko el backend no intenta crear usuarios en él.
     NEKO_ADMIN_PASSWORD: r.neko ? secretos.NEKO_ADMIN_PASSWORD : '',
     AUDIO_PROXY_ENABLED: r.audioProxy ? 'true' : 'false',

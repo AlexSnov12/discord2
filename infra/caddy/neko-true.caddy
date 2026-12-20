@@ -1,0 +1,6 @@
+# /neko/ con Neko activo (NEKO_ENABLED=true): proxy al puerto interno de Neko (NEKO_PUERTO_INTERNO).
+# docker-compose.yml monta este archivo como /etc/caddy/neko.caddy, que importa el Caddyfile.
+redir /neko /neko/ 308
+handle_path /neko/* {
+	reverse_proxy 127.0.0.1:{$NEKO_PUERTO_INTERNO:8080}
+}

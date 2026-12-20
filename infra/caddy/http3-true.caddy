@@ -1,0 +1,4 @@
+# HTTP/3 activado (CADDY_HTTP3=true, por defecto): h1, h2 y h3 (UDP en el puerto de HTTPS).
+servers {
+	protocols h1 h2 h3
+}

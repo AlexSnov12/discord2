@@ -16,3 +16,17 @@ invitacion.example.com:{$AIRVPN_PORT_HTTPS} {
 ```
 
 Tras crear o editar un archivo: `docker restart discord2-caddy`.
+
+## Otra carpeta de sitios
+
+Por defecto se monta esta carpeta. Con `CADDY_SITIOS_DIR` en el `.env` se usa otra (ruta absoluta, o
+relativa a la raíz del repo); Caddy la ve siempre como `/etc/caddy/sitios` y sigue importando solo
+`*.caddy`. Útil si otro proyecto que reutiliza este Caddy guarda allí sus propios sitios.
+
+```
+CADDY_SITIOS_DIR=./infra/caddy/sitios
+```
+
+Si los sitios extra son servicios que viven en la red de `gluetun`, su puerto debe entrar por el túnel
+(`VPN_PUERTOS_EXTRA`) o ser alcanzable desde la red Docker (`VPN_PUERTOS_INTERNOS_EXTRA`): ver `.env.example`.
+Con `CADDY_HTTP3=false` Caddy sirve solo HTTP/1.1 y HTTP/2.

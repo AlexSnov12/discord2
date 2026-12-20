@@ -1,0 +1,5 @@
+# /neko/ con Neko apagado (NEKO_ENABLED=false): 404 sin proxy a nada. En la red de gluetun puede
+# escuchar otro servicio en el puerto de Neko, que no debe quedar expuesto por esta ruta.
+handle /neko /neko/* {
+	respond "Not found" 404
+}
