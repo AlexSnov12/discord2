@@ -34,6 +34,8 @@ interface ChannelSidebarProps {
   onlineUsers?: PresenceUser[];
   playlistPlaying: boolean;
   playlistCount: number;
+  /** Whether the shared Neko browser activity is enabled on this server (true by default). */
+  nekoEnabled?: boolean;
   /** Something is on in the «Cine compartido» (Jellyfin) activity. */
   jellyfinPlaying?: boolean;
   onSelectTextChannel: (channelId: number) => void;
@@ -59,6 +61,7 @@ export function ChannelSidebar({
   onlineUsers = [],
   playlistPlaying,
   playlistCount,
+  nekoEnabled = true,
   jellyfinPlaying = false,
   onSelectTextChannel,
   onJoinVoiceChannel,
@@ -135,14 +138,16 @@ export function ChannelSidebar({
             )}
           </button>
 
-          <button
-            type="button"
-            className={`channel-item ${activeView === 'neko' ? 'active' : ''}`}
-            onClick={() => onSelectView('neko')}
-          >
-            <Globe size={17} />
-            <span className="channel-name">Navegador (Neko)</span>
-          </button>
+          {nekoEnabled && (
+            <button
+              type="button"
+              className={`channel-item ${activeView === 'neko' ? 'active' : ''}`}
+              onClick={() => onSelectView('neko')}
+            >
+              <Globe size={17} />
+              <span className="channel-name">Navegador (Neko)</span>
+            </button>
+          )}
 
           <button
             type="button"

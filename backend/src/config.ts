@@ -26,6 +26,8 @@ export interface AppConfig {
   livekitInternalUrl: string;
   /** Absolute wss:// URL the browser uses to reach LiveKit, or null to let the client derive it. */
   livekitPublicUrl: string | null;
+  /** Whether the shared Neko browser activity is active (NEKO_ENABLED, true by default). */
+  nekoEnabled: boolean;
   nekoPath: string;
   nekoPassword: string | null;
   nekoAdminPassword: string | null;
@@ -200,6 +202,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const loginMaxFailuresPerUser = parseIntInRange('LOGIN_MAX_FAILURES_PER_USER', env.LOGIN_MAX_FAILURES_PER_USER, 10, 1, 10_000, errors);
   const loginFailureWindowSec = parseIntInRange('LOGIN_FAILURE_WINDOW_SEC', env.LOGIN_FAILURE_WINDOW_SEC, 15 * 60, 10, 24 * 60 * 60, errors);
   const nekoLoginTtlSec = parseIntInRange('NEKO_LOGIN_TTL_SEC', env.NEKO_LOGIN_TTL_SEC, 60, 10, 3600, errors);
+  const nekoInternalPort = parseIntInRange('NEKO_PUERTO_INTERNO', env.NEKO_PUERTO_INTERNO, 8080, 1, 65535, errors);
   const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
   const jellyfinMaxBitrate = parseIntInRange('JELLYFIN_MAX_BITRATE', env.JELLYFIN_MAX_BITRATE, 8_000_000, 500_000, 200_000_000, errors);
   const jellyfinUrl = nonEmpty(env.JELLYFIN_URL)?.replace(/\/+$/, '') ?? null;
@@ -252,10 +255,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     livekitApiSecret,
     livekitInternalUrl,
     livekitPublicUrl,
+    nekoEnabled: parseBool(env.NEKO_ENABLED, true),
     nekoPath,
     nekoPassword: nonEmpty(env.NEKO_PASSWORD),
     nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),
-    nekoInternalUrl: (nonEmpty(env.NEKO_INTERNAL_URL) ?? 'http://127.0.0.1:8080').replace(/\/+$/, ''),
+    nekoInternalUrl: (nonEmpty(env.NEKO_INTERNAL_URL) ?? `http://127.0.0.1:${nekoInternalPort}`).replace(/\/+$/, ''),
     allowedOrigins,
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',

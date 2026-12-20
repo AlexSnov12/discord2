@@ -55,7 +55,7 @@ async function call(base: string, path: string, init: RequestInit & { token?: st
 
 /** Logs in to Neko as `admin`; returns the bearer token or null. */
 async function adminToken(config: AppConfig): Promise<string | null> {
-  if (!config.nekoAdminPassword) return null;
+  if (!config.nekoEnabled || !config.nekoAdminPassword) return null;
   const login = await call(config.nekoInternalUrl, '/api/login', {
     method: 'POST',
     body: JSON.stringify({ username: 'admin', password: config.nekoAdminPassword }),
@@ -158,7 +158,7 @@ export class NekoLogins {
   /** Provisions the member with a fresh password and returns it, or null if Neko is unavailable. */
   issue(user: NekoMemberInput, avatarUrl: string | null): Promise<NekoLogin | null> {
     return this.serial(user.id, async () => {
-      if (this.closed || !this.config.nekoAdminPassword) return null;
+      if (this.closed || !this.config.nekoEnabled || !this.config.nekoAdminPassword) return null;
       const pwd = this.newPassword();
       if (!(await provisionNekoMember(this.config, user, avatarUrl, pwd))) return null;
       this.scheduleExpiry(user.id);

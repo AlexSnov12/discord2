@@ -226,6 +226,7 @@ export function useRoomStore() {
   const previousPlaceRef = useRef<{ view: ActiveView; channelId: number | null } | null>(null);
   const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<number | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
+  const [nekoEnabled, setNekoEnabled] = useState(true);
 
   const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
   const [pinsByChannel, setPinsByChannel] = useState<Record<number, ChatMessage[]>>({});
@@ -698,8 +699,16 @@ export function useRoomStore() {
               fromUsername: String(data.fromUsername ?? 'Alguien'),
               audioUrl: String(data.audioUrl ?? ''),
             });
-          } else if (type === 'brand:updated' || (type === 'hello' && data.brand)) {
-            // hello carries the brand too, so a client that was offline catches up on reconnect.
+          } else if (type === 'hello') {
+            // hello carries the brand and server feature flags so clients catch up on connect/reconnect.
+            if (data.brand) setBrand(data.brand);
+            if (typeof data.nekoEnabled === 'boolean') {
+              setNekoEnabled(data.nekoEnabled);
+              if (!data.nekoEnabled) {
+                setActiveView((current) => (current === 'neko' ? 'chat' : current));
+              }
+            }
+          } else if (type === 'brand:updated') {
             setBrand(data.brand);
           } else if (type === 'channels:updated' && Array.isArray(data.channels)) {
             const nextList = data.channels.map(normalizeChannel);
@@ -1289,6 +1298,7 @@ export function useRoomStore() {
     activeVoiceChannelId,
     activeView,
     setActiveView,
+    nekoEnabled,
     messagesByChannel,
     pinsByChannel,
     historyByChannel,

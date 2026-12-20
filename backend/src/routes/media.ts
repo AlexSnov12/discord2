@@ -123,14 +123,24 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
     const user = request.user!;
     const isAdmin = user.role === 'admin';
     const avatarUrl = avatarRef(user.id, user.avatarUrl);
+    // The answer may carry a one-time password: never cache it.
+    reply.header('cache-control', 'no-store');
+    if (!config.nekoEnabled) {
+      return {
+        enabled: false,
+        path: config.nekoPath,
+        displayName: user.displayName || user.username,
+        avatarUrl,
+        isAdmin,
+      };
+    }
     const absolute = absoluteAvatarUrl(config, avatarUrl, request.headers, request.protocol);
     const login = await nekoLogins.issue(
       { id: user.id, username: user.username, displayName: user.displayName, isAdmin, avatarUrl: absolute },
       absolute,
     );
-    // The answer carries a one-time password: never cache it.
-    reply.header('cache-control', 'no-store');
     return {
+      enabled: true,
       path: config.nekoPath,
       displayName: user.displayName || user.username,
       avatarUrl,
