@@ -141,7 +141,7 @@ export function App() {
   const markActiveChannelRead = (messageId: number) => {
     if (activeTextId !== null) store.markChannelRead(activeTextId, messageId);
   };
-  const loadOlderActive = () => (activeTextId !== null ? store.loadOlderMessages(activeTextId) : Promise.resolve([]));
+  const loadOlderActive = (before?: number) => (activeTextId !== null ? store.loadOlderMessages(activeTextId, before) : Promise.resolve([]));
   const typingActive = () => {
     if (activeTextId !== null) store.sendTyping(activeTextId);
   };
@@ -277,6 +277,7 @@ export function App() {
               historyLoaded={store.historyByChannel[activeTextChannel?.id ?? -1]?.loaded ?? false}
               hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
               onLoadOlder={loadOlderActive}
+              onHistoryFollowingLatest={store.setHistoryFollowingLatest}
               typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
               onTyping={typingActive}
             />

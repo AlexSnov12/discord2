@@ -65,6 +65,32 @@ Leyenda de esfuerzo: **B** bajo (horas), **M** medio (un día), **A** alto (vari
 | Arrastrar para responder (móvil) | B | Poco uso en escritorio |
 | Virtualizar la lista | M | Solo hace falta con miles de mensajes cargados |
 
+## Rendimiento — etapa 5.1 (Windows 10 y 11)
+
+La caché del cliente conserva los cuatro canales de texto visitados más
+recientemente (`state/chatHistoryCache.ts`). Mientras se sigue el final del
+canal activo, se guardan como máximo 300 mensajes. Los otros canales
+recordados conservan hasta 100 mensajes cada uno. Al liberar filas se marca
+que existen páginas anteriores para que puedan recuperarse del servidor con
+el cursor `before`. Los canales que salen de la caché vuelven a cargar su
+historial y fijados al abrirse; sus contadores de no leídos se mantienen.
+
+Durante una lectura deliberada del historial, el canal visible puede
+conservar temporalmente más de 300 mensajes para preservar el desplazamiento
+y los saltos a citas o fijados. Cuando se vuelve al final, se cambia de canal
+o se sale de la vista de chat, vuelve a aplicarse el límite correspondiente.
+La optimización actúa en la memoria del cliente. El historial persistente y
+las marcas de lectura del servidor se mantienen.
+
+`TextChat` usa filas memoizadas con referencias estables a las acciones. Al
+escribir en el cuadro, abrir el menú o recibir un mensaje del mismo autor,
+React puede reutilizar las filas sin volver a interpretar el Markdown ni
+renderizar sus adjuntos. Las filas afectadas por ediciones, reacciones,
+menciones, agrupación y separadores de fecha se actualizan normalmente.
+Es compatible con el desplazamiento existente y las imágenes de altura
+variable. Las mediciones de memoria y fluidez en sesiones reales quedan para
+las pruebas de rendimiento del instalador.
+
 ## Notas técnicas
 
 - `channel_reads(user_id, channel_id, last_read_id, updated_at)`: tabla nueva, se crea con `CREATE TABLE IF NOT EXISTS`;
