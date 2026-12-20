@@ -166,6 +166,7 @@ export function App() {
         onlineUsers={store.onlineUsers}
         playlistPlaying={store.playlist.isPlaying}
         playlistCount={store.playlist.queue.length}
+        nekoEnabled={store.nekoEnabled}
         jellyfinPlaying={store.jellyfin.item !== null && store.jellyfin.isPlaying}
         onSelectTextChannel={store.selectTextChannel}
         onJoinVoiceChannel={store.joinVoiceChannel}
@@ -321,7 +322,7 @@ export function App() {
             />
           )}
 
-          {store.activeView === 'neko' && (
+          {store.nekoEnabled && store.activeView === 'neko' && (
             <NekoPanel
               reactions={{
                 user: store.user,
@@ -405,7 +406,7 @@ export function App() {
                 cooldownUntil: store.stickerCooldownUntil,
                 dockTargetStreamId: playlistShown
                   ? PLAYLIST_STREAM_ID
-                  : store.activeView === 'neko'
+                  : store.nekoEnabled && store.activeView === 'neko'
                     ? NEKO_STREAM_ID
                     : store.activeView === 'jellyfin'
                       ? CINEMA_STREAM_ID

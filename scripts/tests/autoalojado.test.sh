@@ -79,12 +79,15 @@ for nombre in "${!ESCENARIOS[@]}"; do
   # Caddy valida su Caddyfile con el entorno que le daría Compose.
   if docker image inspect "${CADDY_IMG}" >/dev/null 2>&1; then
     args=()
+    neko_on="$(node -e 'console.log(require(process.argv[1]).services.backend.environment.NEKO_ENABLED ?? "true")' "${T}/${nombre}.cfg.json")"
     while IFS= read -r linea; do args+=(-e "${linea}"); done < <(node -e '
       const c=require(process.argv[1]).services.caddy;
       for (const [k,v] of Object.entries(c.environment)) console.log(`${k}=${v ?? ""}`);' "${T}/${nombre}.cfg.json")
     if docker run --rm "${args[@]}" \
       -v "${RAIZ}/infra/autoalojado/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
       -v "${RAIZ}/infra/autoalojado/caddy/tls:/etc/caddy/tls:ro" \
+      -v "${RAIZ}/infra/caddy/neko-${neko_on}.caddy:/etc/caddy/neko.caddy:ro" \
+      -v "${RAIZ}/infra/caddy/http3-true.caddy:/etc/caddy/http3.caddy:ro" \
       "${CADDY_IMG}" caddy validate --config /etc/caddy/Caddyfile >"${T}/${nombre}.caddy.log" 2>&1; then
       ok "caddy validate"
     else

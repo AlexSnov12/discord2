@@ -1221,7 +1221,7 @@ export function attachWebSocketHub(
       }
     });
 
-    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db) });
+    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db), nekoEnabled: config.nekoEnabled });
     send(client, playlistMessage());
     send(client, jellyfinMessage());
     broadcastPresence();

@@ -336,6 +336,7 @@ export const api = {
     const login = obj.login ? asRecord(obj.login) : null;
     const rawUrl = obj.url ?? obj.path ?? obj.wsPath ?? '/neko/';
     return {
+      ...(typeof obj.enabled === 'boolean' ? { enabled: obj.enabled } : {}),
       url: typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : '/neko/',
       displayName: String(obj.displayName ?? obj.username ?? ''),
       ...(typeof obj.avatarUrl === 'string' && obj.avatarUrl ? { avatarUrl: obj.avatarUrl } : {}),

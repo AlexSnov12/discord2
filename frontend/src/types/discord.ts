@@ -99,6 +99,7 @@ export interface LiveKitTokenResponse {
 }
 
 export interface NekoConfig {
+  enabled?: boolean;
   url: string;
   displayName: string;
   avatarUrl?: string | null;
@@ -200,7 +201,7 @@ export type ClientWsMessage =
     };
 
 export type ServerWsMessage =
-  | { type: 'hello'; user: User; serverNowMs?: number; brand?: unknown }
+  | { type: 'hello'; user: User; serverNowMs?: number; brand?: unknown; nekoEnabled?: boolean }
   | { type: 'chat:message'; message?: Record<string, unknown>; [key: string]: unknown }
   | { type: 'chat:deleted'; channelId: number; messageId: number }
   /** Something new in a NSFW channel this user has not accepted yet (no content, only for the unread badge). */

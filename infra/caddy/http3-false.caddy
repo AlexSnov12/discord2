@@ -1,0 +1,4 @@
+# HTTP/3 desactivado (CADDY_HTTP3=false): solo h1 y h2, así Caddy no ocupa el puerto de HTTPS en UDP.
+servers {
+	protocols h1 h2
+}

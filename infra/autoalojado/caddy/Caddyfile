@@ -8,6 +8,8 @@
 # comprueba que no se separen.
 {
 	auto_https disable_redirects
+	# HTTP/3 según CADDY_HTTP3 (http3-true.caddy / http3-false.caddy).
+	import http3.caddy
 	# El 80 de la red compartida es del contenedor frontend: el reto HTTP-01 se atiende en el 8081
 	# (compose/puerto-80.yml publica 80 -> 8081).
 	http_port 8081
@@ -27,10 +29,8 @@
 		reverse_proxy 127.0.0.1:7880
 	}
 
-	redir /neko /neko/ 308
-	handle_path /neko/* {
-		reverse_proxy 127.0.0.1:8080
-	}
+	# /neko/: proxy con Neko activo, 404 sin proxy con Neko apagado (NEKO_ENABLED); ver neko-*.caddy.
+	import neko.caddy
 
 	@allowed_downloads path /download/*.AppImage /download/*.exe /download/*.blockmap /download/latest.yml /download/latest-linux.yml
 	handle @allowed_downloads {

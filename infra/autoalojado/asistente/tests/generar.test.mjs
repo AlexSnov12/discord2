@@ -67,6 +67,8 @@ test('VPN + Jellyfin en la LAN abre su IP en el cortafuegos de gluetun', () => {
   assert.equal(env.CLOUDFLARE_ZONE_ID, 'sin-usar');
   assert.ok(!env.COMPOSE_FILE.includes('tls-cloudflare'));
   assert.equal(env.COMPOSE_PROFILES, 'neko');
+  assert.equal(env.NEKO_ENABLED, 'true');
+  assert.equal(env.NEKO_FIREWALL, ',20003');
 });
 
 test('LAN: solo IP y certificado interno; HTTP-01 publica el 80', () => {
@@ -76,6 +78,8 @@ test('LAN: solo IP y certificado interno; HTTP-01 publica el 80', () => {
   assert.ok(env.COMPOSE_FILE.endsWith('red-lan.yml'));
   assert.equal(env.NEKO_ADMIN_PASSWORD, '');
   assert.equal(env.COMPOSE_PROFILES, '');
+  assert.equal(env.NEKO_ENABLED, 'false');
+  assert.equal(env.NEKO_FIREWALL, '');
   assert.ok(capasCompose(normalizar({ red: 'directa', tls: 'http', dominio: 'x.com' })).capas.includes('infra/autoalojado/compose/puerto-80.yml'));
 });
 
