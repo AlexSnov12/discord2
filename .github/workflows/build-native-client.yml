@@ -2,7 +2,7 @@ name: Build Windows Installer (Electron + Native Media Client)
 
 on:
   # Solo manual (pestaña Actions → Run workflow): el instalador de Windows no se
-  # recompila en cada push. Linux (AppImage) se compila en local con publicar.sh.
+  # recompila en cada push. Linux (AppImage) se compila en local con scripts/publicar.sh.
   workflow_dispatch:
 
 env:

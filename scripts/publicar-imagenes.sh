@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Sube a GitHub Container Registry (GHCR) las imágenes ya compiladas de
 # caddy, backend y frontend con los tags :latest y :<sha-12>.
-# No compila imágenes; usar antes scripts/compose-build-sequential.sh (o rearmar.sh/publicar.sh --push).
+# No compila imágenes; usar antes scripts/compose-build-sequential.sh (o scripts/rearmar.sh o scripts/publicar.sh con --push).
 # Opciones:
 #   --allow-dirty  Permite subir aunque haya cambios locales sin commitear.
 #   --check        Solo comprueba que el árbol git está limpio y sale (lo usan
-#                  rearmar.sh/publicar.sh --push antes de compilar).
+#                  scripts/rearmar.sh o scripts/publicar.sh con --push antes de compilar).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

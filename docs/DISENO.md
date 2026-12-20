@@ -13,7 +13,7 @@ Archivos fuente:
 | `frontend/src/styles/mixtape.css` | Avatar disquete, `.ui-switch`, `.btn-group`, `EmptyState`, consultas de contenedor y puntos de corte |
 | `frontend/src/components/ui/EmptyState.tsx` | Estados vacíos y de carga ilustrados |
 | `frontend/src/components/Avatar.tsx` | Avatar disquete |
-| `docs/rediseno-propuestas/mixtape.html` | Maqueta de referencia |
+| `docs/historico/rediseno-propuestas/mixtape.html` | Maqueta de referencia |
 
 Orden de carga (en `main.tsx`): fuentes → `tokens.css` → `styles.css` → `mixtape.css`.
 

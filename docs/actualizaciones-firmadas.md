@@ -9,7 +9,7 @@ misma garantía. No hace falta ningún certificado de pago: la comprobación es 
 | Feed | `latest.yml` | `latest-linux.yml` |
 | Archivo | `Discord2 Setup <versión>.exe` (+ `.blockmap`) | `Discord2-<versión>.AppImage` |
 | Para compartir | el instalador | `discord2.AppImage` (copia de la última) |
-| Se publica con | `scripts/publicar-windows.sh` | `./publicar.sh` (o `scripts/publicar-linux.sh`) |
+| Se publica con | `scripts/publicar-windows.sh` | `scripts/publicar.sh` (o `scripts/publicar-linux.sh`) |
 
 Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`; ver
 `infra/caddy/Caddyfile`, que solo deja pasar `*.AppImage`, `*.exe`, `*.blockmap`, `latest.yml` y
@@ -68,7 +68,7 @@ Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`
 
 1. Sube la versión en `desktop/package.json` (cada AppImage publicada debe tener una versión
    nueva: con el mismo número, las apps que ya la tienen no se actualizan).
-2. `./publicar.sh` (o `./publicar.sh --force-appimage`). Si cambió `desktop/` o `native-client/`:
+2. `scripts/publicar.sh` (o `scripts/publicar.sh --force-appimage`). Si cambió `desktop/` o `native-client/`:
    1. comprueba antes de compilar que la clave existe y es una de `updateKeys.js`
       (`node scripts/firmar-actualizacion.js --comprobar-clave`);
    2. compila en `releases/linux/` (`scripts/build-linux-desktop.sh`, contenedor builder):

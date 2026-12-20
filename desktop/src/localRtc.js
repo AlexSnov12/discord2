@@ -1,6 +1,6 @@
 'use strict';
 
-// Local RTC shortcut (docs/propuesta-publicar-local.md): tells the renderer whether the LiveKit RTC
+// Local RTC shortcut (docs/historico/propuesta-publicar-local.md): tells the renderer whether the LiveKit RTC
 // port is being served on this machine (the Docker-published port of the Discord 2 stack), so the
 // frontend can add local ICE candidates and skip the VPN round trip.
 // Only answers for one port at a time and caches the result briefly.

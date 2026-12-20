@@ -31,7 +31,7 @@
 #   sincronizar-estado.sh levantar [args de docker compose up]
 #       restaurar --detener y después 'docker compose up -d [args]', todo bajo el mismo cerrojo.
 #       Si la restauración falla NO levanta el stack (sale con error; ver logs/sincronizar.log).
-#       Es lo que usan iniciar.sh y scripts/actualizar.sh en lugar de 'docker compose up'.
+#       Es lo que usan scripts/iniciar.sh y scripts/actualizar.sh en lugar de 'docker compose up'.
 #   sincronizar-estado.sh estado
 #       Muestra la copia del disco, la última sincronización local y si hay conflicto.
 #
