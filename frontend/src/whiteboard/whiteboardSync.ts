@@ -163,13 +163,13 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
   return new Blob([bytes], { type: mime });
 }
 
-export async function blobToDataUrl(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return `data:${blob.type || 'application/octet-stream'};base64,${btoa(bin)}`;
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('No se pudo leer la imagen'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 /** Stable colour per user id for the live cursors. */
