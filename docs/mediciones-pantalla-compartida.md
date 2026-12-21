@@ -786,6 +786,32 @@ bundle no equivalen a la memoria en ejecución. Para medir el arranque y la
 RAM reales, comparar las mismas sesiones en Windows 10 y 11 con caché fría,
 sin llamada activa y con una llamada y playlist en reproducción.
 
+### Windows: recursos multimedia del selector de stickers (etapa 5.4)
+
+El selector conserva los botones y la paginación de todas sus pestañas. Un
+`IntersectionObserver` compartido monta las imágenes y los canvas de las
+miniaturas únicamente cuando son visibles en la cuadrícula vertical o la
+franja horizontal. Al salir de la vista, se desmontan y dejan de conservar
+su propia superficie de dibujo. En Windows también se suspenden cuando la
+ventana principal se minimiza u oculta. Las animaciones se reproducen durante
+el hover o el foco de teclado y vuelven al mismo fotograma estático al salir.
+Se conserva el respaldo mediante imagen visible cuando falla el dibujo del
+fotograma estático. Al iniciar sesión se precargan solo los metadatos de los
+paquetes y favoritos.
+
+Los sonidos usan una caché LRU de hasta 30 búferes decodificados y 16 MiB de
+PCM (longitud en muestras × canales × 4 bytes). Las descargas pendientes se
+deduplican. Los sonidos demasiado grandes para la caché se reproducen sin
+retenerse para reutilización. La expulsión de la caché nunca detiene un
+sonido en reproducción ni cambia el mezclador de voces o transmisiones.
+
+Para medir la mejora, abrir un catálogo con varios cientos de stickers,
+desplazarse por él, pasar el cursor sobre varias animaciones y minimizar la
+ventana mientras se participa en una llamada. Observar CPU, memoria y GPU
+del renderer de Electron. Repetir al reproducir numerosos sonidos distintos.
+El límite de 16 MiB corresponde solo a la caché de PCM, sin incluir sonidos
+en curso, descargas pendientes ni cachés internas del navegador.
+
 ### Calidad de imagen (2.5.1)
 
 A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por

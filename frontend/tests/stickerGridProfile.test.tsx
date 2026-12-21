@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { StickerPicker, StickerThumb } from '../src/components/StickerPicker.js';
+import { preloadStickers, resetStickerPacksCache, StickerPicker, StickerThumb } from '../src/components/StickerPicker.js';
 import { PasswordChangeForm } from '../src/components/PasswordChangeForm.js';
 import { api } from '../src/api/client.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
 import { resetStickerGridSize, STICKER_GRID_STORAGE_KEY, stickerGridStorageKey } from '../src/utils/stickerGridSize.js';
+import { resetStickerFavorites } from '../src/utils/stickerFavorites.js';
 import type { StickerPack, User } from '../src/types/discord.js';
 
 const json = (body: unknown, status = 200) =>
@@ -136,6 +137,99 @@ describe('StickerThumb still frame of animated stickers', () => {
     await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
     expect(ctx.drawImage).toHaveBeenCalledTimes(2); // retried once before giving up
     expect(container.querySelector('img')).toHaveAttribute('src', '/api/stickers/cccccccc-0001/image');
+  });
+
+  it('returns to the existing still frame after hover without decoding it again', async () => {
+    stubImage();
+    const ctx = stubCanvas(255);
+    const { container } = render(<StickerThumb sticker={animated} />);
+    await waitFor(() => expect(ctx.drawImage).toHaveBeenCalledTimes(1));
+    const thumbnail = container.querySelector('.sticker-thumb')!;
+    const canvas = container.querySelector('canvas');
+    fireEvent.mouseEnter(thumbnail);
+    expect(container.querySelector('img')).not.toBeNull();
+    fireEvent.mouseLeave(thumbnail);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('canvas')).toBe(canvas);
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('only mounts images and canvases inside the viewport and releases them when hidden', async () => {
+    stubImage();
+    const ctx = stubCanvas(255);
+    let intersect!: (entries: Pick<IntersectionObserverEntry, 'target' | 'isIntersecting'>[]) => void;
+    const observe = vi.fn();
+    const unobserve = vi.fn();
+    const disconnect = vi.fn();
+    const observer = vi.fn(function (cb: typeof intersect) {
+      intersect = cb;
+      return { observe, unobserve, disconnect };
+    });
+    vi.stubGlobal('IntersectionObserver', observer);
+    const still = { ...animated, id: 'static', animated: false };
+    const pair = (active: boolean) => <><StickerThumb sticker={animated} active={active} /><StickerThumb sticker={still} active={active} /></>;
+    const { container, rerender, unmount } = render(pair(true));
+    const [first, second] = container.querySelectorAll('.sticker-thumb');
+    expect(observer).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('img, canvas')).toBeNull();
+    await act(async () => intersect([{ target: first!, isIntersecting: true }, { target: second!, isIntersecting: true }]));
+    await waitFor(() => expect(ctx.drawImage).toHaveBeenCalledTimes(1));
+    const canvas = container.querySelector('canvas')!;
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(container.querySelector('img')).not.toBeNull();
+    act(() => intersect([{ target: first!, isIntersecting: false }]));
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(canvas.width).toBe(0);
+    expect(container.querySelector('img')).not.toBeNull();
+    rerender(pair(false));
+    expect(container.querySelector('img, canvas')).toBeNull();
+    rerender(pair(true));
+    expect(container.querySelector('img')).not.toBeNull();
+    expect(container.querySelector('canvas')).toBeNull();
+    unmount();
+    expect(unobserve).toHaveBeenCalledTimes(2);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not download favorite images during login preloading', async () => {
+    resetStickerPacksCache();
+    resetStickerFavorites();
+    const listPacks = vi.spyOn(api, 'listStickers').mockResolvedValue(packs);
+    const listFavorites = vi.spyOn(api, 'listStickerFavorites').mockResolvedValue({ ids: ['fav'], stickers: [] });
+    const image = vi.fn();
+    vi.stubGlobal('Image', image);
+    preloadStickers();
+    await waitFor(() => {
+      expect(listPacks).toHaveBeenCalledTimes(1);
+      expect(listFavorites).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => undefined);
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  it('releases a pending animated thumbnail when the window becomes hidden', async () => {
+    const ctx = stubCanvas(255);
+    let finishDecode!: () => void;
+    const decode = vi.fn(() => new Promise<void>((resolve) => { finishDecode = resolve; }));
+    const release = vi.fn();
+    class SlowImage {
+      naturalWidth = 512;
+      naturalHeight = 512;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decode = decode;
+      removeAttribute = release;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', SlowImage);
+    const { container, rerender } = render(<StickerThumb sticker={animated} />);
+    await waitFor(() => expect(decode).toHaveBeenCalledTimes(1));
+    rerender(<StickerThumb sticker={animated} active={false} />);
+    expect(release).toHaveBeenCalledWith('src');
+    await act(async () => finishDecode());
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+    expect(container.querySelector('img, canvas')).toBeNull();
   });
 });
 

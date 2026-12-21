@@ -7,6 +7,7 @@ const PREFS_KEY = 'discord2.stickerSound';
 /** Marks prefs whose volume is already a curve position (older ones stored a linear gain). */
 const VOLUME_SCALE = 'perceptual';
 const MAX_CACHED_BUFFERS = 30;
+const MAX_CACHED_AUDIO_BYTES = 16 * 1024 * 1024;
 
 export interface StickerSoundPrefs {
   muted: boolean;
@@ -58,8 +59,20 @@ export function subscribeStickerSoundPrefs(listener: () => void): () => void {
 
 type AudioCtor = typeof AudioContext;
 let ctx: AudioContext | null = null;
-const buffers = new Map<string, Promise<AudioBuffer | null>>();
+const buffers = new Map<string, { buffer: AudioBuffer; bytes: number }>();
+const pendingBuffers = new Map<string, Promise<AudioBuffer | null>>();
+let cachedAudioBytes = 0;
 const playing = new Map<number, { source: AudioBufferSourceNode; gain: GainNode }>();
+
+/** Editing/removing a sound invalidates its cache without interrupting a reaction already playing. */
+export function invalidateStickerSound(stickerId: string): void {
+  const cached = buffers.get(stickerId);
+  if (cached) {
+    cachedAudioBytes -= cached.bytes;
+    buffers.delete(stickerId);
+  }
+  pendingBuffers.delete(stickerId);
+}
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -72,19 +85,40 @@ function getContext(): AudioContext | null {
 }
 
 function loadBuffer(context: AudioContext, stickerId: string): Promise<AudioBuffer | null> {
-  let pending = buffers.get(stickerId);
-  if (!pending) {
-    pending = fetch(stickerSoundUrl(stickerId), { credentials: 'include' })
-      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(String(res.status)))))
-      .then((data) => context.decodeAudioData(data))
-      .catch(() => {
-        buffers.delete(stickerId); // allow a retry on the next reaction
-        return null;
-      });
-    buffers.set(stickerId, pending);
-    if (buffers.size > MAX_CACHED_BUFFERS) buffers.delete(buffers.keys().next().value as string);
+  const cached = buffers.get(stickerId);
+  if (cached) {
+    // Refresh recency so frequently used reactions are kept in the byte budget.
+    buffers.delete(stickerId);
+    buffers.set(stickerId, cached);
+    return Promise.resolve(cached.buffer);
   }
-  return pending;
+  const pending = pendingBuffers.get(stickerId);
+  if (pending) return pending;
+
+  const request = fetch(stickerSoundUrl(stickerId), { credentials: 'include' })
+    .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(String(res.status)))))
+    .then((data) => context.decodeAudioData(data))
+    .then((buffer) => {
+      const bytes = buffer.length * buffer.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+      // A large sound can still play; only decoded buffers retained for later use
+      // count toward the cache. Eviction never touches active source nodes.
+      if (pendingBuffers.get(stickerId) === request && bytes <= MAX_CACHED_AUDIO_BYTES) {
+        buffers.set(stickerId, { buffer, bytes });
+        cachedAudioBytes += bytes;
+        for (const [id, entry] of buffers) {
+          if (cachedAudioBytes <= MAX_CACHED_AUDIO_BYTES && buffers.size <= MAX_CACHED_BUFFERS) break;
+          buffers.delete(id);
+          cachedAudioBytes -= entry.bytes;
+        }
+      }
+      return buffer;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (pendingBuffers.get(stickerId) === request) pendingBuffers.delete(stickerId);
+    });
+  pendingBuffers.set(stickerId, request);
+  return request;
 }
 
 /**
@@ -129,5 +163,7 @@ export function resetStickerSoundForTests(): void {
   ctx = null;
   prefs = null;
   buffers.clear();
+  pendingBuffers.clear();
+  cachedAudioBytes = 0;
   playing.clear();
 }
