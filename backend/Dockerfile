@@ -18,12 +18,14 @@ RUN npm run build && npm prune --omit=dev
 # ---- runtime
 FROM node:22-bookworm-slim AS runtime
 # Optional yt-dlp for the audio-only relay (AUDIO_PROXY_ENABLED=true).
+# YouTube needs a JS runtime to solve its n-challenge; yt-dlp only tries deno by default.
 ARG INSTALL_YTDLP=true
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tini curl \
  && if [ "$INSTALL_YTDLP" = "true" ]; then \
       curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux \
-      && chmod 0755 /usr/local/bin/yt-dlp; \
+      && chmod 0755 /usr/local/bin/yt-dlp \
+      && echo '--js-runtimes node' > /etc/yt-dlp.conf; \
     fi \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
