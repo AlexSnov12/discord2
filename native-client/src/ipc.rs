@@ -106,6 +106,11 @@ struct SetHiddenScreenSharesParams {
     identities: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SetScreenPreviewVisibleParams {
+    visible: bool,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct SetAudioSettingsParams {
     #[serde(default)]
@@ -440,6 +445,10 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
             Ok(ok())
         }),
         "get_input_level" => Ok(json!({ "level": client.take_input_level() })),
+        "set_screen_preview_visible" => parse_required::<SetScreenPreviewVisibleParams>(method, params).map(|p| {
+            client.set_screen_preview_visible(p.visible);
+            ok()
+        }),
         "set_voice_leveling" => parse_required::<SetVoiceLevelingParams>(method, params).map(|p| {
             client.set_voice_leveling(p.enabled);
             ok()
@@ -771,6 +780,12 @@ mod tests {
         let r = call(&c, json!({ "id": 15, "method": "set_hidden_screen_shares", "params": { "identities": ["user-2"] } })).await;
         assert_eq!(r["result"], json!({ "ok": true }));
         let r = call(&c, json!({ "id": 16, "method": "set_hidden_screen_shares", "params": {} })).await;
+        assert_eq!(r["error"]["code"], json!(-32000));
+        let r = call(&c, json!({ "id": 17, "method": "set_screen_preview_visible", "params": { "visible": false } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 18, "method": "set_screen_preview_visible", "params": { "visible": true } })).await;
+        assert_eq!(r["result"], json!({ "ok": true }));
+        let r = call(&c, json!({ "id": 19, "method": "set_screen_preview_visible", "params": {} })).await;
         assert_eq!(r["error"]["code"], json!(-32000));
     }
 

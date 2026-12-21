@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAppWindowVisible, subscribeAppWindowVisibility } from '../utils/windowVisibility.js';
 import {
   api,
   ApiError,
@@ -430,7 +431,7 @@ export function useRoomStore() {
         for (const r of reads) {
           const looking =
             viewingChannelRef.current === r.channelId &&
-            (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+            getAppWindowVisible();
           if (r.unread > 0 && !looking) next[r.channelId] = Math.max(next[r.channelId] ?? 0, r.unread);
         }
         return next;
@@ -621,7 +622,7 @@ export function useRoomStore() {
             if (typeof data.clientId === 'string' && msg.userId === userIdRef.current) settleSend(data.clientId);
             const looking =
               viewingChannelRef.current === msg.channelId &&
-              (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+              getAppWindowVisible();
             if (msg.userId !== userIdRef.current && !looking && !countedUnreadRef.current.has(msg.id)) {
               countedUnreadRef.current.add(msg.id);
               if (countedUnreadRef.current.size > 500) {
@@ -1031,7 +1032,7 @@ export function useRoomStore() {
   const setViewingTextChannel = useCallback(
     (channelId: number | null) => {
       viewingChannelRef.current = channelId;
-      if (channelId !== null && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+      if (channelId !== null && getAppWindowVisible()) {
         clearUnread(channelId);
       }
     },
@@ -1042,12 +1043,12 @@ export function useRoomStore() {
     if (typeof document === 'undefined') return;
     const onVisible = () => {
       const id = viewingChannelRef.current;
-      if (document.visibilityState !== 'hidden' && id !== null) clearUnread(id);
+      if (getAppWindowVisible() && id !== null) clearUnread(id);
     };
-    document.addEventListener('visibilitychange', onVisible);
+    const unsubscribe = subscribeAppWindowVisibility(onVisible);
     window.addEventListener('focus', onVisible);
     return () => {
-      document.removeEventListener('visibilitychange', onVisible);
+      unsubscribe();
       window.removeEventListener('focus', onVisible);
     };
   }, [clearUnread]);

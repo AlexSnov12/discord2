@@ -113,13 +113,13 @@ import {
   isViewerParticipant,
   isWindowsDesktop,
   nativeBridge,
-  onDesktopWindowVisibility,
   parseNativeParticipants,
   toNativeAudioSettings,
   type NativeBridgeEvent,
   type NativeCaptureSource,
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
+import { useAppWindowVisible } from '../utils/windowVisibility.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -741,7 +741,15 @@ export function VoiceStage({
   // Desktop window shown and not minimized. The shell disables background throttling, so
   // `document.visibilityState` (and adaptiveStream) never see a minimized window: without
   // this, the preview of your own native share kept its simulcast layer alive (audit 2, T14).
-  const desktopWindowVisibleRef = useRef(true);
+  const windowVisible = useAppWindowVisible();
+  const windowsBackground = isWindowsDesktop() && (!windowVisible || compact);
+  const desktopWindowVisibleRef = useRef(windowVisible);
+  desktopWindowVisibleRef.current = windowVisible;
+  const windowsBackgroundRef = useRef(windowsBackground);
+  windowsBackgroundRef.current = windowsBackground;
+  const previousVisibilityRef = useRef({ windowVisible, windowsBackground });
+  // Browser fallback uses autoSubscribe. Remember only the video subscriptions we paused.
+  const pausedVideoRef = useRef(new Set<RemoteTrackPublication>());
   // Latest list sent with `setHiddenScreenShares` (resent after every native join, T7).
   const hiddenScreenIdentitiesRef = useRef<string[]>([]);
   // Native mode: audio + outgoing screen share run in discord2-native-client; the browser Room
@@ -787,6 +795,8 @@ export function VoiceStage({
     const nextVideos: TrackEntry[] = [];
     const nextAudios: TrackEntry[] = [];
     const nextRemoteStreams: RemoteStreamMeta[] = [];
+    const currentRemoteVideos = new Set<RemoteTrackPublication>();
+    const background = windowsBackgroundRef.current;
 
     const trackKey = (p: Participant, pub: TrackPublication) =>
       `${p.identity}-${pub.trackSid || pub.source}`;
@@ -826,19 +836,29 @@ export function VoiceStage({
             // Our own native broadcast, received back only as a local preview: only while the
             // window can show it (T14), so with nobody else watching dynacast pauses every
             // layer and the capture rests (T2).
-            const want = desktopWindowVisibleRef.current;
+            const want = desktopWindowVisibleRef.current && !background;
             if (isDesired(remotePub) !== want && typeof remotePub.setSubscribed === 'function') {
               remotePub.setSubscribed(want);
             }
-          } else if (pub.kind === Track.Kind.Video && !hiddenTrackKeysRef.current[key]) {
+          } else if (pub.kind === Track.Kind.Video) {
             // The viewer joins with `autoSubscribe: false` so it never pulls audio;
             // subscribe explicitly to video tracks unless the user closed this stream.
-            const wantsSubscription =
-              typeof remotePub.isDesired === 'boolean'
-                ? remotePub.isDesired
-                : remotePub.isSubscribed;
-            if (!wantsSubscription && typeof remotePub.setSubscribed === 'function') {
-              remotePub.setSubscribed(true);
+            const want = !background && !hiddenTrackKeysRef.current[key];
+            if (isDesired(remotePub) !== want && typeof remotePub.setSubscribed === 'function') {
+              remotePub.setSubscribed(want);
+            }
+          }
+        }
+        if (!native && !p.isLocal && pub.kind === Track.Kind.Video) {
+          const remotePub = pub as RemoteTrackPublication;
+          currentRemoteVideos.add(remotePub);
+          const paused = pausedVideoRef.current;
+          if (typeof remotePub.setSubscribed === 'function') {
+            if (background && isDesired(remotePub) && !hiddenTrackKeysRef.current[key]) {
+              paused.add(remotePub);
+              remotePub.setSubscribed(false);
+            } else if (!background && paused.delete(remotePub) && !hiddenTrackKeysRef.current[key]) {
+              if (!isDesired(remotePub)) remotePub.setSubscribed(true);
             }
           }
         }
@@ -877,7 +897,7 @@ export function VoiceStage({
           track,
         };
         if (pub.kind === Track.Kind.Video) {
-          nextVideos.push(entry);
+          if (!background || (isLocal && !native)) nextVideos.push(entry);
         } else if (pub.kind === Track.Kind.Audio && !isLocal) {
           nextAudios.push(entry);
         }
@@ -888,6 +908,9 @@ export function VoiceStage({
       collectFrom(room.localParticipant, true);
     }
     remotes.forEach((rp) => collectFrom(rp, rp.identity === selfNativeId));
+    for (const pub of pausedVideoRef.current) {
+      if (!currentRemoteVideos.has(pub)) pausedVideoRef.current.delete(pub);
+    }
 
     setVideoTracks(nextVideos);
     setAudioTracks(nextAudios);
@@ -949,7 +972,7 @@ export function VoiceStage({
           }
           break;
         case 'screen_preview_frame':
-          if (typeof data.data_url === 'string' && data.data_url) {
+          if (!windowsBackgroundRef.current && typeof data.data_url === 'string' && data.data_url) {
             setNativePreviewUrl(data.data_url);
           }
           break;
@@ -1200,6 +1223,7 @@ export function VoiceStage({
     return () => {
       cancelled = true;
       roomRef.current = null;
+      pausedVideoRef.current.clear();
       playVoiceCue('leave');
       unsubscribeBridge?.();
       if (nativeModeRef.current) {
@@ -1638,16 +1662,21 @@ export function VoiceStage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeMode, hiddenScreenIdentitiesKey]);
 
-  // T14: follow the desktop window's real visibility (minimized / hidden to the tray).
-  useEffect(
-    () =>
-      onDesktopWindowVisibility((visible) => {
-        if (desktopWindowVisibleRef.current === visible) return;
-        desktopWindowVisibleRef.current = visible;
-        if (roomRef.current) syncRoomSnapshot(roomRef.current);
-      }),
-    [syncRoomSnapshot],
-  );
+  // Never couple background video reception to manual stream hiding: the latter controls
+  // stream audio as well. Keep the same room, camera, microphone and outgoing screen share.
+  useEffect(() => {
+    const previous = previousVisibilityRef.current;
+    previousVisibilityRef.current = { windowVisible, windowsBackground };
+    if (previous.windowVisible === windowVisible && previous.windowsBackground === windowsBackground) return;
+    if (roomRef.current) syncRoomSnapshot(roomRef.current);
+    if (windowsBackground) setNativePreviewUrl(null);
+  }, [windowVisible, windowsBackground, syncRoomSnapshot]);
+
+  useEffect(() => {
+    if (!nativeMode || !isWindowsDesktop()) return;
+    // Older native engines may not implement this optional preview-only command.
+    void nativeBridge.setScreenPreviewVisible?.(!windowsBackground).catch(() => undefined);
+  }, [nativeMode, windowsBackground]);
 
   const setStreamSubscribed = (stream: RemoteStreamMeta, subscribed: boolean) => {
     const nextHidden = { ...hiddenTrackKeysRef.current, [stream.key]: !subscribed };
@@ -1726,7 +1755,7 @@ export function VoiceStage({
     ? (videoTracks.find((t) => t.isLocal && t.source === Track.Source.ScreenShare) ?? null)
     : null;
   const visibleVideoTracks = videoTracks.filter(
-    (t) => !hiddenTrackKeys[t.key] && t !== nativeSelfScreen,
+    (t) => !windowsBackground && !hiddenTrackKeys[t.key] && t !== nativeSelfScreen,
   );
   const showLocalBroadcast = nativeMode && screenSharing;
   const hasStreams = visibleVideoTracks.length > 0 || showLocalBroadcast;
@@ -1789,13 +1818,18 @@ export function VoiceStage({
   visibleStreamIdsRef.current = visibleStreamIds;
 
   const availableStreamKeys = useMemo(() => {
-    const keys: string[] = [];
-    if (showLocalBroadcast) keys.push(LOCAL_NATIVE_STREAM_KEY);
-    for (const entry of visibleVideoTracks) {
-      keys.push(entry.key);
+    const keys = new Set<string>();
+    if (showLocalBroadcast) keys.add(LOCAL_NATIVE_STREAM_KEY);
+    for (const entry of videoTracks) {
+      if (!hiddenTrackKeys[entry.key] && entry !== nativeSelfScreen) keys.add(entry.key);
     }
-    return keys;
-  }, [showLocalBroadcast, visibleVideoTracks]);
+    // A publication survives a temporary unsubscribe. Preserve a fullscreen selection
+    // (and its audio focus) through a minimize/restore and until its video track returns.
+    for (const stream of remoteStreams) {
+      if (!hiddenTrackKeys[stream.key]) keys.add(stream.key);
+    }
+    return [...keys];
+  }, [showLocalBroadcast, videoTracks, nativeSelfScreen, remoteStreams, hiddenTrackKeys]);
 
   const {
     fullscreenStreamKey,
@@ -1815,7 +1849,8 @@ export function VoiceStage({
       ? null
       : fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY
         ? (selfIdentity ?? LOCAL_NATIVE_STREAM_KEY)
-        : (visibleVideoTracks.find((t) => t.key === fullscreenStreamKey)?.participantIdentity ?? null);
+        : (videoTracks.find((t) => t.key === fullscreenStreamKey)?.participantIdentity ??
+          remoteStreams.find((s) => s.key === fullscreenStreamKey)?.participantIdentity ?? null);
 
   const stageSize = useElementSize(stageRef, !compact);
   const effectiveStageWidth =

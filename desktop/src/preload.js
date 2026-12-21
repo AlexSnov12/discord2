@@ -14,6 +14,7 @@ const IPC = Object.freeze({
   localRtcHosts: 'discord2:local-rtc-hosts',
   deviceInfo: 'discord2:device-info',
   windowVisibility: 'discord2:window-visibility',
+  getWindowVisibility: 'discord2:get-window-visibility',
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',
   overlaySetDisplay: 'discord2:overlay-set-display',
@@ -67,6 +68,7 @@ contextBridge.exposeInMainWorld(
      * 'visible'. Returns an unsubscribe function.
      */
     onWindowVisibility: (callback) => subscribe(IPC.windowVisibility, callback),
+    getWindowVisibility: () => ipcRenderer.invoke(IPC.getWindowVisibility),
     /**
      * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
      * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.

@@ -15,6 +15,7 @@ import {
   type CSSProperties,
   type MutableRefObject,
 } from 'react';
+import { useAppWindowVisible } from '../utils/windowVisibility.js';
 import { ArrowDown, Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
@@ -508,9 +509,7 @@ export function TextChat({
   const leftChannelRef = useRef<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadingOlderRef = useRef(false);
-  const [pageVisible, setPageVisible] = useState(
-    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
-  );
+  const pageVisible = useAppWindowVisible();
   const lastTypingPingRef = useRef(0);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
 
@@ -787,13 +786,6 @@ export function TextChat({
       rows?.disconnect();
     };
   }, [channelId]);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const update = () => setPageVisible(document.visibilityState !== 'hidden');
-    document.addEventListener('visibilitychange', update);
-    return () => document.removeEventListener('visibilitychange', update);
-  }, []);
 
   // Seen the bottom: move the read marker to the newest message (after a short pause).
   // (The callback lives in a ref: a parent re-rendering must not restart the pause.)

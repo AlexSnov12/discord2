@@ -740,6 +740,30 @@ del objetivo nuevo. FFmpeg decodificó los 600 fotogramas sin errores.
 Falta validar el motor completo con
 MSVC y una llamada real, además de probar AMD y Windows 11.
 
+### Windows: consumo en segundo plano (etapa 5.2)
+
+La ventana de Electron comunica tanto su visibilidad inicial como los cambios al
+minimizar, ocultar en la bandeja y restaurar. En Windows, el frontend suspende
+la recepción de vídeo de LiveKit y las vistas previas propias mientras la ventana
+está oculta o la llamada está reducida a la barra compacta. Al regresar a la sala,
+reanuda las suscripciones de vídeo que estaban activas y respeta las transmisiones
+cerradas manualmente. El audio recibido, las publicaciones salientes, el overlay
+y la sincronización de la playlist conservan su funcionamiento.
+
+El RPC opcional `set_screen_preview_visible` controla las miniaturas de respaldo
+del motor, sin modificar el ritmo de captura ni del codificador. Se suspenden
+también el sondeo del medidor del micrófono y los temporizadores visuales de
+reacciones mientras la ventana está oculta. El chat usa la visibilidad real para
+conservar sus marcas de lectura y los contadores de mensajes pendientes.
+
+Para medir la mejora en Windows 10 y 11, usar una llamada con otra persona que
+comparta pantalla y audio. Comparar 60 s con la sala visible, 60 s minimizada y
+60 s restaurada, tomando CPU, RAM, GPU Video Decode y tráfico recibido de Electron.
+Repetir con la propia pantalla compartida y un espectador. Comprobar continuidad
+de audio y vídeo desde el equipo espectador, así como la recuperación de las vistas
+previas y los mensajes no leídos al restaurar. No hay aún mediciones de ahorro
+obtenidas con el instalador de esta etapa.
+
 ### Calidad de imagen (2.5.1)
 
 A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por

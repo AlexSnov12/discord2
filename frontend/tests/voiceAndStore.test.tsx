@@ -56,6 +56,7 @@ const bridgeMocks = vi.hoisted(() => ({
   getInputLevel: vi.fn(),
   setStreamVolume: vi.fn(),
   setHiddenScreenShares: vi.fn(),
+  setScreenPreviewVisible: vi.fn(),
   setVoiceLeveling: vi.fn(),
   setParticipantMuted: vi.fn(),
   startScreenShare: vi.fn(),
@@ -92,6 +93,7 @@ function resetBridgeMocks(available: boolean) {
   bridgeMocks.getInputLevel.mockResolvedValue(0);
   bridgeMocks.setStreamVolume.mockResolvedValue({ ok: true });
   bridgeMocks.setHiddenScreenShares.mockResolvedValue({ ok: true });
+  bridgeMocks.setScreenPreviewVisible.mockResolvedValue({ ok: true });
   bridgeMocks.setVoiceLeveling.mockResolvedValue({ ok: true });
   bridgeMocks.setParticipantMuted.mockResolvedValue({ ok: true });
   bridgeMocks.startScreenShare.mockResolvedValue({ ok: true });
@@ -586,6 +588,14 @@ describe('VoiceStage and useRoomStore integration', () => {
     const { Track, VideoQuality } = await import('livekit-client');
     resetBridgeMocks(true);
     bridgeMocks.onEvent.mockImplementation(() => () => undefined);
+    let onVisibility!: (payload: { visible: boolean }) => void;
+    vi.stubGlobal('discord2Desktop', {
+      isDesktop: true,
+      platform: 'win32',
+      getWindowVisibility: async () => ({ visible: true }),
+      onWindowVisibility: (cb: typeof onVisibility) => { onVisibility = cb; return () => undefined; },
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
 
     const makeMockPub = (kind: string, source: string, trackSid: string) => {
       const pub = {
@@ -663,9 +673,71 @@ describe('VoiceStage and useRoomStore integration', () => {
     });
     expect(peerScreenPub.setSubscribed).not.toHaveBeenCalled();
 
+    // Restoring the window must not reopen a stream that the viewer closed manually.
+    act(() => onVisibility({ visible: false }));
+    act(() => onVisibility({ visible: true }));
+    expect(peerScreenPub.isDesired).toBe(false);
+
     // Re-opening the stream explicitly subscribes again.
     fireEvent.click(screen.getByTitle('Ver esta transmisión'));
     expect(peerScreenPub.setSubscribed).toHaveBeenCalledWith(true);
+
+    // Minimize with both streams visible, without changing native audio/mute/share state.
+    bridgeMocks.setHiddenScreenShares.mockClear();
+    act(() => onVisibility({ visible: false }));
+    expect(peerScreenPub.isDesired).toBe(false);
+    expect(selfScreenPub.isDesired).toBe(false);
+    expect(bridgeMocks.setScreenPreviewVisible).toHaveBeenLastCalledWith(false);
+    expect(bridgeMocks.setHiddenScreenShares).not.toHaveBeenCalled();
+    expect(bridgeMocks.stopScreenShare).not.toHaveBeenCalled();
+    expect(bridgeMocks.setMicMuted).not.toHaveBeenCalled();
+    act(() => onVisibility({ visible: true }));
+    expect(peerScreenPub.isDesired).toBe(true);
+    expect(selfScreenPub.isDesired).toBe(true);
+    expect(bridgeMocks.setScreenPreviewVisible).toHaveBeenLastCalledWith(true);
+    expect(mockRoomConnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows browser fallback pauses only incoming video in the dock, including new tracks', async () => {
+    const { Track } = await import('livekit-client');
+    vi.stubGlobal('discord2Desktop', { isDesktop: true, platform: 'win32' });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const makePub = (kind: string, source: string, trackSid: string) => {
+      const pub = {
+        kind, source, trackSid, isMuted: false, isSubscribed: true, isDesired: true,
+        track: { attach: vi.fn(), detach: vi.fn() },
+        setSubscribed: vi.fn((sub: boolean) => { pub.isDesired = sub; pub.isSubscribed = sub; }),
+      };
+      return pub;
+    };
+    const peer = makeRemote('marta');
+    const video = makePub(Track.Kind.Video, Track.Source.ScreenShare, 'screen');
+    const audio = makePub(Track.Kind.Audio, Track.Source.ScreenShareAudio, 'audio');
+    const mic = makePub(Track.Kind.Audio, Track.Source.Microphone, 'mic');
+    peer.trackPublications.set('screen', video);
+    peer.trackPublications.set('audio', audio);
+    peer.trackPublications.set('mic', mic);
+    roomFixture.remotes = [peer];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'lk-main', url: '/livekit' });
+    const props = { channel: { id: 2, name: 'Sala', type: 'voice' as const }, onExpand: vi.fn(), onLeave: vi.fn() };
+    const { rerender } = render(<VoiceStage {...props} compact={false} />);
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    rerender(<VoiceStage {...props} compact />);
+    expect(video.isDesired).toBe(false);
+    expect(audio.setSubscribed).not.toHaveBeenCalled();
+    expect(mic.setSubscribed).not.toHaveBeenCalled();
+
+    const camera = makePub(Track.Kind.Video, Track.Source.Camera, 'camera');
+    peer.trackPublications.set('camera', camera);
+    act(() => roomFixture.instances[0]!.emit('trackPublished', camera, peer));
+    expect(camera.isDesired).toBe(false);
+    rerender(<VoiceStage {...props} compact={false} />);
+    expect(video.isDesired).toBe(true);
+    expect(camera.isDesired).toBe(true);
+    expect(audio.setSubscribed).not.toHaveBeenCalled();
+    expect(mic.setSubscribed).not.toHaveBeenCalled();
+    expect(mockRoomConnect).toHaveBeenCalledTimes(1);
+    expect(mockRoomDisconnect).not.toHaveBeenCalled();
   });
 
   it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {
