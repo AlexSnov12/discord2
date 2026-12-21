@@ -5,6 +5,7 @@ import { StickerReactionLayer, StickerSoundControl } from '../src/components/Sti
 import { StickerPicker } from '../src/components/StickerPicker.js';
 import {
   getStickerSoundPrefs,
+  invalidateStickerSound,
   playStickerSound,
   resetStickerSoundForTests,
   setStickerSoundPrefs,
@@ -16,13 +17,14 @@ interface FakeSource { buffer: unknown; start: ReturnType<typeof vi.fn>; stop: R
 let sources: FakeSource[] = [];
 let gains: Array<{ gain: { value: number } }> = [];
 let ctxCount = 0;
+let decodedLength = 48000;
 
 class FakeAudioContext {
   state = 'running';
   destination = {};
   constructor() { ctxCount++; }
   resume = vi.fn(() => Promise.resolve());
-  decodeAudioData = vi.fn(() => Promise.resolve({ duration: 1 }));
+  decodeAudioData = vi.fn(() => Promise.resolve({ duration: 1, length: decodedLength, numberOfChannels: 2 }));
   createBufferSource() {
     const s: FakeSource = { buffer: null, start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null };
     sources.push(s);
@@ -46,6 +48,7 @@ describe('sticker sounds', () => {
     sources = [];
     gains = [];
     ctxCount = 0;
+    decodedLength = 48000;
     localStorage.clear();
     resetStickerSoundForTests();
     vi.stubGlobal('AudioContext', FakeAudioContext);
@@ -72,6 +75,36 @@ describe('sticker sounds', () => {
     await playStickerSound('aaaaaaaa-0001', 1);
     expect(sources[0]!.stop).toHaveBeenCalled();
     expect(sources[1]!.stop).not.toHaveBeenCalled();
+  });
+
+  it('bounds decoded bytes, retains recently played sounds and leaves active sources alone', async () => {
+    decodedLength = 786432; // 6 MiB stereo per decoded buffer
+    await playStickerSound('a', 1);
+    await playStickerSound('b', 2);
+    await playStickerSound('a', 3); // refresh A, B becomes the oldest
+    await playStickerSound('c', 4); // 18 MiB would exceed the 16 MiB cache budget
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sources.every((source) => !source.stop.mock.calls.length)).toBe(true);
+    await playStickerSound('a', 5);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await playStickerSound('b', 6);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('deduplicates pending loads and invalidates edited sounds without stopping playback', async () => {
+    await Promise.all([playStickerSound('edited', 1), playStickerSound('edited', 2)]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    invalidateStickerSound('edited');
+    expect(sources.every((source) => !source.stop.mock.calls.length)).toBe(true);
+    await playStickerSound('edited', 3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('plays sounds larger than the cache budget without retaining them', async () => {
+    decodedLength = 3 * 1024 * 1024;
+    expect(await playStickerSound('large', 1)).toBe(true);
+    expect(await playStickerSound('large', 2)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('does nothing when muted or at zero volume, and survives fetch/decode failures', async () => {

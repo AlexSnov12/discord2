@@ -589,6 +589,10 @@ function setupIpc() {
     if (isTrustedSender(event)) openServerSetup();
   });
   ipcMain.handle(IPC.deviceInfo, (event) => (isTrustedSender(event) ? getDeviceInfo() : null));
+  ipcMain.handle(IPC.getWindowVisibility, (event) => {
+    if (!isTrustedSender(event) || !mainWindow || mainWindow.isDestroyed()) return null;
+    return { visible: mainWindow.isVisible() && !mainWindow.isMinimized() };
+  });
   setupOverlayIpc();
   const isLocalRtcPort = createLocalRtcProber();
   ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {

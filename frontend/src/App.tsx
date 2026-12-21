@@ -1,14 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
 import { TextChat } from './components/TextChat.js';
 import { NsfwGate } from './components/NsfwGate.js';
-import { VoiceStage } from './components/VoiceStage.js';
-import { NekoPanel } from './components/NekoPanel.js';
-import { JellyfinPanel } from './components/JellyfinPanel.js';
-import { PlaylistPanel } from './components/PlaylistPanel.js';
-import { ProfileSettingsModal } from './components/ProfileSettingsModal.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
 import { preloadStickers, resetStickerPacksCache } from './components/StickerPicker.js';
 import { StickerReactionLayer } from './components/StickerReactionLayer.js';
@@ -24,6 +19,28 @@ import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { EmptyState } from './components/ui/EmptyState.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
+import { deferPanel } from './components/ui/deferPanel.js';
+
+// Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
+// tree positions below while navigating between views, including while playing in the dock.
+const VoiceStage = deferPanel<ComponentProps<typeof import('./components/VoiceStage.js').VoiceStage>>(
+  () => import('./components/VoiceStage.js').then((m) => ({ default: m.VoiceStage })),
+  'la sala de voz', { compact: (props) => props.compact, close: (props) => props.onLeave() },
+);
+const PlaylistPanel = deferPanel<ComponentProps<typeof import('./components/PlaylistPanel.js').PlaylistPanel>>(
+  () => import('./components/PlaylistPanel.js').then((m) => ({ default: m.PlaylistPanel })),
+  'la playlist', { compact: (props) => props.background },
+);
+const NekoPanel = deferPanel<NonNullable<ComponentProps<typeof import('./components/NekoPanel.js').NekoPanel>>>(
+  () => import('./components/NekoPanel.js').then((m) => ({ default: m.NekoPanel })), 'el navegador compartido',
+);
+const JellyfinPanel = deferPanel<ComponentProps<typeof import('./components/JellyfinPanel.js').JellyfinPanel>>(
+  () => import('./components/JellyfinPanel.js').then((m) => ({ default: m.JellyfinPanel })), 'el cine',
+);
+const ProfileSettingsModal = deferPanel<ComponentProps<typeof import('./components/ProfileSettingsModal.js').ProfileSettingsModal>>(
+  () => import('./components/ProfileSettingsModal.js').then((m) => ({ default: m.ProfileSettingsModal })),
+  'la configuración', { modal: true, close: (props) => props.onClose() },
+);
 
 export function App() {
   const store = useRoomStore();
@@ -141,7 +158,7 @@ export function App() {
   const markActiveChannelRead = (messageId: number) => {
     if (activeTextId !== null) store.markChannelRead(activeTextId, messageId);
   };
-  const loadOlderActive = () => (activeTextId !== null ? store.loadOlderMessages(activeTextId) : Promise.resolve([]));
+  const loadOlderActive = (before?: number) => (activeTextId !== null ? store.loadOlderMessages(activeTextId, before) : Promise.resolve([]));
   const typingActive = () => {
     if (activeTextId !== null) store.sendTyping(activeTextId);
   };
@@ -278,6 +295,7 @@ export function App() {
               historyLoaded={store.historyByChannel[activeTextChannel?.id ?? -1]?.loaded ?? false}
               hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
               onLoadOlder={loadOlderActive}
+              onHistoryFollowingLatest={store.setHistoryFollowingLatest}
               typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
               onTyping={typingActive}
             />

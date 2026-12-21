@@ -9,6 +9,7 @@ import {
   setStickerSoundPrefs,
   subscribeStickerSoundPrefs,
 } from '../utils/stickerSound.js';
+import { useWindowsUiVisible } from '../utils/windowVisibility.js';
 
 export const REACTION_DISPLAY_MS = 4000;
 export const REACTION_LEAVE_MS = 350;
@@ -32,16 +33,18 @@ export function randomReactionSpot(random: () => number = Math.random): { x: num
 /** Whole seconds left until `until` (epoch ms), re-rendering while a cooldown is active. */
 export function useCooldownSeconds(until: number): number {
   const [now, setNow] = useState(() => Date.now());
+  const visible = useWindowsUiVisible();
   useEffect(() => {
-    if (until <= Date.now()) return;
+    if (!visible) return;
     setNow(Date.now());
+    if (until <= Date.now()) return;
     const timer = setInterval(() => {
       const t = Date.now();
       setNow(t);
       if (t >= until) clearInterval(timer);
     }, 250);
     return () => clearInterval(timer);
-  }, [until]);
+  }, [until, visible]);
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
 

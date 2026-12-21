@@ -3751,6 +3751,8 @@ button.chat-image-wrap {
 
 .sticker-cell {
   aspect-ratio: 1;
+  width: 100%;
+  min-width: 0;
   padding: 0.2rem;
   display: grid;
   place-items: center;
@@ -3776,6 +3778,24 @@ button.chat-image-wrap {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.sticker-thumb {
+  position: absolute;
+  inset: 0.2rem;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.sticker-thumb > img,
+.sticker-thumb > canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.sticker-thumb-still-hidden {
+  visibility: hidden;
 }
 
 .sticker-empty,

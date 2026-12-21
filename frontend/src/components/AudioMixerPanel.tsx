@@ -9,6 +9,7 @@ import {
 } from '../utils/stickerSound.js';
 import { getMicLevelSource, subscribeMicLevelSource } from '../utils/micProcessor.js';
 import { isBoosted, sliderPercent, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
+import { useWindowsUiVisible } from '../utils/windowVisibility.js';
 
 interface MixerRowProps {
   id: string;
@@ -38,12 +39,14 @@ function MixerRow({ id, label, hint, value, max = 1, onChange }: MixerRowProps) 
 /** Polls the registered microphone level source (~12 times per second) while mounted. */
 function useMicLevel(): number | null {
   const source = useSyncExternalStore(subscribeMicLevelSource, getMicLevelSource, getMicLevelSource);
+  const visible = useWindowsUiVisible();
   const [level, setLevel] = useState<number | null>(null);
   const shown = useRef(0);
 
   useEffect(() => {
-    if (!source) {
+    if (!source || !visible) {
       setLevel(null);
+      shown.current = 0;
       return;
     }
     let cancelled = false;
@@ -69,7 +72,7 @@ function useMicLevel(): number | null {
       cancelled = true;
       clearInterval(t);
     };
-  }, [source]);
+  }, [source, visible]);
 
   return level;
 }

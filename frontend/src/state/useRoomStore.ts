@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAppWindowVisible, subscribeAppWindowVisibility } from '../utils/windowVisibility.js';
 import {
   api,
   ApiError,
@@ -23,6 +24,8 @@ import { INITIAL_JELLYFIN, normalizeJellyfinState, type JellyfinState, type Jell
 import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
+import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
+export type { ChannelHistory } from './chatHistoryCache.js';
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard' | 'jellyfin';
 
@@ -170,13 +173,6 @@ export const HISTORY_PAGE = 50;
 /** How long a "X está escribiendo…" ping lasts without a new one. */
 export const TYPING_TTL_MS = 6000;
 
-export interface ChannelHistory {
-  /** The latest page has been loaded at least once. */
-  loaded: boolean;
-  /** There are older messages on the server than the oldest one loaded. */
-  hasMore: boolean;
-}
-
 /** Login/register error text; 429 = too many failed attempts (backend rate limit). */
 function authErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.status === 429) {
@@ -227,10 +223,42 @@ export function useRoomStore() {
   const [activeVoiceChannelId, setActiveVoiceChannelId] = useState<number | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [nekoEnabled, setNekoEnabled] = useState(true);
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+  const activeChannelRef = useRef<number | null>(null);
+  activeChannelRef.current = activeChannelId;
+  const followingLatestRef = useRef<number | null>(null);
 
-  const [messagesByChannel, setMessagesByChannel] = useState<Record<number, ChatMessage[]>>({});
-  const [pinsByChannel, setPinsByChannel] = useState<Record<number, ChatMessage[]>>({});
-  const [historyByChannel, setHistoryByChannel] = useState<Record<number, ChannelHistory>>({});
+  const [chatHistory, setChatHistory] = useState(emptyChatHistoryCache);
+  const { messages: messagesByChannel, pins: pinsByChannel, history: historyByChannel } = chatHistory;
+  const setMessagesByChannel = useCallback((update: (prev: Record<number, ChatMessage[]>) => Record<number, ChatMessage[]>) => {
+    setChatHistory((prev) => {
+      const messages = update(prev.messages);
+      return messages === prev.messages ? prev : { ...prev, messages };
+    });
+  }, []);
+  const setPinsByChannel = useCallback((update: (prev: Record<number, ChatMessage[]>) => Record<number, ChatMessage[]>) => {
+    const active = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+    setChatHistory((prev) => {
+      const pins = update(prev.pins);
+      return pins === prev.pins ? prev : limitChatHistory({ ...prev, pins }, active, false);
+    });
+  }, []);
+  const applyHistoryLimit = useCallback(() => {
+    const active = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+    const following = active !== null && followingLatestRef.current === active;
+    setChatHistory((prev) => limitChatHistory(prev, active, following));
+  }, []);
+  const setHistoryFollowingLatest = useCallback((channelId: number, following: boolean) => {
+    if (!following) {
+      if (followingLatestRef.current === channelId) followingLatestRef.current = null;
+      return;
+    }
+    if (activeChannelRef.current !== channelId || activeViewRef.current !== 'chat') return;
+    if (followingLatestRef.current === channelId) return;
+    followingLatestRef.current = channelId;
+    applyHistoryLimit();
+  }, [applyHistoryLimit]);
   /** Last message read per text channel (persisted on the server, per user). */
   const [lastReadByChannel, setLastReadByChannel] = useState<Record<number, number>>({});
   /** The first read-state request has finished (successfully or not). */
@@ -241,6 +269,8 @@ export function useRoomStore() {
   const lastReadRef = useRef(lastReadByChannel);
   lastReadRef.current = lastReadByChannel;
   const loadingOlderRef = useRef<Map<number, Promise<ChatMessage[]>>>(new Map());
+  const loadingLatestRef = useRef<Map<number, Promise<void>>>(new Map());
+  const pinRequestsRef = useRef<Map<number, object>>(new Map());
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
   const [playlistJoined, setPlaylistJoined] = useState(false);
@@ -273,11 +303,8 @@ export function useRoomStore() {
   userIdRef.current = user?.id ?? null;
 
   const wsRef = useRef<WebSocket | null>(null);
-  const loadedChannelsRef = useRef<Set<number>>(new Set());
   const activeVoiceRef = useRef<number | null>(null);
   activeVoiceRef.current = activeVoiceChannelId;
-  const activeChannelRef = useRef<number | null>(null);
-  activeChannelRef.current = activeChannelId;
   /** Chat sends waiting for the server's ack, by clientId. */
   const pendingSendsRef = useRef<Map<string, PendingSend>>(new Map());
 
@@ -297,62 +324,96 @@ export function useRoomStore() {
     [settleSend],
   );
 
-  const loadMessages = useCallback(async (channelId: number) => {
+  const loadMessages = useCallback((channelId: number): Promise<void> => {
     // Nothing of a NSFW channel is requested until its warning has been accepted.
-    if (!canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId)) return;
-    try {
-      const history = await api.getChannelMessages(channelId);
-      loadedChannelsRef.current.add(channelId);
-      const cached = messagesRef.current[channelId] ?? [];
-      const keepsOlder = history.length > 0 && cached.some((m) => m.id < history[0]!.id);
-      setHistoryByChannel((prev) => ({
-        ...prev,
-        [channelId]: {
-          loaded: true,
-          hasMore: keepsOlder ? (prev[channelId]?.hasMore ?? true) : history.length >= HISTORY_PAGE,
-        },
-      }));
-      setMessagesByChannel((prev) => ({
-        ...prev,
-        [channelId]: mergeHistory(prev[channelId], history),
-      }));
-      api
-        .getChannelPins(channelId)
-        .then((pins) => setPinsByChannel((prev) => ({ ...prev, [channelId]: pins })))
-        .catch(() => undefined);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'No se pudo cargar el historial del canal';
-      setAppError(msg);
-    }
-  }, []);
+    if (!canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId)) return Promise.resolve();
+    const running = loadingLatestRef.current.get(channelId);
+    if (running) return running;
+    const userId = userIdRef.current;
+    const valid = (): boolean => userId !== null && userIdRef.current === userId &&
+      loadingLatestRef.current.get(channelId) === job &&
+      canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId);
+    const job: Promise<void> = api.getChannelMessages(channelId)
+      .then((page) => {
+        if (!valid()) return;
+        const active = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+        const following = active !== null && followingLatestRef.current === active;
+        setChatHistory((prev) => {
+          if (channelId !== active && !prev.recent.includes(channelId)) return prev;
+          const cached = prev.messages[channelId] ?? [];
+          const keepsOlder = page.length > 0 && cached.some((m) => m.id < page[0]!.id);
+          return limitChatHistory({
+            ...prev,
+            messages: { ...prev.messages, [channelId]: mergeHistory(cached, page) },
+            history: { ...prev.history, [channelId]: {
+              loaded: true,
+              hasMore: keepsOlder ? (prev.history[channelId]?.hasMore ?? true) : page.length >= HISTORY_PAGE,
+            } },
+          }, active, following);
+        });
+        // Pin requests must not keep the history fetch locked after its page
+        // arrived. A cold channel can be reopened even if its pins are slow.
+        const token = {};
+        pinRequestsRef.current.set(channelId, token);
+        void api.getChannelPins(channelId).then((pins) => {
+          if (userIdRef.current === userId && pinRequestsRef.current.get(channelId) === token &&
+              canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId)) {
+            setPinsByChannel((prev) => ({ ...prev, [channelId]: pins }));
+          }
+        }).catch(() => undefined).finally(() => {
+          if (pinRequestsRef.current.get(channelId) === token) pinRequestsRef.current.delete(channelId);
+        });
+      })
+      .catch((err: unknown) => {
+        if (valid()) setAppError(err instanceof Error ? err.message : 'No se pudo cargar el historial del canal');
+      })
+      .finally(() => {
+        if (loadingLatestRef.current.get(channelId) === job) loadingLatestRef.current.delete(channelId);
+      });
+    loadingLatestRef.current.set(channelId, job);
+    return job;
+  }, [setPinsByChannel]);
 
   /** Loads the page of history before the oldest loaded message; resolves with that page. */
-  const loadOlderMessages = useCallback((channelId: number): Promise<ChatMessage[]> => {
+  const loadOlderMessages = useCallback((channelId: number, before?: number): Promise<ChatMessage[]> => {
     const running = loadingOlderRef.current.get(channelId);
     if (running) return running;
-    const oldest = messagesRef.current[channelId]?.[0]?.id;
+    const oldest = before ?? messagesRef.current[channelId]?.[0]?.id;
     if (oldest === undefined) return Promise.resolve([]);
-    const job = api
+    if (!canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId)) return Promise.resolve([]);
+    if (followingLatestRef.current === channelId) followingLatestRef.current = null;
+    const userId = userIdRef.current;
+    const valid = (): boolean => userId !== null && userIdRef.current === userId &&
+      loadingOlderRef.current.get(channelId) === job &&
+      canViewChannel(channelsRef.current, nsfwAcceptedRef.current, channelId);
+    const job: Promise<ChatMessage[]> = api
       .getChannelMessages(channelId, oldest)
       .then((page) => {
-        setHistoryByChannel((prev) => ({
-          ...prev,
-          [channelId]: { loaded: true, hasMore: page.length >= HISTORY_PAGE },
-        }));
-        if (page.length > 0) {
-          setMessagesByChannel((prev) => {
-            const existing = prev[channelId] ?? [];
-            const known = new Set(existing.map((m) => m.id));
-            return { ...prev, [channelId]: [...page.filter((m) => !known.has(m.id)), ...existing] };
-          });
-        }
+        if (!valid()) return [];
+        const active = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+        setChatHistory((prev) => {
+          // Never revive a channel evicted while its page was in flight.
+          const existing = prev.messages[channelId];
+          if (!existing || (channelId !== active && !prev.recent.includes(channelId))) return prev;
+          // A reconnect, eviction, or new history window may have moved this
+          // frontier while the request was in flight. Avoid inserting a gap.
+          if (existing[0]?.id !== oldest) return prev;
+          const known = new Set(existing.map((m) => m.id));
+          return limitChatHistory({
+            ...prev,
+            messages: page.length ? { ...prev.messages, [channelId]: [...page.filter((m) => !known.has(m.id)), ...existing] } : prev.messages,
+            history: { ...prev.history, [channelId]: { loaded: true, hasMore: page.length >= HISTORY_PAGE } },
+          }, active, false);
+        });
         return page;
       })
       .catch((err: unknown) => {
-        setAppError(err instanceof Error ? err.message : 'No se pudo cargar el historial anterior');
+        if (valid()) setAppError(err instanceof Error ? err.message : 'No se pudo cargar el historial anterior');
         return [] as ChatMessage[];
       })
-      .finally(() => loadingOlderRef.current.delete(channelId));
+      .finally(() => {
+        if (loadingOlderRef.current.get(channelId) === job) loadingOlderRef.current.delete(channelId);
+      });
     loadingOlderRef.current.set(channelId, job);
     return job;
   }, []);
@@ -371,7 +432,7 @@ export function useRoomStore() {
         for (const r of reads) {
           const looking =
             viewingChannelRef.current === r.channelId &&
-            (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+            getAppWindowVisible();
           if (r.unread > 0 && !looking) next[r.channelId] = Math.max(next[r.channelId] ?? 0, r.unread);
         }
         return next;
@@ -446,12 +507,10 @@ export function useRoomStore() {
       setChannels([]);
       setActiveChannelId(null);
       setActiveVoiceChannelId(null);
-      setMessagesByChannel({});
+      setChatHistory(emptyChatHistoryCache());
       setOnlineUsers([]);
       setPlaylist(INITIAL_PLAYLIST);
       setPlaylistJoined(false);
-      setPinsByChannel({});
-      setHistoryByChannel({});
       setLastReadByChannel({});
       setReadStatesLoaded(false);
       setTypingByChannel({});
@@ -459,7 +518,11 @@ export function useRoomStore() {
       setNsfwAccepted(new Set());
       setNsfwAcksLoaded(false);
       previousPlaceRef.current = null;
-      loadedChannelsRef.current.clear();
+      loadingLatestRef.current.clear();
+      loadingOlderRef.current.clear();
+      pinRequestsRef.current.clear();
+      followingLatestRef.current = null;
+      countedUnreadRef.current.clear();
       clearChatDrafts();
       return;
     }
@@ -471,14 +534,20 @@ export function useRoomStore() {
     void refreshNsfwAcks();
   }, [user, refreshChannels, refreshReadStates, refreshNsfwAcks]);
 
-  // Load message history when activeChannelId changes
+  // Visiting a channel makes it most recent; switching away releases its older pages.
   useEffect(() => {
-    if (!user || activeChannelId === null) return;
+    if (activeView !== 'chat' || followingLatestRef.current !== activeChannelId) followingLatestRef.current = null;
+    applyHistoryLimit();
+  }, [activeChannelId, activeView, applyHistoryLimit]);
+
+  // Load message history when an uncached or stale channel becomes active.
+  useEffect(() => {
+    if (!user || activeView !== 'chat' || activeChannelId === null) return;
     if (!canViewChannel(channels, nsfwAccepted, activeChannelId)) return;
-    if (!loadedChannelsRef.current.has(activeChannelId)) {
+    if (!historyByChannel[activeChannelId]?.loaded) {
       void loadMessages(activeChannelId);
     }
-  }, [user, activeChannelId, channels, nsfwAccepted, loadMessages]);
+  }, [user, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
 
   // WebSocket lifecycle with exponential backoff (stops on 4001 unauthorized)
   useEffect(() => {
@@ -513,8 +582,14 @@ export function useRoomStore() {
           feedback('reconnect');
           // Whatever happened while offline (new, edited, deleted messages) was not pushed to us:
           // re-read the channel on screen and let the others reload when opened again.
-          const current = activeChannelRef.current;
-          loadedChannelsRef.current = new Set();
+          const current = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+          loadingLatestRef.current.clear();
+          loadingOlderRef.current.clear();
+          pinRequestsRef.current.clear();
+          setChatHistory((prev) => ({
+            ...prev,
+            history: Object.fromEntries(Object.entries(prev.history).map(([id, state]) => [id, { ...state, loaded: false }])),
+          }));
           if (current !== null) void loadMessages(current);
           void refreshReadStates();
         }
@@ -548,7 +623,7 @@ export function useRoomStore() {
             if (typeof data.clientId === 'string' && msg.userId === userIdRef.current) settleSend(data.clientId);
             const looking =
               viewingChannelRef.current === msg.channelId &&
-              (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+              getAppWindowVisible();
             if (msg.userId !== userIdRef.current && !looking && !countedUnreadRef.current.has(msg.id)) {
               countedUnreadRef.current.add(msg.id);
               if (countedUnreadRef.current.size > 500) {
@@ -562,15 +637,23 @@ export function useRoomStore() {
               if (!list?.some((t) => t.userId === msg.userId)) return prev;
               return { ...prev, [msg.channelId]: list.filter((t) => t.userId !== msg.userId) };
             });
-            setMessagesByChannel((prev) => {
-              const existing = prev[msg.channelId] ?? [];
+            const active = activeViewRef.current === 'chat' ? activeChannelRef.current : null;
+            const following = active !== null && followingLatestRef.current === active;
+            setChatHistory((prev) => {
+              // An unopened/evicted channel still receives its unread badge, but
+              // its actual messages remain available from the server on demand.
+              if (msg.channelId !== active && !prev.recent.includes(msg.channelId)) return prev;
+              const existing = prev.messages[msg.channelId] ?? [];
               if (existing.some((m) => m.id === msg.id)) {
                 return prev;
               }
-              return {
+              if (prev.history[msg.channelId]?.loaded && existing[0] && msg.id < existing[0].id) return prev;
+              const next = [...existing, msg];
+              if (existing.at(-1) && msg.id < existing.at(-1)!.id) next.sort((a, b) => a.id - b.id);
+              return limitChatHistory({
                 ...prev,
-                [msg.channelId]: [...existing, msg],
-              };
+                messages: { ...prev.messages, [msg.channelId]: next },
+              }, active, following);
             });
           } else if (type === 'chat:activity') {
             // New message in a NSFW channel not accepted yet: only the unread badge, never content.
@@ -583,6 +666,9 @@ export function useRoomStore() {
               !countedUnreadRef.current.has(messageId)
             ) {
               countedUnreadRef.current.add(messageId);
+              if (countedUnreadRef.current.size > 500) {
+                countedUnreadRef.current = new Set([...countedUnreadRef.current].slice(-200));
+              }
               setUnreadByChannel((prev) => ({ ...prev, [channelId]: (prev[channelId] ?? 0) + 1 }));
               feedback('message');
             }
@@ -723,11 +809,13 @@ export function useRoomStore() {
                 for (const id of newlyNsfw) delete next[id];
                 return next;
               };
-              for (const id of newlyNsfw) loadedChannelsRef.current.delete(id);
+              for (const id of newlyNsfw) {
+                loadingLatestRef.current.delete(id);
+                loadingOlderRef.current.delete(id);
+                pinRequestsRef.current.delete(id);
+              }
               setNsfwAccepted((prev) => new Set([...prev].filter((id) => !newlyNsfw.includes(id))));
-              setMessagesByChannel(drop);
-              setPinsByChannel(drop);
-              setHistoryByChannel(drop);
+              setChatHistory((prev) => forgetChatChannels(prev, newlyNsfw));
               setTypingByChannel(drop);
             }
             setChannels(nextList);
@@ -749,6 +837,10 @@ export function useRoomStore() {
           } else if (type === 'channel:deleted') {
             const deletedId = Number(data.channelId ?? data.id ?? 0);
             if (deletedId) {
+              loadingLatestRef.current.delete(deletedId);
+              loadingOlderRef.current.delete(deletedId);
+              pinRequestsRef.current.delete(deletedId);
+              setChatHistory((prev) => forgetChatChannels(prev, [deletedId]));
               setChannels((prev) => {
                 const next = prev.filter((c) => c.id !== deletedId);
                 setActiveChannelId((current) => {
@@ -949,7 +1041,7 @@ export function useRoomStore() {
   const setViewingTextChannel = useCallback(
     (channelId: number | null) => {
       viewingChannelRef.current = channelId;
-      if (channelId !== null && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+      if (channelId !== null && getAppWindowVisible()) {
         clearUnread(channelId);
       }
     },
@@ -960,18 +1052,16 @@ export function useRoomStore() {
     if (typeof document === 'undefined') return;
     const onVisible = () => {
       const id = viewingChannelRef.current;
-      if (document.visibilityState !== 'hidden' && id !== null) clearUnread(id);
+      if (getAppWindowVisible() && id !== null) clearUnread(id);
     };
-    document.addEventListener('visibilitychange', onVisible);
+    const unsubscribe = subscribeAppWindowVisibility(onVisible);
     window.addEventListener('focus', onVisible);
     return () => {
-      document.removeEventListener('visibilitychange', onVisible);
+      unsubscribe();
       window.removeEventListener('focus', onVisible);
     };
   }, [clearUnread]);
 
-  const activeViewRef = useRef(activeView);
-  activeViewRef.current = activeView;
   const selectTextChannel = useCallback((channelId: number) => {
     const here = activeChannelRef.current;
     if (activeViewRef.current !== 'chat' || here !== channelId) {
@@ -1303,6 +1393,7 @@ export function useRoomStore() {
     pinsByChannel,
     historyByChannel,
     loadOlderMessages,
+    setHistoryFollowingLatest,
     lastReadByChannel,
     readStatesLoaded,
     markChannelRead,

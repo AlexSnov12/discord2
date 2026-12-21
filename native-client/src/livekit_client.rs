@@ -31,7 +31,7 @@ use livekit::webrtc::prelude::{AudioSourceOptions, I420Buffer, VideoFrame, Video
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use serde::Serialize;
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
@@ -342,6 +342,8 @@ pub struct LiveKitClient {
     /// `screen_share_audio` is not subscribed, like Discord, which only plays a
     /// stream's audio while you watch it. Kept across rooms; the UI resends it.
     hidden_screen_audio: HiddenScreenAudio,
+    /// Visibility of the UI that consumes fallback thumbnails, independent of the sender.
+    screen_preview_visible: watch::Sender<bool>,
     /// Lets background tasks (room events, video pump) run end-of-session
     /// cleanup on the client without keeping it alive.
     weak_self: Weak<Self>,
@@ -361,6 +363,7 @@ impl LiveKitClient {
             share_generation: AtomicU64::new(0),
             events_tx,
             hidden_screen_audio: HiddenScreenAudio::default(),
+            screen_preview_visible: watch::channel(true).0,
             weak_self: weak_self.clone(),
         });
         let device_events = client.events_tx.clone();
@@ -377,6 +380,17 @@ impl LiveKitClient {
     /// Subscribes to [`MediaEvent`] notifications.
     pub fn subscribe(&self) -> broadcast::Receiver<MediaEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Pause/resume local thumbnails without changing capture or publishing state.
+    pub fn set_screen_preview_visible(&self, visible: bool) {
+        self.screen_preview_visible.send_if_modified(|current| {
+            if *current == visible {
+                return false;
+            }
+            *current = visible;
+            true
+        });
     }
 
     /// Current connection / media state (never blocks on LiveKit I/O).
@@ -878,6 +892,7 @@ impl LiveKitClient {
             video_source.clone(),
             self.events_tx.clone(),
             config.preview_frames,
+            self.screen_preview_visible.subscribe(),
             config.rest.clone(),
         );
         let weak_client = self.weak_self.clone();
@@ -1732,7 +1747,7 @@ impl WindowsPreviewWorker {
                 let mut reader = livekit::webrtc::native::DxgiPreviewReader::default();
                 let prefer_gpu = std::env::var("DISCORD2_WGC_GPU_PREVIEW").as_deref() != Ok("0");
                 while !slot.is_closed() && !results.is_closed() {
-                    let Some(frame) = slot.take(std::time::Duration::from_millis(250)) else {
+                    let Some(frame) = slot.take(std::time::Duration::from_secs(60)) else {
                         continue;
                     };
                     if slot.is_closed() || results.is_closed() {
@@ -1751,6 +1766,10 @@ impl WindowsPreviewWorker {
 
     fn submit(&self, frame: Arc<CapturedI420Frame>) {
         self.input.put(frame);
+    }
+
+    fn clear_pending(&self) {
+        let _ = self.input.take(std::time::Duration::ZERO);
     }
 }
 
@@ -1808,6 +1827,7 @@ async fn run_video_pump(
     video_source: NativeVideoSource,
     events_tx: broadcast::Sender<MediaEvent>,
     preview_frames: bool,
+    mut preview_visible: watch::Receiver<bool>,
     rest: CaptureRest,
 ) {
     let mut last_preview = tokio::time::Instant::now() - PREVIEW_INTERVAL;
@@ -1829,6 +1849,7 @@ async fn run_video_pump(
     idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut rest_rx = rest.subscribe();
     let mut resting = *rest_rx.borrow_and_update();
+    let mut preview_watch_open = true;
 
     loop {
         let frame = tokio::select! {
@@ -1870,6 +1891,38 @@ async fn run_video_pump(
                 }
                 continue;
             }
+            changed = preview_visible.changed(), if preview_frames && preview_watch_open => {
+                if changed.is_err() {
+                    preview_watch_open = false;
+                    continue;
+                }
+                let visible = *preview_visible.borrow_and_update();
+                if visible {
+                    // The capture may be idle on a static screen. Refresh the local
+                    // thumbnail immediately without requesting another encoder frame.
+                    if let Some(prev) = last_frame.as_ref() {
+                        #[cfg(target_os = "windows")]
+                        if let Some(worker) = &preview_worker {
+                            if preview_results.is_some() {
+                                worker.submit(Arc::clone(prev));
+                            }
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        if let Some((width, height, data_url)) =
+                            encode_i420_preview_bmp_data_url(prev, PREVIEW_MAX_WIDTH)
+                        {
+                            let _ = events_tx.send(MediaEvent::ScreenPreviewFrame { width, height, data_url });
+                        }
+                        last_preview = tokio::time::Instant::now();
+                    }
+                } else {
+                    #[cfg(target_os = "windows")]
+                    if let Some(worker) = &preview_worker {
+                        worker.clear_pending();
+                    }
+                }
+                continue;
+            }
             result = async {
                 match preview_results.as_mut() {
                     Some(receiver) => receiver.recv().await,
@@ -1877,7 +1930,9 @@ async fn run_video_pump(
                 }
             } => {
                 if let Some((width, height, data_url)) = result {
-                    let _ = events_tx.send(MediaEvent::ScreenPreviewFrame { width, height, data_url });
+                    if *preview_visible.borrow() {
+                        let _ = events_tx.send(MediaEvent::ScreenPreviewFrame { width, height, data_url });
+                    }
                 } else {
                     preview_results = None;
                 }
@@ -1899,6 +1954,7 @@ async fn run_video_pump(
         last_sent = tokio::time::Instant::now();
 
         if preview_frames
+            && *preview_visible.borrow()
             && events_tx.receiver_count() > 0
             && last_preview.elapsed() >= PREVIEW_INTERVAL
         {
