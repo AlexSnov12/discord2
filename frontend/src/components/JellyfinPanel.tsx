@@ -36,7 +36,7 @@ import { computeExpectedPosition, formatTimeSec } from '../utils/playlistSync.js
 import { planCinemaSync } from '../utils/cinemaSync.js';
 import { sliderToGain } from '../utils/volumeCurve.js';
 import { EmptyState } from './ui/EmptyState.js';
-import { PanelReactButton, type PanelReactions } from './NekoPanel.js';
+import { PanelReactButton, type PanelReactions } from './PanelReactButton.js';
 import { VolumeSlider } from './ui/VolumeSlider.js';
 
 const PAGE = 100;

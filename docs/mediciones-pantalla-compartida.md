@@ -764,6 +764,28 @@ de audio y vídeo desde el equipo espectador, así como la recuperación de las 
 previas y los mensajes no leídos al restaurar. No hay aún mediciones de ahorro
 obtenidas con el instalador de esta etapa.
 
+### Windows: carga inicial de módulos (etapa 5.3)
+
+El cliente web carga la sala de voz (incluido LiveKit), la playlist, el cine,
+el navegador compartido y la configuración al abrir cada panel. Cada módulo
+tiene su propio límite de carga y error de React. La sala y la playlist
+conservan su posición en el árbol mientras la sesión o reproducción sigue
+activa, también al navegar a otro panel que aún está cargando.
+
+El punto de entrada del overlay carga solo su interfaz y componentes
+compartidos. La inicialización de RTC local, audio y estado de la aplicación
+queda en `AppEntry.tsx`, exclusivo de la ventana principal. Vite deja la
+agrupación de LiveKit al import dinámico de la sala para evitar que una
+dependencia compartida arrastre ese paquete al arranque.
+
+En la compilación web local de esta etapa, el manifiesto de Vite confirma
+343 KB de JavaScript minificado en la ruta inicial de la aplicación y 177 KB
+en la del overlay (sin contar CSS ni fuentes). El módulo de voz, que ocupa
+691 KB minificados, se descarga al entrar en la sala. Los tamaños del
+bundle no equivalen a la memoria en ejecución. Para medir el arranque y la
+RAM reales, comparar las mismas sesiones en Windows 10 y 11 con caché fría,
+sin llamada activa y con una llamada y playlist en reproducción.
+
 ### Calidad de imagen (2.5.1)
 
 A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por

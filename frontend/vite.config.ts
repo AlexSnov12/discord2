@@ -66,8 +66,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
+          // Let the dynamic VoiceStage import own LiveKit; a manual LiveKit chunk can
+          // pull shared runtime helpers into it and preload it from the entry/overlay.
           react: ['react', 'react-dom'],
-          livekit: ['livekit-client', '@livekit/components-react'],
         },
       },
     },
