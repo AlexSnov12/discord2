@@ -4,7 +4,9 @@ import { TextChat } from '../src/components/TextChat.js';
 import { api } from '../src/api/client.js';
 import { clearChatDrafts } from '../src/state/chatDrafts.js';
 import { useRoomStore } from '../src/state/useRoomStore.js';
+import { ACTIVE_HISTORY_LIMIT, CACHED_CHANNEL_LIMIT, INACTIVE_HISTORY_LIMIT } from '../src/state/chatHistoryCache.js';
 import { mentionsUser, renderChatText } from '../src/utils/chatMarkdown.js';
+import * as markdown from '../src/utils/chatMarkdown.js';
 import type { ChatMessage } from '../src/types/discord.js';
 
 const channel = { id: 1, name: 'general', type: 'text' as const };
@@ -63,6 +65,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   clearChatDrafts();
+});
+
+describe('chat render performance', () => {
+  it('does not parse unchanged message rows again while typing in the composer', () => {
+    const parse = vi.spyOn(markdown, 'renderChatText');
+    renderChat([msg({ id: 1 }), msg({ id: 2, content: '**otro**' })]);
+    const calls = parse.mock.calls.length;
+    expect(calls).toBeGreaterThanOrEqual(2);
+    fireEvent.change(screen.getByRole('textbox', { name: /mensaje para/i }), { target: { value: 'hola' } });
+    expect(parse).toHaveBeenCalledTimes(calls);
+  });
+
+  it('protects older pages while scrolling, and releases them when returning to the end', () => {
+    const { feed } = fakeScrollGeometry();
+    const onHistoryFollowingLatest = vi.fn();
+    renderChat([msg({ id: 1 }), msg({ id: 2 })], { onHistoryFollowingLatest });
+    expect(onHistoryFollowingLatest).toHaveBeenLastCalledWith(1, true);
+    feed().scrollTop = 350;
+    fireEvent.scroll(feed());
+    expect(onHistoryFollowingLatest).toHaveBeenLastCalledWith(1, false);
+    fireEvent.click(screen.getByRole('button', { name: /ir al final/i }));
+    expect(onHistoryFollowingLatest).toHaveBeenLastCalledWith(1, true);
+  });
 });
 
 describe('chat markdown', () => {
@@ -346,6 +371,71 @@ describe('useRoomStore read state and typing', () => {
       act(() => this.onmessage?.({ data: JSON.stringify(data) }));
     }
   }
+
+  it('bounds recent history, reloads released pages and preserves unread counts for evicted channels', async () => {
+    MockWebSocket.sockets = [];
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.spyOn(api, 'me').mockResolvedValue({ id: 1, username: 'alex', role: 'member' });
+    const channels = Array.from({ length: CACHED_CHANNEL_LIMIT + 1 }, (_, i) => ({ ...channel, id: i + 1, name: `canal-${i + 1}` }));
+    vi.spyOn(api, 'listChannels').mockResolvedValue(channels);
+    vi.spyOn(api, 'getReadStates').mockResolvedValue([]);
+    vi.spyOn(api, 'getChannelPins').mockImplementation(async (channelId) => [msg({ id: channelId * 1000 + 1, channelId })]);
+    const serverMessages = new Map(channels.map(({ id: channelId }) => [channelId,
+      Array.from({ length: 400 }, (_, i) => msg({ id: channelId * 1000 + i + 1, channelId }))]));
+    const getMessages = vi.spyOn(api, 'getChannelMessages').mockImplementation(async (channelId, before) =>
+      (serverMessages.get(channelId) ?? []).filter((m) => before === undefined || m.id < before).slice(-50));
+    const { result } = renderHook(() => useRoomStore());
+    await waitFor(() => expect(result.current.historyByChannel[1]?.loaded).toBe(true));
+
+    // Deliberate backscroll can keep the historical view intact, even past the live-tail limit.
+    for (let i = 0; i < 7; i += 1) await act(async () => { await result.current.loadOlderMessages(1); });
+    await act(async () => { await result.current.loadOlderMessages(1); });
+    expect(result.current.messagesByChannel[1]).toHaveLength(400);
+    expect(result.current.historyByChannel[1]?.hasMore).toBe(false);
+    act(() => result.current.setHistoryFollowingLatest(1, true));
+    expect(result.current.messagesByChannel[1]).toHaveLength(ACTIVE_HISTORY_LIMIT);
+    expect(result.current.historyByChannel[1]?.hasMore).toBe(true);
+    const socket = MockWebSocket.sockets[MockWebSocket.sockets.length - 1]!;
+    act(() => result.current.setViewingTextChannel(1));
+    const live = msg({ id: 1401, channelId: 1 });
+    serverMessages.get(1)!.push(live);
+    socket.emit({ type: 'chat:message', message: live });
+    expect(result.current.messagesByChannel[1]).toHaveLength(ACTIVE_HISTORY_LIMIT);
+    expect(result.current.messagesByChannel[1]!.at(-1)?.id).toBe(1401);
+    const oldest = result.current.messagesByChannel[1]![0]!.id;
+    await act(async () => { await result.current.loadOlderMessages(1); });
+    expect(getMessages).toHaveBeenLastCalledWith(1, oldest);
+    expect(result.current.messagesByChannel[1]![0]!.id).toBe(oldest - 50);
+
+    act(() => result.current.selectTextChannel(2));
+    await waitFor(() => expect(result.current.historyByChannel[2]?.loaded).toBe(true));
+    act(() => result.current.setViewingTextChannel(2));
+    expect(result.current.messagesByChannel[1]).toHaveLength(INACTIVE_HISTORY_LIMIT);
+    const incoming = msg({ id: 1402, channelId: 1 });
+    serverMessages.get(1)!.push(incoming);
+    socket.emit({ type: 'chat:message', message: incoming });
+    expect(result.current.messagesByChannel[1]).toHaveLength(INACTIVE_HISTORY_LIMIT);
+    expect(result.current.messagesByChannel[1]!.at(-1)?.id).toBe(1402);
+    for (let id = 3; id <= CACHED_CHANNEL_LIMIT + 1; id += 1) {
+      act(() => result.current.selectTextChannel(id));
+      await waitFor(() => expect(result.current.historyByChannel[id]?.loaded).toBe(true));
+    }
+    expect(Object.keys(result.current.messagesByChannel)).toHaveLength(CACHED_CHANNEL_LIMIT);
+    expect(result.current.messagesByChannel[1]).toBeUndefined();
+    expect(result.current.historyByChannel[1]).toBeUndefined();
+    expect(result.current.pinsByChannel[1]).toBeUndefined();
+    const second = msg({ id: 1403, channelId: 1 });
+    serverMessages.get(1)!.push(second);
+    socket.emit({ type: 'chat:message', message: second });
+    expect(result.current.messagesByChannel[1]).toBeUndefined();
+    expect(result.current.unreadByChannel[1]).toBe(2);
+    act(() => result.current.selectTextChannel(1));
+    await waitFor(() => expect(result.current.historyByChannel[1]?.loaded).toBe(true));
+    expect(getMessages).toHaveBeenLastCalledWith(1);
+    expect(result.current.messagesByChannel[1]).toHaveLength(50);
+    expect(result.current.messagesByChannel[1]!.at(-1)?.id).toBe(1403);
+    expect(Object.keys(result.current.messagesByChannel)).toHaveLength(CACHED_CHANNEL_LIMIT);
+  });
 
   it('seeds unread counts from the server, pages history, marks read and tracks typing', async () => {
     MockWebSocket.sockets = [];

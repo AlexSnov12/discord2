@@ -23,7 +23,6 @@ import {
 } from "lucide-react";
 import { api, stickerImageUrl } from "../api/client.js";
 import {
-  getStickerFavoriteIds,
   refreshStickerFavorites,
   setStickerFavorite as setFavoriteSticker,
   useStickerFavorites,
@@ -36,6 +35,8 @@ import {
 } from "../utils/stickerGridSize.js";
 import { StickerCreator } from "./StickerCreator.js";
 import type { StickerInfo, StickerPack, User } from "../types/discord.js";
+import { useWindowsUiVisible } from "../utils/windowVisibility.js";
+import { invalidateStickerSound } from "../utils/stickerSound.js";
 
 interface StickerPickerProps {
   user: User | null;
@@ -60,6 +61,35 @@ function canvasHasInk(ctx: CanvasRenderingContext2D, size: number): boolean {
   }
 }
 
+// One observer for all open pickers. The viewport intersection also clips each
+// thumbnail against its scrolling grid (including the horizontal call bar).
+const thumbnailListeners = new Map<Element, (visible: boolean) => void>();
+let thumbnailObserver: IntersectionObserver | null = null;
+
+function observeThumbnail(node: Element, listener: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    listener(true);
+    return () => undefined;
+  }
+  if (!thumbnailObserver) {
+    const observer = new IntersectionObserver((entries) => {
+      if (thumbnailObserver !== observer) return;
+      for (const entry of entries) thumbnailListeners.get(entry.target)?.(entry.isIntersecting);
+    });
+    thumbnailObserver = observer;
+  }
+  thumbnailListeners.set(node, listener);
+  thumbnailObserver.observe(node);
+  return () => {
+    thumbnailObserver?.unobserve(node);
+    thumbnailListeners.delete(node);
+    if (thumbnailListeners.size === 0) {
+      thumbnailObserver?.disconnect();
+      thumbnailObserver = null;
+    }
+  };
+}
+
 /**
  * Animated stickers show a single still frame (drawn once on a canvas) so a grid of dozens
  * of animations does not burn CPU; the real animation plays only while hovered/focused.
@@ -69,23 +99,60 @@ function canvasHasInk(ctx: CanvasRenderingContext2D, size: number): boolean {
  * the result is checked, retried once on the next frame, and if it is still blank the plain
  * `<img>` is shown instead. `resolution` changes redraw the still at the new cell size.
  */
-export function StickerThumb({ sticker, resolution = 0 }: { sticker: StickerInfo; resolution?: number }) {
-  const [live, setLive] = useState(false);
-  const [stillFailed, setStillFailed] = useState(false);
+export function StickerThumb({ sticker, resolution = 0, active = true }: { sticker: StickerInfo; resolution?: number; active?: boolean }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [intersecting, setIntersecting] = useState(() => typeof IntersectionObserver === "undefined");
+  const [failedSticker, setFailedSticker] = useState<string | null>(null);
+  const thumbRef = useRef<HTMLSpanElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animated = sticker.animated;
+  const visible = active && intersecting;
+  const live = visible && animated && (hovered || focused);
+  const stillFailed = failedSticker === sticker.id;
 
   useEffect(() => {
-    if (!animated || live || stillFailed) return;
+    const thumb = thumbRef.current;
+    if (!thumb) return;
+    return observeThumbnail(thumb, setIntersecting);
+  }, []);
+
+  useEffect(() => {
+    const button = thumbRef.current?.closest("button");
+    if (!button || !animated) return;
+    // Preserve keyboard previews without leaving an animation running merely
+    // because a mouse click gave the button focus.
+    const focus = () => setFocused(button.matches(":focus-visible"));
+    const blur = () => setFocused(false);
+    if (document.activeElement === button) focus();
+    button.addEventListener("focus", focus);
+    button.addEventListener("blur", blur);
+    return () => {
+      button.removeEventListener("focus", focus);
+      button.removeEventListener("blur", blur);
+    };
+  }, [animated]);
+
+  useEffect(() => {
+    if (!visible) setHovered(false);
+  }, [visible]);
+
+  useEffect(() => {
+    if (!animated || !visible || stillFailed) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext?.("2d") ?? null;
     if (!canvas || !ctx) {
-      setStillFailed(true);
+      setFailedSticker(sticker.id);
       return;
     }
     let cancelled = false;
     let raf = 0;
     const img = new Image();
+    const releaseImage = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute?.("src");
+    };
     const paint = (): boolean => {
       const dpr = window.devicePixelRatio || 1;
       const size = Math.min(512, Math.max(72, Math.round((canvas.clientWidth || 72) * dpr)));
@@ -96,14 +163,23 @@ export function StickerThumb({ sticker, resolution = 0 }: { sticker: StickerInfo
       const scale = Math.min(size / nw, size / nh);
       const w = nw * scale;
       const h = nh * scale;
-      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-      return canvasHasInk(ctx, size);
+      try {
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        return canvasHasInk(ctx, size);
+      } catch {
+        return false;
+      }
     };
     const finish = () => {
       if (cancelled) return;
-      if (paint()) return;
+      if (paint()) {
+        releaseImage();
+        return;
+      }
       raf = window.requestAnimationFrame(() => {
-        if (!cancelled && !paint()) setStillFailed(true);
+        if (cancelled) return;
+        if (!paint()) setFailedSticker(sticker.id);
+        releaseImage();
       });
     };
     img.onload = () => {
@@ -111,30 +187,34 @@ export function StickerThumb({ sticker, resolution = 0 }: { sticker: StickerInfo
       if (typeof img.decode === "function") img.decode().then(finish, finish);
       else finish();
     };
-    img.onerror = () => !cancelled && setStillFailed(true);
+    img.onerror = () => {
+      if (!cancelled) setFailedSticker(sticker.id);
+      releaseImage();
+    };
     img.src = stickerImageUrl(sticker.id);
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(raf);
+      releaseImage();
+      canvas.width = 0;
+      canvas.height = 0;
     };
-  }, [animated, live, stillFailed, sticker.id, resolution]);
+  }, [animated, visible, stillFailed, sticker.id, resolution]);
 
-  if (!animated || live || stillFailed) {
-    return (
-      <img
-        src={stickerImageUrl(sticker.id)}
-        alt=""
-        loading="lazy"
-        draggable={false}
-      />
-    );
-  }
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      onMouseEnter={() => setLive(true)}
-    />
+    <span
+      ref={thumbRef}
+      className="sticker-thumb"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {visible && animated && !stillFailed && (
+        <canvas ref={canvasRef} aria-hidden="true" className={live ? "sticker-thumb-still-hidden" : undefined} />
+      )}
+      {visible && (!animated || live || stillFailed) && (
+        <img src={stickerImageUrl(sticker.id)} alt="" loading="lazy" decoding="async" draggable={false} />
+      )}
+    </span>
   );
 }
 
@@ -160,16 +240,10 @@ function fetchPacks(): Promise<StickerPack[]> {
   return packsLoading;
 }
 
-/** Warms the picker after login: packs, favorites and the favorite images. */
+/** Warm metadata after login; media is loaded by thumbnails when they enter view. */
 export function preloadStickers(): void {
   void fetchPacks().catch(() => undefined);
-  void refreshStickerFavorites().then(() => {
-    for (const id of getStickerFavoriteIds()) {
-      const img = new Image();
-      img.decoding = "async";
-      img.src = stickerImageUrl(id);
-    }
-  });
+  void refreshStickerFavorites();
 }
 
 /** Test helper: forget the cached packs. */
@@ -215,6 +289,7 @@ export function StickerPicker({
   layout = "popover",
 }: StickerPickerProps) {
   const isBar = layout === "bar";
+  const thumbnailsActive = useWindowsUiVisible();
   const gridSize = useStickerGridSize(layout);
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
@@ -327,6 +402,7 @@ export function StickerPicker({
       return;
     try {
       await api.deleteStickerPack(pack.id);
+      for (const sticker of pack.stickers) invalidateStickerSound(sticker.id);
       await load();
     } catch (err) {
       setError(
@@ -343,6 +419,7 @@ export function StickerPicker({
     setError(null);
     try {
       await api.putStickerSound(selectedId, file);
+      invalidateStickerSound(selectedId);
       await Promise.all([load(), loadMine()]);
     } catch (err) {
       setError(
@@ -357,6 +434,7 @@ export function StickerPicker({
     if (!selectedId) return;
     try {
       await api.deleteStickerSound(selectedId);
+      invalidateStickerSound(selectedId);
       await Promise.all([load(), loadMine()]);
     } catch (err) {
       setError(
@@ -434,6 +512,7 @@ export function StickerPicker({
     if (!selectedMine || !window.confirm(`¿Borrar el sticker "${selectedMine.name ?? "Sticker"}" para todos?`)) return;
     try {
       await api.deleteSticker(selectedMine.id);
+      invalidateStickerSound(selectedMine.id);
       setSelectedId(null);
       await Promise.all([loadMine(), refreshStickerFavorites()]);
     } catch (err) {
@@ -507,7 +586,7 @@ export function StickerPicker({
           editable && editSounds ? setSelectedId(s.id) : onPick(s)
         }
       >
-        <StickerThumb sticker={s} resolution={GRID_RESOLUTION[gridSize]} />
+        <StickerThumb sticker={s} resolution={GRID_RESOLUTION[gridSize]} active={thumbnailsActive} />
         {s.hasSound && (
           <Volume2
             size={12}

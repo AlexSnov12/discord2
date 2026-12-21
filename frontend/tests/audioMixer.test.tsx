@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanBrowserDevices, nativeDeviceOptions, resolveSavedDevice } from '../src/utils/audioDevices.js';
 import { micNeedsProcessor, setMicLevelSource } from '../src/utils/micProcessor.js';
 import { getListeningPrefs, resetListeningPrefsCache } from '../src/utils/listeningPrefs.js';
@@ -81,6 +81,28 @@ describe('micrófono', () => {
 
     await act(async () => setMicLevelSource(() => 0.95));
     expect(await screen.findByRole('meter')).toHaveClass('is-hot');
+  });
+
+  it('en Windows deja de consultar el nivel al minimizar y lo reanuda al restaurar', async () => {
+    let visibility!: (payload: { visible: boolean }) => void;
+    vi.stubGlobal('discord2Desktop', {
+      isDesktop: true,
+      platform: 'win32',
+      onWindowVisibility: (cb: typeof visibility) => { visibility = cb; return () => undefined; },
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+    const source = vi.fn(() => 0.1);
+    setMicLevelSource(source);
+    render(<MicLevelMeter />);
+    await act(async () => vi.advanceTimersByTimeAsync(160));
+    expect(source.mock.calls.length).toBeGreaterThan(1);
+    act(() => visibility({ visible: false }));
+    const previousCalls = source.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(source).toHaveBeenCalledTimes(previousCalls);
+    await act(async () => visibility({ visible: true }));
+    expect(source).toHaveBeenCalledTimes(previousCalls + 1);
   });
 });
 

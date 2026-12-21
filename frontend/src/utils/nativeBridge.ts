@@ -187,6 +187,7 @@ export interface DesktopShellApi {
   openServerSetup?: () => void;
   getDeviceInfo?: () => Promise<DesktopDeviceInfo | null>;
   onWindowVisibility?: (cb: (payload: unknown) => void) => () => void;
+  getWindowVisibility?: () => Promise<unknown>;
 }
 
 /** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */
@@ -263,6 +264,17 @@ export function onDesktopWindowVisibility(cb: (visible: boolean) => void): () =>
     const visible = (payload as { visible?: unknown } | null)?.visible;
     if (typeof visible === 'boolean') cb(visible);
   });
+}
+
+/** Initial visibility for pages that load after the shell has hidden its window. */
+export async function getDesktopWindowVisibility(): Promise<boolean | null> {
+  try {
+    const payload = await getDesktopApi()?.getWindowVisibility?.();
+    const visible = (payload as { visible?: unknown } | null)?.visible;
+    return typeof visible === 'boolean' ? visible : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -509,6 +521,10 @@ export class NativeBridgeClient {
    */
   setHiddenScreenShares(identities: string[]): Promise<unknown> {
     return this.request('set_hidden_screen_shares', { identities });
+  }
+
+  setScreenPreviewVisible(visible: boolean): Promise<unknown> {
+    return this.request('set_screen_preview_visible', { visible });
   }
 
   startScreenShare(opts: NativeScreenShareOptions = {}): Promise<{ audio_active?: boolean } | undefined> {

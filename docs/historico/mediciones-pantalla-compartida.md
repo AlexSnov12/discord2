@@ -740,6 +740,106 @@ del objetivo nuevo. FFmpeg decodificó los 600 fotogramas sin errores.
 Falta validar el motor completo con
 MSVC y una llamada real, además de probar AMD y Windows 11.
 
+### Windows: consumo en segundo plano (etapa 5.2)
+
+La ventana de Electron comunica tanto su visibilidad inicial como los cambios al
+minimizar, ocultar en la bandeja y restaurar. En Windows, el frontend suspende
+la recepción de vídeo de LiveKit y las vistas previas propias mientras la ventana
+está oculta o la llamada está reducida a la barra compacta. Al regresar a la sala,
+reanuda las suscripciones de vídeo que estaban activas y respeta las transmisiones
+cerradas manualmente. El audio recibido, las publicaciones salientes, el overlay
+y la sincronización de la playlist conservan su funcionamiento.
+
+El RPC opcional `set_screen_preview_visible` controla las miniaturas de respaldo
+del motor, sin modificar el ritmo de captura ni del codificador. Se suspenden
+también el sondeo del medidor del micrófono y los temporizadores visuales de
+reacciones mientras la ventana está oculta. El chat usa la visibilidad real para
+conservar sus marcas de lectura y los contadores de mensajes pendientes.
+
+Para medir la mejora en Windows 10 y 11, usar una llamada con otra persona que
+comparta pantalla y audio. Comparar 60 s con la sala visible, 60 s minimizada y
+60 s restaurada, tomando CPU, RAM, GPU Video Decode y tráfico recibido de Electron.
+Repetir con la propia pantalla compartida y un espectador. Comprobar continuidad
+de audio y vídeo desde el equipo espectador, así como la recuperación de las vistas
+previas y los mensajes no leídos al restaurar. No hay aún mediciones de ahorro
+obtenidas con el instalador de esta etapa.
+
+### Windows: carga inicial de módulos (etapa 5.3)
+
+El cliente web carga la sala de voz (incluido LiveKit), la playlist, el cine,
+el navegador compartido y la configuración al abrir cada panel. Cada módulo
+tiene su propio límite de carga y error de React. La sala y la playlist
+conservan su posición en el árbol mientras la sesión o reproducción sigue
+activa, también al navegar a otro panel que aún está cargando.
+
+El punto de entrada del overlay carga solo su interfaz y componentes
+compartidos. La inicialización de RTC local, audio y estado de la aplicación
+queda en `AppEntry.tsx`, exclusivo de la ventana principal. Vite deja la
+agrupación de LiveKit al import dinámico de la sala para evitar que una
+dependencia compartida arrastre ese paquete al arranque.
+
+En la compilación web local de esta etapa, el manifiesto de Vite confirma
+343 KB de JavaScript minificado en la ruta inicial de la aplicación y 177 KB
+en la del overlay (sin contar CSS ni fuentes). El módulo de voz, que ocupa
+691 KB minificados, se descarga al entrar en la sala. Los tamaños del
+bundle no equivalen a la memoria en ejecución. Para medir el arranque y la
+RAM reales, comparar las mismas sesiones en Windows 10 y 11 con caché fría,
+sin llamada activa y con una llamada y playlist en reproducción.
+
+### Windows: recursos multimedia del selector de stickers (etapa 5.4)
+
+El selector conserva los botones y la paginación de todas sus pestañas. Un
+`IntersectionObserver` compartido monta las imágenes y los canvas de las
+miniaturas únicamente cuando son visibles en la cuadrícula vertical o la
+franja horizontal. Al salir de la vista, se desmontan y dejan de conservar
+su propia superficie de dibujo. En Windows también se suspenden cuando la
+ventana principal se minimiza u oculta. Las animaciones se reproducen durante
+el hover o el foco de teclado y vuelven al mismo fotograma estático al salir.
+Se conserva el respaldo mediante imagen visible cuando falla el dibujo del
+fotograma estático. Al iniciar sesión se precargan solo los metadatos de los
+paquetes y favoritos.
+
+Los sonidos usan una caché LRU de hasta 30 búferes decodificados y 16 MiB de
+PCM (longitud en muestras × canales × 4 bytes). Las descargas pendientes se
+deduplican. Los sonidos demasiado grandes para la caché se reproducen sin
+retenerse para reutilización. La expulsión de la caché nunca detiene un
+sonido en reproducción ni cambia el mezclador de voces o transmisiones.
+
+Para medir la mejora, abrir un catálogo con varios cientos de stickers,
+desplazarse por él, pasar el cursor sobre varias animaciones y minimizar la
+ventana mientras se participa en una llamada. Observar CPU, memoria y GPU
+del renderer de Electron. Repetir al reproducir numerosos sonidos distintos.
+El límite de 16 MiB corresponde solo a la caché de PCM, sin incluir sonidos
+en curso, descargas pendientes ni cachés internas del navegador.
+
+### Windows: procesamiento de la sala de voz (etapa 5.5)
+
+`VoiceStage` guarda instantáneas de los campos visibles de los participantes y
+de las pistas. Las filas equivalentes conservan sus referencias y las listas
+idénticas no se sustituyen. Los objetos de LiveKit son mutables, por lo que se
+copian los campos de estado (nombre, micrófono, publicación) y se comparan las
+referencias reales de las pistas y publicaciones para detectar un reemplazo.
+
+El indicador de voz conserva el conjunto completo de identidades que recibe
+del motor nativo. Un evento idéntico, incluso si cambia el orden de los
+hablantes, no crea otro estado. Cada cambio real se aplica al recibirlo,
+incluida la entrada o salida de uno de varios hablantes simultáneos. En el
+modo web se aplica la misma deduplicación sobre los eventos de LiveKit.
+
+Las tarjetas, mosaicos de vídeo y renderizadores de audio se memoizan con
+propiedades y manejadores estables. Un cambio del indicador de una persona
+actualiza su tarjeta y su vídeo, mientras los demás conservan sus componentes.
+El cálculo de la cuadrícula se reutiliza hasta cambiar su tamaño o número de
+tarjetas. El overlay sigue publicando cambios reales con sus reglas de envío
+existentes y evita preparar otra instantánea ante eventos equivalentes.
+
+Las pruebas simulan dos hablantes simultáneos, eventos repetidos, cambios de
+micrófono y silencio local, y el reemplazo de una pista con el mismo SID.
+Para cuantificar la mejora en Windows 10 y 11, medir los renderizados de React
+y el CPU del renderer con varios participantes y transmisiones activos. El
+procesamiento de captura, calidad de vídeo y transporte de voz siguen las
+mismas rutas de WebRTC y del motor nativo.
+
 ### Calidad de imagen (2.5.1)
 
 A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por
