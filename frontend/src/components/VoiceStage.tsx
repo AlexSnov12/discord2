@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   Room,
   RoomEvent,
@@ -155,6 +155,32 @@ export interface TrackEntry {
   isLocal: boolean;
   source: Track.Source;
   track: Track;
+}
+
+const EMPTY_PRESENCE: PresenceUser[] = [];
+
+/** Keep unchanged rows of a plain UI snapshot, including the original media references. */
+function reuseSnapshotRows<T extends object>(previous: T[], next: T[], keyOf: (row: T) => string): T[] {
+  const byKey = new Map(previous.map((row) => [keyOf(row), row]));
+  const rows = next.map((row) => {
+    const old = byKey.get(keyOf(row));
+    if (!old) return row;
+    const keys = Object.keys(row) as Array<keyof T>;
+    return keys.length === Object.keys(old).length && keys.every((key) => Object.is(old[key], row[key]))
+      ? old : row;
+  });
+  return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
+}
+
+/** The SDK participants themselves are mutable. Capture the fields the UI reads. */
+function participantSnapshot(participants: Participant[]): ParticipantCardModel[] {
+  return participants.map((p) => ({
+    identity: p.identity,
+    name: p.name || p.identity,
+    isLocal: p.isLocal,
+    micEnabled: p.isMicrophoneEnabled,
+    screenSharing: p.isScreenShareEnabled ?? false,
+  }));
 }
 
 function screenShareQualityLabel(quality: ScreenShareQuality): string {
@@ -355,6 +381,31 @@ interface RemoteStreamMeta {
   pub: RemoteTrackPublication;
 }
 
+interface VoiceParticipantTileProps extends ParticipantCardModel {
+  avatarSrc?: string | null;
+  isSpeaking: boolean;
+  isMuted: boolean;
+  volume: number;
+  onToggleMute: (identity: string) => void;
+  onVolumeChange: (identity: string, volume: number) => void;
+}
+
+const VoiceParticipantTile = memo(function VoiceParticipantTile({
+  avatarSrc, isSpeaking, isMuted, volume, onToggleMute, onVolumeChange, ...participant
+}: VoiceParticipantTileProps) {
+  return (
+    <ParticipantTile
+      participant={participant}
+      avatarSrc={avatarSrc}
+      isSpeaking={isSpeaking}
+      isMuted={isMuted}
+      volume={volume}
+      onToggleMute={() => onToggleMute(participant.identity)}
+      onVolumeChange={(next) => onVolumeChange(participant.identity, next)}
+    />
+  );
+});
+
 export function TrackVideoTile({
   entry,
   isSpeaking,
@@ -547,7 +598,7 @@ export function TrackVideoTile({
   );
 }
 
-function RemoteAudioRenderer({
+const RemoteAudioRenderer = memo(function RemoteAudioRenderer({
   entry,
   gain,
   masterGain,
@@ -628,7 +679,36 @@ function RemoteAudioRenderer({
   }, [leveling, entry.track]);
 
   return <audio ref={audioRef} autoPlay playsInline />;
-}
+});
+
+type VoiceTrackTileProps = Omit<ComponentProps<typeof TrackVideoTile>,
+  'onTogglePin' | 'onToggleMute' | 'onVolumeChange' | 'onToggleFullscreen' | 'onHide' | 'reactions'> & {
+  onTogglePin: (key: string) => void;
+  onToggleMute: (identity: string) => void;
+  onVolumeChange: (identity: string, volume: number) => void;
+  onToggleFullscreen: (key: string) => void;
+  onHide: (entry: TrackEntry) => void;
+  reactions?: Omit<StreamReactionsConfig, 'streamId'>;
+};
+
+const VoiceTrackTile = memo(function VoiceTrackTile({
+  entry, onTogglePin, onToggleMute, onVolumeChange, onToggleFullscreen, onHide, reactions, ...props
+}: VoiceTrackTileProps) {
+  return (
+    <TrackVideoTile
+      {...props}
+      entry={entry}
+      onTogglePin={() => onTogglePin(entry.key)}
+      onToggleMute={() => onToggleMute(entry.participantIdentity)}
+      onVolumeChange={(volume) => onVolumeChange(entry.participantIdentity, volume)}
+      onToggleFullscreen={() => onToggleFullscreen(entry.key)}
+      onHide={() => onHide(entry)}
+      reactions={reactions ? { ...reactions, streamId: streamIdFor(entry.participantIdentity, entry.source) } : undefined}
+    />
+  );
+});
+
+const MemoLocalNativeBroadcastTile = memo(LocalNativeBroadcastTile);
 
 type MicTrack = {
   setProcessor?: (p: unknown) => Promise<void>;
@@ -656,7 +736,7 @@ export function VoiceStage({
   onExpand,
   onLeave,
   onRingAll,
-  onlineUsers = [],
+  onlineUsers = EMPTY_PRESENCE,
   stickers,
 }: VoiceStageProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -714,11 +794,17 @@ export function VoiceStage({
     setShareSettings((s) => ({ ...s, quality })),
   );
 
-  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [participants, setParticipants] = useState<ParticipantCardModel[]>([]);
   const [videoTracks, setVideoTracks] = useState<TrackEntry[]>([]);
   const [audioTracks, setAudioTracks] = useState<TrackEntry[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<RemoteStreamMeta[]>([]);
   const [speakerIds, setSpeakerIds] = useState<Set<string>>(new Set());
+  const updateSpeakerIds = useCallback((ids: string[]) => {
+    const next = new Set(ids);
+    setSpeakerIds((previous) =>
+      previous.size === next.size && ids.every((id) => previous.has(id)) ? previous : next,
+    );
+  }, []);
   // Volumes are slider positions (1 = 100 %, up to 200 %) remembered per person in this browser.
   const listening = useListeningPrefs();
   const volumes = listening.participants;
@@ -790,7 +876,8 @@ export function VoiceStage({
           ...remotes.filter((rp) => rp.identity !== selfNativeId),
         ]
       : [room.localParticipant, ...remotes];
-    setParticipants(allParticipants);
+    const roster = participantSnapshot(allParticipants);
+    setParticipants((previous) => reuseSnapshotRows(previous, roster, (p) => p.identity));
 
     const nextVideos: TrackEntry[] = [];
     const nextAudios: TrackEntry[] = [];
@@ -912,9 +999,9 @@ export function VoiceStage({
       if (!currentRemoteVideos.has(pub)) pausedVideoRef.current.delete(pub);
     }
 
-    setVideoTracks(nextVideos);
-    setAudioTracks(nextAudios);
-    setRemoteStreams(nextRemoteStreams);
+    setVideoTracks((previous) => reuseSnapshotRows(previous, nextVideos, (t) => t.key));
+    setAudioTracks((previous) => reuseSnapshotRows(previous, nextAudios, (t) => t.key));
+    setRemoteStreams((previous) => reuseSnapshotRows(previous, nextRemoteStreams, (t) => t.key));
     if (!native) {
       setMicEnabled(room.localParticipant.isMicrophoneEnabled);
       setCameraEnabled(room.localParticipant.isCameraEnabled);
@@ -979,12 +1066,12 @@ export function VoiceStage({
         case 'participants_changed': {
           const list = parseNativeParticipants(data.participants);
           cueNativeRoster(list);
-          setNativeParticipants(list);
+          setNativeParticipants((previous) => reuseSnapshotRows(previous, list, (p) => p.identity));
           break;
         }
         case 'active_speakers_changed': {
           const ids = Array.isArray(data.speaker_ids) ? data.speaker_ids.map(String) : [];
-          setSpeakerIds(new Set(ids.filter((id) => !id.endsWith('-viewer'))));
+          updateSpeakerIds(ids.filter((id) => !id.endsWith('-viewer')));
           break;
         }
         case 'connection_state_changed': {
@@ -998,7 +1085,7 @@ export function VoiceStage({
             setNativePreviewUrl(null);
             setSourcePickerOpen(false);
             setNativeParticipants([]);
-            setSpeakerIds(new Set());
+            updateSpeakerIds([]);
             setConnState(ConnectionState.Disconnected);
             setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
           }
@@ -1027,7 +1114,7 @@ export function VoiceStage({
         case 'bridge_disconnected':
           nativeJoined = false;
           setNativeParticipants([]);
-          setSpeakerIds(new Set());
+          updateSpeakerIds([]);
           setNativePreviewUrl(null);
           setConnState(ConnectionState.Disconnected);
           setErrorMsg('Se perdió la conexión con el cliente nativo.');
@@ -1072,9 +1159,7 @@ export function VoiceStage({
         // The viewer room can report a different speaker list. In native mode,
         // only the engine's active_speakers_changed events drive the indicator.
         if (!cancelled && !nativeModeRef.current) {
-          setSpeakerIds(
-            new Set(speakers.filter((s) => !isViewerParticipant(s)).map((s) => s.identity)),
-          );
+          updateSpeakerIds(speakers.filter((s) => !isViewerParticipant(s)).map((s) => s.identity));
         }
       })
       .on(RoomEvent.Reconnected, handleRefresh)
@@ -1087,7 +1172,7 @@ export function VoiceStage({
         // In native mode the voice session lives in the native engine; only the
         // viewer room dropped.
         if (!nativeModeRef.current) {
-          setSpeakerIds(new Set());
+          updateSpeakerIds([]);
           setConnState(ConnectionState.Disconnected);
         }
       });
@@ -1099,7 +1184,7 @@ export function VoiceStage({
         setSettingsFailed(false);
         setGainFailed(false);
         setWaitingForMic(false);
-        setSpeakerIds(new Set());
+        updateSpeakerIds([]);
         setConnState(ConnectionState.Connecting);
 
         const bridgeAvailable = await nativeBridge.connect();
@@ -1233,7 +1318,7 @@ export function VoiceStage({
       }
       void room.disconnect();
     };
-  }, [channel.id, syncRoomSnapshot]);
+  }, [channel.id, syncRoomSnapshot, updateSpeakerIds]);
 
   // Browser playback: output device of the shared Web Audio bus (general volumes are folded
   // into each voice / stream gain, so voices and streams stay independent).
@@ -1300,9 +1385,13 @@ export function VoiceStage({
     void nativeBridge.setVoiceLeveling(listening.levelVoices).catch(() => undefined);
   }, [nativeMode, connState, listening.levelVoices]);
   const volumesRef = useRef(volumes);
-  volumesRef.current = volumes;
   const mutedUsersRef = useRef(mutedUsers);
-  mutedUsersRef.current = mutedUsers;
+  const mutedStreamsRef = useRef(mutedStreams);
+  useLayoutEffect(() => {
+    volumesRef.current = volumes;
+    mutedUsersRef.current = mutedUsers;
+    mutedStreamsRef.current = mutedStreams;
+  }, [volumes, mutedUsers, mutedStreams]);
   useEffect(() => {
     if (!nativeMode || connState !== ConnectionState.Connected || !nativeVolumeRoster) return;
     for (const identity of nativeVolumeRoster.split('\n')) {
@@ -1609,37 +1698,37 @@ export function VoiceStage({
     syncRoomSnapshot(room);
   };
 
-  const setUserVolume = (identity: string, vol: number) => {
+  const setUserVolume = useCallback((identity: string, vol: number) => {
     setParticipantVolumePref(identity, vol);
     if (nativeModeRef.current) {
       void nativeBridge.setParticipantVolume(identity, sliderToGain(vol)).catch(() => undefined);
     }
-    if (vol > 0 && mutedUsers[identity]) {
+    if (vol > 0 && mutedUsersRef.current[identity]) {
       setMutedUsers((prev) => ({ ...prev, [identity]: false }));
       if (nativeModeRef.current) {
         void nativeBridge.setParticipantMuted(identity, false).catch(() => undefined);
       }
     }
-  };
+  }, []);
 
-  const toggleUserMuted = (identity: string) => {
-    const next = !mutedUsers[identity];
+  const toggleUserMuted = useCallback((identity: string) => {
+    const next = !mutedUsersRef.current[identity];
     setMutedUsers((prev) => ({ ...prev, [identity]: next }));
     if (nativeModeRef.current) {
       void nativeBridge.setParticipantMuted(identity, next).catch(() => undefined);
     }
-  };
+  }, []);
 
-  const setStreamVolume = (identity: string, vol: number) => {
+  const setStreamVolume = useCallback((identity: string, vol: number) => {
     setStreamVolumePref(identity, vol);
-    if (vol > 0 && mutedStreams[identity]) {
+    if (vol > 0 && mutedStreamsRef.current[identity]) {
       setMutedStreams((prev) => ({ ...prev, [identity]: false }));
     }
-  };
+  }, []);
 
-  const toggleStreamMuted = (identity: string) => {
+  const toggleStreamMuted = useCallback((identity: string) => {
     setMutedStreams((prev) => ({ ...prev, [identity]: !prev[identity] }));
-  };
+  }, []);
 
   // Native mode (T7): the engine downloads a stream's audio only while its video is not
   // closed here. Browser mode applies the same rule in `syncRoomSnapshot`.
@@ -1678,7 +1767,7 @@ export function VoiceStage({
     void nativeBridge.setScreenPreviewVisible?.(!windowsBackground).catch(() => undefined);
   }, [nativeMode, windowsBackground]);
 
-  const setStreamSubscribed = (stream: RemoteStreamMeta, subscribed: boolean) => {
+  const setStreamSubscribed = useCallback((stream: RemoteStreamMeta, subscribed: boolean) => {
     const nextHidden = { ...hiddenTrackKeysRef.current, [stream.key]: !subscribed };
     hiddenTrackKeysRef.current = nextHidden;
     setHiddenTrackKeys(nextHidden);
@@ -1688,7 +1777,22 @@ export function VoiceStage({
     if (roomRef.current) {
       syncRoomSnapshot(roomRef.current);
     }
-  };
+  }, [syncRoomSnapshot]);
+
+  const toggleTrackPin = useCallback((key: string) => {
+    setPinnedTrackKey((previous) => previous === key ? null : key);
+  }, []);
+
+  const hideTrack = useCallback((entry: TrackEntry) => {
+    const match = remoteStreams.find((s) => s.key === entry.key);
+    if (match) {
+      setStreamSubscribed(match, false);
+    } else {
+      const nextHidden = { ...hiddenTrackKeysRef.current, [entry.key]: true };
+      hiddenTrackKeysRef.current = nextHidden;
+      setHiddenTrackKeys(nextHidden);
+    }
+  }, [remoteStreams, setStreamSubscribed]);
 
   const watchOnlyStream = (target: RemoteStreamMeta) => {
     const nextHidden: Record<string, boolean> = {};
@@ -1709,11 +1813,13 @@ export function VoiceStage({
   // Native audio-only mode: the WebView couldn't join the viewer room, so the native
   // engine's roster drives the participant cards.
   const useNativeRoster = nativeMode && !viewerConnected && nativeParticipants.length > 0;
+  const nativeCardRoster = useNativeRoster ? nativeParticipants : null;
+  const viewerCardRoster = useNativeRoster ? null : participants;
 
   const participantCards = useMemo<ParticipantCardModel[]>(() => {
-    if (useNativeRoster) {
-      const local = nativeParticipants.filter((p) => p.is_local);
-      const remotes = nativeParticipants.filter((p) => !p.is_local);
+    if (nativeCardRoster) {
+      const local = nativeCardRoster.filter((p) => p.is_local);
+      const remotes = nativeCardRoster.filter((p) => !p.is_local);
       return [...local, ...remotes].map((p) => ({
         identity: p.identity,
         name: p.name || p.identity,
@@ -1725,22 +1831,21 @@ export function VoiceStage({
         mutedByMe: !p.is_local && Boolean(mutedUsers[p.identity]),
       }));
     }
-    return participants.map((p) => {
+    return (viewerCardRoster ?? []).map((p) => {
       const isLocal = p.isLocal || (selfIdentity !== null && p.identity === selfIdentity);
       return {
         identity: p.identity,
         name: p.name || p.identity,
         isLocal,
-        micEnabled: isLocal && nativeMode ? micEnabled : p.isMicrophoneEnabled,
-        screenSharing: isLocal && nativeMode ? screenSharing : (p.isScreenShareEnabled ?? false),
+        micEnabled: isLocal && nativeMode ? micEnabled : p.micEnabled,
+        screenSharing: isLocal && nativeMode ? screenSharing : p.screenSharing,
         deafened: isLocal ? deafened : false,
         mutedByMe: !isLocal && Boolean(mutedUsers[p.identity]),
       };
     });
   }, [
-    useNativeRoster,
-    nativeParticipants,
-    participants,
+    nativeCardRoster,
+    viewerCardRoster,
     selfIdentity,
     micEnabled,
     screenSharing,
@@ -1754,8 +1859,9 @@ export function VoiceStage({
   const nativeSelfScreen = nativeMode
     ? (videoTracks.find((t) => t.isLocal && t.source === Track.Source.ScreenShare) ?? null)
     : null;
-  const visibleVideoTracks = videoTracks.filter(
-    (t) => !windowsBackground && !hiddenTrackKeys[t.key] && t !== nativeSelfScreen,
+  const visibleVideoTracks = useMemo(
+    () => videoTracks.filter((t) => !windowsBackground && !hiddenTrackKeys[t.key] && t !== nativeSelfScreen),
+    [videoTracks, windowsBackground, hiddenTrackKeys, nativeSelfScreen],
   );
   const showLocalBroadcast = nativeMode && screenSharing;
   const hasStreams = visibleVideoTracks.length > 0 || showLocalBroadcast;
@@ -1807,13 +1913,33 @@ export function VoiceStage({
       ? streamIdFor(localNativeIdentity, Track.Source.ScreenShare)
       : null;
 
-  const visibleStreamIds = new Set<string>();
-  if (!compact) {
-    if (localNativeStreamId) visibleStreamIds.add(localNativeStreamId);
-    for (const entry of visibleVideoTracks) {
-      visibleStreamIds.add(streamIdFor(entry.participantIdentity, entry.source));
+  const reactionSubscribe = stickers?.subscribe;
+  const reactionSend = stickers?.onReact;
+  const reactionUser = stickers?.user ?? null;
+  const reactionCooldown = stickers?.cooldownUntil ?? 0;
+  const streamReactions = useMemo(() =>
+    reactionSubscribe && reactionSend ? {
+      subscribe: reactionSubscribe,
+      onReact: reactionSend,
+      user: reactionUser,
+      cooldownUntil: reactionCooldown,
+      soundsEnabled: !deafened,
+    } : undefined,
+    [reactionSubscribe, reactionSend, reactionUser, reactionCooldown, deafened],
+  );
+  const localReactions = useMemo(() => streamReactions && localNativeStreamId
+    ? { ...streamReactions, streamId: localNativeStreamId } : undefined,
+    [streamReactions, localNativeStreamId],
+  );
+
+  const visibleStreamIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!compact) {
+      if (localNativeStreamId) ids.add(localNativeStreamId);
+      for (const entry of visibleVideoTracks) ids.add(streamIdFor(entry.participantIdentity, entry.source));
     }
-  }
+    return ids;
+  }, [compact, localNativeStreamId, visibleVideoTracks]);
   const visibleStreamIdsRef = useRef<Set<string>>(visibleStreamIds);
   visibleStreamIdsRef.current = visibleStreamIds;
 
@@ -1842,6 +1968,13 @@ export function VoiceStage({
     stageMounted: !compact,
     availableStreamKeys,
   });
+
+  const toggleLocalFullscreen = useCallback(() => toggleFullscreen(LOCAL_NATIVE_STREAM_KEY), [toggleFullscreen]);
+  // Keep the existing stop/share flow and its current committed state accessible
+  // from the memoized preview tile, even when its visual props have not changed.
+  const toggleScreenShareRef = useRef(toggleScreenShare);
+  useLayoutEffect(() => { toggleScreenShareRef.current = toggleScreenShare; }, [toggleScreenShare]);
+  const stopLocalBroadcast = useCallback(() => void toggleScreenShareRef.current(), []);
 
   // Identity whose stream is shown fullscreen; every other stream's audio is auto-muted.
   const fullscreenAudioIdentity =
@@ -2124,7 +2257,7 @@ export function VoiceStage({
                 <div className="stage-streams">
                   <div className="video-grid">
                     {showLocalBroadcast && (
-                      <LocalNativeBroadcastTile
+                      <MemoLocalNativeBroadcastTile
                         qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                         systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
                         applicationAudio={activeShare?.applicationAudio}
@@ -2135,21 +2268,10 @@ export function VoiceStage({
                           isFullscreen && fullscreenStreamKey !== LOCAL_NATIVE_STREAM_KEY
                         }
                         participantsPanelOpen={participantsPanelOpen}
-                        onToggleFullscreen={() => toggleFullscreen(LOCAL_NATIVE_STREAM_KEY)}
+                        onToggleFullscreen={toggleLocalFullscreen}
                         onToggleParticipantsPanel={toggleParticipantsPanel}
-                        onStop={() => void toggleScreenShare()}
-                        reactions={
-                          stickers && localNativeStreamId
-                            ? {
-                                streamId: localNativeStreamId,
-                                subscribe: stickers.subscribe,
-                                soundsEnabled: !deafened,
-                                user: stickers.user,
-                                cooldownUntil: stickers.cooldownUntil,
-                                onReact: stickers.onReact,
-                              }
-                            : undefined
-                        }
+                        onStop={stopLocalBroadcast}
+                        reactions={localReactions}
                       />
                     )}
                     {visibleVideoTracks.map((entry) => {
@@ -2161,9 +2283,8 @@ export function VoiceStage({
                         ? (streamVolumes[entry.participantIdentity] ?? DEFAULT_STREAM_VOLUME)
                         : (volumes[entry.participantIdentity] ?? 1);
                       const tileIsFullscreen = fullscreenStreamKey === entry.key;
-                      const entryStreamId = streamIdFor(entry.participantIdentity, entry.source);
                       return (
-                        <TrackVideoTile
+                        <VoiceTrackTile
                           key={entry.key}
                           entry={entry}
                           isSpeaking={speakerIds.has(entry.participantIdentity)}
@@ -2173,43 +2294,13 @@ export function VoiceStage({
                           isFullscreen={tileIsFullscreen}
                           isHiddenByFullscreen={isFullscreen && !tileIsFullscreen}
                           participantsPanelOpen={participantsPanelOpen}
-                          onTogglePin={() =>
-                            setPinnedTrackKey((prev) => (prev === entry.key ? null : entry.key))
-                          }
-                          onToggleMute={() =>
-                            isScreen
-                              ? toggleStreamMuted(entry.participantIdentity)
-                              : toggleUserMuted(entry.participantIdentity)
-                          }
-                          onVolumeChange={(vol) =>
-                            isScreen
-                              ? setStreamVolume(entry.participantIdentity, vol)
-                              : setUserVolume(entry.participantIdentity, vol)
-                          }
-                          onToggleFullscreen={() => toggleFullscreen(entry.key)}
+                          onTogglePin={toggleTrackPin}
+                          onToggleMute={isScreen ? toggleStreamMuted : toggleUserMuted}
+                          onVolumeChange={isScreen ? setStreamVolume : setUserVolume}
+                          onToggleFullscreen={toggleFullscreen}
                           onToggleParticipantsPanel={toggleParticipantsPanel}
-                          onHide={() => {
-                            const match = remoteStreams.find((s) => s.key === entry.key);
-                            if (match) {
-                              setStreamSubscribed(match, false);
-                            } else {
-                              const nextHidden = { ...hiddenTrackKeysRef.current, [entry.key]: true };
-                              hiddenTrackKeysRef.current = nextHidden;
-                              setHiddenTrackKeys(nextHidden);
-                            }
-                          }}
-                          reactions={
-                            stickers
-                              ? {
-                                  streamId: entryStreamId,
-                                  subscribe: stickers.subscribe,
-                                  soundsEnabled: !deafened,
-                                  user: stickers.user,
-                                  cooldownUntil: stickers.cooldownUntil,
-                                  onReact: stickers.onReact,
-                                }
-                              : undefined
-                          }
+                          onHide={hideTrack}
+                          reactions={streamReactions}
                         />
                       );
                     })}
@@ -2278,15 +2369,15 @@ export function VoiceStage({
                       const isMuted = Boolean(mutedUsers[p.identity]);
                       const vol = volumes[p.identity] ?? 1;
                       return (
-                        <ParticipantTile
+                        <VoiceParticipantTile
                           key={p.identity}
-                          participant={p}
+                          {...p}
                           avatarSrc={avatarByIdentity.get(p.identity)}
                           isSpeaking={isSpeaking}
                           isMuted={isMuted}
                           volume={vol}
-                          onToggleMute={() => toggleUserMuted(p.identity)}
-                          onVolumeChange={(nextVol) => setUserVolume(p.identity, nextVol)}
+                          onToggleMute={toggleUserMuted}
+                          onVolumeChange={setUserVolume}
                         />
                       );
                     })}

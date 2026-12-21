@@ -1,4 +1,4 @@
-import { Children, isValidElement, useRef, type CSSProperties, type ReactNode } from 'react';
+import { Children, isValidElement, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { bestFit } from '../utils/stageLayout.js';
 import { useElementSize } from '../utils/useElementSize.js';
 
@@ -28,7 +28,11 @@ export function AdaptiveGrid({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const size = useElementSize(containerRef);
   const items = Children.toArray(children);
-  const fit = bestFit(items.length, size.width, size.height, gap, aspect, maxTileWidth);
+  const count = items.length;
+  const fit = useMemo(
+    () => bestFit(count, size.width, size.height, gap, aspect, maxTileWidth),
+    [count, size.width, size.height, gap, aspect, maxTileWidth],
+  );
 
   const hasFit = fit.cols > 0 && fit.tileWidth > 0 && fit.tileHeight > 0;
   const rowWidth = hasFit ? fit.cols * fit.tileWidth + gap * Math.max(0, fit.cols - 1) : 0;

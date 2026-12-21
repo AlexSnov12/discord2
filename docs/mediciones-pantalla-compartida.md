@@ -812,6 +812,34 @@ del renderer de Electron. Repetir al reproducir numerosos sonidos distintos.
 El límite de 16 MiB corresponde solo a la caché de PCM, sin incluir sonidos
 en curso, descargas pendientes ni cachés internas del navegador.
 
+### Windows: procesamiento de la sala de voz (etapa 5.5)
+
+`VoiceStage` guarda instantáneas de los campos visibles de los participantes y
+de las pistas. Las filas equivalentes conservan sus referencias y las listas
+idénticas no se sustituyen. Los objetos de LiveKit son mutables, por lo que se
+copian los campos de estado (nombre, micrófono, publicación) y se comparan las
+referencias reales de las pistas y publicaciones para detectar un reemplazo.
+
+El indicador de voz conserva el conjunto completo de identidades que recibe
+del motor nativo. Un evento idéntico, incluso si cambia el orden de los
+hablantes, no crea otro estado. Cada cambio real se aplica al recibirlo,
+incluida la entrada o salida de uno de varios hablantes simultáneos. En el
+modo web se aplica la misma deduplicación sobre los eventos de LiveKit.
+
+Las tarjetas, mosaicos de vídeo y renderizadores de audio se memoizan con
+propiedades y manejadores estables. Un cambio del indicador de una persona
+actualiza su tarjeta y su vídeo, mientras los demás conservan sus componentes.
+El cálculo de la cuadrícula se reutiliza hasta cambiar su tamaño o número de
+tarjetas. El overlay sigue publicando cambios reales con sus reglas de envío
+existentes y evita preparar otra instantánea ante eventos equivalentes.
+
+Las pruebas simulan dos hablantes simultáneos, eventos repetidos, cambios de
+micrófono y silencio local, y el reemplazo de una pista con el mismo SID.
+Para cuantificar la mejora en Windows 10 y 11, medir los renderizados de React
+y el CPU del renderer con varios participantes y transmisiones activos. El
+procesamiento de captura, calidad de vídeo y transporte de voz siguen las
+mismas rutas de WebRTC y del motor nativo.
+
 ### Calidad de imagen (2.5.1)
 
 A 1080p60 y 5 Mbps se veía fluido pero con bloques, sobre todo en escenas oscuras: el codificador por
