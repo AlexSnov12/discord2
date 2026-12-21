@@ -49,9 +49,12 @@ def export_cookies() -> int:
                 """
                 SELECT host, path, isSecure, expiry, name, value
                 FROM moz_cookies
-                WHERE host LIKE '%youtube.com'
+                WHERE (host LIKE '%youtube.com'
                    OR host LIKE '%google.com'
-                   OR host LIKE '%youtu.be'
+                   OR host LIKE '%youtu.be')
+                  -- ST-* are short-lived page-state cookies; they pile up in Firefox and make
+                  -- YouTube answer 413 (request header too large).
+                  AND name NOT LIKE 'ST-%'
                 """
             ).fetchall()
         finally:
