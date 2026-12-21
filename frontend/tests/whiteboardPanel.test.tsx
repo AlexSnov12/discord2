@@ -164,7 +164,8 @@ describe('WhiteboardPanel sync', () => {
 
   it('downloads images that arrive from other people', async () => {
     const png = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
-    const fetchMock = vi.fn(() => Promise.resolve(new Response(png, { status: 200, headers: { 'content-type': 'image/png' } })));
+    // A Response built from jsdom's Blob loses the bytes under Node's fetch, so the mock hands back the Blob itself.
+    const fetchMock = vi.fn(() => Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve(png) } as Response));
     vi.stubGlobal('fetch', fetchMock);
     const { emit } = setup();
     emit({ type: 'whiteboard:snapshot', elements: [el('img', 1, { type: 'image', fileId: 'remotefile1' })] });
