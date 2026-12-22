@@ -72,6 +72,9 @@ test('validates JSON-RPC requests and picks per-method timeouts', () => {
   assert.equal(isValidRequest({ id: 1 }), false);
   assert.equal(isValidRequest(null), false);
   assert.equal(isValidRequest([{ method: 'x' }]), false);
+  assert.equal(isValidRequest({ id: 1, method: 'x' }), false, 'unknown engine methods are refused');
+  assert.equal(isValidRequest({ id: 1, method: '__proto__' }), false);
+  assert.equal(isValidRequest({ id: 1, method: 'start_screen_share' }), true);
   assert.equal(requestTimeoutFor('start_screen_share'), 65_000);
   assert.equal(requestTimeoutFor('get_status'), 15_000);
 });
@@ -148,4 +151,13 @@ test('without a secret the forwarder refuses to talk to the port', async () => {
   const fw = new NativeForwarder({ WebSocketImpl: MockWS });
   await assert.rejects(fw.request({ id: 1, method: 'get_status' }), /Falta el secreto/);
   assert.deepEqual(sockets[0].sent, []);
+});
+
+test('the allowed methods are exactly the engine methods of native-client/src/ipc.rs', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'native-client', 'src', 'ipc.rs'), 'utf8');
+  const engine = [...src.matchAll(/^\s*"([a-z_]+)"\s*=>/gm)].map((m) => m[1]).sort();
+  const { ALLOWED_METHODS } = require('../src/nativeForwarder');
+  assert.deepEqual([...ALLOWED_METHODS].sort(), engine);
 });
