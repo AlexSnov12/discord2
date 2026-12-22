@@ -10,6 +10,7 @@ import {
   LogOut,
   PhoneOff,
   PenTool,
+  Sticker,
   RefreshCw,
   Settings,
   Clapperboard,
@@ -156,6 +157,15 @@ export function ChannelSidebar({
           >
             <PenTool size={17} />
             <span className="channel-name">Pizarrón</span>
+          </button>
+
+          <button
+            type="button"
+            className={`channel-item ${activeView === 'stickers' ? 'active' : ''}`}
+            onClick={() => onSelectView('stickers')}
+          >
+            <Sticker size={17} />
+            <span className="channel-name">Creación de stickers</span>
           </button>
 
           <button

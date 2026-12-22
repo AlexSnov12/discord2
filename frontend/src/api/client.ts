@@ -14,6 +14,8 @@ import type {
   StickerPack,
   StickerInfo,
   FavoriteSticker,
+  StickerCollection,
+  StickerGalleryAuthor,
   PresenceUser,
   User,
 } from '../types/discord.js';
@@ -571,6 +573,49 @@ export const api = {
 
   async deleteStickerSound(stickerId: string): Promise<void> {
     await requestJson<unknown>(`/api/stickers/${encodeURIComponent(stickerId)}/sound`, { method: 'DELETE' });
+  },
+
+  /** Every sticker made by people, grouped by author (the Stickers activity gallery). */
+  async listStickerGallery(): Promise<StickerGalleryAuthor[]> {
+    const data = await requestJson<{ authors?: StickerGalleryAuthor[] }>('/api/stickers/gallery');
+    return Array.isArray(data.authors) ? data.authors : [];
+  },
+
+  /** Packs made by anyone, or only the ones in my bar (in its order). */
+  async listStickerCollections(onlyBar = false): Promise<StickerCollection[]> {
+    const data = await requestJson<{ collections?: StickerCollection[] }>(
+      `/api/stickers/collections${onlyBar ? '?bar=1' : ''}`,
+    );
+    return Array.isArray(data.collections) ? data.collections : [];
+  },
+
+  async createStickerCollection(body: { name: string; stickerIds: string[]; coverId?: string | null }): Promise<StickerCollection> {
+    const data = await requestJson<{ collection: StickerCollection }>('/api/stickers/collections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return data.collection;
+  },
+
+  async updateStickerCollection(
+    id: string,
+    body: { name?: string; stickerIds?: string[]; coverId?: string | null },
+  ): Promise<StickerCollection> {
+    const data = await requestJson<{ collection: StickerCollection }>(`/api/stickers/collections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return data.collection;
+  },
+
+  async deleteStickerCollection(id: string): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async setStickerCollectionInBar(id: string, inBar: boolean): Promise<void> {
+    await requestJson<unknown>(`/api/stickers/collections/${encodeURIComponent(id)}/bar`, { method: inBar ? 'PUT' : 'DELETE' });
   },
 
   async deleteStickerPack(id: string): Promise<void> {

@@ -20,7 +20,10 @@ function canvasHasInk(ctx: CanvasRenderingContext2D, size: number): boolean {
 const thumbnailListeners = new Map<Element, (visible: boolean) => void>();
 let thumbnailObserver: IntersectionObserver | null = null;
 
-function observeThumbnail(node: Element, listener: (visible: boolean) => void): () => void {
+function observeThumbnail(
+  node: Element,
+  listener: (visible: boolean) => void,
+): () => void {
   if (typeof IntersectionObserver === "undefined") {
     listener(true);
     return () => undefined;
@@ -28,7 +31,8 @@ function observeThumbnail(node: Element, listener: (visible: boolean) => void): 
   if (!thumbnailObserver) {
     const observer = new IntersectionObserver((entries) => {
       if (thumbnailObserver !== observer) return;
-      for (const entry of entries) thumbnailListeners.get(entry.target)?.(entry.isIntersecting);
+      for (const entry of entries)
+        thumbnailListeners.get(entry.target)?.(entry.isIntersecting);
     });
     thumbnailObserver = observer;
   }
@@ -53,10 +57,20 @@ function observeThumbnail(node: Element, listener: (visible: boolean) => void): 
  * the result is checked, retried once on the next frame, and if it is still blank the plain
  * `<img>` is shown instead. `resolution` changes redraw the still at the new cell size.
  */
-export function StickerThumb({ sticker, resolution = 0, active = true }: { sticker: StickerInfo; resolution?: number; active?: boolean }) {
+export function StickerThumb({
+  sticker,
+  resolution = 0,
+  active = true,
+}: {
+  sticker: StickerInfo;
+  resolution?: number;
+  active?: boolean;
+}) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [intersecting, setIntersecting] = useState(() => typeof IntersectionObserver === "undefined");
+  const [intersecting, setIntersecting] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
   const [failedSticker, setFailedSticker] = useState<string | null>(null);
   const thumbRef = useRef<HTMLSpanElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -109,7 +123,10 @@ export function StickerThumb({ sticker, resolution = 0, active = true }: { stick
     };
     const paint = (): boolean => {
       const dpr = window.devicePixelRatio || 1;
-      const size = Math.min(512, Math.max(72, Math.round((canvas.clientWidth || 72) * dpr)));
+      const size = Math.min(
+        512,
+        Math.max(72, Math.round((canvas.clientWidth || 72) * dpr)),
+      );
       canvas.width = size;
       canvas.height = size;
       const nw = img.naturalWidth || size;
@@ -163,10 +180,20 @@ export function StickerThumb({ sticker, resolution = 0, active = true }: { stick
       onMouseLeave={() => setHovered(false)}
     >
       {visible && animated && !stillFailed && (
-        <canvas ref={canvasRef} aria-hidden="true" className={live ? "sticker-thumb-still-hidden" : undefined} />
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className={live ? "sticker-thumb-still-hidden" : undefined}
+        />
       )}
       {visible && (!animated || live || stillFailed) && (
-        <img src={stickerImageUrl(sticker.id)} alt="" loading="lazy" decoding="async" draggable={false} />
+        <img
+          src={stickerImageUrl(sticker.id)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+        />
       )}
     </span>
   );
@@ -178,8 +205,9 @@ interface StickerCellProps {
   title?: string;
   /** Accessible name of the main button. */
   label?: string;
-  favorite: boolean;
-  onToggleFavorite: (value: boolean) => void;
+  favorite?: boolean;
+  /** Without it the cell has no star (e.g. a selection grid). */
+  onToggleFavorite?: (value: boolean) => void;
   onActivate: () => void;
   /** Set for selectable grids (edit mode, pack editor): the cell reads as a toggle. */
   pressed?: boolean;
@@ -196,7 +224,7 @@ export function StickerCell({
   sticker: s,
   title,
   label = "Sticker",
-  favorite,
+  favorite = false,
   onToggleFavorite,
   onActivate,
   pressed,
@@ -210,13 +238,17 @@ export function StickerCell({
     <div
       className="sticker-item"
       onContextMenu={(e) => {
+        if (!onToggleFavorite) return;
         e.preventDefault();
         onToggleFavorite(!favorite);
       }}
       onPointerDown={(e) => {
-        if (e.pointerType !== "touch") return;
+        if (e.pointerType !== "touch" || !onToggleFavorite) return;
         window.clearTimeout(pressTimer.current);
-        pressTimer.current = window.setTimeout(() => onToggleFavorite(!favorite), 600);
+        pressTimer.current = window.setTimeout(
+          () => onToggleFavorite(!favorite),
+          600,
+        );
       }}
       onPointerUp={() => window.clearTimeout(pressTimer.current)}
       onPointerLeave={() => window.clearTimeout(pressTimer.current)}
@@ -232,18 +264,26 @@ export function StickerCell({
         onClick={onActivate}
       >
         <StickerThumb sticker={s} resolution={resolution} active={active} />
-        {s.hasSound && <Volume2 size={12} className="sticker-sound-badge" aria-label="Con sonido" />}
+        {s.hasSound && (
+          <Volume2
+            size={12}
+            className="sticker-sound-badge"
+            aria-label="Con sonido"
+          />
+        )}
       </button>
-      <button
-        type="button"
-        className={`sticker-fav ${favorite ? "on" : ""}`}
-        aria-label={favorite ? "Quitar de favoritos" : "Añadir a favoritos"}
-        aria-pressed={favorite}
-        title={favorite ? "Quitar de favoritos" : "Añadir a favoritos"}
-        onClick={() => onToggleFavorite(!favorite)}
-      >
-        <Star size={12} fill={favorite ? "currentColor" : "none"} />
-      </button>
+      {onToggleFavorite && (
+        <button
+          type="button"
+          className={`sticker-fav ${favorite ? "on" : ""}`}
+          aria-label={favorite ? "Quitar de favoritos" : "Añadir a favoritos"}
+          aria-pressed={favorite}
+          title={favorite ? "Quitar de favoritos" : "Añadir a favoritos"}
+          onClick={() => onToggleFavorite(!favorite)}
+        >
+          <Star size={12} fill={favorite ? "currentColor" : "none"} />
+        </button>
+      )}
     </div>
   );
 }
