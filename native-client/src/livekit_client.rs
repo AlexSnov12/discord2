@@ -768,11 +768,9 @@ impl LiveKitClient {
             }
         }
 
-        let result = self
-            .start_screen_share_inner(config, audio_mode)
-            .await;
-        self.screen_share_starting.store(false, Ordering::Release);
-        result
+        // Cleared on every exit, including a panic or a cancelled request (N13).
+        let _starting = StartingFlag(&self.screen_share_starting);
+        self.start_screen_share_inner(config, audio_mode).await
     }
 
     async fn start_screen_share_inner(
@@ -1117,6 +1115,16 @@ impl LiveKitClient {
 
 fn lock_std<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Clears the "screen share is starting" flag when dropped, so a panic or a
+/// cancelled start never leaves it stuck (audit N13).
+struct StartingFlag<'a>(&'a AtomicBool);
+
+impl Drop for StartingFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Runs a stop that joins OS threads (capture, cpal, WASAPI, portal D-Bus) on the
@@ -3384,5 +3392,16 @@ mod tests {
         ticker.abort();
         assert!(stopped.load(Ordering::Relaxed));
         assert!(ticks.load(Ordering::Relaxed) >= 5, "runtime stalled during the stop");
+    }
+
+    #[test]
+    fn starting_flag_is_cleared_even_after_a_panic() {
+        let flag = AtomicBool::new(true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = StartingFlag(&flag);
+            panic!("capture start blew up");
+        }));
+        assert!(result.is_err());
+        assert!(!flag.load(Ordering::Acquire));
     }
 }
