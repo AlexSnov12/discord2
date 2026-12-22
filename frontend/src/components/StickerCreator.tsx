@@ -1,22 +1,8 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { api } from '../api/client.js';
+import type { ChangeEvent } from 'react';
 import type { StickerInfo } from '../types/discord.js';
-import {
-  ANIMATED_MAX_BYTES,
-  DEFAULT_FIT,
-  STICKER_SIZE,
-  drawFitted,
-  loadImageFile,
-  readAnimatedWebp,
-  renderStickerBlob,
-  type FitOptions,
-  type LoadedImage,
-} from '../utils/stickerImage.js';
+import { STICKER_PREVIEW as PREVIEW, takeFile, useStickerDraft } from '../utils/useStickerDraft.js';
 
-export const SOUND_MAX_BYTES = 300 * 1024;
-export const SOUND_MAX_SEC = 10;
-const SOUND_PATTERN = /\.(mp3|ogg|opus|m4a)$/i;
-const PREVIEW = 192;
+export { SOUND_MAX_BYTES, SOUND_MAX_SEC } from '../utils/useStickerDraft.js';
 
 interface StickerCreatorProps {
   onCreated: (sticker: StickerInfo) => void;
@@ -25,114 +11,13 @@ interface StickerCreatorProps {
 
 /** Create a personal sticker: pick an image, fit it to a square (512x512 WebP), optional sound, name. */
 export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
-  const [image, setImage] = useState<LoadedImage | null>(null);
-  /** An animated WebP that already fits: uploaded as-is, without crop controls. */
-  const [animated, setAnimated] = useState<{ file: File; url: string } | null>(null);
-  const [fit, setFit] = useState<FitOptions>(DEFAULT_FIT);
-  const [sound, setSound] = useState<{ file: File; url: string } | null>(null);
-  const [name, setName] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(
-    () => () => {
-      if (image) URL.revokeObjectURL(image.url);
-    },
-    [image],
-  );
-  useEffect(
-    () => () => {
-      if (animated) URL.revokeObjectURL(animated.url);
-    },
-    [animated],
-  );
-  useEffect(
-    () => () => {
-      if (sound) URL.revokeObjectURL(sound.url);
-    },
-    [sound],
-  );
-
-  useEffect(() => {
-    const ctx = canvasRef.current?.getContext?.('2d');
-    if (!image || !ctx) return;
-    drawFitted(ctx, image.img, image.width, image.height, PREVIEW, fit);
-  }, [image, fit]);
-
-  const pickImage = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setError(null);
-    try {
-      const anim = await readAnimatedWebp(file);
-      if (anim) {
-        if (anim.width > STICKER_SIZE || anim.height > STICKER_SIZE) {
-          throw new Error(`El sticker animado debe medir como máximo ${STICKER_SIZE}×${STICKER_SIZE}`);
-        }
-        if (file.size > ANIMATED_MAX_BYTES) throw new Error('El sticker animado pesa demasiado (máx. 500 KB)');
-        setImage(null);
-        setAnimated({ file, url: URL.createObjectURL(file) });
-        setName((n) => n || file.name.replace(/\.[^.]+$/, '').slice(0, 40));
-        return;
-      }
-      const loaded = await loadImageFile(file);
-      setAnimated(null);
-      setImage(loaded);
-      setFit(DEFAULT_FIT);
-      setName((n) => n || file.name.replace(/\.[^.]+$/, '').slice(0, 40));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo leer la imagen');
-    }
-  };
-
-  const pickSound = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setError(null);
-    if (!SOUND_PATTERN.test(file.name)) return setError('El sonido debe ser mp3, ogg, opus o m4a');
-    if (file.size > SOUND_MAX_BYTES) return setError('El sonido pesa demasiado (máx. 300 KB)');
-    const url = URL.createObjectURL(file);
-    const probe = new Audio();
-    probe.preload = 'metadata';
-    probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > SOUND_MAX_SEC) {
-        URL.revokeObjectURL(url);
-        setError(`El sonido dura más de ${SOUND_MAX_SEC} s`);
-      } else {
-        setSound({ file, url });
-      }
-    };
-    probe.onerror = () => {
-      URL.revokeObjectURL(url);
-      setError('No se pudo leer el sonido');
-    };
-    probe.src = url;
-  };
-
+  const draft = useStickerDraft();
+  const { image, animated, fit, setFit, sound, name, setName, error, busy, canvasRef } = draft;
+  const pickImage = (e: ChangeEvent<HTMLInputElement>) => draft.pickImage(takeFile(e));
+  const pickSound = (e: ChangeEvent<HTMLInputElement>) => draft.pickSound(takeFile(e));
   const save = async () => {
-    if (!image && !animated) return;
-    setBusy(true);
-    setError(null);
-    let created: StickerInfo | null = null;
-    try {
-      const blob = animated
-        ? animated.file
-        : await renderStickerBlob(image!.img, image!.width, image!.height, fit, 500 * 1024);
-      created = await api.createPersonalSticker(blob, name.trim() || 'Sticker');
-      if (sound) {
-        const { soundMs } = await api.putStickerSound(created.id, sound.file);
-        created = { ...created, hasSound: true, soundMs };
-      }
-      onCreated(created);
-    } catch (err) {
-      // Do not leave a half-made sticker (image saved but sound rejected).
-      if (created) await api.deleteSticker(created.id).catch(() => undefined);
-      setError(err instanceof Error ? err.message : 'No se pudo crear el sticker');
-      setBusy(false);
-    }
+    const created = await draft.save();
+    if (created) onCreated(created);
   };
 
   const setNum = (key: 'zoom' | 'offsetX' | 'offsetY') => (e: ChangeEvent<HTMLInputElement>) =>
@@ -150,7 +35,7 @@ export function StickerCreator({ onCreated, onCancel }: StickerCreatorProps) {
           <input type="file" accept=".mp3,.ogg,.opus,.m4a,audio/*" hidden onChange={pickSound} />
         </label>
         {sound && (
-          <button type="button" className="btn-ghost btn-sm" onClick={() => setSound(null)}>
+          <button type="button" className="btn-ghost btn-sm" onClick={draft.clearSound}>
             Quitar sonido
           </button>
         )}
