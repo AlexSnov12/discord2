@@ -263,6 +263,10 @@ export function createDatabase(dbPath: string): Database.Database {
   ] as const) {
     if (!msgCols.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${def}`);
   }
+  // Deleting a message with an attachment checks whether another message still uses the file.
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_messages_attachment ON messages(attachment_url) WHERE attachment_url IS NOT NULL',
+  );
   db.exec('CREATE INDEX IF NOT EXISTS idx_messages_pinned ON messages(channel_id, pinned_at) WHERE pinned_at IS NOT NULL');
 
   const itemCols = (db.prepare('PRAGMA table_info(saved_playlist_items)').all() as Array<{ name: string }>).map((c) => c.name);
