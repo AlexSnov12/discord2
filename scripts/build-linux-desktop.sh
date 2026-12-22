@@ -51,7 +51,11 @@ fi
 echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
 # Public resolvers: the host may use a resolver containers cannot reach (e.g. Tailscale
 # MagicDNS at 100.100.100.100), which breaks the libwebrtc / Electron downloads.
+# CARGO_BUILD_JOBS=<n> limits cargo's parallelism (e.g. while a VM holds most of the RAM).
+JOBS_ENV=()
+if [ -n "${CARGO_BUILD_JOBS:-}" ]; then JOBS_ENV=(-e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}"); fi
 podman run --rm \
+  "${JOBS_ENV[@]}" \
   -e "APPIMAGE_VERSION=${APPIMAGE_VERSION:-}" \
   -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
   -e "VERSION=${VERSION}" \

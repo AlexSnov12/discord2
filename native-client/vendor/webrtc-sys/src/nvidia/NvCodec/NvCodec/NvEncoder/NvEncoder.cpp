@@ -10,6 +10,7 @@
  */
 
 #include "NvEncoder.h"
+#include "nvenc_log.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -27,6 +28,15 @@ static inline bool operator!=(const GUID& guid1, const GUID& guid2) {
   return !(guid1 == guid2);
 }
 #endif
+
+namespace {
+bool ReleaseSucceeded(const char* operation, NVENCSTATUS status) {
+  if (status == NV_ENC_SUCCESS) return true;
+  NVENC_LOG(LS_WARNING) << "NVENC teardown: " << operation << " failed (status="
+                        << status << ")";
+  return false;
+}
+}  // namespace
 
 NvEncoder::NvEncoder(NV_ENC_DEVICE_TYPE eDeviceType,
                      void* pDevice,
@@ -146,7 +156,14 @@ void NvEncoder::LoadNvEncApi() {
 }
 
 NvEncoder::~NvEncoder() {
-  DestroyHWEncoder();
+  if (!DestroyHWEncoder()) {
+    // Discord 2: the driver refused to close the session twice (DestroyEncoder
+    // already retried). Say so, and keep the NVENC library loaded: unloading it
+    // under a live session is worse than leaking one slot until the process exits.
+    NVENC_LOG(LS_ERROR) << "NVENC teardown: session still open when the encoder was "
+                           "destroyed; it stays reserved until the app restarts";
+    return;
+  }
   UnloadNvEncApi();
 }
 
@@ -423,15 +440,31 @@ void NvEncoder::CreateEncoder(const NV_ENC_INITIALIZE_PARAMS* pEncoderParams) {
 #if defined(_WIN32)
   for (uint32_t i = 0; i < m_vpCompletionEvent.size(); i++) {
     if (!m_initializeParams.enableEncodeAsync && !m_bIsDX12Encode) continue;
-    m_vpCompletionEvent[i] = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (!m_vpCompletionEvent[i]) {
+    HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!event) {
       NVENC_THROW_ERROR("Cannot create NVENC completion event", NV_ENC_ERR_OUT_OF_MEMORY);
     }
     if (!m_bIsDX12Encode) {
       NV_ENC_EVENT_PARAMS eventParams = {NV_ENC_EVENT_PARAMS_VER};
-      eventParams.completionEvent = m_vpCompletionEvent[i];
-      NVENC_API_CALL(m_nvenc.nvEncRegisterAsyncEvent(m_hEncoder, &eventParams));
+      eventParams.completionEvent = event;
+      const auto status = m_nvenc.nvEncRegisterAsyncEvent(m_hEncoder, &eventParams);
+      if (status != NV_ENC_SUCCESS) CloseHandle(event);
+      NVENC_API_CALL(status);
     }
+    m_vpCompletionEvent[i] = event;
+  }
+  if (m_initializeParams.enableEncodeAsync && !m_bIsDX12Encode) {
+    // EOS must have its own event, independent of the recycled frame slots.
+    HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!event) {
+      NVENC_THROW_ERROR("Cannot create NVENC EOS event", NV_ENC_ERR_OUT_OF_MEMORY);
+    }
+    NV_ENC_EVENT_PARAMS params = {NV_ENC_EVENT_PARAMS_VER};
+    params.completionEvent = event;
+    const auto status = m_nvenc.nvEncRegisterAsyncEvent(m_hEncoder, &params);
+    if (status != NV_ENC_SUCCESS) CloseHandle(event);
+    NVENC_API_CALL(status);
+    m_eosCompletionEvent = event;
   }
 #endif
 
@@ -453,33 +486,40 @@ void NvEncoder::CreateEncoder(const NV_ENC_INITIALIZE_PARAMS* pEncoderParams) {
   AllocateInputBuffers(m_nEncoderBuffer);
 }
 
-void NvEncoder::DestroyEncoder() {
+bool NvEncoder::DestroyEncoder() {
   if (!m_hEncoder) {
-    return;
+    return true;
   }
 
   ReleaseInputBuffers();
 
-  DestroyHWEncoder();
+  if (DestroyHWEncoder()) return true;
+  // Retry only the resources whose release failed, with the original device
+  // and the same handle still alive. Never open a replacement on failure.
+  ReleaseInputBuffers();
+  return DestroyHWEncoder();
 }
 
-void NvEncoder::DestroyHWEncoder() {
+bool NvEncoder::DestroyHWEncoder() {
   if (!m_hEncoder) {
-    return;
+    return true;
   }
 
 #if defined(_WIN32)
-  for (uint32_t i = 0; i < m_vpCompletionEvent.size(); i++) {
-    if (m_vpCompletionEvent[i]) {
-      if (!m_bIsDX12Encode) {
-        NV_ENC_EVENT_PARAMS eventParams = {NV_ENC_EVENT_PARAMS_VER};
-        eventParams.completionEvent = m_vpCompletionEvent[i];
-        m_nvenc.nvEncUnregisterAsyncEvent(m_hEncoder, &eventParams);
-      }
-      CloseHandle(m_vpCompletionEvent[i]);
+  const auto unregister = [this](void*& event) {
+    if (!event) return;
+    if (!m_bIsDX12Encode) {
+      NV_ENC_EVENT_PARAMS params = {NV_ENC_EVENT_PARAMS_VER};
+      params.completionEvent = event;
+      if (!ReleaseSucceeded("unregister event",
+                            m_nvenc.nvEncUnregisterAsyncEvent(m_hEncoder, &params)))
+        return;
     }
-  }
-  m_vpCompletionEvent.clear();
+    CloseHandle(event);
+    event = nullptr;
+  };
+  for (auto& event : m_vpCompletionEvent) unregister(event);
+  unregister(m_eosCompletionEvent);
 #endif
 
   if (m_bMotionEstimationOnly) {
@@ -489,11 +529,33 @@ void NvEncoder::DestroyHWEncoder() {
       DestroyBitstreamBuffer();
   }
 
-  m_nvenc.nvEncDestroyEncoder(m_hEncoder);
+  if (!ReleaseSucceeded("destroy encoder", m_nvenc.nvEncDestroyEncoder(m_hEncoder))) {
+    // Keep the session handle and any failed resources for the next attempt,
+    // but never encode with it again: buffers and events may already be gone.
+    m_bEncoderInitialized = false;
+    return false;
+  }
 
   m_hEncoder = nullptr;
-
   m_bEncoderInitialized = false;
+#if defined(_WIN32)
+  // A successful destruction also releases any registration that survived
+  // explicit unregistering. Only now is it safe to close those handles.
+  for (auto event : m_vpCompletionEvent) if (event) CloseHandle(event);
+  if (m_eosCompletionEvent) CloseHandle(m_eosCompletionEvent);
+  m_eosCompletionEvent = nullptr;
+#endif
+  m_vpCompletionEvent.clear();
+  m_vBitstreamOutputBuffer.clear();
+  m_vMVDataOutputBuffer.clear();
+  m_vMappedInputBuffers.clear();
+  m_vMappedRefBuffers.clear();
+  m_vRegisteredResources.clear();
+  m_vRegisteredResourcesForReference.clear();
+  m_lockedBitstream = nullptr;
+  NVENC_LOG(LS_INFO) << "NVENC session closed (device=" << m_eDeviceType << ", "
+                     << m_nWidth << "x" << m_nHeight << ")";
+  return true;
 }
 
 const NvEncInputFrame* NvEncoder::GetNextInputFrame() {
@@ -612,10 +674,13 @@ NVENCSTATUS NvEncoder::DoEncode(NV_ENC_INPUT_PTR inputBuffer,
 }
 
 void NvEncoder::SendEOS() {
+  if (m_eosSubmitted) return;
   NV_ENC_PIC_PARAMS picParams = {NV_ENC_PIC_PARAMS_VER};
   picParams.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-  picParams.completionEvent = GetCompletionEvent(m_iToSend % m_nEncoderBuffer);
+  picParams.completionEvent = m_bIsDX12Encode
+      ? GetCompletionEvent(m_iToSend % m_nEncoderBuffer) : m_eosCompletionEvent;
   NVENC_API_CALL(m_nvenc.nvEncEncodePicture(m_hEncoder, &picParams));
+  m_eosSubmitted = true;
 }
 
 void NvEncoder::EndEncode(std::vector<std::vector<uint8_t>>& vPacket) {
@@ -628,6 +693,13 @@ void NvEncoder::EndEncode(std::vector<std::vector<uint8_t>>& vPacket) {
   SendEOS();
 
   GetEncodedPacket(m_vBitstreamOutputBuffer, vPacket, false);
+#if defined(_WIN32)
+  if (m_eosCompletionEvent &&
+      WaitForSingleObject(m_eosCompletionEvent, CompletionWaitMs()) != WAIT_OBJECT_0) {
+    NVENC_THROW_ERROR("Timed out waiting for NVENC EOS", NV_ENC_ERR_GENERIC);
+  }
+#endif
+  m_eosSubmitted = false;
 }
 
 void NvEncoder::GetEncodedPacket(std::vector<NV_ENC_OUTPUT_PTR>& vOutputBuffer,
@@ -642,6 +714,7 @@ void NvEncoder::GetEncodedPacket(std::vector<NV_ENC_OUTPUT_PTR>& vOutputBuffer,
         vOutputBuffer[m_iGot % m_nEncoderBuffer];
     lockBitstreamData.doNotWait = false;
     NVENC_API_CALL(m_nvenc.nvEncLockBitstream(m_hEncoder, &lockBitstreamData));
+    m_lockedBitstream = lockBitstreamData.outputBitstream;
 
     uint8_t* pData = (uint8_t*)lockBitstreamData.bitstreamBufferPtr;
     if (vPacket.size() < i + 1) {
@@ -671,6 +744,7 @@ void NvEncoder::GetEncodedPacket(std::vector<NV_ENC_OUTPUT_PTR>& vOutputBuffer,
 
     NVENC_API_CALL(m_nvenc.nvEncUnlockBitstream(
         m_hEncoder, lockBitstreamData.outputBitstream));
+    m_lockedBitstream = nullptr;
 
     if (m_vMappedInputBuffers[m_iGot % m_nEncoderBuffer]) {
       NVENC_API_CALL(m_nvenc.nvEncUnmapInputResource(
@@ -769,51 +843,64 @@ void NvEncoder::RegisterInputResources(std::vector<void*> inputframes,
 }
 
 void NvEncoder::FlushEncoder() {
-  if (!m_bMotionEstimationOnly && !m_bOutputInVideoMemory) {
-    // Incase of error it is possible for buffers still mapped to encoder.
-    // flush the encoder queue and then unmapped it if any surface is still
-    // mapped
-    try {
-      std::vector<std::vector<uint8_t>> vPacket;
-      EndEncode(vPacket);
-    } catch (...) {
-    }
+  if (!IsHWEncoderInitialized() || m_drainAttempted ||
+      m_bMotionEstimationOnly || m_bOutputInVideoMemory) return;
+  m_drainAttempted = true;
+#if defined(_WIN32)
+  // Initialization can fail before the asynchronous EOS event is registered.
+  if (m_initializeParams.enableEncodeAsync && !m_eosCompletionEvent && !m_bIsDX12Encode)
+    return;
+#endif
+  // Flush before unregistering any resources, even when encoding failed. All the
+  // waits of this drain (pending frames + EOS) share one short budget, so a hung
+  // driver cannot hold "stop sharing" for 20 s per frame; on timeout the release
+  // goes on regardless.
+#if defined(_WIN32)
+  m_teardownDeadlineMs = GetTickCount64() + kTeardownBudgetMs;
+#endif
+  try {
+    std::vector<std::vector<uint8_t>> vPacket;
+    EndEncode(vPacket);
+  } catch (const std::exception& e) {
+    NVENC_LOG(LS_WARNING) << "NVENC teardown: drain failed: " << e.what();
   }
+#if defined(_WIN32)
+  m_teardownDeadlineMs = 0;
+#endif
 }
+
+#if defined(_WIN32)
+unsigned long NvEncoder::CompletionWaitMs() const {
+  if (!m_teardownDeadlineMs) return 20000;
+  const unsigned long long now = GetTickCount64();
+  return now >= m_teardownDeadlineMs ? 0 : static_cast<unsigned long>(m_teardownDeadlineMs - now);
+}
+#endif
 
 void NvEncoder::UnregisterInputResources() {
   FlushEncoder();
 
-  if (m_bMotionEstimationOnly) {
-    for (uint32_t i = 0; i < m_vMappedRefBuffers.size(); ++i) {
-      if (m_vMappedRefBuffers[i]) {
-        m_nvenc.nvEncUnmapInputResource(m_hEncoder, m_vMappedRefBuffers[i]);
-      }
-    }
+  if (m_lockedBitstream && ReleaseSucceeded("unlock bitstream",
+        m_nvenc.nvEncUnlockBitstream(m_hEncoder, m_lockedBitstream))) {
+    m_lockedBitstream = nullptr;
   }
-  m_vMappedRefBuffers.clear();
+  const auto unmap = [this](std::vector<NV_ENC_INPUT_PTR>& buffers) {
+    for (auto& buffer : buffers) {
+      if (buffer && ReleaseSucceeded("unmap input",
+            m_nvenc.nvEncUnmapInputResource(m_hEncoder, buffer))) buffer = nullptr;
+    }
+  };
+  unmap(m_vMappedRefBuffers);
+  unmap(m_vMappedInputBuffers);
 
-  for (uint32_t i = 0; i < m_vMappedInputBuffers.size(); ++i) {
-    if (m_vMappedInputBuffers[i]) {
-      m_nvenc.nvEncUnmapInputResource(m_hEncoder, m_vMappedInputBuffers[i]);
+  const auto unregister = [this](std::vector<NV_ENC_REGISTERED_PTR>& resources) {
+    for (auto& resource : resources) {
+      if (resource && ReleaseSucceeded("unregister input",
+            m_nvenc.nvEncUnregisterResource(m_hEncoder, resource))) resource = nullptr;
     }
-  }
-  m_vMappedInputBuffers.clear();
-
-  for (uint32_t i = 0; i < m_vRegisteredResources.size(); ++i) {
-    if (m_vRegisteredResources[i]) {
-      m_nvenc.nvEncUnregisterResource(m_hEncoder, m_vRegisteredResources[i]);
-    }
-  }
-  m_vRegisteredResources.clear();
-
-  for (uint32_t i = 0; i < m_vRegisteredResourcesForReference.size(); ++i) {
-    if (m_vRegisteredResourcesForReference[i]) {
-      m_nvenc.nvEncUnregisterResource(m_hEncoder,
-                                      m_vRegisteredResourcesForReference[i]);
-    }
-  }
-  m_vRegisteredResourcesForReference.clear();
+  };
+  unregister(m_vRegisteredResources);
+  unregister(m_vRegisteredResourcesForReference);
 }
 
 void NvEncoder::WaitForCompletionEvent(int iEvent) {
@@ -827,8 +914,9 @@ void NvEncoder::WaitForCompletionEvent(int iEvent) {
   if (0U == sInitializeParams.enableEncodeAsync) {
     return;
   }
-  // wait for 20s which is infinite on terms of gpu time
-  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], 20000) != WAIT_OBJECT_0) {
+  // 20 s while encoding (infinite in GPU time); while closing, what is left of the
+  // teardown budget (CompletionWaitMs).
+  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], CompletionWaitMs()) != WAIT_OBJECT_0) {
     NVENC_THROW_ERROR("Failed to encode frame", NV_ENC_ERR_GENERIC);
   }
 #endif
@@ -1049,14 +1137,10 @@ void NvEncoder::InitializeBitstreamBuffer() {
 }
 
 void NvEncoder::DestroyBitstreamBuffer() {
-  for (uint32_t i = 0; i < m_vBitstreamOutputBuffer.size(); i++) {
-    if (m_vBitstreamOutputBuffer[i]) {
-      m_nvenc.nvEncDestroyBitstreamBuffer(m_hEncoder,
-                                          m_vBitstreamOutputBuffer[i]);
-    }
+  for (auto& buffer : m_vBitstreamOutputBuffer) {
+    if (buffer && ReleaseSucceeded("destroy bitstream",
+          m_nvenc.nvEncDestroyBitstreamBuffer(m_hEncoder, buffer))) buffer = nullptr;
   }
-
-  m_vBitstreamOutputBuffer.clear();
 }
 
 void NvEncoder::InitializeMVOutputBuffer() {
@@ -1068,13 +1152,10 @@ void NvEncoder::InitializeMVOutputBuffer() {
 }
 
 void NvEncoder::DestroyMVOutputBuffer() {
-  for (uint32_t i = 0; i < m_vMVDataOutputBuffer.size(); i++) {
-    if (m_vMVDataOutputBuffer[i]) {
-      m_nvenc.nvEncDestroyMVBuffer(m_hEncoder, m_vMVDataOutputBuffer[i]);
-    }
+  for (auto& buffer : m_vMVDataOutputBuffer) {
+    if (buffer && ReleaseSucceeded("destroy MV buffer",
+          m_nvenc.nvEncDestroyMVBuffer(m_hEncoder, buffer))) buffer = nullptr;
   }
-
-  m_vMVDataOutputBuffer.clear();
 }
 
 NVENCSTATUS NvEncoder::DoMotionEstimation(

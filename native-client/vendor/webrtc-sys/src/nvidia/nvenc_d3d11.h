@@ -16,7 +16,7 @@ class NvencD3D11 final : public NvEncoder {
  public:
   NvencD3D11(ID3D11Device* device, uint32_t width, uint32_t height);
   ~NvencD3D11() override;
-  void DestroyEncoder() override;
+  bool DestroyEncoder() override;
 
   static bool IsNvidiaDevice(ID3D11Device* device);
   void CopyTexture(ID3D11Texture2D* source);

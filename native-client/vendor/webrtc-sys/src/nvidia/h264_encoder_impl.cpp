@@ -254,7 +254,7 @@ bool NvidiaH264EncoderImpl::OpenSession(
     ID3D11Device* device
 #endif
 ) {
-  CloseSession();  // Release the old hardware session before opening another.
+  if (!CloseSession()) return false;  // Do not consume another hardware slot.
   try {
     std::unique_ptr<NvEncoder> next;
     auto format = nv_format_;
@@ -310,11 +310,16 @@ bool NvidiaH264EncoderImpl::OpenSession(
   }
 }
 
-void NvidiaH264EncoderImpl::CloseSession() {
+bool NvidiaH264EncoderImpl::CloseSession() {
   if (encoder_) {
-    encoder_->DestroyEncoder();
+    if (!encoder_->DestroyEncoder()) {
+      // Kept for a later retry, but unusable: Encode() falls back to software.
+      RTC_LOG(LS_ERROR) << "NVENC session could not be closed; not opening another";
+      return false;
+    }
     encoder_.reset();
   }
+  return true;
 }
 
 #ifdef _WIN32
@@ -336,7 +341,7 @@ int32_t NvidiaH264EncoderImpl::RegisterEncodeCompleteCallback(
 }
 
 int32_t NvidiaH264EncoderImpl::Release() {
-  CloseSession();
+  if (!CloseSession()) return WEBRTC_VIDEO_CODEC_ERROR;
 #ifdef _WIN32
   dxgi_disabled_ = false;
   dxgi_logged_ = false;
@@ -360,6 +365,11 @@ int32_t NvidiaH264EncoderImpl::Encode(
     if (dxgi_disabled_) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
 #endif
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+  }
+  if (!encoder_->IsUsable()) {
+    // A teardown failed half-way: its buffers may be gone (Discord 2, patch 17).
+    ReportError();
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
   if (!encoded_image_callback_) {
     RTC_LOG(LS_WARNING)
@@ -602,7 +612,7 @@ void NvidiaH264EncoderImpl::SetRates(
 void NvidiaH264EncoderImpl::ReconfigureRates() {
   const uint32_t bps = configuration_.target_bps;
   const uint32_t fps = RoundFps(configuration_.max_frame_rate);
-  if (!encoder_ || (bps == applied_bps_ && fps == applied_fps_)) {
+  if (!encoder_ || !encoder_->IsUsable() || (bps == applied_bps_ && fps == applied_fps_)) {
     return;
   }
 

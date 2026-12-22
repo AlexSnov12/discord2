@@ -107,7 +107,13 @@ pub struct LocalVideoTrack {
     source: RtcVideoSource,
     packet_trailer_handler: Arc<Mutex<Option<PacketTrailerHandler>>>,
     publish_timing_tx: Arc<Mutex<Option<broadcast::Sender<PublishTimingEvent>>>>,
+    /// Discord 2: limits re-applied to the sender's encodings after every dynacast update.
+    encoding_override: Arc<Mutex<Option<EncodingOverride>>>,
 }
+
+/// Discord 2: a caller-supplied adjustment of the sender's encodings (e.g. disable a layer,
+/// lower the frame rate) that dynacast must not undo. Must be idempotent.
+pub type EncodingOverride = Arc<dyn Fn(&mut [RtpEncodingParameters]) + Send + Sync>;
 
 impl Debug for LocalVideoTrack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -152,6 +158,7 @@ impl LocalVideoTrack {
             source,
             packet_trailer_handler: Arc::new(Mutex::new(None)),
             publish_timing_tx: Arc::new(Mutex::new(None)),
+            encoding_override: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -368,6 +375,7 @@ impl LocalVideoTrack {
             return Ok(());
         }
 
+        let before = params.encodings.clone();
         let mut changed = false;
         for encoding in &mut params.encodings {
             // The SFU addresses layers by spatial index (0 = Low), so a
@@ -384,6 +392,12 @@ impl LocalVideoTrack {
                 changed = true;
                 encoding.active = subscribed.enabled;
             }
+        }
+
+        // Discord 2: keep the caller's limits over the SFU's request.
+        if let Some(adjust) = self.encoding_override.lock().clone() {
+            adjust(&mut params.encodings);
+            changed = changed || encodings_differ(&before, &params.encodings);
         }
 
         let layers: Vec<String> = params
@@ -408,6 +422,26 @@ impl LocalVideoTrack {
         Ok(())
     }
 
+    /// Discord 2: installs (or clears with `None`) an adjustment of the sender's encodings
+    /// and applies it now. Dynacast updates re-apply it, so a layer it disables stays off.
+    pub fn set_encoding_override(&self, adjust: Option<EncodingOverride>) -> RoomResult<()> {
+        *self.encoding_override.lock() = adjust.clone();
+        let Some(adjust) = adjust else { return Ok(()) };
+        let transceiver = self.transceiver().ok_or_else(|| {
+            RoomError::Internal("cannot set encoding override: no transceiver".into())
+        })?;
+        let sender = transceiver.sender();
+        let mut params = sender.parameters();
+        let before = params.encodings.clone();
+        adjust(&mut params.encodings);
+        if encodings_differ(&before, &params.encodings) {
+            sender.set_parameters(params).map_err(|e| {
+                RoomError::Internal(format!("failed to set sender parameters: {}", e))
+            })?;
+        }
+        Ok(())
+    }
+
     /// Applies publishing-layer quality state for end-to-end tests.
     #[doc(hidden)]
     #[cfg(feature = "__lk-e2e-test")]
@@ -424,4 +458,15 @@ impl LocalVideoTrack {
             .collect();
         self.set_publishing_layers(&qualities)
     }
+}
+
+/// Discord 2: fields an [`EncodingOverride`] may change.
+fn encodings_differ(a: &[RtpEncodingParameters], b: &[RtpEncodingParameters]) -> bool {
+    a.len() != b.len()
+        || a.iter().zip(b).any(|(x, y)| {
+            x.active != y.active
+                || x.max_bitrate != y.max_bitrate
+                || x.max_framerate != y.max_framerate
+                || x.scale_resolution_down_by != y.scale_resolution_down_by
+        })
 }

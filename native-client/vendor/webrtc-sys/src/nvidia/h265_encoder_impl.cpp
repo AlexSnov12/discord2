@@ -189,7 +189,7 @@ int32_t NvidiaH265EncoderImpl::RegisterEncodeCompleteCallback(
 
 int32_t NvidiaH265EncoderImpl::Release() {
   if (encoder_) {
-    encoder_->DestroyEncoder();
+    if (!encoder_->DestroyEncoder()) return WEBRTC_VIDEO_CODEC_ERROR;
     encoder_ = nullptr;
   }
   if (cu_scaled_array_) {
@@ -205,6 +205,11 @@ int32_t NvidiaH265EncoderImpl::Encode(
   if (!encoder_) {
     ReportError();
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+  }
+  if (!encoder_->IsUsable()) {
+    // A teardown failed half-way: its buffers may be gone (Discord 2, patch 17).
+    ReportError();
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
   if (!encoded_image_callback_) {
     RTC_LOG(LS_WARNING)

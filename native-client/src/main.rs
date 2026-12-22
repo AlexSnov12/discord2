@@ -15,6 +15,7 @@ mod audio_rt;
 mod audio_stats;
 mod capture;
 mod devices;
+mod encoder_fallback;
 mod encoder_stats;
 mod gpu;
 mod ipc;
@@ -51,7 +52,7 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none())
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("discord2_native_client=info,livekit=warn")),
+                .unwrap_or_else(|_| EnvFilter::new("discord2_native_client=info,livekit=warn,libwebrtc=info")),
         )
         .init();
 

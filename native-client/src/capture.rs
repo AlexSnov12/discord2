@@ -221,16 +221,34 @@ pub struct CaptureConfig {
 
 /// Height cap shared between the capture converter and the resolution adapter. `0` = none
 /// (use `CaptureConfig::width/height`). Ignored by `PartialEq` (it is runtime state).
+/// A separate ceiling (set when the encoder falls back to software, P4) bounds whatever
+/// the adapter asks for.
 #[derive(Debug, Clone, Default)]
-pub struct ResolutionCap(Arc<std::sync::atomic::AtomicU32>);
+pub struct ResolutionCap {
+    adapt: Arc<std::sync::atomic::AtomicU32>,
+    ceiling: Arc<std::sync::atomic::AtomicU32>,
+}
 
 impl ResolutionCap {
+    /// Height chosen by the bandwidth adapter (`0` = none).
     pub fn set(&self, max_height: u32) {
-        self.0.store(max_height, Ordering::Relaxed);
+        self.adapt.store(max_height, Ordering::Relaxed);
     }
 
+    /// Hard ceiling that the adapter cannot exceed (`0` = none).
+    pub fn set_ceiling(&self, max_height: u32) {
+        self.ceiling.store(max_height, Ordering::Relaxed);
+    }
+
+    /// Effective cap: the lower non-zero of the adapter's height and the ceiling.
     pub fn get(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
+        let adapt = self.adapt.load(Ordering::Relaxed);
+        let ceiling = self.ceiling.load(Ordering::Relaxed);
+        match (adapt, ceiling) {
+            (0, c) => c,
+            (a, 0) => a,
+            (a, c) => a.min(c),
+        }
     }
 
     /// Bounding box for the next frame: the configured one, lowered to the cap's height.
@@ -1169,6 +1187,25 @@ pub fn packed_rgb_to_i420_scaled(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn resolution_cap_ceiling_bounds_the_adapter() {
+        let cap = super::ResolutionCap::default();
+        assert_eq!(cap.bounds(1920, 1080), (1920, 1080));
+        cap.set(900);
+        assert_eq!(cap.bounds(1920, 1080), (1920, 900));
+        cap.set_ceiling(720);
+        assert_eq!(cap.bounds(1920, 1080), (1920, 720));
+        cap.set(540);
+        assert_eq!(cap.get(), 540);
+        cap.set(0);
+        assert_eq!(cap.get(), 720);
+        // Clones share the state (capture thread vs stats loop).
+        let other = cap.clone();
+        other.set_ceiling(0);
+        assert_eq!(cap.get(), 0);
+    }
+
     use super::*;
 
     fn solid_bgra(w: u32, h: u32, b: u8, g: u8, r: u8) -> Vec<u8> {

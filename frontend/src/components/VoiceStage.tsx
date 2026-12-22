@@ -34,6 +34,7 @@ import {
   Wifi,
   Smile,
   Users,
+  Cpu,
 } from 'lucide-react';
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
@@ -47,6 +48,7 @@ import {
 import { useElementSize } from '../utils/useElementSize.js';
 import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip, isStreamAutoMuted } from '../utils/fullscreenStage.js';
 import { streamIdFor, stripViewerSuffix } from '../utils/streamId.js';
+import { encoderFallbackNotice, type EncoderFallbackNotice } from '../utils/encoderFallback.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { useScreenShareSuggestion } from '../utils/useScreenShareSuggestion.js';
 import { useScreenShareReception } from '../utils/useScreenShareReception.js';
@@ -199,6 +201,7 @@ export function LocalNativeBroadcastTile({
   qualityLabel,
   systemAudio,
   applicationAudio = false,
+  encoderNotice = null,
   previewTrack,
   previewUrl,
   isFullscreen = false,
@@ -212,6 +215,8 @@ export function LocalNativeBroadcastTile({
   qualityLabel: string;
   systemAudio: boolean;
   applicationAudio?: boolean;
+  /** El motor cayó a codificar por CPU (`screen_share_encoder_fallback`). */
+  encoderNotice?: EncoderFallbackNotice | null;
   previewTrack: Track | null;
   previewUrl: string | null;
   isFullscreen?: boolean;
@@ -242,6 +247,13 @@ export function LocalNativeBroadcastTile({
   const systemAudioLabel = systemAudio
     ? (applicationAudio ? 'Audio de la aplicación' : 'Audio del sistema')
     : `Sin ${audioSourceLabel}`;
+
+  const encoderBadge = encoderNotice ? (
+    <span className="pill-quality is-warning" role="status" title={encoderNotice.detail}>
+      <Cpu size={12} aria-hidden="true" />
+      {encoderNotice.label}
+    </span>
+  ) : null;
 
   const liveBadge = (
     <span className="local-broadcast-live">
@@ -319,6 +331,7 @@ export function LocalNativeBroadcastTile({
               <span className={`pill-quality ${systemAudio ? '' : 'is-muted'}`}>
                 {systemAudioLabel}
               </span>
+              {encoderBadge}
               {participantsToggleButton}
               {reactionButton}
               {fullscreenButton}
@@ -356,6 +369,7 @@ export function LocalNativeBroadcastTile({
               )}{' '}
               {systemAudioLabel}
             </span>
+            {encoderBadge}
           </div>
           <div className="local-broadcast-body-actions">
             {participantsToggleButton}
@@ -852,6 +866,7 @@ export function VoiceStage({
     quality: ScreenShareQuality;
     systemAudio: boolean;
     applicationAudio: boolean;
+    encoderNotice?: EncoderFallbackNotice | null;
   } | null>(null);
   const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
@@ -1089,6 +1104,11 @@ export function VoiceStage({
             setConnState(ConnectionState.Disconnected);
             setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
           }
+          break;
+        }
+        case 'screen_share_encoder_fallback': {
+          const notice = encoderFallbackNotice(data);
+          setActiveShare((prev) => (prev ? { ...prev, encoderNotice: notice } : prev));
           break;
         }
         case 'application_audio_unavailable':
@@ -2261,6 +2281,7 @@ export function VoiceStage({
                         qualityLabel={screenShareQualityLabel(activeShare?.quality ?? screenQuality)}
                         systemAudio={activeShare?.systemAudio ?? shareSystemAudio}
                         applicationAudio={activeShare?.applicationAudio}
+                        encoderNotice={activeShare?.encoderNotice ?? null}
                         previewTrack={nativeSelfScreen?.track ?? null}
                         previewUrl={nativePreviewUrl}
                         isFullscreen={fullscreenStreamKey === LOCAL_NATIVE_STREAM_KEY}
