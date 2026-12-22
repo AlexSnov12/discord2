@@ -98,7 +98,7 @@ describe('liveStickerMessages', () => {
 describe('playStickerSound repetitions', () => {
   it('plays the clip the requested times in a row and reports the end once', async () => {
     const onEnded = vi.fn();
-    expect(await playStickerSound(WITH_SOUND, 1, { times: 3, onEnded })).toBe(true);
+    expect(await playStickerSound(WITH_SOUND, { times: 3, onEnded })).toBe(true);
     for (let i = 0; i < 3; i++) {
       expect(sources).toHaveLength(i + 1);
       expect(onEnded).not.toHaveBeenCalled();
@@ -108,20 +108,13 @@ describe('playStickerSound repetitions', () => {
     expect(onEnded).toHaveBeenCalledTimes(1);
   });
 
-  it('stops repeating once muted and reports a sound cut by a newer one as ended', async () => {
+  it('stops repeating once muted', async () => {
     const first = vi.fn();
-    await playStickerSound(WITH_SOUND, 1, { times: 3, onEnded: first });
+    await playStickerSound(WITH_SOUND, { times: 3, onEnded: first });
     setStickerSoundPrefs({ muted: true, volume: 1 });
     sources[0]!.onended?.();
     expect(sources).toHaveLength(1);
     expect(first).toHaveBeenCalledTimes(1);
-
-    setStickerSoundPrefs({ muted: false, volume: 1 });
-    const second = vi.fn();
-    await playStickerSound(WITH_SOUND, 1, { onEnded: second });
-    await playStickerSound(WITH_SOUND, 1);
-    expect(sources[1]!.stop).toHaveBeenCalled();
-    expect(second).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -133,7 +126,7 @@ describe('autoplay unlock', () => {
       resume = resume;
     }
     Object.defineProperty(window, 'AudioContext', { value: SuspendedContext, configurable: true });
-    await playStickerSound(WITH_SOUND, 1); // a sticker arriving over the WebSocket
+    await playStickerSound(WITH_SOUND); // a sticker arriving over the WebSocket
     expect(resume).toHaveBeenCalledTimes(1);
     fireEvent.pointerDown(document.body);
     expect(resume).toHaveBeenCalledTimes(2);
@@ -157,6 +150,31 @@ describe('chat stickers with sound', () => {
 
     for (let i = 0; i < STICKER_REPLAY_TIMES; i++) act(() => sources[i]!.onended?.());
     expect(await screen.findByRole('button', { name: 'Reproducir el sonido del sticker' })).toBeEnabled();
+  });
+
+  it('two stickers pressed one after the other sound together, each icon following its own sound', async () => {
+    render(chat([sticker(1, WITH_SOUND, { createdAt: 1 }), sticker(2, WITH_SOUND, { createdAt: 1 })]));
+    const [a, b] = await screen.findAllByRole('button', { name: 'Reproducir el sonido del sticker' });
+    fireEvent.click(a!);
+    await waitFor(() => expect(sources).toHaveLength(1));
+    fireEvent.click(b!);
+    await waitFor(() => expect(sources).toHaveLength(2));
+    expect(sources[0]!.stop).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('button', { name: 'Sonando' })).toHaveLength(2);
+
+    act(() => sources[0]!.onended?.());
+    expect(screen.getAllByRole('button', { name: 'Sonando' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Reproducir el sonido del sticker' })).toHaveLength(1);
+    act(() => sources[1]!.onended?.());
+    expect(screen.queryByRole('button', { name: 'Sonando' })).toBeNull();
+  });
+
+  it('two stickers arriving live from the same person both sound', async () => {
+    const { rerender } = render(chat([]));
+    rerender(chat([sticker(2)]));
+    rerender(chat([sticker(2), sticker(3)]));
+    await waitFor(() => expect(sources).toHaveLength(2));
+    expect(sources[0]!.stop).not.toHaveBeenCalled();
   });
 
   it('plays a sticker once when it arrives while the chat is open', async () => {

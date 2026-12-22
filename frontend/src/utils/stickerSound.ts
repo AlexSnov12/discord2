@@ -65,10 +65,17 @@ let cachedAudioBytes = 0;
 interface Playing {
   source: AudioBufferSourceNode;
   gain: GainNode;
-  /** Cuts the sound short (a newer one from the same sender) and reports it as ended. */
+  /** Cuts the sound short (the oldest one, past the cap) and reports it as ended. */
   cut: () => void;
 }
-const playing = new Map<number, Playing>();
+/**
+ * Most sticker sounds playing at once. Every sound is independent (two stickers in a row, or the
+ * same one twice, overlap); past the cap the OLDEST is cut so the newest (the one just sent or
+ * pressed) is always heard and spam never stacks up more than this.
+ */
+export const MAX_SIMULTANEOUS_STICKER_SOUNDS = 6;
+/** Sounds playing now, oldest first. */
+const playing = new Set<Playing>();
 /** stickerId → whether it has a sound (asked once per sticker; edits invalidate it). */
 const soundInfo = new Map<string, Promise<boolean>>();
 const MAX_SOUND_INFO = 500;
@@ -184,15 +191,11 @@ const soundsAllowed = (p: StickerSoundPrefs) => !p.muted && p.volume > 0;
 
 /**
  * Plays a sticker's sound in the background through Web Audio, at a fixed low level
- * (base gain × the user's own volume). One sound per sender at a time (a new one cuts the
- * previous), and nothing plays while the user has them muted. Resolves with whether it
- * started; `onEnded` is only called for a sound that started. Never throws.
+ * (base gain × the user's own volume). Sounds overlap (up to MAX_SIMULTANEOUS_STICKER_SOUNDS;
+ * then the oldest is cut), and nothing plays while the user has them muted. Resolves with
+ * whether it started; `onEnded` is only called for a sound that started. Never throws.
  */
-export async function playStickerSound(
-  stickerId: string,
-  senderId: number,
-  options: PlayStickerSoundOptions = {},
-): Promise<boolean> {
+export async function playStickerSound(stickerId: string, options: PlayStickerSoundOptions = {}): Promise<boolean> {
   if (!soundsAllowed(getStickerSoundPrefs())) return false;
   const context = getContext();
   if (!context) return false;
@@ -201,7 +204,7 @@ export async function playStickerSound(
   const latest = getStickerSoundPrefs();
   if (!buffer || !soundsAllowed(latest)) return false;
 
-  playing.get(senderId)?.cut();
+  while (playing.size >= MAX_SIMULTANEOUS_STICKER_SOUNDS) playing.values().next().value!.cut();
   const gain = context.createGain();
   gain.gain.value = STICKER_SOUND_BASE_GAIN * sliderToGain(latest.volume);
   gain.connect(context.destination);
@@ -210,7 +213,7 @@ export async function playStickerSound(
   const finish = () => {
     if (done) return;
     done = true;
-    if (playing.get(senderId) === entry) playing.delete(senderId);
+    playing.delete(entry);
     options.onEnded?.();
   };
   const startOne = (): AudioBufferSourceNode => {
@@ -242,9 +245,14 @@ export async function playStickerSound(
       finish();
     },
   };
-  playing.set(senderId, entry);
+  playing.add(entry);
   entry.source = startOne();
   return true;
+}
+
+/** Sticker sounds playing right now. */
+export function playingStickerSoundCount(): number {
+  return playing.size;
 }
 
 /** Test helper: forget the shared context, cached buffers and preferences. */
