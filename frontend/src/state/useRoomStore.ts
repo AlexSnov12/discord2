@@ -73,6 +73,7 @@ function normalizePresenceList(rawList: unknown[]): PresenceUser[] {
       if (obj.role === 'admin' || obj.role === 'member') {
         presence.role = obj.role;
       }
+      if (obj.playlistListening === true) presence.playlistListening = true;
       return presence;
     })
     .filter((u): u is PresenceUser => u !== null);
@@ -304,6 +305,7 @@ export function useRoomStore() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeVoiceRef = useRef<number | null>(null);
+  const playlistJoinedRef = useRef(false);
   activeVoiceRef.current = activeVoiceChannelId;
   /** Chat sends waiting for the server's ack, by clientId. */
   const pendingSendsRef = useRef<Map<string, PendingSend>>(new Map());
@@ -595,6 +597,10 @@ export function useRoomStore() {
         }
         if (activeVoiceRef.current !== null) {
           socket.send(JSON.stringify({ type: 'voice:join', channelId: activeVoiceRef.current }));
+        }
+        // Un socket nuevo empieza sin escuchar: si seguía unido a la playlist, se vuelve a decir.
+        if (playlistJoinedRef.current) {
+          socket.send(JSON.stringify({ type: 'playlist:listening', listening: true }));
         }
       };
 
@@ -1366,6 +1372,17 @@ export function useRoomStore() {
   const joinPlaylist = useCallback(() => {
     setPlaylistJoined(true);
   }, []);
+
+  // «Escuchando»: el servidor sabe quién está unido a la reproducción. Sin conexión no se envía
+  // nada ni se avisa (no es una acción del usuario que se pierda): al reconectar lo reenvía onopen.
+  useEffect(() => {
+    playlistJoinedRef.current = playlistJoined;
+    const socket = wsRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      const payload: ClientWsMessage = { type: 'playlist:listening', listening: playlistJoined };
+      socket.send(JSON.stringify(payload));
+    }
+  }, [playlistJoined]);
 
   const leavePlaylist = useCallback(() => {
     setPlaylistJoined(false);

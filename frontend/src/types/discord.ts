@@ -74,6 +74,8 @@ export interface PresenceUser {
   avatarUrl?: string | null;
   role?: UserRole;
   voiceChannelId?: number | null;
+  /** Unido a la reproducción de la playlist ahora mismo (en alguna de sus pestañas). */
+  playlistListening?: boolean;
 }
 
 export interface PlaylistItem {
@@ -191,6 +193,7 @@ export type ClientWsMessage =
   | { type: 'playlist:clear' }
   | { type: 'playlist:shuffle' }
   | { type: 'playlist:ended'; itemId: string | number }
+  | { type: 'playlist:listening'; listening: boolean }
   | { type: 'playlist:move'; itemId: string | number; toIndex: number }
   | JellyfinWsMessage
   | {
