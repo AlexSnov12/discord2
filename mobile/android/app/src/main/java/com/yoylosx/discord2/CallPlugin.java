@@ -1,9 +1,7 @@
 package com.yoylosx.discord2;
 
 import android.Manifest;
-import android.content.Intent;
 import android.os.Build;
-import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -32,11 +30,8 @@ public class CallPlugin extends Plugin implements CallService.Listener {
 
     @PluginMethod
     public void start(PluginCall call) {
-        Intent intent = new Intent(getContext(), CallService.class).setAction(CallService.ACTION_START);
-        intent.putExtra(CallService.EXTRA_TITLE, call.getString("title", "En la sala"));
-        intent.putExtra(CallService.EXTRA_TEXT, call.getString("text", "Voz activa"));
         try {
-            ContextCompat.startForegroundService(getContext(), intent);
+            CallService.start(getContext(), call.getString("title", "En la sala"), call.getString("text", "Voz activa"));
             call.resolve();
         } catch (RuntimeException e) {
             call.reject("No se pudo iniciar el servicio de llamada: " + e.getMessage());
@@ -45,7 +40,11 @@ public class CallPlugin extends Plugin implements CallService.Listener {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        getContext().stopService(new Intent(getContext(), CallService.class));
+        try {
+            CallService.stop(getContext());
+        } catch (RuntimeException e) {
+            // Sin servicio en marcha no hay nada que parar.
+        }
         call.resolve();
     }
 

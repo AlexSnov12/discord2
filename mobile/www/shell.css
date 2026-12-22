@@ -1,0 +1,28 @@
+/* Páginas locales del cascarón (elegir servidor, error). Paleta Mixtape de frontend/src/styles/tokens.css;
+   sin fuentes empaquetadas: el título usa la condensada del sistema. */
+:root {
+  --mx-tinta: #050506; --mx-asfalto: #0e0e10; --mx-persiana: #151517; --mx-cinta: #222226;
+  --mx-tiza: #f2f1ea; --mx-cartel: #c4c3b8; --mx-polvo: #9e9d93;
+  --mx-acido: #d4e25a; --mx-neon: #5cd0ec; --mx-alarma-texto: #ff8a7a;
+  --mx-radius: 2px; --mx-border: 2px solid var(--mx-tinta); --mx-shadow: 5px 5px 0 var(--mx-tinta);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100dvh; background: var(--mx-asfalto); color: var(--mx-tiza);
+  font: 15px/1.45 system-ui, sans-serif; }
+main { max-width: 420px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 48px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+h1 { margin: 0 0 4px; font: 700 32px/1.05 "Oswald", "Roboto Condensed", sans-serif-condensed, system-ui; text-transform: uppercase;
+  letter-spacing: .02em; transform: skewX(-8deg); }
+.sub { margin: 0 0 28px; color: var(--mx-cartel); }
+.card { background: var(--mx-cinta); border: var(--mx-border); box-shadow: var(--mx-shadow); padding: 20px; }
+label { display: block; margin-bottom: 8px; font-weight: 600; }
+input { width: 100%; min-height: 48px; padding: 0 12px; background: var(--mx-asfalto); color: var(--mx-tiza);
+  border: var(--mx-border); border-radius: var(--mx-radius); font: inherit; }
+input:focus, button:focus-visible, a:focus-visible { outline: 3px solid var(--mx-neon); outline-offset: 2px; }
+.help { margin: 8px 0 0; font-size: 13px; color: var(--mx-polvo); }
+.error { margin: 12px 0 0; font-size: 13px; color: var(--mx-alarma-texto); min-height: 1.2em; }
+button { width: 100%; min-height: 48px; margin-top: 16px; border: var(--mx-border); border-radius: var(--mx-radius);
+  box-shadow: 3px 3px 0 var(--mx-tinta); font: 600 15px system-ui, sans-serif; background: var(--mx-cinta); color: var(--mx-tiza); }
+button.primary { background: var(--mx-acido); color: var(--mx-tinta); }
+button:disabled { opacity: .6; }
+.foot { margin-top: 32px; font-size: 12px; color: var(--mx-polvo); }
+.foot a { color: var(--mx-neon); }

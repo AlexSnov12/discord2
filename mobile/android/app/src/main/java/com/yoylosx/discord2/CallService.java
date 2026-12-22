@@ -27,6 +27,12 @@ public class CallService extends Service {
 
     public static final String ACTION_START = "com.yoylosx.discord2.call.START";
     public static final String ACTION_HANGUP = "com.yoylosx.discord2.call.HANGUP";
+    /**
+     * Parar va por la misma cola de intents que arrancar: si se parara con stopService() justo después de
+     * startForegroundService(), el servicio moriría antes de llamar a startForeground() y Android cerraría la app
+     * (ForegroundServiceDidNotStartInTimeException). Así el START pendiente siempre se atiende antes del STOP.
+     */
+    public static final String ACTION_STOP = "com.yoylosx.discord2.call.STOP";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_TEXT = "text";
 
@@ -42,6 +48,8 @@ public class CallService extends Service {
 
     private static volatile Listener listener;
     private static volatile boolean running;
+    /** Hay un startForegroundService() en camino que aún no llegó a onStartCommand. */
+    private static volatile boolean starting;
 
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
@@ -57,13 +65,37 @@ public class CallService extends Service {
         return running;
     }
 
+    /** Arranca (o actualiza la notificación de) el servicio. Desde primer plano: lo exige Android 14+. */
+    public static void start(Context context, String title, String text) {
+        Intent intent = new Intent(context, CallService.class).setAction(ACTION_START);
+        intent.putExtra(EXTRA_TITLE, title);
+        intent.putExtra(EXTRA_TEXT, text);
+        starting = true;
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(context, intent);
+        } catch (RuntimeException e) {
+            starting = false;
+            throw e;
+        }
+    }
+
+    /** Para el servicio si está en marcha o arrancando; si no, no hace nada. */
+    public static void stop(Context context) {
+        if (!running && !starting) return;
+        context.startService(new Intent(context, CallService.class).setAction(ACTION_STOP));
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            stopNow(startId);
+            return START_NOT_STICKY;
+        }
         if (ACTION_HANGUP.equals(action)) {
             Listener l = listener;
             if (l != null) l.onHangupRequested();
-            stopSelf();
+            stopNow(startId);
             return START_NOT_STICKY;
         }
         String title = intent != null && intent.getStringExtra(EXTRA_TITLE) != null ? intent.getStringExtra(EXTRA_TITLE) : "En la sala";
@@ -74,6 +106,7 @@ public class CallService extends Service {
             types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(title, text), types);
+        starting = false;
         if (!running) {
             running = true;
             acquireLocks();
@@ -156,9 +189,20 @@ public class CallService extends Service {
         if (l != null) l.onAudioFocusChange(state);
     }
 
+    /**
+     * Para el servicio salvo que ya haya otro arranque en cola (entrar y salir de una sala muy seguido):
+     * stopSelfResult solo para si {@code startId} es la última orden recibida.
+     */
+    private void stopNow(int startId) {
+        if (stopSelfResult(startId)) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        }
+    }
+
     @Override
     public void onDestroy() {
         running = false;
+        starting = false;
         if (audioManager != null) {
             if (focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
             audioManager.setMode(previousMode);

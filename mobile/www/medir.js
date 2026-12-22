@@ -130,4 +130,3 @@ $('servicio').onclick = async () => {
   log('servicio: ' + JSON.stringify(await Call.status()));
 };
 $('parar').onclick = parar;
-$('real').onclick = () => { location.href = 'https://yo.jsnov.com/'; };

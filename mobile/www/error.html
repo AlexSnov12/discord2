@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Sin conexión</title>
+  <link rel="stylesheet" href="shell.css" />
+</head>
+<body>
+  <main>
+    <h1>Sin conexión</h1>
+    <p class="sub">No se pudo abrir <strong id="server">el servidor</strong>. Comprueba la conexión a Internet.</p>
+    <div class="card">
+      <button class="primary" id="retry" type="button">Reintentar</button>
+      <button id="change" type="button">Cambiar de servidor</button>
+    </div>
+  </main>
+  <script>
+    'use strict';
+    const Shell = window.Capacitor && window.Capacitor.Plugins ? window.Capacitor.Plugins.Shell : null;
+    let server = null;
+    if (Shell) Shell.getServer().then((s) => { server = s.url; if (s.url) document.getElementById('server').textContent = s.url; });
+    document.getElementById('retry').onclick = () => { if (server) location.href = server; };
+    document.getElementById('change').onclick = () => { if (Shell) Shell.resetServer(); };
+  </script>
+</body>
+</html>

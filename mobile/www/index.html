@@ -3,26 +3,23 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Yo y los X · prueba de voz</title>
-  <style>
-    body { margin: 0; padding: 16px; background: #0e0e10; color: #f2f1ea; font: 15px system-ui, sans-serif; }
-    h1 { font-size: 20px; text-transform: uppercase; letter-spacing: .04em; }
-    button { display: block; width: 100%; min-height: 48px; margin: 8px 0; background: #222226; color: #f2f1ea;
-      border: 2px solid #050506; box-shadow: 3px 3px 0 #050506; font: inherit; }
-    button.principal { background: #d4e25a; color: #050506; }
-    pre { background: #19191c; padding: 8px; font: 12px monospace; white-space: pre-wrap; max-height: 40vh; overflow: auto; }
-  </style>
+  <title>Yo y los X</title>
+  <link rel="stylesheet" href="shell.css" />
 </head>
 <body>
-  <h1>Fase 0 · voz en segundo plano</h1>
-  <p>Mide si la WebView sigue capturando y reproduciendo audio WebRTC con la app en segundo plano o la pantalla apagada.
-     Cada segundo escribe una línea <code>MEDIR</code> en logcat.</p>
-  <button id="permisos">1. Pedir permisos (micro y notificaciones)</button>
-  <button id="medir" class="principal">2. Empezar medición (micro → WebRTC en bucle → altavoz)</button>
-  <button id="servicio">3. Iniciar servicio de llamada</button>
-  <button id="parar">Parar servicio y medición</button>
-  <button id="real">Abrir el servidor real (el servicio sigue activo)</button>
-  <pre id="log"></pre>
-  <script src="medir.js"></script>
+  <main>
+    <h1>Yo y los X</h1>
+    <p class="sub">Conecta la app con tu servidor.</p>
+    <form class="card" id="form" novalidate>
+      <label for="server">Dirección del servidor</label>
+      <input id="server" type="url" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false"
+             placeholder="yo.ejemplo.com" required />
+      <p class="help">La misma que abres en el navegador. Te la da quien administra el servidor.</p>
+      <p class="error" id="error" role="alert"></p>
+      <button class="primary" id="go" type="submit">Conectar</button>
+    </form>
+    <p class="foot"><span id="version"></span> · <a href="medir.html">Prueba de voz en segundo plano</a></p>
+  </main>
+  <script src="index.js"></script>
 </body>
 </html>
