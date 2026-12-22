@@ -38,10 +38,85 @@ lazy_static! {
 fn ensure_log_sink() {
     let mut log_sink = LOG_SINK.lock();
     if log_sink.is_none() {
-        *log_sink = Some(sys_rtc::ffi::new_log_sink(|msg, _| {
+        *log_sink = Some(sys_rtc::ffi::new_log_sink(|msg, severity| {
             let msg = msg.strip_suffix("\r\n").or(msg.strip_suffix('\n')).unwrap_or(&msg);
-            log::debug!(target: "libwebrtc", "{}", msg);
+            // Discord 2: upstream logged everything at debug, so encoder failures
+            // (NVENC out of sessions, VAAPI init errors) never reached the engine log.
+            let level = match severity {
+                sys_rtc::ffi::LoggingSeverity::Error => log::Level::Warn,
+                sys_rtc::ffi::LoggingSeverity::Warning => log::Level::Info,
+                _ => log::Level::Debug,
+            };
+            if level == log::Level::Debug {
+                log::debug!(target: "libwebrtc", "{}", msg);
+                return;
+            }
+            let (allowed, suppressed) = LOG_LIMIT.lock().admit(std::time::Instant::now());
+            if suppressed > 0 {
+                log::info!(target: "libwebrtc", "{suppressed} libwebrtc warnings/errors suppressed (rate limit)");
+            }
+            if allowed {
+                log::log!(target: "libwebrtc", level, "{}", msg);
+            } else {
+                log::debug!(target: "libwebrtc", "{}", msg);
+            }
         }));
+    }
+}
+
+/// Discord 2: at most [`LogLimit::MAX`] promoted (info/warn) libwebrtc lines per
+/// [`LogLimit::WINDOW`]; the rest stay at debug and are counted.
+struct LogLimit {
+    window_start: Option<std::time::Instant>,
+    in_window: u32,
+    suppressed: u32,
+}
+
+impl LogLimit {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+    const MAX: u32 = 20;
+
+    /// Returns whether this message may be promoted, and how many were suppressed in
+    /// the previous window (non-zero once, when a new window opens).
+    fn admit(&mut self, now: std::time::Instant) -> (bool, u32) {
+        let mut reported = 0;
+        let expired = self.window_start.map_or(true, |start| now.duration_since(start) >= Self::WINDOW);
+        if expired {
+            reported = std::mem::take(&mut self.suppressed);
+            self.window_start = Some(now);
+            self.in_window = 0;
+        }
+        if self.in_window < Self::MAX {
+            self.in_window += 1;
+            (true, reported)
+        } else {
+            self.suppressed += 1;
+            (false, reported)
+        }
+    }
+}
+
+lazy_static! {
+    static ref LOG_LIMIT: Mutex<LogLimit> =
+        Mutex::new(LogLimit { window_start: None, in_window: 0, suppressed: 0 });
+}
+
+#[cfg(test)]
+mod log_limit_tests {
+    use super::LogLimit;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn promotes_up_to_max_per_window_then_reports_suppressed_once() {
+        let mut limit = LogLimit { window_start: None, in_window: 0, suppressed: 0 };
+        let t0 = Instant::now();
+        for _ in 0..LogLimit::MAX {
+            assert_eq!(limit.admit(t0), (true, 0));
+        }
+        assert_eq!(limit.admit(t0 + Duration::from_secs(1)), (false, 0));
+        assert_eq!(limit.admit(t0 + Duration::from_secs(2)), (false, 0));
+        assert_eq!(limit.admit(t0 + LogLimit::WINDOW), (true, 2));
+        assert_eq!(limit.admit(t0 + LogLimit::WINDOW), (true, 0));
     }
 }
 
