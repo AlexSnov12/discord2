@@ -15,8 +15,12 @@
 # Output (NOT published: scripts/publicar-linux.sh signs and copies it to /download):
 #   $APPIMAGE_OUT_DIR/Discord2-<version>.AppImage
 #   $APPIMAGE_OUT_DIR/latest-linux.yml   (electron-updater feed, unsigned)
-#   $APPIMAGE_OUT_DIR/discord2-native-client-<version>.debug   (engine debug info, not published)
 # APPIMAGE_OUT_DIR defaults to releases/linux in the checkout.
+# Engine debug info (not published, never in releases/):
+#   $DEBUG_SYMBOLS_DIR/discord2-native-client-<version>.debug
+# DEBUG_SYMBOLS_DIR defaults to ~/.local/state/discord2/debug-symbols (shared by every checkout and
+# worktree); only the DEBUG_SYMBOLS_KEEP newest files are kept (default 3). To symbolize a crash,
+# copy it next to the extracted engine (gdb follows the debuglink) or `symbol-file <file>.debug`.
 # APPIMAGE_VERSION=<x.y.z> overrides desktop/package.json's version (only for update tests:
 # docs/actualizaciones-firmadas.md, «Prueba manual»).
 set -euo pipefail
@@ -32,7 +36,12 @@ APPIMAGE_NAME="Discord2-${VERSION}.AppImage"
 CACHE_VOL="discord2-linux-build-cache"
 ENGINE_MAX_GLIBC="2.35"
 ENGINE_MAX_GLIBCXX="3.4.30"
-mkdir -p "${OUT_DIR}"
+DEBUG_DIR="${DEBUG_SYMBOLS_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/discord2/debug-symbols}"
+DEBUG_KEEP="${DEBUG_SYMBOLS_KEEP:-3}"
+[[ "${DEBUG_KEEP}" =~ ^[1-9][0-9]*$ ]] || { echo "DEBUG_SYMBOLS_KEEP no válido: ${DEBUG_KEEP}" >&2; exit 2; }
+mkdir -p "${OUT_DIR}" "${DEBUG_DIR}"
+# Older builds left the debug info next to the AppImage: move it out of releases/.
+find "${OUT_DIR}" -maxdepth 1 -name 'discord2-native-client-*.debug' -exec mv -f -t "${DEBUG_DIR}" {} +
 
 # The image tag follows the Dockerfile's content: changing it builds a new image instead of
 # silently reusing a stale one.
@@ -88,6 +97,7 @@ podman run --rm \
   --dns 1.1.1.1 --dns 9.9.9.9 \
   -v "${ROOT_DIR}:/src:Z" \
   -v "${OUT_DIR}:/out:Z" \
+  -v "${DEBUG_DIR}:/debug:Z" \
   -v "${CACHE_VOL}:/cache" \
   "${BUILDER_IMG}" bash -lc '
     set -euo pipefail
@@ -125,9 +135,9 @@ podman run --rm \
     /src/scripts/comprobar-glibc.sh desktop/binaries/discord2-native-client \
       "${ENGINE_MAX_GLIBC}" "${ENGINE_MAX_GLIBCXX}"
     # The release profile keeps line tables for readable backtraces (~113 MB, ~32 MB without
-    # them). Ship the engine stripped and keep its debug info next to the AppImage, outside the
-    # package, to symbolize a crash later (gdb finds it through the debuglink).
-    DEBUG_FILE="/out/discord2-native-client-${VERSION}.debug"
+    # them). Ship the engine stripped and keep its debug info in DEBUG_DIR, outside the
+    # package and outside releases/, to symbolize a crash later (gdb finds it through the debuglink).
+    DEBUG_FILE="/debug/discord2-native-client-${VERSION}.debug"
     objcopy --only-keep-debug --compress-debug-sections=zlib \
       desktop/binaries/discord2-native-client "${DEBUG_FILE}"
     strip --strip-debug --strip-unneeded desktop/binaries/discord2-native-client
@@ -146,6 +156,11 @@ podman run --rm \
     node /src/scripts/generar-latest-linux.js "/out/${APPIMAGE_NAME}" "${VERSION}"
     rm -rf /src/desktop/binaries /src/desktop/dist
   '
+
+# Keep only the newest DEBUG_KEEP debug files.
+find "${DEBUG_DIR}" -maxdepth 1 -name 'discord2-native-client-*.debug' -printf '%T@ %p\n' \
+  | sort -rn | tail -n +"$((DEBUG_KEEP + 1))" | cut -d' ' -f2- | xargs -r -d '\n' rm -f --
+echo "Debug info: ${DEBUG_DIR}/discord2-native-client-${VERSION}.debug (se guardan las ${DEBUG_KEEP} últimas)"
 
 echo "[2/2] Done! ${OUT_DIR}/${APPIMAGE_NAME} + latest-linux.yml (sin firmar; publica con scripts/publicar-linux.sh)"
 ls -lh "${OUT_DIR}/${APPIMAGE_NAME}"
