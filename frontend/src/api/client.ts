@@ -462,6 +462,19 @@ export const api = {
   },
 
   /** Admin only. The server validates, stores and broadcasts `brand:updated`. */
+  async getMentionWords(): Promise<string[]> {
+    const data = await requestJson<{ everyone?: unknown }>('/api/mentions');
+    return Array.isArray(data.everyone) ? data.everyone.filter((w): w is string => typeof w === 'string') : [];
+  },
+
+  async updateMentionWords(everyone: string[]): Promise<string[]> {
+    const data = await requestJson<{ everyone?: unknown }>('/api/mentions', {
+      method: 'PUT',
+      body: JSON.stringify({ everyone }),
+    });
+    return Array.isArray(data.everyone) ? data.everyone.filter((w): w is string => typeof w === 'string') : everyone;
+  },
+
   async updateBrand(input: { word?: string; tagline?: string }): Promise<{ word: string; tagline: string }> {
     return requestJson<{ word: string; tagline: string }>('/api/brand', {
       method: 'PUT',

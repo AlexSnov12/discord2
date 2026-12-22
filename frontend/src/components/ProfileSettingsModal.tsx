@@ -16,6 +16,7 @@ import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
+import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
 import { PasswordChangeForm } from './PasswordChangeForm.js';
 
@@ -388,7 +389,10 @@ export function ProfileSettingsModal({
         ) : tab === 'overlay' && showOverlayTab ? (
           <OverlaySettingsPanel />
         ) : tab === 'server' && user.role === 'admin' ? (
-          <BrandSettingsPanel />
+          <>
+            <BrandSettingsPanel />
+            <MentionWordsPanel />
+          </>
         ) : (
           <form className="modal-form" onSubmit={handleSaveAudio}>
             {nativeAudio && (

@@ -12,6 +12,8 @@ export interface ChatTextOptions {
   mentionable?: ReadonlySet<string>;
   /** Lower-cased name of the signed-in user (their mentions get highlighted). */
   me?: string | null;
+  /** Lower-cased words that mention everyone («all», «todos»…): highlighted like one's own. */
+  everyone?: ReadonlySet<string>;
 }
 
 const URL_RE = /^https?:\/\/[^\s<]+[^\s<.,:;"')\]!?]/;
@@ -143,16 +145,21 @@ function renderInline(text: string, opts: ChatTextOptions, keyPrefix: string): R
       }
     }
 
-    if (ch === '@' && atBoundary(text, i) && opts.mentionable) {
+    if (ch === '@' && atBoundary(text, i) && (opts.mentionable || opts.everyone)) {
       const m = MENTION_RE.exec(rest);
+      const known = (n: string) => !!opts.mentionable?.has(n) || !!opts.everyone?.has(n);
       // Names may end in "." or "-": try the longest known prefix ("@ana." → "ana").
       let name = m?.[1] ?? '';
-      while (name && !opts.mentionable.has(name.toLowerCase())) name = name.slice(0, -1);
+      while (name && !known(name.toLowerCase())) name = name.slice(0, -1);
+      // Only a trailing "." or "-" may be left out: "@allison" is not "@all".
+      if (name && /[\p{L}\p{N}_]/u.test(m![1].charAt(name.length))) name = '';
       if (name) {
         flush();
-        const mine = !!opts.me && name.toLowerCase() === opts.me;
+        // A word for everyone wins over a person with the same name (the server forbids that pair).
+        const all = !!opts.everyone?.has(name.toLowerCase());
+        const mine = all || (!!opts.me && name.toLowerCase() === opts.me);
         out.push(
-          <span key={key()} className={`md-mention${mine ? ' me' : ''}`}>
+          <span key={key()} className={`md-mention${mine ? ' me' : ''}${all ? ' everyone' : ''}`}>
             @{name}
           </span>,
         );
@@ -254,6 +261,17 @@ export function renderChatText(text: string, opts: ChatTextOptions = {}): ReactN
   }
   if (last < text.length) out.push(...renderLines(text.slice(last).replace(/^\n/, ''), opts, `b${k}`));
   return out;
+}
+
+/**
+ * Whether `text` mentions everyone with one of `words` (whole word, any case, outside code).
+ * Same rule as the server (`backend/src/mentions.ts`).
+ */
+export function mentionsEveryone(text: string, words: readonly string[]): boolean {
+  if (!text.includes('@') || words.length === 0) return false;
+  const withoutCode = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`]*`/g, '');
+  const alternatives = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return new RegExp(`(^|[^\\p{L}\\p{N}_])@(?:${alternatives})(?![\\p{L}\\p{N}_])`, 'iu').test(withoutCode);
 }
 
 /** Whether `text` mentions `name` (case-insensitive, as a whole word, outside code). */

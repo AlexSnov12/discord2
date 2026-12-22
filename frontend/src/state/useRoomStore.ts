@@ -23,6 +23,8 @@ import { chunkPlaylistItems } from '../utils/playlistBatch.js';
 import { INITIAL_JELLYFIN, normalizeJellyfinState, type JellyfinState, type JellyfinWsMessage } from '../types/jellyfin.js';
 import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
+import { setMentionWords } from '../utils/mentionWords.js';
+import { mentionsUser } from '../utils/chatMarkdown.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
 import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
 export type { ChannelHistory } from './chatHistoryCache.js';
@@ -302,6 +304,8 @@ export function useRoomStore() {
   const countedUnreadRef = useRef<Set<number>>(new Set());
   const userIdRef = useRef<number | null>(null);
   userIdRef.current = user?.id ?? null;
+  const usernameRef = useRef<string | null>(null);
+  usernameRef.current = user?.username ?? null;
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeVoiceRef = useRef<number | null>(null);
@@ -638,7 +642,9 @@ export function useRoomStore() {
                 countedUnreadRef.current = new Set([...countedUnreadRef.current].slice(-200));
               }
               setUnreadByChannel((prev) => ({ ...prev, [msg.channelId]: (prev[msg.channelId] ?? 0) + 1 }));
-              feedback('message');
+              // Mentioning this user or everyone («@all», «@todos»… as the server decided) rings louder.
+              const mentioned = data.mentionsEveryone === true || mentionsUser(msg.content, usernameRef.current);
+              feedback(mentioned ? 'mention' : 'message');
             }
             setTypingByChannel((prev) => {
               const list = prev[msg.channelId];
@@ -796,12 +802,15 @@ export function useRoomStore() {
           } else if (type === 'hello') {
             // hello carries the brand and server feature flags so clients catch up on connect/reconnect.
             if (data.brand) setBrand(data.brand);
+            if (data.mentionsEveryone) setMentionWords(data.mentionsEveryone);
             if (typeof data.nekoEnabled === 'boolean') {
               setNekoEnabled(data.nekoEnabled);
               if (!data.nekoEnabled) {
                 setActiveView((current) => (current === 'neko' ? 'chat' : current));
               }
             }
+          } else if (type === 'mentions:updated') {
+            setMentionWords(data.everyone);
           } else if (type === 'brand:updated') {
             setBrand(data.brand);
           } else if (type === 'channels:updated' && Array.isArray(data.channels)) {

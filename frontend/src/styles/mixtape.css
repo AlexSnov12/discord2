@@ -1219,6 +1219,49 @@ input[type='checkbox']:not(.ui-switch) {
   font-size: var(--mx-text-sm);
   color: var(--mx-en-linea);
 }
+/* --- Palabras para mencionar a todos (pestaña Servidor) --- */
+.mention-words {
+  margin-top: var(--mx-space-5);
+  padding-top: var(--mx-space-4);
+  border-top: 1px solid var(--mx-linea);
+}
+.mention-words .section-label {
+  margin: 0;
+  padding: 0;
+}
+.mention-words-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mention-word {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mx-space-1);
+  padding: 0 0 0 var(--mx-space-2);
+  font: 500 var(--mx-text-sm) / 1 var(--mx-font-mono);
+  color: var(--mx-tiza);
+  background: var(--mx-cinta);
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+}
+.mention-words-add {
+  display: flex;
+  gap: var(--mx-space-2);
+}
+.mention-words-add input {
+  flex: 1;
+  min-width: 0;
+}
+.mention-picker-hint {
+  margin-left: var(--mx-space-2);
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+
 .settings-tabs {
   flex-wrap: wrap;
 }

@@ -40,7 +40,8 @@ import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
 import { ClickableAvatar } from './ClickableAvatar.js';
 import { toggleMembersPanel, useMembersPanelOpen } from '../utils/membersPanel.js';
-import { mentionsUser, renderChatText } from '../utils/chatMarkdown.js';
+import { mentionsEveryone, mentionsUser, renderChatText } from '../utils/chatMarkdown.js';
+import { useMentionWords } from '../utils/mentionWords.js';
 import type { Channel, ChatMessage, PresenceUser, TypingUser, User } from '../types/discord.js';
 import {
   EMPTY_DRAFT,
@@ -299,6 +300,9 @@ interface ChatMessageRowProps {
   currentUserId?: number;
   myName: string | null;
   mentionableSet: ReadonlySet<string>;
+  /** Words that mention everyone («all», «todos»…), lower case. */
+  everyoneWords: readonly string[];
+  everyoneSet: ReadonlySet<string>;
   // Refresh relative day labels when the calendar day changes.
   today: string;
   actions: { current: ChatRowActions | null };
@@ -311,7 +315,7 @@ interface ChatMessageRowProps {
 // recalculating dates or rendering its attachments and reactions again.
 const ChatMessageRow = memo(function ChatMessageRow({
   msg, prev, showDivider, menuOpen, editingText, currentUserId, myName,
-  mentionableSet, actions, editRef, longPress, soundsEnabled,
+  mentionableSet, everyoneWords, everyoneSet, actions, editRef, longPress, soundsEnabled,
 }: ChatMessageRowProps) {
   const date = toDate(msg.createdAt);
   const prevDate = prev ? toDate(prev.createdAt) : null;
@@ -325,7 +329,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
     !!date &&
     !!prevDate &&
     date.getTime() - prevDate.getTime() < GROUP_WINDOW_MS;
-  const mentionsMe = msg.userId !== currentUserId && mentionsUser(msg.content, myName);
+  const mentionsMe =
+    msg.userId !== currentUserId && (mentionsUser(msg.content, myName) || mentionsEveryone(msg.content, everyoneWords));
   const moreButton = (
     <button
       type="button"
@@ -426,7 +431,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           ) : (
             msg.content && (
               <div className="message-content">
-                {renderChatText(msg.content, { mentionable: mentionableSet, me: myName })}
+                {renderChatText(msg.content, { mentionable: mentionableSet, me: myName, everyone: everyoneSet })}
                 {compact && msg.editedAt ? <span className="message-edited"> (editado)</span> : null}
               </div>
             )
@@ -600,15 +605,19 @@ export function TextChat({
     mentionableSetRef.current = new Set(mentionable.keys());
   }
   const mentionableSet = mentionableSetRef.current;
+  const everyoneWords = useMentionWords();
+  const everyoneSet = useMemo(() => new Set(everyoneWords), [everyoneWords]);
   const mentionOptions = useMemo(() => {
     if (!mention) return [];
     const q = mention.query.toLowerCase();
-    return [...mentionable.entries()]
-      .filter(([low]) => low !== myName && low.startsWith(q))
+    // The words for everyone first (they all work the same), then people.
+    const words = everyoneWords.filter((w) => w.startsWith(q));
+    const people = [...mentionable.entries()]
+      .filter(([low]) => low !== myName && low.startsWith(q) && !everyoneSet.has(low))
       .map(([, name]) => name)
-      .sort((a, b) => a.localeCompare(b))
-      .slice(0, 8);
-  }, [mention, mentionable, myName]);
+      .sort((a, b) => a.localeCompare(b));
+    return [...words, ...people].slice(0, 8);
+  }, [mention, mentionable, myName, everyoneWords, everyoneSet]);
 
   // Focus the in-place editor (caret at the end) once it is mounted.
   const editingId = editing?.id;
@@ -1468,6 +1477,8 @@ export function TextChat({
               currentUserId={currentUserId}
               myName={myName}
               mentionableSet={mentionableSet}
+              everyoneWords={everyoneWords}
+              everyoneSet={everyoneSet}
               today={today}
               actions={rowActionsRef}
               editRef={editRef}
@@ -1612,6 +1623,7 @@ export function TextChat({
                   }}
                 >
                   @{name}
+                  {everyoneSet.has(name) && <span className="mention-picker-hint">avisa a todos</span>}
                 </li>
               ))}
             </ul>
