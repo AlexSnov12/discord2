@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { TextChat } from '../src/components/TextChat.js';
 import { api } from '../src/api/client.js';
 import { CHAT_SCALE_STORAGE_KEY } from '../src/utils/chatScale.js';
+import { resetChatFileCachesForTests } from '../src/components/ChatFileCard.js';
 
 const channel = { id: 1, name: 'general', type: 'text' as const };
 const msg = (over: Record<string, unknown> = {}) => ({
@@ -129,6 +130,7 @@ describe('Avatar viewer', () => {
 });
 
 describe('Video attachments', () => {
+  beforeEach(() => resetChatFileCachesForTests());
   afterEach(() => vi.restoreAllMocks());
 
   it('plays stored videos inline with metadata preload and offers an enlarged view', async () => {

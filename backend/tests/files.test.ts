@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/index.js';
-import { isInside, sanitizeDiskName } from '../src/routes/files.js';
+import { isInside, sanitizeDiskName, videoSizeFromProbe } from '../src/routes/files.js';
 import { loadConfig } from '../src/config.js';
 import { register, sessionCookie, testConfig } from './helpers.js';
 
@@ -209,10 +209,10 @@ describe('Video streaming with Range', () => {
     while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
   });
 
-  async function setup() {
+  async function setup(overrides: Parameters<typeof testConfig>[0] = {}) {
     const filesDir = mkdtempSync(join(tmpdir(), 'd2-vid-'));
     dirs.push(filesDir);
-    const app = buildApp(testConfig({ filesDir }));
+    const app = buildApp(testConfig({ filesDir, ...overrides }));
     await app.ready();
     apps.push(app);
     const cookie = sessionCookie(await register(app, 'ana'));
@@ -240,6 +240,53 @@ describe('Video streaming with Range', () => {
     expect(meta).toMatchObject({ kind: 'video', mimeType: 'video/mp4' });
     const docMeta = (await app.inject({ method: 'GET', url: `/api/files/${doc.id}/meta`, headers: { cookie } })).json();
     expect(docMeta.kind).toBeUndefined();
+  });
+
+  /** Fake ffprobe that prints `json` and counts its calls. */
+  function fakeFfprobe(json: string, exitCode = 0) {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-probe-'));
+    dirs.push(dir);
+    const calls = join(dir, 'calls');
+    const bin = join(dir, 'ffprobe');
+    writeFileSync(bin, `#!/bin/bash\necho x >> "${calls}"\necho '${json}'\nexit ${exitCode}\n`);
+    chmodSync(bin, 0o755);
+    return { bin, calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean).length : 0) };
+  }
+
+  it('gives the video size in /meta, probed once and kept (also for old uploads)', async () => {
+    const probe = fakeFfprobe('{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}]}');
+    const { app, cookie, upload } = await setup({ ffprobePath: probe.bin });
+    const video = await upload('vertical.mp4', data);
+    const doc = await upload('doc.txt', data);
+    const meta = () => app.inject({ method: 'GET', url: `/api/files/${video.id}/meta`, headers: { cookie } }).then((r) => r.json());
+    const [a, b] = await Promise.all([meta(), meta()]);
+    expect(a).toMatchObject({ kind: 'video', width: 1080, height: 1920 });
+    expect(b).toMatchObject({ width: 1080, height: 1920 });
+    expect(await meta()).toMatchObject({ width: 1080, height: 1920 });
+    expect(probe.calls()).toBe(1);
+    const docMeta = (await app.inject({ method: 'GET', url: `/api/files/${doc.id}/meta`, headers: { cookie } })).json();
+    expect(docMeta.width).toBeUndefined();
+    expect(probe.calls()).toBe(1);
+  }, 30_000);
+
+  it('leaves the size out when ffprobe cannot read the video, without retrying each time', async () => {
+    const probe = fakeFfprobe('', 1);
+    const { app, cookie, upload } = await setup({ ffprobePath: probe.bin });
+    const video = await upload('roto.mp4', data);
+    for (let i = 0; i < 2; i++) {
+      const meta = (await app.inject({ method: 'GET', url: `/api/files/${video.id}/meta`, headers: { cookie } })).json();
+      expect(meta).toMatchObject({ kind: 'video' });
+      expect(meta.width).toBeUndefined();
+    }
+    expect(probe.calls()).toBe(1);
+  }, 30_000);
+
+  it('reads display size from the probe: pixel aspect, rotation and junk', () => {
+    expect(videoSizeFromProbe({ width: 640, height: 360 })).toEqual({ width: 640, height: 360 });
+    expect(videoSizeFromProbe({ width: 720, height: 576, sample_aspect_ratio: '16:11' })).toEqual({ width: 1047, height: 576 });
+    expect(videoSizeFromProbe({ width: 1280, height: 720, tags: { rotate: '90' } })).toEqual({ width: 720, height: 1280 });
+    expect(videoSizeFromProbe({ width: 0, height: 720 })).toBeNull();
+    expect(videoSizeFromProbe(undefined)).toBeNull();
   });
 
   it('serves the full body with safe headers', async () => {
