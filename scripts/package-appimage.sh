@@ -5,6 +5,8 @@
 # the new image once with APPIMAGE_EXIT_AFTER_INSTALL=true, which AppRun answers by exiting.
 #
 # Usage: scripts/package-appimage.sh <linux-unpacked dir> <output .AppImage> [appimagetool]
+# APPIMAGE_RUNTIME=<file> is the type2-runtime to embed (the builder image sets a pinned, checked
+# one). It is required: without it appimagetool downloads the 'continuous' runtime.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,6 +14,8 @@ UNPACKED="$(readlink -f "${1:?linux-unpacked dir}")"
 OUTPUT="${2:?output .AppImage path}"
 APPIMAGETOOL="${3:-appimagetool}"
 
+RUNTIME="${APPIMAGE_RUNTIME:?APPIMAGE_RUNTIME: ruta del type2-runtime fijado (ver build-linux-desktop.sh)}"
+test -f "${RUNTIME}"
 test -x "${UNPACKED}/discord2"
 test -x "${UNPACKED}/resources/bin/discord2-native-client"
 
@@ -38,7 +42,8 @@ DESKTOP
 chmod -R a+rX "${APPDIR}"
 
 echo "Packing AppImage (compressing squashfs, ~30s)..."
-ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run --no-appstream "${APPDIR}" "${OUTPUT}.tmp"
+ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run --no-appstream \
+  --runtime-file "${RUNTIME}" "${APPDIR}" "${OUTPUT}.tmp"
 chmod +x "${OUTPUT}.tmp"
 mv -f "${OUTPUT}.tmp" "${OUTPUT}"
 ls -lh "${OUTPUT}"

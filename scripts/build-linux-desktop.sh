@@ -50,10 +50,19 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 ENV PATH="/opt/cargo/bin:${PATH}"
-RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
-    && curl -sSfL -o /usr/local/bin/appimagetool \
-      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
-    && chmod +x /usr/local/bin/appimagetool
+RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+# appimagetool and the AppImage runtime (type2-runtime) at fixed releases, checked against their
+# SHA-256 (GitHub release digests). Without --runtime-file appimagetool would download the
+# 'continuous' runtime on every build. To update: new tags + `gh api repos/AppImage/<repo>/releases/tags/<tag>`.
+RUN curl -sSfL -o /usr/local/bin/appimagetool \
+      https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+    && echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /usr/local/bin/appimagetool" | sha256sum -c - \
+    && chmod +x /usr/local/bin/appimagetool \
+    && mkdir -p /opt/appimage \
+    && curl -sSfL -o /opt/appimage/runtime-x86_64 \
+      https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+    && echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  /opt/appimage/runtime-x86_64" | sha256sum -c -
+ENV APPIMAGE_RUNTIME=/opt/appimage/runtime-x86_64
 DOCKERFILE
 )"
 BUILDER_IMG="discord2-linux-builder:ubuntu22-$(printf '%s' "${BUILDER_DOCKERFILE}" | sha256sum | cut -c1-12)"
