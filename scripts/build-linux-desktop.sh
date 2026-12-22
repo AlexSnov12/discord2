@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Builds the Linux AppImage: Electron shell (desktop/) + discord2-native-client.
 #
-# Everything runs inside a reusable Podman builder image (Ubuntu 24.04, Rust, Node 22,
-# appimagetool). electron-builder only produces the unpacked app (`--linux dir`);
+# Everything runs inside a reusable Podman builder image (Ubuntu 22.04, Rust, Node 22,
+# appimagetool).
+#
+# Base: Ubuntu 22.04 (glibc 2.35, libstdc++ GLIBCXX_3.4.30, PipeWire 0.3.48), so the engine starts
+# on Ubuntu/Mint/Pop!_OS 22.04, Debian 12, Fedora 36+ and later. Older bases do not fit: Debian 11
+# ships PipeWire 0.3.19 and Ubuntu 20.04 none, too old for the pipewire 0.8 crate. PipeWire is
+# linked dynamically (stable ABI) and the portal is plain D-Bus, so the user's newer versions are
+# used at run time. The build fails if the engine asks for more than ENGINE_MAX_GLIBC /
+# ENGINE_MAX_GLIBCXX (scripts/comprobar-glibc.sh). electron-builder only produces the unpacked app (`--linux dir`);
 # scripts/package-appimage.sh wraps it with our own AppRun (sandbox detection, update hooks).
 #
 # Output (NOT published: scripts/publicar-linux.sh signs and copies it to /download):
@@ -23,13 +30,14 @@ if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
 fi
 APPIMAGE_NAME="Discord2-${VERSION}.AppImage"
 CACHE_VOL="discord2-linux-build-cache"
-BUILDER_IMG="discord2-linux-builder:ubuntu24-v4"
+ENGINE_MAX_GLIBC="2.35"
+ENGINE_MAX_GLIBCXX="3.4.30"
 mkdir -p "${OUT_DIR}"
 
-if ! podman image exists "${BUILDER_IMG}"; then
-  echo "[0/2] Creating reusable Podman builder image (${BUILDER_IMG}, one-time setup)..."
-  podman build -t "${BUILDER_IMG}" -f - "${ROOT_DIR}" <<'DOCKERFILE'
-FROM ubuntu:24.04
+# The image tag follows the Dockerfile's content: changing it builds a new image instead of
+# silently reusing a stale one.
+BUILDER_DOCKERFILE="$(cat <<'DOCKERFILE'
+FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       ca-certificates curl file patchelf xdg-utils xz-utils git \
@@ -47,6 +55,12 @@ RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
       https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
     && chmod +x /usr/local/bin/appimagetool
 DOCKERFILE
+)"
+BUILDER_IMG="discord2-linux-builder:ubuntu22-$(printf '%s' "${BUILDER_DOCKERFILE}" | sha256sum | cut -c1-12)"
+
+if ! podman image exists "${BUILDER_IMG}"; then
+  echo "[0/2] Creating reusable Podman builder image (${BUILDER_IMG}, one-time setup)..."
+  printf '%s\n' "${BUILDER_DOCKERFILE}" | podman build -t "${BUILDER_IMG}" -f - "${ROOT_DIR}"
 fi
 
 echo "[1/2] Building Linux .AppImage using cached builder (${BUILDER_IMG})..."
@@ -60,6 +74,8 @@ podman run --rm \
   -e "APPIMAGE_VERSION=${APPIMAGE_VERSION:-}" \
   -e "APPIMAGE_NAME=${APPIMAGE_NAME}" \
   -e "VERSION=${VERSION}" \
+  -e "ENGINE_MAX_GLIBC=${ENGINE_MAX_GLIBC}" \
+  -e "ENGINE_MAX_GLIBCXX=${ENGINE_MAX_GLIBCXX}" \
   --dns 1.1.1.1 --dns 9.9.9.9 \
   -v "${ROOT_DIR}:/src:Z" \
   -v "${OUT_DIR}:/out:Z" \
@@ -73,8 +89,9 @@ podman run --rm \
     export npm_config_cache=/cache/npm
 
     cd /src
-    # Own target dir per builder image: webrtc-sys only enables VAAPI when libva is found at build time.
-    export CARGO_TARGET_DIR=/cache/target-native-v4
+    # Own target dir per builder base: webrtc-sys only enables VAAPI when libva is found at build
+    # time, and C objects built against a newer glibc would pull its symbols back in.
+    export CARGO_TARGET_DIR=/cache/target-native-ubuntu22
     # Reuse a cached libwebrtc when present: its GitHub download has been flaky from inside
     # the container (DNS errors). Seeded automatically after the first successful download.
     WEBRTC_CACHE="$(ls -d /cache/webrtc-prebuilt/linux-x64-release-* 2>/dev/null | tail -n1 || true)"
@@ -96,6 +113,8 @@ podman run --rm \
     mkdir -p desktop/binaries
     install -m 755 "${CARGO_TARGET_DIR}/release/discord2-native-client" \
       desktop/binaries/discord2-native-client
+    /src/scripts/comprobar-glibc.sh desktop/binaries/discord2-native-client \
+      "${ENGINE_MAX_GLIBC}" "${ENGINE_MAX_GLIBCXX}"
     # The release profile keeps line tables for readable backtraces (~113 MB, ~32 MB without
     # them). Ship the engine stripped and keep its debug info next to the AppImage, outside the
     # package, to symbolize a crash later (gdb finds it through the debuglink).
