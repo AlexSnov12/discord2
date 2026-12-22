@@ -86,6 +86,82 @@ export function stripKeyParams(rawUrl: string): string {
   return rest ? `${rawUrl.slice(0, q)}?${rest}` : rawUrl.slice(0, q);
 }
 
+/** Audio bitrate a client may ask for in an HLS request (stereo AAC/Opus never needs more). */
+export const MAX_HLS_AUDIO_BITRATE = 320_000;
+/** Lowest per-viewer cap when the shared budget is split among many viewers. */
+export const MIN_VIEWER_BITRATE = 1_000_000;
+
+/**
+ * Enforces the bitrate cap on the query of an HLS request (playlist or segment) before it goes to
+ * Jellyfin, so a browser cannot raise its own quality by editing the URL:
+ *  - `VideoBitrate` is clamped to `cap`, and added when missing (without it Jellyfin may copy the
+ *    source video stream at whatever bitrate the file has);
+ *  - `MaxStreamingBitrate` is clamped when present, `AudioBitrate` to MAX_HLS_AUDIO_BITRATE;
+ *  - `static` is dropped (it would turn `stream.mp4` into the original file, uncapped).
+ * Parameter names are matched case-insensitively (ASP.NET does) and duplicates collapse to one.
+ * Values that are already under the cap are left exactly as Jellyfin wrote them, so a normal
+ * request is not altered (an altered one could restart the transcode).
+ */
+export function capHlsQuery(query: string, cap: number): string {
+  const params = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+  const out = new URLSearchParams();
+  const seen = new Map<string, string>();
+  const limits: Record<string, number> = { videobitrate: cap, maxstreamingbitrate: cap, audiobitrate: MAX_HLS_AUDIO_BITRATE };
+  for (const [key, value] of params) {
+    const lower = key.toLowerCase();
+    if (lower === 'static') continue;
+    const limit = limits[lower];
+    if (limit === undefined) {
+      out.append(key, value);
+      continue;
+    }
+    if (seen.has(lower)) continue;
+    const n = Number(value);
+    const capped = /^\d+$/.test(value) && n > 0 && n <= limit ? value : String(limit);
+    seen.set(lower, capped);
+    out.append(key, capped);
+  }
+  if (!seen.has('videobitrate')) out.append('VideoBitrate', String(cap));
+  return out.toString();
+}
+
+/**
+ * Splits the Jellyfin bitrate budget among the people watching: each viewer gets
+ * min(JELLYFIN_MAX_BITRATE, JELLYFIN_TOTAL_BITRATE / viewers), never below MIN_VIEWER_BITRATE.
+ * A viewer counts while their player keeps fetching media (segments or Range requests) within
+ * `windowMs`. The cap is decided when a viewer starts a title (PlaybackInfo); someone joining
+ * later lowers the cap of the next title (or quality switch) of those already watching, not of
+ * the transcode in progress, which keeps running without restarts.
+ */
+export class ViewerBudget {
+  private readonly lastSeen = new Map<number, number>();
+
+  constructor(
+    readonly perViewerMax: number,
+    readonly total: number,
+    private readonly windowMs = 45_000,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  touch(userId: number): void {
+    this.lastSeen.set(userId, this.now());
+  }
+
+  /** People watching right now (pruning the ones who stopped). */
+  activeViewers(): number {
+    const cutoff = this.now() - this.windowMs;
+    for (const [id, at] of this.lastSeen) if (at < cutoff) this.lastSeen.delete(id);
+    return this.lastSeen.size;
+  }
+
+  /** Cap for `userId`, counting them as a viewer. */
+  capFor(userId: number): number {
+    this.touch(userId);
+    const share = Math.floor(this.total / Math.max(1, this.activeViewers()));
+    return Math.max(Math.min(MIN_VIEWER_BITRATE, this.perViewerMax), Math.min(this.perViewerMax, share));
+  }
+}
+
 /**
  * Maps a URL found in a Jellyfin HLS playlist to one the browser may fetch: relative URLs stay
  * relative (they resolve under /api/jellyfin/hls/videos/… because the proxy mirrors Jellyfin's
@@ -352,11 +428,17 @@ export class JellyfinClient {
 
   /**
    * Asks Jellyfin how this user's browser should play the item: straight from the file when the
-   * codecs fit (seekable with Range), or an HLS transcode capped at JELLYFIN_MAX_BITRATE.
+   * codecs fit (seekable with Range), or an HLS transcode capped at `maxBitrate` (this viewer's
+   * share of the budget, at most JELLYFIN_MAX_BITRATE). Jellyfin only offers direct play when the
+   * file's bitrate fits under that cap.
    */
-  async playback(itemId: string, userId: number, opts: { audioStreamIndex?: number } = {}): Promise<JellyfinPlayback> {
+  async playback(
+    itemId: string,
+    userId: number,
+    opts: { audioStreamIndex?: number; maxBitrate?: number } = {},
+  ): Promise<JellyfinPlayback> {
     const jfUser = await this.getUserId();
-    const maxBitrate = this.config.jellyfinMaxBitrate;
+    const maxBitrate = Math.min(opts.maxBitrate ?? this.config.jellyfinMaxBitrate, this.config.jellyfinMaxBitrate);
     const deviceId = deviceIdFor(userId);
     const info = await this.json<Record<string, unknown>>(`/Items/${itemId}/PlaybackInfo?userId=${jfUser}`, {
       method: 'POST',

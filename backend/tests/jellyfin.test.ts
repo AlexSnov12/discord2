@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { buildApp } from '../src/index.js';
-import { rewriteM3u8, safeHlsPath, stripKeyParams } from '../src/jellyfin.js';
+import { MAX_HLS_AUDIO_BITRATE, ViewerBudget, capHlsQuery, rewriteM3u8, safeHlsPath, stripKeyParams } from '../src/jellyfin.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
 
 const KEY = 'clave-super-secreta-0123456789';
@@ -181,6 +181,38 @@ describe('jellyfin helpers', () => {
   });
 });
 
+describe('jellyfin bitrate cap', () => {
+  it('clamps bitrate parameters in any case and drops static', () => {
+    const q = new URLSearchParams(capHlsQuery('?videobitrate=40000000&VideoBitrate=1&MaxStreamingBitrate=90000000&AudioBitrate=999999&Static=true&a=1', 3_000_000));
+    expect(q.getAll('videobitrate')).toEqual(['3000000']);
+    expect(q.has('VideoBitrate')).toBe(false);
+    expect(q.get('MaxStreamingBitrate')).toBe('3000000');
+    expect(q.get('AudioBitrate')).toBe(String(MAX_HLS_AUDIO_BITRATE));
+    expect(q.has('Static')).toBe(false);
+    expect(q.get('a')).toBe('1');
+  });
+
+  it('leaves values under the cap untouched and adds a missing VideoBitrate', () => {
+    expect(capHlsQuery('PlaySessionId=s&VideoBitrate=2808000&AudioBitrate=192000', 3_000_000)).toBe(
+      'PlaySessionId=s&VideoBitrate=2808000&AudioBitrate=192000',
+    );
+    expect(capHlsQuery('PlaySessionId=s', 3_000_000)).toBe('PlaySessionId=s&VideoBitrate=3000000');
+    expect(new URLSearchParams(capHlsQuery('VideoBitrate=abc', 3_000_000)).get('VideoBitrate')).toBe('3000000');
+  });
+
+  it('splits the total among active viewers, within the per-viewer limits', () => {
+    let now = 0;
+    const budget = new ViewerBudget(4_000_000, 8_000_000, 45_000, () => now);
+    expect(budget.capFor(1)).toBe(4_000_000);
+    expect(budget.capFor(2)).toBe(4_000_000);
+    expect(budget.capFor(3)).toBe(2_666_666);
+    for (let id = 4; id <= 20; id++) budget.touch(id);
+    expect(budget.capFor(1)).toBe(1_000_000); // floor
+    now = 60_000; // everyone else stopped watching
+    expect(budget.capFor(1)).toBe(4_000_000);
+  });
+});
+
 describe('jellyfin routes', () => {
   let fake: FakeJellyfin;
   let app: FastifyInstance;
@@ -263,6 +295,40 @@ describe('jellyfin routes', () => {
     expect(seg.body).toBe('segmento');
     expect(fake.requests.at(-1)!.url).not.toContain('api_key');
     expect((await get(`/api/jellyfin/hls/videos/${MOVIE}/..%2F..%2FUsers`)).statusCode).toBe(400);
+  });
+
+  it('does not let the browser raise its bitrate through the HLS query', async () => {
+    fake.mode = 'hls';
+    const res = await app.inject({ method: 'POST', url: '/api/jellyfin/playback', headers: { cookie }, payload: { itemId: MOVIE } });
+    expect(res.json().maxBitrate).toBe(4_000_000);
+    const info = fake.requests.find((r) => r.url.includes('PlaybackInfo'))!;
+    expect((info.body as { MaxStreamingBitrate: number }).MaxStreamingBitrate).toBe(4_000_000);
+
+    await get(`/api/jellyfin/hls/videos/${MOVIE}/hls1/main/0.ts?PlaySessionId=sesion1&VideoBitrate=40000000&maxstreamingbitrate=40000000`);
+    const q = new URL(fake.requests.at(-1)!.url, 'http://x').searchParams;
+    expect(q.get('VideoBitrate')).toBe('4000000');
+    expect(q.get('maxstreamingbitrate')).toBe('4000000');
+
+    // The original file through the HLS route: `static` is dropped.
+    await get(`/api/jellyfin/hls/videos/${MOVIE}/stream.mp4?static=true`);
+    expect(fake.requests.at(-1)!.url).not.toMatch(/static/i);
+  });
+
+  it('serves the original file only when /playback offered direct play', async () => {
+    const denied = await get(`/api/jellyfin/direct/${MOVIE}?mediaSourceId=${SOURCE}`);
+    expect(denied.statusCode).toBe(403);
+    await app.inject({ method: 'POST', url: '/api/jellyfin/playback', headers: { cookie }, payload: { itemId: MOVIE } });
+    expect((await get(`/api/jellyfin/direct/${MOVIE}?mediaSourceId=${SOURCE}`)).statusCode).toBe(200);
+  });
+
+  it('gives each viewer a smaller share when several watch at once', async () => {
+    const cookies = [cookie, await registerAndGetCookie(app, 'beto'), await registerAndGetCookie(app, 'cata')];
+    const caps: number[] = [];
+    for (const c of cookies) {
+      const res = await app.inject({ method: 'POST', url: '/api/jellyfin/playback', headers: { cookie: c }, payload: { itemId: MOVIE } });
+      caps.push(res.json().maxBitrate);
+    }
+    expect(caps).toEqual([4_000_000, 4_000_000, 2_666_666]);
   });
 
   it('selects a title for the group only when it is playable', async () => {
