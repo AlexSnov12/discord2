@@ -370,6 +370,9 @@ pub struct LiveKitClient {
     screen_share_starting: AtomicBool,
     /// Source of [`ActiveScreenShare::generation`].
     share_generation: AtomicU64,
+    /// Bumped by every `stop_screen_share` request as it arrives (N1): a start that
+    /// was waiting on the portal and sees a different value gives up.
+    share_start_epoch: AtomicU64,
     events_tx: broadcast::Sender<MediaEvent>,
     /// Identities whose screen share the UI has hidden (audit 2, T7): their
     /// `screen_share_audio` is not subscribed, like Discord, which only plays a
@@ -394,6 +397,7 @@ impl LiveKitClient {
             status: Arc::new(StdMutex::new(ClientStatus::default())),
             screen_share_starting: AtomicBool::new(false),
             share_generation: AtomicU64::new(0),
+            share_start_epoch: AtomicU64::new(0),
             events_tx,
             hidden_screen_audio: HiddenScreenAudio::default(),
             screen_preview_visible: watch::channel(true).0,
@@ -777,14 +781,27 @@ impl LiveKitClient {
         }
     }
 
+    /// Current value of the screen-share start epoch (see `share_start_epoch`).
+    pub fn screen_share_start_epoch(&self) -> u64 {
+        self.share_start_epoch.load(Ordering::Acquire)
+    }
+
+    /// Cancels any screen-share start already under way: it stops at its next check
+    /// instead of publishing. Called when a `stop_screen_share` request arrives.
+    pub fn cancel_pending_screen_share_start(&self) {
+        self.share_start_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Starts native OS screen capture and publishes it as a LiveKit
-    /// screenshare track (plus optional system audio).
+    /// screenshare track (plus optional system audio). `start_epoch` is
+    /// [`Self::screen_share_start_epoch`] when the request arrived.
     pub(crate) async fn start_screen_share(
         &self,
         config: CaptureConfig,
         audio_mode: ScreenShareAudioMode,
+        start_epoch: u64,
     ) -> Result<bool> {
-        {
+        let started_in = {
             let guard = self.state.lock().await;
             let Some(active) = guard.as_ref() else {
                 bail!("Not connected to a LiveKit room");
@@ -795,17 +812,20 @@ impl LiveKitClient {
             if self.screen_share_starting.swap(true, Ordering::AcqRel) {
                 bail!("Screen share is already starting");
             }
-        }
+            Arc::clone(&active.alive)
+        };
 
         // Cleared on every exit, including a panic or a cancelled request (N13).
         let _starting = StartingFlag(&self.screen_share_starting);
-        self.start_screen_share_inner(config, audio_mode).await
+        self.start_screen_share_inner(config, audio_mode, &started_in, start_epoch).await
     }
 
     async fn start_screen_share_inner(
         &self,
         config: CaptureConfig,
         audio_mode: ScreenShareAudioMode,
+        started_in: &Arc<AtomicBool>,
+        start_epoch: u64,
     ) -> Result<bool> {
         let encoder = screen_share_encoder();
         let config = if matches!(encoder.0, VideoCodec::VP8) {
@@ -900,12 +920,23 @@ impl LiveKitClient {
         };
 
         let mut guard = self.state.lock().await;
-        let Some(active) = guard.as_mut() else {
-            stop_blocking("screen capture", move || capture_session.stop()).await;
-            if let Some((capture, _)) = system_audio {
-                stop_blocking("system audio capture", move || capture.stop()).await;
+        // The portal may have taken up to a minute: the room may be gone or be another
+        // one, and the user may have cancelled (N1).
+        let abort = share_start_abort_reason(
+            guard.as_ref().map(|active| &active.alive),
+            started_in,
+            start_epoch,
+            self.screen_share_start_epoch(),
+        );
+        let active = match (abort, guard.as_mut()) {
+            (None, Some(active)) => active,
+            (reason, _) => {
+                stop_blocking("screen capture", move || capture_session.stop()).await;
+                if let Some((capture, _)) = system_audio {
+                    stop_blocking("system audio capture", move || capture.stop()).await;
+                }
+                bail!(reason.unwrap_or(ShareStartAbort::LeftRoom).message());
             }
-            bail!("Left the LiveKit room while screen share was starting");
         };
 
         // --- Video track -----------------------------------------------------
@@ -1030,6 +1061,7 @@ impl LiveKitClient {
             local_video_track.clone(),
             config.rest.clone(),
             !config.preview_frames,
+            config.fps_cap.clone(),
         ));
         let on_fallback = encoder_fallback_handler(
             local_video_track.clone(),
@@ -1042,6 +1074,7 @@ impl LiveKitClient {
             adapt,
             encoder_choice(encoder),
             on_fallback,
+            Some((crate::screen_stats::CpuFpsGovernor::new(config.fps), config.fps_cap.clone())),
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
@@ -1144,6 +1177,42 @@ impl LiveKitClient {
 
 fn lock_std<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Why a screen-share start that waited on the portal must not publish (N1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareStartAbort {
+    LeftRoom,
+    RoomChanged,
+    Cancelled,
+}
+
+impl ShareStartAbort {
+    fn message(self) -> &'static str {
+        match self {
+            Self::LeftRoom => "Left the LiveKit room while screen share was starting",
+            Self::RoomChanged => "The LiveKit room changed while screen share was starting",
+            Self::Cancelled => "Screen share was stopped while it was starting",
+        }
+    }
+}
+
+/// `current`: the `alive` flag of the room there is now, if any. `started_in`: the one
+/// of the room where the start began. Same room = same `Arc`, not just "a room".
+fn share_start_abort_reason(
+    current: Option<&Arc<AtomicBool>>,
+    started_in: &Arc<AtomicBool>,
+    epoch_then: u64,
+    epoch_now: u64,
+) -> Option<ShareStartAbort> {
+    match current {
+        None => Some(ShareStartAbort::LeftRoom),
+        Some(alive) if !Arc::ptr_eq(alive, started_in) || !alive.load(Ordering::Relaxed) => {
+            Some(ShareStartAbort::RoomChanged)
+        }
+        Some(_) if epoch_now != epoch_then => Some(ShareStartAbort::Cancelled),
+        Some(_) => None,
+    }
 }
 
 /// Clears the "screen share is starting" flag when dropped, so a panic or a
@@ -1674,6 +1743,7 @@ fn encoder_fallback_handler(
     use crate::encoder_fallback::{clamp_share, fallback_limit, limit_encodings, EncodingLimit, FallbackChange};
     let shared = (config.width, config.height, config.fps, config.bitrate_bps);
     let resolution_cap = config.resolution_cap.clone();
+    let fps_cap = config.fps_cap.clone();
     let mut limited = false;
     move |change| match change {
         FallbackChange::Started { implementation, software, total } => {
@@ -1690,6 +1760,8 @@ fn encoder_fallback_handler(
             if let (Some(limit), false) = (limit, limited) {
                 let (width, height, fps, bitrate) = clamp_share(shared, limit);
                 resolution_cap.set_ceiling(height);
+                // N5: capture no more frames than the limited encoder takes.
+                fps_cap.set(crate::capture::FpsCapSource::SoftwareFallback, fps);
                 let enc_limit = EncodingLimit::new(shared.1, low_layer_scale, (height, fps, bitrate));
                 let adjust: livekit::track::EncodingOverride =
                     Arc::new(move |encodings| limit_encodings(encodings, &enc_limit));
@@ -2126,6 +2198,19 @@ impl RestGate {
 }
 
 /// `h=ON q=off` style summary of the sender's simulcast layers.
+/// Fastest `max_framerate` among the active layers, `0` = no cap (no layer active, which
+/// the rest gate handles, or an active layer without a frame-rate limit).
+fn active_layers_fps(layers: &[PublishingLayer]) -> u32 {
+    let mut fastest = 0;
+    for layer in layers.iter().filter(|l| l.active) {
+        match layer.max_framerate {
+            Some(fps) => fastest = fastest.max(fps),
+            None => return 0,
+        }
+    }
+    fastest
+}
+
 fn describe_layers(layers: &[PublishingLayer]) -> String {
     layers
         .iter()
@@ -2141,7 +2226,12 @@ fn describe_layers(layers: &[PublishingLayer]) -> String {
 /// `SubscribedQualityUpdate`), logs every change as `dynacast: active layers changed`
 /// and rests the capture while nobody needs frames (T2). The SDK's own `dynacast:` lines
 /// are filtered out by the default `livekit=warn` log level, so this is what to grep.
-async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_allowed: bool) {
+async fn run_dynacast_monitor(
+    track: LocalVideoTrack,
+    rest: CaptureRest,
+    rest_allowed: bool,
+    fps_cap: crate::capture::CaptureFpsCap,
+) {
     let mut ticker = tokio::time::interval(LAYER_POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut gate = RestGate::default();
@@ -2156,6 +2246,12 @@ async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_al
             last_desc = desc;
         }
         let active: Vec<bool> = layers.iter().map(|l| l.active).collect();
+        // N5: with only the 30 fps layers active, capturing 60 fps feeds nobody.
+        let layers_fps = active_layers_fps(&layers);
+        if fps_cap.get_source(crate::capture::FpsCapSource::Layers) != layers_fps {
+            fps_cap.set(crate::capture::FpsCapSource::Layers, layers_fps);
+            debug!(fps_cap = layers_fps, "dynacast: capture fps follows the active layers");
+        }
         let now = std::time::Instant::now();
         let should_rest = gate.update(&active, now) && rest_allowed;
         if rest.set_resting(should_rest) {
@@ -2735,6 +2831,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn share_start_publishes_only_in_the_same_live_room_and_uncancelled() {
+        let room = Arc::new(AtomicBool::new(true));
+        assert_eq!(share_start_abort_reason(Some(&room), &room, 3, 3), None);
+        assert_eq!(share_start_abort_reason(None, &room, 3, 3), Some(ShareStartAbort::LeftRoom));
+        // leave_room + join_room while the portal was open: a room, but not the same one.
+        let other = Arc::new(AtomicBool::new(true));
+        assert_eq!(share_start_abort_reason(Some(&other), &room, 3, 3), Some(ShareStartAbort::RoomChanged));
+        // The server dropped the room, the cleanup has not run yet.
+        room.store(false, Ordering::Relaxed);
+        assert_eq!(share_start_abort_reason(Some(&room), &room, 3, 3), Some(ShareStartAbort::RoomChanged));
+        room.store(true, Ordering::Relaxed);
+        assert_eq!(share_start_abort_reason(Some(&room), &room, 3, 4), Some(ShareStartAbort::Cancelled));
+    }
+
+    #[test]
+    fn stop_request_bumps_the_share_start_epoch() {
+        let client = LiveKitClient::new(AudioMixer::new(48_000, 2)).0;
+        let before = client.screen_share_start_epoch();
+        client.cancel_pending_screen_share_start();
+        assert_ne!(client.screen_share_start_epoch(), before);
+    }
+
+    #[test]
     fn remote_microphones_decode_in_mono_unless_stereo() {
         assert_eq!(remote_audio_channels(TrackSource::Microphone, &[]), 1);
         assert_eq!(
@@ -3061,11 +3180,30 @@ mod tests {
     #[test]
     fn layer_summary_names_each_rid() {
         let layers = vec![
-            PublishingLayer { rid: "h".into(), quality: PublishingLayerQuality::High, active: false },
-            PublishingLayer { rid: "q".into(), quality: PublishingLayerQuality::Low, active: true },
-            PublishingLayer { rid: String::new(), quality: PublishingLayerQuality::Low, active: true },
+            PublishingLayer { rid: "h".into(), quality: PublishingLayerQuality::High, active: false, max_framerate: None },
+            PublishingLayer { rid: "q".into(), quality: PublishingLayerQuality::Low, active: true, max_framerate: None },
+            PublishingLayer { rid: String::new(), quality: PublishingLayerQuality::Low, active: true, max_framerate: None },
         ];
         assert_eq!(describe_layers(&layers), "h=off q=ON -=ON");
+    }
+
+    #[test]
+    fn capture_fps_follows_the_fastest_active_layer() {
+        let layer = |rid: &str, active: bool, fps: Option<u32>| PublishingLayer {
+            rid: rid.into(),
+            quality: PublishingLayerQuality::Low,
+            active,
+            max_framerate: fps,
+        };
+        let f = layer("f", true, Some(60));
+        let h = layer("h", true, Some(30));
+        let q = layer("q", true, Some(15));
+        assert_eq!(active_layers_fps(&[f.clone(), h.clone(), q.clone()]), 60);
+        let f_off = layer("f", false, Some(60));
+        assert_eq!(active_layers_fps(&[f_off.clone(), h.clone(), q.clone()]), 30, "only h and q watched");
+        assert_eq!(active_layers_fps(&[f_off.clone(), layer("h", false, Some(30)), q]), 15);
+        assert_eq!(active_layers_fps(&[f_off, layer("h", true, None)]), 0, "an unlimited layer is not capped");
+        assert_eq!(active_layers_fps(&[]), 0);
     }
 
     #[test]

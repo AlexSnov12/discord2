@@ -326,6 +326,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
             settings.cursor_capture,
             settings.draw_border,
             settings.color_format,
+            settings.min_update_interval,
             thread_id,
             result.clone(),
         )
@@ -466,6 +467,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
                     settings.cursor_capture,
                     settings.draw_border,
                     settings.color_format,
+                    settings.min_update_interval,
                     thread_id,
                     result.clone(),
                 )

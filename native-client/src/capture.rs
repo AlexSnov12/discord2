@@ -214,6 +214,9 @@ pub struct CaptureConfig {
     pub preview_frames: bool,
     /// Live height cap set by the bandwidth adapter (`resolution_adapt.rs`); read per frame.
     pub resolution_cap: ResolutionCap,
+    /// Live frame-rate cap (N5): read by the pacer on every frame, by the PipeWire stream
+    /// (`maxFramerate`) and by WGC (`MinUpdateInterval`).
+    pub fps_cap: CaptureFpsCap,
     /// Set while no simulcast layer is being encoded (nobody watches, audit 2, T2): the
     /// capture stops converting frames (and, on Linux, pauses the PipeWire stream).
     pub rest: CaptureRest,
@@ -258,6 +261,71 @@ impl ResolutionCap {
             cap => (max_w, max_h.min(cap)),
         }
     }
+}
+
+/// Who lowers the capture frame rate (audit N5). Each source has its own slot; the
+/// effective cap is the lowest one set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpsCapSource {
+    /// The hardware encoder fell back to software: the share is limited to 720p30 (P4).
+    SoftwareFallback = 0,
+    /// Dynacast left only the lower simulcast layers active: the fastest of them.
+    Layers = 1,
+    /// WebRTC says the top layer is limited by CPU and encodes far below the target.
+    Cpu = 2,
+}
+
+/// Frame-rate cap shared by the capture (pacer, PipeWire `maxFramerate`, WGC
+/// `MinUpdateInterval`) and the code that knows fewer frames are encoded than captured,
+/// so nothing captures and converts 60 fps that are encoded at 30. `0` = no cap.
+/// Ignored by `PartialEq` (it is runtime state).
+#[derive(Debug, Clone, Default)]
+pub struct CaptureFpsCap(Arc<[std::sync::atomic::AtomicU32; 3]>);
+
+impl CaptureFpsCap {
+    /// Sets `source`'s cap (`0` = that source no longer limits).
+    pub fn set(&self, source: FpsCapSource, fps: u32) {
+        self.0[source as usize].store(fps, Ordering::Relaxed);
+    }
+
+    /// The cap `source` set, `0` = none.
+    pub fn get_source(&self, source: FpsCapSource) -> u32 {
+        self.0[source as usize].load(Ordering::Relaxed)
+    }
+
+    /// Lowest cap set by any source, `0` = none.
+    pub fn get(&self) -> u32 {
+        self.0
+            .iter()
+            .map(|slot| slot.load(Ordering::Relaxed))
+            .filter(|&fps| fps > 0)
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Frame rate to capture at when `configured` was asked for.
+    pub fn effective(&self, configured: u32) -> u32 {
+        let configured = configured.max(1);
+        match self.get() {
+            0 => configured,
+            cap => configured.min(cap),
+        }
+    }
+}
+
+impl PartialEq for CaptureFpsCap {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for CaptureFpsCap {}
+
+/// Frame rate to ask WGC's `MinUpdateInterval` for when capturing at `fps`: 1.5 times
+/// faster, so that the compositor's vsync quantisation (a 144 Hz monitor delivers on
+/// 6.9 ms steps) never pushes the delivered rate under what the pacer keeps.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn wgc_min_update_fps(fps: u32) -> u32 {
+    fps.max(1).saturating_mul(3).div_ceil(2)
 }
 
 /// How the capture rests while no simulcast layer is active (`DISCORD2_CAPTURE_REST`).
@@ -351,6 +419,7 @@ impl Default for CaptureConfig {
             motion: false,
             preview_frames: true,
             resolution_cap: ResolutionCap::default(),
+            fps_cap: CaptureFpsCap::default(),
             rest: CaptureRest::default(),
         }
     }
@@ -611,6 +680,7 @@ fn run_capture_thread(
                     continue;
                 }
                 counters.delivered.fetch_add(1, Relaxed);
+                pacer.set_fps(config.fps_cap.effective(fps));
                 if !pacer.admit(received) {
                     counters.paced_out.fetch_add(1, Relaxed);
                     continue;
@@ -1187,6 +1257,34 @@ pub fn packed_rgb_to_i420_scaled(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fps_cap_takes_the_lowest_source_and_never_raises_the_configured_rate() {
+        use super::{CaptureFpsCap, FpsCapSource};
+        let cap = CaptureFpsCap::default();
+        assert_eq!(cap.effective(60), 60);
+        cap.set(FpsCapSource::Layers, 30);
+        assert_eq!(cap.effective(60), 30);
+        cap.set(FpsCapSource::Cpu, 24);
+        assert_eq!(cap.effective(60), 24);
+        cap.set(FpsCapSource::SoftwareFallback, 30);
+        assert_eq!(cap.get(), 24);
+        cap.set(FpsCapSource::Cpu, 0);
+        assert_eq!(cap.effective(60), 30);
+        assert_eq!(cap.effective(15), 15, "a cap never raises a lower configured rate");
+        let shared = cap.clone();
+        shared.set(FpsCapSource::Layers, 0);
+        shared.set(FpsCapSource::SoftwareFallback, 0);
+        assert_eq!(cap.get(), 0);
+    }
+
+    #[test]
+    fn wgc_is_asked_for_more_frames_than_the_pacer_keeps() {
+        assert_eq!(super::wgc_min_update_fps(60), 90);
+        assert_eq!(super::wgc_min_update_fps(30), 45);
+        assert_eq!(super::wgc_min_update_fps(15), 23);
+        assert_eq!(super::wgc_min_update_fps(0), 2);
+    }
 
     #[test]
     fn resolution_cap_ceiling_bounds_the_adapter() {

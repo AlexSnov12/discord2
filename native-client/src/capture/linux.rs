@@ -372,6 +372,8 @@ struct StreamData {
     max_w: u32,
     max_h: u32,
     resolution_cap: super::ResolutionCap,
+    /// Live fps cap (N5): the pacer follows it on every buffer.
+    fps_cap: super::CaptureFpsCap,
     /// Requested fps (for the stats line).
     target_fps: u32,
     /// Admits frames at the requested fps. A plain "minimum interval since the last kept
@@ -544,6 +546,7 @@ fn run_pipewire(
         max_w: if config.width == 0 { u32::MAX } else { config.width },
         max_h: if config.height == 0 { u32::MAX } else { config.height },
         resolution_cap: config.resolution_cap.clone(),
+        fps_cap: config.fps_cap.clone(),
         target_fps: fps,
         pacer: FramePacer::new(fps),
         pts_clock: PtsClock::default(),
@@ -657,9 +660,32 @@ fn run_pipewire(
     let rest_mode = CaptureRestMode::from_env();
     let mut rest_started: Option<Instant> = None;
     let mut stream_paused = false;
+    // N5: a lasting fps cap is also asked of the compositor (`maxFramerate`), so it stops
+    // rendering and copying the frames the pacer would drop.
+    let mut renegotiation = (std::env::var(FPS_RENEGOTIATE_ENV).as_deref() != Ok("0"))
+        .then(|| FpsRenegotiation::new(fps));
 
     while running.load(Ordering::Relaxed) {
         pw_loop.iterate(LOOP_TICK);
+        if let Some(reneg) = renegotiation.as_mut() {
+            if let Some(new_fps) = reneg.poll(config.fps_cap.effective(fps), Instant::now()) {
+                let pods = build_enum_format_pod(new_fps, true)
+                    .and_then(|capped| Ok((capped, build_enum_format_pod(new_fps, false)?)));
+                let result = pods.and_then(|(capped, open)| {
+                    let mut params = [pod(&capped)?, pod(&open)?];
+                    stream
+                        .update_params(&mut params)
+                        .map_err(|e| anyhow!("pw_stream_update_params: {e}"))
+                });
+                match result {
+                    Ok(()) => info!(fps = new_fps, requested_fps = fps, "PipeWire maxFramerate renegotiated to the fps cap"),
+                    Err(e) => {
+                        warn!(error = %e, "Could not renegotiate PipeWire maxFramerate; only the pacer limits fps");
+                        renegotiation = None;
+                    }
+                }
+            }
+        }
         let want_rest = rest_mode != CaptureRestMode::Off && config.rest.is_resting();
         match (want_rest, rest_started) {
             (true, None) => {
@@ -704,6 +730,54 @@ fn run_pipewire(
     let _ = stream.disconnect();
     info!("Native screen capture stopped");
     Ok(())
+}
+
+/// Set to `0` to keep the negotiated `maxFramerate` when the fps cap changes (the pacer
+/// still applies the cap), in case a compositor misbehaves on renegotiation.
+const FPS_RENEGOTIATE_ENV: &str = "DISCORD2_CAPTURE_FPS_RENEGOTIATE";
+/// A lower fps cap must hold this long before the stream is renegotiated.
+const FPS_RENEGOTIATE_AFTER: Duration = Duration::from_secs(3);
+
+/// When to renegotiate `maxFramerate` after the fps cap moves (N5). A higher cap (a
+/// viewer wants the 60 fps layer again) applies at once; a lower one waits until it has
+/// held for [`FPS_RENEGOTIATE_AFTER`], so a flapping cap never renegotiates in a loop.
+#[derive(Debug)]
+struct FpsRenegotiation {
+    applied: u32,
+    pending: Option<(u32, Instant)>,
+}
+
+impl FpsRenegotiation {
+    fn new(fps: u32) -> Self {
+        Self { applied: fps, pending: None }
+    }
+
+    /// The fps to renegotiate to now, if any.
+    fn poll(&mut self, wanted: u32, now: Instant) -> Option<u32> {
+        if wanted == self.applied {
+            self.pending = None;
+            return None;
+        }
+        if wanted > self.applied {
+            self.applied = wanted;
+            self.pending = None;
+            return Some(wanted);
+        }
+        match self.pending {
+            Some((w, since)) if w == wanted => {
+                if now.duration_since(since) < FPS_RENEGOTIATE_AFTER {
+                    return None;
+                }
+                self.applied = wanted;
+                self.pending = None;
+                Some(wanted)
+            }
+            _ => {
+                self.pending = Some((wanted, now));
+                None
+            }
+        }
+    }
 }
 
 /// `EnumFormat` for packed RGB at the requested fps. With `cap_max_framerate` it also asks
@@ -1042,6 +1116,7 @@ fn on_process(stream: &StreamRef, data: &mut StreamData) {
         data.stats_at = now;
         data.pacer = FramePacer::new(data.target_fps);
     }
+    data.pacer.set_fps(data.fps_cap.effective(data.target_fps));
     if !data.pacer.admit(now) {
         data.counters.paced_out.fetch_add(1, Ordering::Relaxed);
         return;
@@ -1241,6 +1316,25 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maxframerate_renegotiates_at_once_up_and_after_a_hold_down() {
+        let t0 = Instant::now();
+        let mut r = FpsRenegotiation::new(60);
+        assert_eq!(r.poll(60, t0), None);
+        // Down to 30: only once it has held for FPS_RENEGOTIATE_AFTER.
+        assert_eq!(r.poll(30, t0), None);
+        assert_eq!(r.poll(30, t0 + Duration::from_secs(2)), None);
+        assert_eq!(r.poll(30, t0 + Duration::from_secs(3)), Some(30));
+        assert_eq!(r.poll(30, t0 + Duration::from_secs(4)), None);
+        // A dip that does not hold never renegotiates.
+        assert_eq!(r.poll(24, t0 + Duration::from_secs(5)), None);
+        assert_eq!(r.poll(30, t0 + Duration::from_secs(6)), None);
+        assert_eq!(r.poll(24, t0 + Duration::from_secs(7)), None);
+        assert_eq!(r.poll(24, t0 + Duration::from_secs(9)), None);
+        // Up again: at once.
+        assert_eq!(r.poll(60, t0 + Duration::from_secs(9)), Some(60));
+    }
 
     /// Regression: `pw_init`/`pw_loop_new`/`pw_context_new` bind to libwebrtc's
     /// weak dlopen stubs; without `ensure_pipewire_stubs` this jumps to NULL.

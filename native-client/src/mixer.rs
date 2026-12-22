@@ -1080,91 +1080,8 @@ pub fn resample_linear_into(
     }
 }
 
-/// Stateful linear resampler for continuous streams (e.g. a `cpal` input
-/// callback). Keeps the fractional read position and the previous frame so
-/// chunk boundaries are seamless and rates don't drift.
-#[derive(Debug, Clone)]
-pub struct StreamingResampler {
-    in_ch: usize,
-    out_ch: usize,
-    same_rate: bool,
-    step: f64,
-    pos: f64,
-    last: Vec<i32>,
-    has_last: bool,
-}
-
-impl StreamingResampler {
-    pub fn new(in_rate: u32, in_ch: u16, out_rate: u32, out_ch: u16) -> Self {
-        let in_rate = in_rate.max(1);
-        let out_rate = out_rate.max(1);
-        let out_ch = out_ch.max(1) as usize;
-        Self {
-            in_ch: in_ch.max(1) as usize,
-            out_ch,
-            same_rate: in_rate == out_rate,
-            step: in_rate as f64 / out_rate as f64,
-            pos: 0.0,
-            last: vec![0; out_ch],
-            has_last: false,
-        }
-    }
-
-    /// `true` when input is forwarded unchanged.
-    pub fn is_passthrough(&self) -> bool {
-        self.same_rate && self.in_ch == self.out_ch
-    }
-
-    /// Appends resampled/adapted output for `input` to `out`.
-    pub fn process(&mut self, input: &[i16], out: &mut Vec<i16>) {
-        let (in_ch, out_ch) = (self.in_ch, self.out_ch);
-        let new_frames = input.len() / in_ch;
-        if new_frames == 0 {
-            return;
-        }
-        if self.is_passthrough() {
-            out.extend_from_slice(&input[..new_frames * in_ch]);
-            return;
-        }
-        if self.same_rate {
-            for f in 0..new_frames {
-                for c in 0..out_ch {
-                    out.push(frame_sample(input, in_ch, f, c, out_ch) as i16);
-                }
-            }
-            return;
-        }
-
-        let offset = usize::from(self.has_last);
-        let ext_len = new_frames + offset;
-        let last = &self.last;
-        let get = |idx: usize, c: usize| -> i32 {
-            if offset == 1 && idx == 0 {
-                last[c]
-            } else {
-                frame_sample(input, in_ch, idx - offset, c, out_ch)
-            }
-        };
-
-        let mut pos = self.pos;
-        let limit = (ext_len - 1) as f64;
-        while pos < limit {
-            let i0 = pos as usize;
-            let frac = pos - i0 as f64;
-            for c in 0..out_ch {
-                out.push(lerp_i16(get(i0, c), get(i0 + 1, c), frac));
-            }
-            pos += self.step;
-        }
-
-        // The extended sequence always ends with the newest input frame.
-        self.pos = pos - limit;
-        for c in 0..out_ch {
-            self.last[c] = frame_sample(input, in_ch, new_frames - 1, c, out_ch);
-        }
-        self.has_last = true;
-    }
-}
+/// Band-limited streaming resampler (audit N11); it lives in `resampler.rs`.
+pub use crate::resampler::StreamingResampler;
 
 #[cfg(test)]
 mod tests {
@@ -1644,8 +1561,8 @@ mod tests {
         for _ in 0..100 {
             rs.process(&chunk, &mut out);
         }
-        // 1 s of input -> ~48000 output frames (one frame of look-ahead latency).
-        assert!((out.len() as i64 - 48_000).abs() <= 2, "len {}", out.len());
+        // 1 s of input -> ~48000 output frames (the FIR holds back 14 input frames).
+        assert!((out.len() as i64 - 48_000).abs() <= 20, "len {}", out.len());
         assert!(out.iter().all(|&s| s == 1234));
 
         let mut pass = StreamingResampler::new(48_000, 1, 48_000, 1);

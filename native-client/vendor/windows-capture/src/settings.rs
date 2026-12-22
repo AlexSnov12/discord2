@@ -1,4 +1,38 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
+
 use windows::Graphics::Capture::GraphicsCaptureItem;
+
+/// Discord 2: live `GraphicsCaptureSession.MinUpdateInterval`, in 100 ns units
+/// (`0` = the system default). Read on every arrived frame and applied when it
+/// changes, so the compositor stops producing frames the app would drop. Ignored
+/// where the property does not exist (older builds; checked with `ApiInformation`).
+#[derive(Clone, Debug, Default)]
+pub struct MinUpdateInterval(Arc<AtomicI64>);
+
+impl MinUpdateInterval {
+    /// Sets the minimum interval from a frame-rate cap (`0` = no cap).
+    pub fn set_fps(&self, fps: u32) {
+        let ticks = if fps == 0 { 0 } else { 10_000_000 / i64::from(fps) };
+        self.0.store(ticks, Ordering::Relaxed);
+    }
+
+    /// Current value in 100 ns units.
+    #[must_use]
+    pub fn ticks(&self) -> i64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for MinUpdateInterval {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for MinUpdateInterval {}
 
 #[derive(Eq, PartialEq, Clone, Copy, Debug)]
 pub enum ColorFormat {
@@ -41,6 +75,8 @@ pub struct Settings<Flags, T: TryInto<GraphicsCaptureItem>> {
     pub(crate) color_format: ColorFormat,
     /// Optional DXGI adapter LUID (high, low) for the capture device.
     pub(crate) adapter_luid: Option<(i32, u32)>,
+    /// Discord 2: live minimum update interval (see [`MinUpdateInterval`]).
+    pub(crate) min_update_interval: Option<MinUpdateInterval>,
     /// Additional flags for capturing graphics.
     pub(crate) flags: Flags,
 }
@@ -70,8 +106,16 @@ impl<Flags, T: TryInto<GraphicsCaptureItem>> Settings<Flags, T> {
             draw_border,
             color_format,
             adapter_luid: None,
+            min_update_interval: None,
             flags,
         }
+    }
+
+    /// Discord 2: follow `interval` as the session's minimum update interval.
+    #[must_use]
+    pub fn with_min_update_interval(mut self, interval: MinUpdateInterval) -> Self {
+        self.min_update_interval = Some(interval);
+        self
     }
 
     /// Create the capture device on the requested adapter for this session.

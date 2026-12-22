@@ -46,3 +46,8 @@ directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
    SFU, so dynacast cannot switch a disabled layer back on. Used when a hardware encoder falls
    back to OpenH264: 720p30 without the mid layer, no republish
    (`native-client/src/encoder_fallback.rs`).
+
+5. **Frame rate of each publishing layer** (`src/room/track/local_video_track.rs`,
+   `PublishingLayer::max_framerate`). `publishing_layers()` also reports each encoding's
+   `max_framerate` (rounded up). The engine caps the capture at the fastest active layer, so
+   nothing captures 60 fps while dynacast only keeps the 30 fps layers (audit N5).
