@@ -143,6 +143,33 @@ describe('WebSocket hub', () => {
     expect((await ok.next((m) => m.type === 'hello')).type).toBe('hello');
   });
 
+  it('sends the words for everyone on hello, live updates, and flags chat messages that use them', async () => {
+    const ana = await connectReady(anaCookie);
+    const beto = await connect(betoCookie);
+    const hello = await beto.next((m) => m.type === 'hello');
+    expect(hello.mentionsEveryone).toEqual(['all']);
+    await beto.next((m) => m.type === 'playlist:state');
+    const channelId = textChannelId();
+
+    let mark = beto.messages.length;
+    await ana.request({ type: 'chat:send', channelId, content: 'hola @ALL' }, (m) => m.type === 'chat:message');
+    expect((await beto.next((m) => m.type === 'chat:message', mark)).mentionsEveryone).toBe(true);
+
+    mark = beto.messages.length;
+    const res = await app.inject({ method: 'PUT', url: '/api/mentions', payload: { everyone: ['todos', 'raza'] }, headers: { cookie: anaCookie } });
+    expect(res.statusCode).toBe(200);
+    expect((await beto.next((m) => m.type === 'mentions:updated', mark)).everyone).toEqual(['todos', 'raza']);
+
+    mark = beto.messages.length;
+    await ana.request({ type: 'chat:send', channelId, content: '@all ya no vale' }, (m) => m.type === 'chat:message');
+    expect((await beto.next((m) => m.type === 'chat:message', mark)).mentionsEveryone).toBe(false);
+    mark = beto.messages.length;
+    await ana.request({ type: 'chat:send', channelId, content: 'a cenar @Raza' }, (m) => m.type === 'chat:message');
+    const flagged = await beto.next((m) => m.type === 'chat:message', mark);
+    expect(flagged.mentionsEveryone).toBe(true);
+    expect((flagged.message as { content: string }).content).toBe('a cenar @Raza'); // the word as typed
+  });
+
   it('persists chat:send and broadcasts chat:message to all clients', async () => {
     const ana = await connectReady(anaCookie);
     const beto = await connectReady(betoCookie);
