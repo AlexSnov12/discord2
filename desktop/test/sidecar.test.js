@@ -112,6 +112,7 @@ test('the secret goes on stdin (kept open), never in argv or the environment', a
   assert.deepEqual(child.stdinWrites, [`${'f'.repeat(64)}\n`]);
   assert.equal(child.stdinEnded, false, 'the pipe stays open so the engine exits with us');
   assert.deepEqual(child.opts.stdio, ['pipe', 'pipe', 'pipe']);
+  assert.equal(child.opts.windowsHide, true, 'no console window for the engine on Windows');
   assert.ok(!JSON.stringify(child.opts.env).includes('f'.repeat(64)));
   const env = sidecarEnv({ DISCORD2_IPC_SECRET: 'x'.repeat(40), DISCORD2_IPC_INSECURE: '1' }, 1);
   assert.equal(env.DISCORD2_IPC_SECRET, undefined);

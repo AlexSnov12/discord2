@@ -120,7 +120,9 @@ class SidecarManager {
     if (this.quitting) return false;
     let child;
     try {
-      child = this.spawn(this.binaryPath, [], { env: this.env, stdio: ['pipe', 'pipe', 'pipe'] });
+      // windowsHide: the engine is a console-subsystem exe; started from this GUI app without it,
+      // Windows would open a console window (closing it would kill the engine).
+      child = this.spawn(this.binaryPath, [], { env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       this.log(`[desktop] failed to spawn ${SIDECAR_NAME}: ${err && err.message ? err.message : err}`);
       return false;
