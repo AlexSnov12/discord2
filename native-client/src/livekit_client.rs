@@ -118,9 +118,19 @@ pub struct ParticipantInfo {
     pub screen_sharing: bool,
 }
 
+/// Version of the IPC contract (methods, params, events). Bump it on any change the
+/// UI must know about; the UI compares it with the one it was built for (audit N16).
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+/// Version of this engine build.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Snapshot returned by the `get_status` RPC.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClientStatus {
+    /// [`ENGINE_VERSION`].
+    pub engine_version: &'static str,
+    /// [`IPC_PROTOCOL_VERSION`].
+    pub protocol: u32,
     pub connected: bool,
     pub room: Option<String>,
     pub mic_muted: bool,
@@ -130,6 +140,22 @@ pub struct ClientStatus {
     pub local_identity: Option<String>,
     /// Current roster (same content as the last `participants_changed`).
     pub participants: Vec<ParticipantInfo>,
+}
+
+impl Default for ClientStatus {
+    fn default() -> Self {
+        Self {
+            engine_version: ENGINE_VERSION,
+            protocol: IPC_PROTOCOL_VERSION,
+            connected: false,
+            room: None,
+            mic_muted: false,
+            deafened: false,
+            screen_sharing: false,
+            local_identity: None,
+            participants: Vec::new(),
+        }
+    }
 }
 
 /// Partial update of [`RuntimeAudioSettings`] (only `Some` fields change).
@@ -2769,6 +2795,8 @@ mod tests {
             ..Default::default()
         };
         let v = serde_json::to_value(status).unwrap();
+        assert_eq!(v["engine_version"], ENGINE_VERSION);
+        assert_eq!(v["protocol"], IPC_PROTOCOL_VERSION);
         assert_eq!(v["local_identity"], "user-1");
         assert_eq!(v["participants"][0]["name"], "Alice");
     }
