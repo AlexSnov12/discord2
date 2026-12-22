@@ -920,6 +920,16 @@ impl LiveKitClient {
             config.motion,
             encoder,
         );
+        // Downscale of the lowest layer as published, for the software-fallback limit (P4).
+        let low_layer_scale = if config.width > 0 && config.height > 0 {
+            let encodings =
+                livekit::options::compute_video_encodings(config.width, config.height, &publish_opts);
+            (encodings.len() >= 2)
+                .then(|| encodings.last().and_then(|e| e.scale_resolution_down_by))
+                .flatten()
+        } else {
+            None
+        };
         let lower_layer_heights: Vec<u32> = publish_opts
             .simulcast_layers
             .as_deref()
@@ -992,7 +1002,12 @@ impl LiveKitClient {
             config.rest.clone(),
             !config.preview_frames,
         ));
-        let on_fallback = encoder_fallback_handler(self.events_tx.clone());
+        let on_fallback = encoder_fallback_handler(
+            local_video_track.clone(),
+            &config,
+            low_layer_scale,
+            self.events_tx.clone(),
+        );
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
             adapt,
@@ -1558,16 +1573,9 @@ fn screen_share_simulcast_layers(
 
 /// Default `(width, height, fps)` cap applied when screen share falls back to software VP8.
 const SOFTWARE_SHARE_DEFAULT_LIMIT: (u32, u32, u32) = (1920, 1080, 30);
-/// Floor for software-VP8 bitrate clamping (unless the requested bitrate is already lower).
-const SOFTWARE_SHARE_MIN_BITRATE_BPS: u64 = 1_500_000;
 
 fn parse_software_share_spec(trimmed: &str) -> Option<(u32, u32, u32)> {
-    let (res, fps_str) = trimmed.split_once('@')?;
-    let (w_str, h_str) = res.split_once(['x', 'X'])?;
-    let w: u32 = w_str.trim().parse().ok()?;
-    let h: u32 = h_str.trim().parse().ok()?;
-    let fps: u32 = fps_str.trim().parse().ok()?;
-    (w > 0 && h > 0 && fps > 0).then_some((w, h, fps))
+    crate::encoder_fallback::parse_share_spec(trimmed)
 }
 
 /// Parses `DISCORD2_SOFTWARE_SHARE_MAX` into an optional `(width, height, fps)` cap:
@@ -1586,23 +1594,10 @@ fn software_share_limit(spec: Option<&str>) -> Option<(u32, u32, u32)> {
 
 /// Clamps capture resolution, framerate and bitrate to keep software VP8 within CPU budget.
 fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> CaptureConfig {
-    let (lw, lh, lfps) = limit;
-    let width = if config.width == 0 {
-        lw
-    } else {
-        config.width.min(lw)
-    };
-    let height = if config.height == 0 {
-        lh
-    } else {
-        config.height.min(lh)
-    };
-    let fps = config.fps.min(lfps);
-    let pixels_per_sec = (width as u64)
-        .saturating_mul(height as u64)
-        .saturating_mul(fps as u64);
-    let bitrate_cap = (pixels_per_sec / 10).max(SOFTWARE_SHARE_MIN_BITRATE_BPS);
-    let bitrate_bps = config.bitrate_bps.min(bitrate_cap);
+    let (width, height, fps, bitrate_bps) = crate::encoder_fallback::clamp_share(
+        (config.width, config.height, config.fps, config.bitrate_bps),
+        limit,
+    );
     let mut clamped = config.clone();
     clamped.width = width;
     clamped.height = height;
@@ -1611,31 +1606,63 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
     clamped
 }
 
-/// Reaction to a hardware encoder falling back to software (P2/P7), called by the
-/// screen-share stats loop: one clear warning, normal process priority and an event
-/// for the UI.
+/// Reaction to a hardware encoder falling back to software (P2/P4/P7), called by the
+/// screen-share stats loop: one clear warning, the 720p30 limit without the mid layer
+/// (capture ceiling + sender encodings, no republish), normal process priority and an
+/// event for the UI. A recovery is logged but the limit stays for the rest of the share,
+/// so the encoder does not flip between hardware and software.
 fn encoder_fallback_handler(
+    track: LocalVideoTrack,
+    config: &CaptureConfig,
+    low_layer_scale: Option<f64>,
     events_tx: broadcast::Sender<MediaEvent>,
 ) -> impl FnMut(crate::encoder_fallback::FallbackChange) + Send + 'static {
-    use crate::encoder_fallback::FallbackChange;
+    use crate::encoder_fallback::{clamp_share, fallback_limit, limit_encodings, EncodingLimit, FallbackChange};
+    let shared = (config.width, config.height, config.fps, config.bitrate_bps);
+    let resolution_cap = config.resolution_cap.clone();
+    let mut limited = false;
     move |change| match change {
         FallbackChange::Started { implementation, software, total } => {
+            let limit = fallback_limit(std::env::var("DISCORD2_SOFTWARE_SHARE_MAX").ok().as_deref());
             warn!(
                 encoder = %implementation,
                 software_layers = software,
                 layers = total,
-                "Hardware encoder fell back to software (CPU)"
+                limit = ?limit,
+                "Hardware encoder fell back to software (CPU): limiting the screen share"
             );
             crate::gpu::set_sharing_priority(true, true);
+            let mut limited_to = None;
+            if let (Some(limit), false) = (limit, limited) {
+                let (width, height, fps, bitrate) = clamp_share(shared, limit);
+                resolution_cap.set_ceiling(height);
+                let enc_limit = EncodingLimit::new(shared.1, low_layer_scale, (height, fps, bitrate));
+                let adjust: livekit::track::EncodingOverride =
+                    Arc::new(move |encodings| limit_encodings(encodings, &enc_limit));
+                match track.set_encoding_override(Some(adjust)) {
+                    Ok(()) => {
+                        limited = true;
+                        info!(width, height, fps, bitrate_bps = bitrate, "Screen share limited after encoder fallback");
+                        limited_to = Some(format!("{width}x{height}@{fps}"));
+                    }
+                    Err(err) => warn!(error = %err, "Could not limit the screen-share encodings"),
+                }
+            } else if limited {
+                limited_to = Some("already limited".to_string());
+            }
             let _ = events_tx.send(MediaEvent::ScreenShareEncoderFallback {
                 encoder: implementation,
                 software_layers: software as u32,
                 layers: total as u32,
-                limited: false,
+                limited: limited_to.is_some(),
             });
         }
         FallbackChange::Recovered { implementation } => {
-            info!(encoder = %implementation, "Hardware encoder is back");
+            info!(
+                encoder = %implementation,
+                limited,
+                "Hardware encoder is back; the screen-share limit stays until the share restarts"
+            );
         }
     }
 }

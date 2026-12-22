@@ -38,3 +38,11 @@ directory) and used through `[patch.crates-io]` in `native-client/Cargo.toml`.
    upstream's order: NVENC and OpenH264 only encode Constrained Baseline, and the encoder
    factory would not find the requested backend for Main. `DISCORD2_H264_PROFILE=baseline`
    restores upstream's order. Unit test: `discord2_h264_main_policy`.
+
+4. **Encoding override that dynacast respects** (`src/room/track/local_video_track.rs`,
+   `LocalVideoTrack::set_encoding_override`, `EncodingOverride`). The engine can install an
+   idempotent adjustment of the sender's encodings (turn a layer off, cap frame rate, bitrate or
+   downscale); it is applied at once and re-applied after every `set_publishing_layers` from the
+   SFU, so dynacast cannot switch a disabled layer back on. Used when a hardware encoder falls
+   back to OpenH264: 720p30 without the mid layer, no republish
+   (`native-client/src/encoder_fallback.rs`).
