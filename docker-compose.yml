@@ -189,6 +189,9 @@ services:
       - NEKO_PASSWORD=${NEKO_PASSWORD}
       - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
       - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}
+      # Canción del timbre de «Llamar a todos»: se descarga una vez a /data/ring. Sin definir = la de
+      # siempre; definida y vacía = solo el tono sintetizado del frontend.
+      - CALL_RING_URL=${CALL_RING_URL-https://www.youtube.com/watch?v=Oul16InkxWg}
       - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
       - FILES_DIR=/media/Discord2
       - MAX_FILE_BYTES=${MAX_FILE_BYTES:-2147483648}

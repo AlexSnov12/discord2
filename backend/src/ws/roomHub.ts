@@ -26,6 +26,7 @@ import { getBrand } from '../brand.js';
 import { getEveryoneWords, mentionsEveryone } from '../mentions.js';
 import { NsfwGate } from '../nsfw.js';
 import type { JellyfinItem } from '../jellyfin.js';
+import { RingTone } from '../ringTone.js';
 import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
 
 export type { JellyfinState };
@@ -132,11 +133,6 @@ const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const CLIENT_ID_MEMORY = 200;
 /** "Escribiendo…" pings: at most one relayed per user every this many ms (clients send every ~3 s). */
 const TYPING_MIN_INTERVAL_MS = 1500;
-/**
- * Ring tone of «Llamar a todos»: a static file of the frontend (`frontend/public/sounds/`), so a
- * call costs no yt-dlp process nor audio-relay slot per person called.
- */
-export const RING_AUDIO_URL = '/sounds/llamada.mp3';
 
 class HubError extends Error {
   constructor(
@@ -303,6 +299,7 @@ export function attachWebSocketHub(
   db: DB,
   config: AppConfig,
   board: Whiteboard = new Whiteboard(db, config),
+  ring: RingTone = new RingTone(config, server.log),
 ): RoomHub {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   const clients = new Set<Client>();
@@ -867,7 +864,8 @@ export function attachWebSocketHub(
         channelName: channel.name,
         fromUserId: client.user.id,
         fromUsername: visibleName(client.user),
-        audioUrl: RING_AUDIO_URL,
+        // The cached song (downloaded once), or the built-in ring while it is not there.
+        audioUrl: ring.audioUrl(),
       };
       for (const peer of clients) {
         if (peer.user.id !== client.user.id && peer.voiceChannelId !== channel.id) {

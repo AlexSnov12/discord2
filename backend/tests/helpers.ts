@@ -18,6 +18,8 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       LIVEKIT_API_SECRET: 'devsecret-devsecret-devsecret-0001',
       NEKO_PASSWORD: 'neko-user',
       NEKO_ADMIN_PASSWORD: 'neko-admin',
+      // No ring song by default: tests must never download from YouTube (ringTone.test.ts sets one).
+      CALL_RING_URL: '',
     }),
     dbPath: ':memory:',
     ...overrides,

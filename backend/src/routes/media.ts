@@ -13,6 +13,7 @@ import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
 import { killGroup, spawnGroup } from '../processGroup.js';
+import { FALLBACK_RING_URL, RING_ROUTE, RingTone } from '../ringTone.js';
 
 const FIRST_BYTE_TIMEOUT_MS = 30_000;
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -52,7 +53,12 @@ function sniffAudioType(chunk: Buffer): string {
   return 'application/octet-stream';
 }
 
-export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+export function registerMediaRoutes(
+  app: FastifyInstance,
+  db: DB,
+  config: AppConfig,
+  ring: RingTone = new RingTone(config, app.log),
+): void {
   const auth = requireAuth(db, config);
   const getChannel = db.prepare('SELECT id, type FROM channels WHERE id = ?');
   let activeAudioStreams = 0;
@@ -345,6 +351,35 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       return reply.header('content-length', size).send(createReadStream(file));
     },
   );
+
+  /**
+   * The «Llamar a todos» ring song, cached once on the server (see ringTone.ts). While it is not
+   * there, this redirects to the built-in ring tone. `?v=` follows CALL_RING_URL, so it can be cached.
+   */
+  app.get(RING_ROUTE, { onRequest: auth }, async (request, reply) => {
+    const file = ring.file();
+    if (!file) {
+      void ring.ensure();
+      return reply.code(302).header('cache-control', 'no-store').header('location', FALLBACK_RING_URL).send();
+    }
+    const { size } = await stat(file.path);
+    reply
+      .header('content-type', file.mime)
+      .header('accept-ranges', 'bytes')
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', 'private, max-age=86400');
+    const rangeHeader = request.headers.range;
+    if (rangeHeader) {
+      const range = parseRange(rangeHeader, size);
+      if (!range) return reply.code(416).header('content-range', `bytes */${size}`).send();
+      return reply
+        .code(206)
+        .header('content-range', `bytes ${range.start}-${range.end}/${size}`)
+        .header('content-length', range.end - range.start + 1)
+        .send(createReadStream(file.path, { start: range.start, end: range.end }));
+    }
+    return reply.header('content-length', size).send(createReadStream(file.path));
+  });
 
   app.get<{ Querystring: { q?: string } }>(
     '/api/media/search',
