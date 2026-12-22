@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/index.js';
 import { sniffAudio, sniffImage, webpSize } from '../src/stickerMedia.js';
-import { clipRange, createStickerVideoService, runProcess, VideoStickerError } from '../src/stickerVideo.js';
+import { clipRange, createStickerVideoService, parseCrop, runProcess, VideoStickerError } from '../src/stickerVideo.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
 import { sizedWebp } from './stickerFixtures.js';
 
@@ -31,6 +31,21 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 const leftovers = () => readdirSync(jobsDir).filter((n) => n.startsWith('d2-sticker-video-'));
+
+describe('parseCrop', () => {
+  it('reads x,y,w,h fractions and treats nothing as the whole frame', () => {
+    expect(parseCrop(undefined)).toBeNull();
+    expect(parseCrop('')).toBeNull();
+    expect(parseCrop('0.1,0.2,0.5,0.5')).toEqual({ x: 0.1, y: 0.2, w: 0.5, h: 0.5 });
+    expect(parseCrop([0, 0, 1, 1])).toEqual({ x: 0, y: 0, w: 1, h: 1 });
+  });
+
+  it('refuses malformed crops or ones outside the frame', () => {
+    for (const bad of ['1,2,3', 'a,b,c,d', '0.5,0,0.6,0.5', '-0.1,0,0.5,0.5', '0,0,0,0.5', '0,0,1,1,1', 'NaN,0,1,1', ',0,1,1', 42]) {
+      expect(() => parseCrop(bad)).toThrow(VideoStickerError);
+    }
+  });
+});
 
 describe('clipRange', () => {
   it('accepts a whole short video or a stretch, and refuses anything longer than the limit', () => {
@@ -96,6 +111,12 @@ describe.skipIf(!hasFfmpeg)('Conversion with the real ffmpeg', () => {
     expect(clip.durationMs).toBe(2500);
     expect(clip.sound).toBeNull();
     await expect(service.fromUpload(1, readFileSync(join(root, 'b.mp4')), undefined, undefined)).rejects.toMatchObject({ status: 400 });
+    expect(leftovers()).toEqual([]);
+  }, 30_000);
+
+  it('keeps only the cropped part of the frame', async () => {
+    const clip = await service.fromUpload(1, make('c.mp4', 2, false), undefined, undefined, '0.25,0,0.5,1');
+    expect(webpSize(clip.image)).toEqual({ width: 160, height: 240 });
     expect(leftovers()).toEqual([]);
   }, 30_000);
 
@@ -182,6 +203,15 @@ describe('Video sticker routes (fake ffmpeg)', () => {
     expect(ffmpegCall).toContain('libwebp_anim');
     expect(ffmpegCall).toContain("fps=15,scale=w='min(512,iw)':h='min(512,ih)'");
     expect(ffmpegCall).toContain('libopus');
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('crops the frame before scaling when asked, and refuses a bad crop', async () => {
+    const { cookie, upload, tools } = await setup();
+    expect((await upload(cookie, '?start=0&end=2&crop=0.25,0,0.5,1')).statusCode).toBe(200);
+    const ffmpegCall = tools.log().split('\n').find((l) => l.startsWith('ffmpeg -hide_banner -loglevel error -nostdin'))!;
+    expect(ffmpegCall).toContain("-vf crop=w=iw*0.5000:h=ih*1.0000:x=iw*0.2500:y=ih*0.0000,fps=15,scale=");
+    expect((await upload(cookie, '?start=0&end=2&crop=0.8,0,0.5,1')).statusCode).toBe(400);
     expect(leftovers()).toEqual([]);
   });
 

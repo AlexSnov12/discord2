@@ -10,6 +10,20 @@ export interface FitOptions {
   /** Pan inside the crop, -1..1: positive shows more of the right/bottom (only when zoomed or not square). */
   offsetX: number;
   offsetY: number;
+  /**
+   * A rectangle chosen with the cropper, as fractions (0..1) of the image. When set (in `cover`),
+   * it replaces zoom and pan: that part fills the square, or sits centred with transparent bars
+   * when it is not square.
+   */
+  crop?: CropRect | null;
+}
+
+/** Part of an image, as fractions (0..1) of its width and height. */
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export const DEFAULT_FIT: FitOptions = { mode: 'cover', zoom: 1, offsetX: 0, offsetY: 0 };
@@ -58,6 +72,17 @@ export function drawFitted(
     const dw = w * scale;
     const dh = h * scale;
     ctx.drawImage(source, (size - dw) / 2, (size - dh) / 2, dw, dh);
+    return;
+  }
+  if (fit.crop) {
+    const sx = fit.crop.x * w;
+    const sy = fit.crop.y * h;
+    const sw = Math.max(1, fit.crop.w * w);
+    const sh = Math.max(1, fit.crop.h * h);
+    const scale = Math.min(size / sw, size / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    ctx.drawImage(source, sx, sy, sw, sh, (size - dw) / 2, (size - dh) / 2, dw, dh);
     return;
   }
   const scale = Math.max(size / w, size / h) * Math.max(1, fit.zoom);

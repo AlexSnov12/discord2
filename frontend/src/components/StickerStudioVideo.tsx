@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Film, Play, Search, Wand2 } from 'lucide-react';
+import { Crop, Film, Play, Search, Wand2, X } from 'lucide-react';
 import { api, ApiError } from '../api/client.js';
 import type { MediaSearchResult, VideoStickerClip } from '../types/discord.js';
 import { extractYouTubeId } from '../utils/playlistSync.js';
 import { takeFile } from '../utils/useStickerDraft.js';
 import { MediaSearchResults } from './MediaSearchResults.js';
+import { StickerCropper } from './StickerCropper.js';
+import type { CropRect } from '../utils/stickerImage.js';
 
 /** Shortest stretch the server accepts. */
 const MIN_CLIP = 0.2;
@@ -114,6 +116,10 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
   const [results, setResults] = useState<MediaSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  /** Part of the frame to keep, chosen on a still of the video (or on the GIF). */
+  const [crop, setCrop] = useState<CropRect | null>(null);
+  /** The still being cropped, while the cropper is open. */
+  const [still, setStill] = useState<{ url: string; revoke: boolean } | null>(null);
 
   useEffect(
     () => () => {
@@ -133,6 +139,35 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
     return () => v.removeEventListener('timeupdate', loop);
   }, [range, file]);
 
+  useEffect(
+    () => () => {
+      if (still?.revoke) URL.revokeObjectURL(still.url);
+    },
+    [still],
+  );
+
+  /** Opens the cropper on the GIF itself, or on the frame the video is showing. */
+  const openCropper = async () => {
+    if (!file) return;
+    if (file.file.type === 'image/gif') return setStill({ url: file.url, revoke: false });
+    const v = videoRef.current;
+    try {
+      if (!v || !v.videoWidth || !v.videoHeight) throw new Error('not ready');
+      v.pause();
+      const canvas = document.createElement('canvas');
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no canvas');
+      ctx.drawImage(v, 0, 0);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('no frame');
+      setStill({ url: URL.createObjectURL(blob), revoke: true });
+    } catch {
+      setError('No se pudo tomar un fotograma del vídeo. Espera a que cargue y vuelve a probar.');
+    }
+  };
+
   const pickFile = (f: File | null) => {
     if (!f) return;
     setError(null);
@@ -140,6 +175,7 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
       return setError('Elige un archivo de vídeo.');
     if (f.size > maxUploadBytes) return setError(`El vídeo pesa demasiado (máx. ${Math.round(maxUploadBytes / 1024 / 1024)} MB).`);
     setFile({ file: f, url: URL.createObjectURL(f) });
+    setCrop(null);
     setDuration(null);
     setRange({ start: 0, end: maxSec });
   };
@@ -187,8 +223,8 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
       if (mode === 'video' && file) {
         const whole = duration !== null && duration <= maxSec && range.start === 0 && range.end >= duration;
         const clip = whole
-          ? await api.convertVideoToSticker(file.file)
-          : await api.convertVideoToSticker(file.file, range.start, range.end);
+          ? await api.convertVideoToSticker(file.file, undefined, undefined, crop)
+          : await api.convertVideoToSticker(file.file, range.start, range.end, crop);
         onClip(clip, file.file.name);
       } else if (mode === 'link' && link) {
         onClip(await api.convertLinkToSticker(link.url, range.start, range.end), link.title);
@@ -311,6 +347,16 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
                 <Play size={14} /> Ver tramo
               </button>
             )}
+            {mode === 'video' && (
+              <button type="button" className={`btn-ghost btn-sm ${crop ? 'active' : ''}`} onClick={() => void openCropper()}>
+                <Crop size={14} aria-hidden="true" /> {crop ? 'Cambiar recorte' : 'Recortar'}
+              </button>
+            )}
+            {mode === 'video' && crop && (
+              <button type="button" className="btn-ghost btn-sm" onClick={() => setCrop(null)}>
+                <X size={14} aria-hidden="true" /> Quitar recorte
+              </button>
+            )}
             <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void convert()}>
               <Wand2 size={14} /> {busy ? 'Convirtiendo…' : 'Convertir en sticker'}
             </button>
@@ -321,6 +367,19 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, 
             </p>
           )}
         </>
+      )}
+
+      {still && (
+        <StickerCropper
+          src={still.url}
+          alt="Fotograma del vídeo"
+          initial={crop}
+          onCancel={() => setStill(null)}
+          onUse={(c) => {
+            setCrop(c);
+            setStill(null);
+          }}
+        />
       )}
 
       {error && (

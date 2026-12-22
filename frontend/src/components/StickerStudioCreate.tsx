@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
-import { ClipboardPaste, Film, ImagePlus, Link2, Music, Plus, Save } from 'lucide-react';
+import { useCallback, useEffect, useState, type DragEvent } from 'react';
+import { ClipboardPaste, Crop, Film, ImagePlus, Link2, Music, Plus, Save } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { StickerInfo } from '../types/discord.js';
 import {
@@ -14,6 +14,7 @@ import {
 import { SOUND_MAX_SEC, STICKER_PREVIEW, takeFile, useStickerDraft } from '../utils/useStickerDraft.js';
 import { StickerThumb } from './StickerCell.js';
 import { StickerStudioVideo } from './StickerStudioVideo.js';
+import { StickerCropper } from './StickerCropper.js';
 
 type Source = 'image' | 'video' | 'link';
 const SOURCES: Array<{ id: Source; label: string; icon: typeof Film }> = [
@@ -47,6 +48,7 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
   /** A pasted video or animated GIF, handed to the "Vídeo" step. */
   const [pastedVideo, setPastedVideo] = useState<File | null>(null);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [cropping, setCropping] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -137,9 +139,6 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
       setPasteNotice('El navegador no dejó leer el portapapeles. Pulsa Ctrl+V aquí, o elige el archivo.');
     }
   };
-
-  const setNum = (key: 'zoom' | 'offsetX' | 'offsetY') => (e: ChangeEvent<HTMLInputElement>) =>
-    setFit((f) => ({ ...f, [key]: Number(e.target.value) }));
 
   if (created) {
     return (
@@ -266,6 +265,18 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
               </p>
             </>
           )}
+          {image && cropping && (
+            <StickerCropper
+              src={image.url}
+              alt="Imagen del sticker"
+              initial={fit.crop}
+              onCancel={() => setCropping(false)}
+              onUse={(crop) => {
+                setFit((f) => ({ ...f, mode: 'cover', crop }));
+                setCropping(false);
+              }}
+            />
+          )}
           {image && (
             <div className="sticker-creator-editor">
               <canvas
@@ -281,9 +292,9 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
                     type="button"
                     className={`btn-ghost btn-sm ${fit.mode === 'cover' ? 'active' : ''}`}
                     aria-pressed={fit.mode === 'cover'}
-                    onClick={() => setFit((f) => ({ ...f, mode: 'cover' }))}
+                    onClick={() => setCropping(true)}
                   >
-                    Recortar
+                    <Crop size={14} aria-hidden="true" /> Recortar
                   </button>
                   <button
                     type="button"
@@ -294,37 +305,13 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
                     Encajar
                   </button>
                 </div>
-                {fit.mode === 'cover' && (
-                  <div className="sticker-creator-sliders">
-                    <label>
-                      Zoom <input type="range" min={1} max={3} step={0.05} value={fit.zoom} onChange={setNum('zoom')} aria-label="Zoom" />
-                    </label>
-                    <label>
-                      Horizontal{' '}
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.05}
-                        value={fit.offsetX}
-                        onChange={setNum('offsetX')}
-                        aria-label="Posición horizontal"
-                      />
-                    </label>
-                    <label>
-                      Vertical{' '}
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.05}
-                        value={fit.offsetY}
-                        onChange={setNum('offsetY')}
-                        aria-label="Posición vertical"
-                      />
-                    </label>
-                  </div>
-                )}
+                <p className="studio-hint">
+                  {fit.mode === 'contain'
+                    ? 'Se ve la imagen entera, con bordes transparentes.'
+                    : fit.crop
+                      ? 'Se usa la zona que recortaste.'
+                      : 'Se usa el centro de la imagen. Pulsa «Recortar» para elegir la zona.'}
+                </p>
               </div>
             </div>
           )}

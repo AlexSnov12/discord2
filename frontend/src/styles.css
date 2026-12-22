@@ -3683,6 +3683,96 @@ button.chat-image-wrap {
   transition: none;
 }
 
+/* Sticker cropper: the image viewer overlay with a screenshot-style selection. */
+.cropper-toolbar {
+  gap: 0.6rem;
+}
+
+.cropper-hint {
+  margin-right: auto;
+  font-size: var(--mx-text-sm);
+  color: var(--mx-tiza);
+}
+
+.cropper-stage {
+  padding: 0 0.9rem;
+}
+
+.cropper-box {
+  position: relative;
+  flex: none;
+  line-height: 0;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.cropper-image {
+  display: block;
+  max-width: min(94vw, 1400px);
+  max-height: calc(100vh - 8.5rem);
+  pointer-events: none;
+}
+
+.cropper-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cropper-shade {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 5, 6, 0.5);
+}
+
+.cropper-hole {
+  position: absolute;
+  box-shadow: 0 0 0 100vmax rgba(5, 5, 6, 0.5);
+}
+
+.cropper-frame {
+  position: absolute;
+  outline: 2px solid var(--mx-acido);
+  cursor: move;
+}
+
+.cropper-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: var(--mx-acido);
+  border: 2px solid var(--mx-asfalto);
+  transform: translate(-50%, -50%);
+}
+
+/* A bigger invisible target for fingers. */
+.cropper-handle::after {
+  content: '';
+  position: absolute;
+  inset: -12px;
+}
+
+.cropper-handle-nw { left: 0; top: 0; cursor: nwse-resize; }
+.cropper-handle-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.cropper-handle-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.cropper-handle-se { left: 100%; top: 100%; cursor: nwse-resize; }
+
+.cropper-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 3.5rem;
+  padding: 0.6rem 0.9rem;
+}
+
+.cropper-question {
+  font-family: var(--mx-font-display);
+  color: var(--mx-tiza);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lightbox-image {
     transition: none;
