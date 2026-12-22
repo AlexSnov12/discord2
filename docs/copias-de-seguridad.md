@@ -7,8 +7,9 @@ El backend hace copias de lo que no se puede regenerar (`backend/src/backup.ts`)
   API de backup de SQLite (`db.backup()` de better-sqlite3), nunca copiando el archivo abierto. La copia
   se pasa a modo `DELETE` (un solo archivo) y se valida con `integrity_check`.
 - **De `FILES_HOST_DIR`**: `stickers/` (~20 MB), `.whiteboard/` (imágenes del pizarrón) y los archivos
-  del chat que figuran en la tabla `chat_files`, si en total ocupan menos de `BACKUP_CHAT_FILES_MAX_MB`
-  (2 GiB por defecto; si se pasan se omiten y el log avisa). No entran los instaladores (`*.AppImage`,
+  del chat que figuran en la tabla `chat_files`, hasta `BACKUP_CHAT_FILES_MAX_MB` en total (2 GiB por
+  defecto): entran del más reciente al más antiguo y se omite solo lo que no cabe (una subida enorme
+  no deja fuera a las demás); el log y `manifest.json` dicen cuántos quedaron fuera. No entran los instaladores (`*.AppImage`,
   `*.exe`, `old-releases/`), `.estado/` ni nada que no esté en `chat_files`.
 
 ## Cuándo y dónde

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildApp } from '../src/index.js';
 import { shuffleInPlace, validateMediaUrl } from '../src/ws/roomHub.js';
+import { FALLBACK_RING_URL } from '../src/ringTone.js';
 import type { DB } from '../src/db.js';
 import { saveBufferToFiles } from '../src/routes/files.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
@@ -771,6 +772,17 @@ describe('WebSocket hub', () => {
       expect(err.code).toBe('INVALID_MESSAGE');
     }
   });
+  it('rings everyone outside the channel with the built-in ring when no song is cached (no audio relay)', async () => {
+    const voiceId = (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
+    const ana = await connectReady(anaCookie);
+    const beto = await connectReady(betoCookie);
+    ana.send({ type: 'voice:ring-all', channelId: voiceId });
+    const ring = await beto.next((m) => m.type === 'voice:ring');
+    expect(ring).toMatchObject({ channelId: voiceId, fromUsername: 'ana', audioUrl: FALLBACK_RING_URL });
+    expect(String(ring.audioUrl)).not.toContain('audio-proxy');
+    expect(existsSync(new URL(`../../frontend/public${FALLBACK_RING_URL}`, import.meta.url))).toBe(true);
+  });
+
   describe('sticker reactions', () => {
     const voiceChannelId = () => (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
     const isReaction = (m: Msg) => m.type === 'sticker:reaction';

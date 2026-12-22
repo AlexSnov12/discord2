@@ -218,7 +218,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const avatarOf = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
   app.get<{ Params: { id: string } }>(
     '/api/users/:id/avatar',
-    { preHandler: requireAuth(db, config) },
+    { onRequest: requireAuth(db, config) },
     async (request, reply) => {
       const id = Number(request.params.id);
       const row = Number.isInteger(id) ? (avatarOf.get(id) as { avatarUrl: string | null } | undefined) : undefined;
@@ -237,7 +237,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const listUsers = db.prepare(
     'SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role FROM users ORDER BY id',
   );
-  app.get('/api/users', { preHandler: requireAuth(db, config) }, async () => {
+  app.get('/api/users', { onRequest: requireAuth(db, config) }, async () => {
     const rows = listUsers.all() as Array<{ id: number; username: string; displayName: string | null; avatarUrl: string | null; role: string }>;
     const users = rows
       .map((u) => ({ id: u.id, username: visibleName(u), avatarUrl: avatarRef(u.id, u.avatarUrl), role: u.role }))
@@ -245,7 +245,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     return { users };
   });
 
-  app.get('/api/auth/me', { preHandler: requireAuth(db, config) }, async (request) => {
+  app.get('/api/auth/me', { onRequest: requireAuth(db, config) }, async (request) => {
     const { id, username, displayName = null, avatarUrl = null, role } = request.user!;
     return { id, username, displayName, avatarUrl, role };
   });
@@ -255,7 +255,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   }>(
     '/api/auth/profile',
     {
-      preHandler: requireAuth(db, config),
+      onRequest: requireAuth(db, config),
       schema: {
         body: {
           type: 'object',
@@ -329,7 +329,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   app.post<{ Body: PasswordBody }>(
     '/api/auth/password',
     {
-      preHandler: requireAuth(db, config),
+      onRequest: requireAuth(db, config),
       schema: {
         body: {
           type: 'object',
@@ -378,7 +378,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     },
   );
 
-  app.get('/api/auth/invite-info', { preHandler: requireAdmin(db, config) }, async () => {
+  app.get('/api/auth/invite-info', { onRequest: requireAdmin(db, config) }, async () => {
     return { inviteCode: config.inviteCode, inviteBaseUrl: config.inviteBaseUrl };
   });
 }

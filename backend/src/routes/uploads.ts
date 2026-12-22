@@ -31,7 +31,7 @@ export function registerUploadRoutes(app: FastifyInstance, db: DB, config: AppCo
   app.post<{ Body: { dataUrl?: string; channelId?: number } }>(
     '/api/uploads',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         body: {
           type: 'object',
@@ -69,7 +69,7 @@ export function registerUploadRoutes(app: FastifyInstance, db: DB, config: AppCo
 
   app.get<{ Params: { id: string } }>(
     '/api/uploads/:id',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       const id = request.params.id;
       if (!/^[a-f0-9-]{8,64}$/i.test(id)) {

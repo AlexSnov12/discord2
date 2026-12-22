@@ -24,6 +24,7 @@ import { Whiteboard } from './whiteboard.js';
 import { BackupScheduler } from './backup.js';
 import { resolveFilesDir } from './routes/files.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
+import { RingTone } from './ringTone.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -61,7 +62,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
     },
   });
   registerChannelRoutes(app, db, config, { onChannelsChanged: () => hub?.broadcastChannels() });
-  registerMediaRoutes(app, db, config);
+  // One ring cache for the hub (`voice:ring`) and the route that serves it.
+  const ring = new RingTone(config, app.log);
+  registerMediaRoutes(app, db, config, ring);
   registerPlaylistRoutes(app, db, config);
   registerUploadRoutes(app, db, config);
   registerFileRoutes(app, db, config);
@@ -82,7 +85,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   const whiteboard = new Whiteboard(db, config);
   registerWhiteboardRoutes(app, db, config, whiteboard);
 
-  hub = attachWebSocketHub(app, db, config, whiteboard);
+  hub = attachWebSocketHub(app, db, config, whiteboard, ring);
+  // Production fetches the ring song at start, so the first call already plays it.
+  if (config.isProduction) app.addHook('onReady', async () => void ring.ensure());
   app.decorate('hub', hub);
 
   // Automatic backups (BACKUP_DIR); never for the in-memory test database.
