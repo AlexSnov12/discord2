@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppWindowVisible, subscribeAppWindowVisibility } from '../utils/windowVisibility.js';
+import { ClockOffsetEstimator, nextPublishedOffset } from '../utils/clockOffset.js';
 import {
   api,
   ApiError,
@@ -202,6 +203,11 @@ function firstOpenTextChannel(
 
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
+  /**
+   * Who is signed in, as a primitive: effects that open the WebSocket or load the session's data
+   * depend on it, so a new `user` object for the same person (profile edit) does not redo them.
+   */
+  const signedInId = user?.id ?? null;
   const [authChecking, setAuthChecking] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -282,6 +288,7 @@ export function useRoomStore() {
 
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const clockOffsetRef = useRef(new ClockOffsetEstimator());
   const [incomingRing, setIncomingRing] = useState<IncomingRing | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
@@ -509,7 +516,7 @@ export function useRoomStore() {
 
   // Load channels once authenticated
   useEffect(() => {
-    if (!user) {
+    if (signedInId === null) {
       setChannels([]);
       setActiveChannelId(null);
       setActiveVoiceChannelId(null);
@@ -538,7 +545,7 @@ export function useRoomStore() {
     });
     void refreshReadStates();
     void refreshNsfwAcks();
-  }, [user, refreshChannels, refreshReadStates, refreshNsfwAcks]);
+  }, [signedInId, refreshChannels, refreshReadStates, refreshNsfwAcks]);
 
   // Visiting a channel makes it most recent; switching away releases its older pages.
   useEffect(() => {
@@ -549,17 +556,17 @@ export function useRoomStore() {
   // Load message history when an uncached or stale channel becomes active. A cached channel that
   // is up to date asks for nothing: live updates reached its cache while it was not on screen.
   useEffect(() => {
-    if (!user || activeView !== 'chat' || activeChannelId === null) return;
+    if (signedInId === null || activeView !== 'chat' || activeChannelId === null) return;
     if (!canViewChannel(channels, nsfwAccepted, activeChannelId)) return;
     const history = historyByChannel[activeChannelId];
     if (!history?.loaded || history.stale) {
       void loadMessages(activeChannelId);
     }
-  }, [user, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
+  }, [signedInId, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
 
   // WebSocket lifecycle with exponential backoff (stops on 4001 unauthorized)
   useEffect(() => {
-    if (!user) {
+    if (signedInId === null) {
       setWsStatus((prev) => (prev === 'unauthorized' ? 'unauthorized' : 'disconnected'));
       return;
     }
@@ -616,7 +623,9 @@ export function useRoomStore() {
           const type = data.type;
 
           if (typeof data.serverNowMs === 'number') {
-            setServerClockOffsetMs(data.serverNowMs - Date.now());
+            const now = Date.now();
+            const estimate = clockOffsetRef.current.add(data.serverNowMs - now, now);
+            setServerClockOffsetMs((prev) => nextPublishedOffset(prev, estimate));
           }
 
           if (
@@ -767,10 +776,23 @@ export function useRoomStore() {
                 if (!own && reply === m.reply && reactions === m.reactions) return m;
                 return { ...m, ...(own ? { username, avatarUrl } : {}), reply, reactions };
               };
+              // Lo que no nombra a esa persona se queda como estaba (mismas referencias), para que
+              // un cambio de perfil no invalide todo el historial en memoria.
               const renameAll = (prev: Record<number, ChatMessage[]>) => {
-                const next: Record<number, ChatMessage[]> = {};
-                for (const [key, list] of Object.entries(prev)) next[Number(key)] = list.map(rename);
-                return next;
+                let next: Record<number, ChatMessage[]> | null = null;
+                for (const [key, list] of Object.entries(prev)) {
+                  let changed: ChatMessage[] | null = null;
+                  list.forEach((m, i) => {
+                    const renamed = rename(m);
+                    if (renamed === m) return;
+                    changed ??= list.slice();
+                    changed[i] = renamed;
+                  });
+                  if (!changed) continue;
+                  next ??= { ...prev };
+                  next[Number(key)] = changed;
+                }
+                return next ?? prev;
               };
               setMessagesByChannel(renameAll);
               setPinsByChannel(renameAll);
@@ -950,7 +972,7 @@ export function useRoomStore() {
         wsRef.current = null;
       }
     };
-  }, [user, loadMessages, settleSend, failAllSends, refreshReadStates]);
+  }, [signedInId, loadMessages, settleSend, failAllSends, refreshReadStates]);
 
   const sendWs = useCallback((payload: ClientWsMessage): boolean => {
     const socket = wsRef.current;

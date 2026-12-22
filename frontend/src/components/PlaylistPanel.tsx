@@ -69,6 +69,7 @@ import {
   isSpotifyListUrl,
   shouldCorrectDrift,
 } from '../utils/playlistSync.js';
+import { useAppWindowVisible } from '../utils/windowVisibility.js';
 
 interface PlaylistPanelProps {
   playlist: PlaylistState;
@@ -218,6 +219,10 @@ export function PlaylistPanel({
     ),
   );
   const [durationSec, setDurationSec] = useState(0);
+  // El reloj de posición solo se ve en el panel abierto: en segundo plano o con la ventana oculta
+  // no hace falta repintar el panel cada segundo (la corrección de deriva sigue igual).
+  const windowVisible = useAppWindowVisible();
+  const showsClock = !background && windowVisible;
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
@@ -557,7 +562,7 @@ export function PlaylistPanel({
         playlist.updatedAtMs,
         Date.now() + clockOffsetMs,
       );
-      setDisplayPosSec(expected);
+      if (showsClock) setDisplayPosSec(expected);
       if (!joined) return;
       if (isYouTubeClientMode) {
         const ytDur = ytPlayerRef.current?.getDuration?.() ?? 0;
@@ -579,6 +584,7 @@ export function PlaylistPanel({
     return () => window.clearInterval(timer);
   }, [
     joined,
+    showsClock,
     isYouTubeClientMode,
     playlist.isPlaying,
     playlist.positionSec,
