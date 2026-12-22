@@ -62,6 +62,7 @@ const {
   isServerDownStatus,
 } = require('./connectionFailure');
 const { chooseDisplaySource } = require('./displaySource');
+const { mainWindowSize } = require('./windowSize');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
@@ -404,12 +405,11 @@ function isTrustedSender(event) {
 }
 
 function createWindow() {
+  // Fits the work area of the main display (small laptops, high scaling: windowSize.js).
+  const size = mainWindowSize(screen.getPrimaryDisplay().workAreaSize);
   mainWindow = new BrowserWindow({
     title: FALLBACK_APP_NAME,
-    width: 1280,
-    height: 800,
-    minWidth: 940,
-    minHeight: 560,
+    ...size,
     center: true,
     show: false,
     backgroundColor: '#1e1f22',
