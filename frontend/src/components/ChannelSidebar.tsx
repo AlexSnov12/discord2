@@ -1,5 +1,5 @@
 import { Avatar } from './Avatar.js';
-import { useState, type FormEvent } from 'react';
+import { memo, useState, type FormEvent } from 'react';
 import {
   Hash,
   Volume2,
@@ -52,7 +52,7 @@ interface ChannelSidebarProps {
   onLogout: () => void;
 }
 
-export function ChannelSidebar({
+function ChannelSidebarView({
   user,
   channels,
   activeChannelId,
@@ -470,3 +470,6 @@ export function ChannelSidebar({
     </aside>
   );
 }
+
+/** Memo: la barra lateral solo se repinta cuando cambian sus props (no con cada «escribiendo»). */
+export const ChannelSidebar = memo(ChannelSidebarView);

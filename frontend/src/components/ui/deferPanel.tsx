@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useState, type PropsWithRef, type ReactElement, type ReactNode } from 'react';
+import { Component, Suspense, lazy, memo, useState, type PropsWithRef, type ReactElement, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { EmptyState } from './EmptyState.js';
 import { useModalDialog } from '../../utils/useModalDialog.js';
@@ -50,7 +50,9 @@ export function deferPanel<P extends object>(
   });
   // Compartido entre montajes: reabrir un panel ya descargado no vuelve a mostrar «Cargando…».
   let shared = lazy(loadModule);
-  return function DeferredPanel(props: P) {
+  // Memo: App se repinta con cada evento del WS; el panel diferido (y el de dentro) solo cuando
+  // cambian sus props.
+  return memo(function DeferredPanel(props: P) {
     const [Panel, setPanel] = useState(() => shared);
     const [attempt, setAttempt] = useState(0);
     const close = options.close ? () => options.close?.(props) : undefined;
@@ -86,5 +88,5 @@ export function deferPanel<P extends object>(
         </Suspense>
       </PanelLoadBoundary>
     );
-  };
+  });
 }

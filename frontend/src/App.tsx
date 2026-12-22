@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
@@ -22,6 +22,8 @@ import { EmptyState } from './components/ui/EmptyState.js';
 import { PanelErrorBoundary } from './components/ui/PanelErrorBoundary.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
+import type { ChatMessage, PresenceUser, User } from './types/discord.js';
+import { useStableBy } from './state/externalStore.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 
 // Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
@@ -44,6 +46,27 @@ const ProfileSettingsModal = deferPanel<ComponentProps<typeof import('./componen
   () => import('./components/ProfileSettingsModal.js').then((m) => ({ default: m.ProfileSettingsModal })),
   'la configuración', { modal: true, close: (props) => props.onClose() },
 );
+
+// Fallbacks with a stable identity: a new `[]` on every render would defeat the panels' memo.
+const NO_MESSAGES: ChatMessage[] = [];
+
+/*
+ * Presence arrives as a whole new list on every change (someone joins a call, starts listening…).
+ * Each panel gets a list that keeps its identity until the fields *that panel shows* change, so
+ * the memo skips the repaint. If a panel starts using another presence field, add it to its key.
+ */
+const json = (value: unknown) => JSON.stringify(value);
+/** MembersPanel: who is online, with name, avatar and role. */
+const membersKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.username, u.avatarUrl, u.role]));
+/** TextChat: names for @mentions and the online count. */
+const chatPresenceKey = (list: PresenceUser[]) => json(list.map((u) => u.username));
+/** ChannelSidebar: the chips of who is in each voice room. */
+const sidebarPresenceKey = (list: PresenceUser[]) =>
+  json(list.filter((u) => u.voiceChannelId != null).map((u) => [u.voiceChannelId, u.username, u.avatarUrl]));
+/** VoiceStage: avatars by user id for the tiles. */
+const voicePresenceKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.avatarUrl]));
+/** PlaylistPanel: «Escuchando · N». */
+const listenersKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.username, u.avatarUrl]));
 
 export function App() {
   const store = useRoomStore();
@@ -125,6 +148,119 @@ export function App() {
     document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${base}` : base;
   }, [totalUnread]);
 
+  const activeTextChannel =
+    store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text') ??
+    store.channels.find((c) => c.type === 'text') ??
+    null;
+
+  const activeVoiceChannel =
+    store.activeVoiceChannelId !== null
+      ? store.channels.find((c) => c.id === store.activeVoiceChannelId) ?? null
+      : null;
+
+  const activeMessages = activeTextChannel
+    ? store.messagesByChannel[activeTextChannel.id] ?? NO_MESSAGES
+    : NO_MESSAGES;
+  const activeTextId = activeTextChannel?.id ?? null;
+  const activeVoiceId = activeVoiceChannel?.id ?? null;
+
+  // Stable props for the memoized panels (they must not change on unrelated WS events).
+  const {
+    markChannelRead,
+    loadOlderMessages,
+    sendTyping,
+    setActiveView,
+    ringAllInVoice,
+    sendStickerReaction,
+    subscribeStickerReactions,
+    logout,
+    logoutPending,
+    updateProfile,
+  } = store;
+  const currentUser = store.user as User;
+  const soundsEnabled = !voiceDeafened;
+  const markActiveChannelRead = useCallback((messageId: number) => {
+    if (activeTextId !== null) markChannelRead(activeTextId, messageId);
+  }, [activeTextId, markChannelRead]);
+  const loadOlderActive = useCallback(
+    (before?: number) => (activeTextId !== null ? loadOlderMessages(activeTextId, before) : Promise.resolve([])),
+    [activeTextId, loadOlderMessages],
+  );
+  const typingActive = useCallback(() => {
+    if (activeTextId !== null) sendTyping(activeTextId);
+  }, [activeTextId, sendTyping]);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const saveAudio = useCallback((next: AudioSettings) => {
+    setAudioSettings(next);
+    saveAudioSettings(next);
+  }, []);
+  const handleLogout = useCallback(() => {
+    if (!logoutPending) void logout();
+  }, [logoutPending, logout]);
+  const openPlaylist = useCallback(() => setActiveView('playlist'), [setActiveView]);
+  const expandVoice = useCallback(() => setActiveView('voice'), [setActiveView]);
+  const ringAll = useCallback(() => {
+    if (activeVoiceId !== null) ringAllInVoice(activeVoiceId);
+  }, [activeVoiceId, ringAllInVoice]);
+  const playlistListeners = useStableBy(
+    useMemo(() => store.onlineUsers.filter((u) => u.playlistListening), [store.onlineUsers]),
+    listenersKey,
+  );
+  const membersPresence = useStableBy(store.onlineUsers, membersKey);
+  const chatPresence = useStableBy(store.onlineUsers, chatPresenceKey);
+  const sidebarPresence = useStableBy(store.onlineUsers, sidebarPresenceKey);
+  const voicePresence = useStableBy(store.onlineUsers, voicePresenceKey);
+  const cooldownUntil = store.stickerCooldownUntil;
+  const reactionsFor = useCallback(
+    (streamId: string) => ({
+      user: currentUser,
+      cooldownUntil,
+      onReact: (stickerId: string) => sendStickerReaction(stickerId, streamId),
+    }),
+    [currentUser, cooldownUntil, sendStickerReaction],
+  );
+  const playlistReactions = useMemo(() => reactionsFor(PLAYLIST_STREAM_ID), [reactionsFor]);
+  const nekoReactions = useMemo(() => reactionsFor(NEKO_STREAM_ID), [reactionsFor]);
+  const cinemaReactions = useMemo(() => reactionsFor(CINEMA_STREAM_ID), [reactionsFor]);
+  const reactionLayerFor = useCallback(
+    (streamId: string) => (
+      <StickerReactionLayer
+        subscribe={subscribeStickerReactions}
+        soundsEnabled={soundsEnabled}
+        accept={(r) => r.streamId === streamId}
+        scatter
+      />
+    ),
+    [subscribeStickerReactions, soundsEnabled],
+  );
+  const playlistReactionLayer = useMemo(
+    () => (playlistShown ? reactionLayerFor(PLAYLIST_STREAM_ID) : undefined),
+    [playlistShown, reactionLayerFor],
+  );
+  const nekoReactionLayer = useMemo(() => reactionLayerFor(NEKO_STREAM_ID), [reactionLayerFor]);
+  const cinemaReactionLayer = useMemo(() => reactionLayerFor(CINEMA_STREAM_ID), [reactionLayerFor]);
+  const dockTargetStreamId = playlistShown
+    ? PLAYLIST_STREAM_ID
+    : store.nekoEnabled && store.activeView === 'neko'
+      ? NEKO_STREAM_ID
+      : store.activeView === 'jellyfin'
+        ? CINEMA_STREAM_ID
+        : null;
+  const voiceStickers = useMemo(
+    () => ({
+      user: currentUser,
+      subscribe: subscribeStickerReactions,
+      onReact: sendStickerReaction,
+      cooldownUntil,
+      dockTargetStreamId,
+      // Playlist, Neko and cinema reactions belong to their own tab, never to the call.
+      shownElsewhere: SHARED_REACTION_SPACES,
+      onDeafenedChange: setVoiceDeafened,
+    }),
+    [currentUser, subscribeStickerReactions, sendStickerReaction, cooldownUntil, dockTargetStreamId],
+  );
+
   if (store.authChecking) {
     return (
       <div className="auth-backdrop">
@@ -143,28 +279,6 @@ export function App() {
       />
     );
   }
-
-  const activeTextChannel =
-    store.channels.find((c) => c.id === store.activeChannelId && c.type === 'text') ??
-    store.channels.find((c) => c.type === 'text') ??
-    null;
-
-  const activeVoiceChannel =
-    store.activeVoiceChannelId !== null
-      ? store.channels.find((c) => c.id === store.activeVoiceChannelId) ?? null
-      : null;
-
-  const activeMessages = activeTextChannel
-    ? store.messagesByChannel[activeTextChannel.id] ?? []
-    : [];
-  const activeTextId = activeTextChannel?.id ?? null;
-  const markActiveChannelRead = (messageId: number) => {
-    if (activeTextId !== null) store.markChannelRead(activeTextId, messageId);
-  };
-  const loadOlderActive = (before?: number) => (activeTextId !== null ? store.loadOlderMessages(activeTextId, before) : Promise.resolve([]));
-  const typingActive = () => {
-    if (activeTextId !== null) store.sendTyping(activeTextId);
-  };
 
   return (
     <div className={`app-shell${navOpen ? ' nav-open' : ''}`}>
@@ -192,7 +306,7 @@ export function App() {
           activeVoiceChannelId={store.activeVoiceChannelId}
           activeView={store.activeView}
           wsStatus={store.wsStatus}
-          onlineUsers={store.onlineUsers}
+          onlineUsers={sidebarPresence}
           playlistPlaying={store.playlist.isPlaying}
           playlistCount={store.playlist.queue.length}
           nekoEnabled={store.nekoEnabled}
@@ -204,10 +318,8 @@ export function App() {
           onCreateChannel={store.createChannel}
           onSetChannelNsfw={store.setChannelNsfw}
           onDeleteChannel={store.deleteChannel}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onLogout={() => {
-            if (!store.logoutPending) void store.logout();
-          }}
+          onOpenSettings={openSettings}
+          onLogout={handleLogout}
         />
       </PanelErrorBoundary>
 
@@ -292,7 +404,7 @@ export function App() {
               <TextChat
                 channel={activeTextChannel}
                 messages={activeMessages}
-                onlineUsers={store.onlineUsers}
+                onlineUsers={chatPresence}
                 wsConnected={store.wsStatus === 'connected'}
                 currentUser={store.user}
                 onSendMessage={store.sendChatMessage}
@@ -302,8 +414,8 @@ export function App() {
                 onEditMessage={store.editChatMessage}
                 onReact={store.reactToMessage}
                 onPinMessage={store.pinChatMessage}
-                soundsEnabled={!voiceDeafened}
-                pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
+                soundsEnabled={soundsEnabled}
+                pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? NO_MESSAGES}
                 lastReadId={store.lastReadByChannel[activeTextChannel?.id ?? -1] ?? null}
                 waitForReadState={!store.readStatesLoaded}
                 onMarkRead={markActiveChannelRead}
@@ -311,7 +423,7 @@ export function App() {
                 hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
                 onLoadOlder={loadOlderActive}
                 onHistoryFollowingLatest={store.setHistoryFollowingLatest}
-                typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
+                typingStore={store.typingStore}
                 onTyping={typingActive}
               />
             </PanelErrorBoundary>
@@ -337,42 +449,15 @@ export function App() {
               onJoin={store.joinPlaylist}
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
-              onOpen={() => store.setActiveView('playlist')}
-              listeners={store.onlineUsers.filter((u) => u.playlistListening)}
-              reactions={{
-                user: store.user,
-                cooldownUntil: store.stickerCooldownUntil,
-                onReact: (stickerId) => store.sendStickerReaction(stickerId, PLAYLIST_STREAM_ID),
-              }}
-              reactionLayer={
-                playlistShown ? (
-                  <StickerReactionLayer
-                    subscribe={store.subscribeStickerReactions}
-                    soundsEnabled={!voiceDeafened}
-                    accept={(r) => r.streamId === PLAYLIST_STREAM_ID}
-                    scatter
-                  />
-                ) : undefined
-              }
+              onOpen={openPlaylist}
+              listeners={playlistListeners}
+              reactions={playlistReactions}
+              reactionLayer={playlistReactionLayer}
             />
           )}
 
           {store.nekoEnabled && store.activeView === 'neko' && (
-            <NekoPanel
-              reactions={{
-                user: store.user,
-                cooldownUntil: store.stickerCooldownUntil,
-                onReact: (stickerId) => store.sendStickerReaction(stickerId, NEKO_STREAM_ID),
-              }}
-              reactionLayer={
-                <StickerReactionLayer
-                  subscribe={store.subscribeStickerReactions}
-                  soundsEnabled={!voiceDeafened}
-                  accept={(r) => r.streamId === NEKO_STREAM_ID}
-                  scatter
-                />
-              }
-            />
+            <NekoPanel reactions={nekoReactions} reactionLayer={nekoReactionLayer} />
           )}
 
           {store.activeView === 'jellyfin' && (
@@ -384,19 +469,8 @@ export function App() {
               onControl={store.controlJellyfin}
               onSend={store.sendJellyfin}
               currentUser={store.user}
-              reactions={{
-                user: store.user,
-                cooldownUntil: store.stickerCooldownUntil,
-                onReact: (stickerId) => store.sendStickerReaction(stickerId, CINEMA_STREAM_ID),
-              }}
-              reactionLayer={
-                <StickerReactionLayer
-                  subscribe={store.subscribeStickerReactions}
-                  soundsEnabled={!voiceDeafened}
-                  accept={(r) => r.streamId === CINEMA_STREAM_ID}
-                  scatter
-                />
-              }
+              reactions={cinemaReactions}
+              reactionLayer={cinemaReactionLayer}
             />
           )}
 
@@ -432,26 +506,11 @@ export function App() {
               channel={activeVoiceChannel}
               compact={store.activeView !== 'voice'}
               audioSettings={audioSettings}
-              onExpand={() => store.setActiveView('voice')}
+              onExpand={expandVoice}
               onLeave={store.leaveVoiceChannel}
-              onRingAll={() => store.ringAllInVoice(activeVoiceChannel.id)}
-              onlineUsers={store.onlineUsers}
-              stickers={{
-                user: store.user,
-                subscribe: store.subscribeStickerReactions,
-                onReact: store.sendStickerReaction,
-                cooldownUntil: store.stickerCooldownUntil,
-                dockTargetStreamId: playlistShown
-                  ? PLAYLIST_STREAM_ID
-                  : store.nekoEnabled && store.activeView === 'neko'
-                    ? NEKO_STREAM_ID
-                    : store.activeView === 'jellyfin'
-                      ? CINEMA_STREAM_ID
-                      : null,
-                // Playlist, Neko and cinema reactions belong to their own tab, never to the call.
-                shownElsewhere: SHARED_REACTION_SPACES,
-                onDeafenedChange: setVoiceDeafened,
-              }}
+              onRingAll={ringAll}
+              onlineUsers={voicePresence}
+              stickers={voiceStickers}
             />
           )}
         </div>
@@ -460,7 +519,7 @@ export function App() {
       {/* Third column of the shell, beside every view (hidden on narrow screens). The chat
           header has its own show/hide button, so the slim rail is only for the other views. */}
       <MembersPanel
-        onlineUsers={store.onlineUsers}
+        onlineUsers={membersPresence}
         showRail={!(store.activeView === 'chat' && !shownTextChannelGated)}
       />
 
@@ -468,12 +527,9 @@ export function App() {
         <ProfileSettingsModal
           user={store.user}
           audioSettings={audioSettings}
-          onSaveAudioSettings={(next) => {
-            setAudioSettings(next);
-            saveAudioSettings(next);
-          }}
-          onSave={store.updateProfile}
-          onClose={() => setSettingsOpen(false)}
+          onSaveAudioSettings={saveAudio}
+          onSave={updateProfile}
+          onClose={closeSettings}
         />
       )}
     </div>

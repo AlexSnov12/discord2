@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelRightClose, Users } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { PresenceUser } from '../types/discord.js';
@@ -51,7 +51,7 @@ function MemberRow({ member, offline = false }: { member: PresenceUser; offline?
  * hidden, `showRail` leaves a slim button at the edge to bring it back (the chat view has its
  * own button in the header instead).
  */
-export function MembersPanel({ onlineUsers, showRail = true }: { onlineUsers: PresenceUser[]; showRail?: boolean }) {
+function MembersPanelView({ onlineUsers, showRail = true }: { onlineUsers: PresenceUser[]; showRail?: boolean }) {
   const open = useMembersPanelOpen();
   const allUsers = useAllUsers(onlineUsers);
   const onlineIds = useMemo(() => new Set(onlineUsers.map((u) => u.userId)), [onlineUsers]);
@@ -107,3 +107,6 @@ export function MembersPanel({ onlineUsers, showRail = true }: { onlineUsers: Pr
     </aside>
   );
 }
+
+/** Memo: solo se repinta cuando cambia la presencia o el modo del riel. */
+export const MembersPanel = memo(MembersPanelView);

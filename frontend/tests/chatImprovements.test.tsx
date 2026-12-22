@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { TextChat } from '../src/components/TextChat.js';
@@ -39,7 +40,7 @@ function fakeScrollGeometry() {
   return { feed: () => document.querySelector('.message-feed') as HTMLElement };
 }
 
-function renderChat(messages: ChatMessage[], props: Partial<Parameters<typeof TextChat>[0]> = {}) {
+function renderChat(messages: ChatMessage[], props: Partial<ComponentProps<typeof TextChat>> = {}) {
   const handlers = { onSendMessage: vi.fn().mockResolvedValue(undefined), onEditMessage: vi.fn(), onMarkRead: vi.fn() };
   const utils = render(
     <TextChat
@@ -475,9 +476,9 @@ describe('useRoomStore read state and typing', () => {
 
     const socket = MockWebSocket.sockets[MockWebSocket.sockets.length - 1]!;
     socket.emit({ type: 'chat:typing', channelId: 1, userId: 9, username: 'beto' });
-    expect(result.current.typingByChannel[1]).toEqual([expect.objectContaining({ userId: 9, username: 'beto' })]);
+    expect(result.current.typingStore.get()[1]).toEqual([expect.objectContaining({ userId: 9, username: 'beto' })]);
     socket.emit({ type: 'chat:message', message: msg({ id: 200 }) });
-    expect(result.current.typingByChannel[1]).toEqual([]);
+    expect(result.current.typingStore.get()[1]).toEqual([]);
 
     act(() => result.current.sendTyping(1));
     expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'chat:typing', channelId: 1 }));
