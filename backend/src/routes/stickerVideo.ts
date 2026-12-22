@@ -40,18 +40,18 @@ export function registerStickerVideoRoutes(
 
   app.register(async (scope) => {
     scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: config.stickerVideoMaxUploadBytes }, (_req, body, done) => done(null, body));
-    scope.post<{ Querystring: { start?: string; end?: string } }>(
+    scope.post<{ Querystring: { start?: string; end?: string; crop?: string } }>(
       '/api/stickers/video/upload',
       {
         preHandler: auth,
         bodyLimit: config.stickerVideoMaxUploadBytes,
-        schema: { querystring: { type: 'object', properties: { start: { type: 'string', maxLength: 16 }, end: { type: 'string', maxLength: 16 } } } },
+        schema: { querystring: { type: 'object', properties: { start: { type: 'string', maxLength: 16 }, end: { type: 'string', maxLength: 16 }, crop: { type: 'string', maxLength: 64 } } } },
       },
       async (request, reply) => {
         try {
           const body = request.body;
           if (!Buffer.isBuffer(body)) throw new VideoStickerError(415, 'Send the video as a raw request body');
-          return toJson(await service.fromUpload(request.user!.id, body, request.query.start, request.query.end));
+          return toJson(await service.fromUpload(request.user!.id, body, request.query.start, request.query.end, request.query.crop));
         } catch (err) {
           return fail(reply, err, request.log);
         }
@@ -59,14 +59,14 @@ export function registerStickerVideoRoutes(
     );
   });
 
-  app.post<{ Body: { url?: unknown; start?: unknown; end?: unknown } }>(
+  app.post<{ Body: { url?: unknown; start?: unknown; end?: unknown; crop?: unknown } }>(
     '/api/stickers/video/link',
     { preHandler: auth, schema: { body: { type: 'object', required: ['url', 'start', 'end'] } } },
     async (request, reply) => {
       try {
         const url = validateMediaUrl(request.body.url);
         if (!url || !(await isSafeServerFetchUrl(url))) throw new VideoStickerError(400, 'Invalid URL');
-        return toJson(await service.fromUrl(request.user!.id, url.href, request.body.start, request.body.end));
+        return toJson(await service.fromUrl(request.user!.id, url.href, request.body.start, request.body.end, request.body.crop));
       } catch (err) {
         return fail(reply, err, request.log);
       }

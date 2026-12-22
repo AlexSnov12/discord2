@@ -138,6 +138,7 @@ export async function convertClip(
   duration: number,
   hasAudio: boolean,
   deadline: number,
+  crop: VideoCrop | null = null,
 ): Promise<VideoClip> {
   const dir = join(input, '..');
   const imageOut = join(dir, 'out.webp');
@@ -151,7 +152,7 @@ export async function convertClip(
       '-ss', sec(start), '-t', sec(duration), '-i', input,
       '-map', '0:v:0', '-an', '-sn',
       // Never upscales: a small video keeps its size.
-      '-vf', `fps=${step.fps},scale=w='min(${step.size},iw)':h='min(${step.size},ih)':force_original_aspect_ratio=decrease:flags=lanczos`,
+      '-vf', `${cropFilter(crop)}fps=${step.fps},scale=w='min(${step.size},iw)':h='min(${step.size},ih)':force_original_aspect_ratio=decrease:flags=lanczos`,
       '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(step.quality), '-compression_level', '4', '-loop', '0',
       imageOut,
       ...(withSound ? ['-map', '0:a:0', '-vn', '-sn', '-c:a', 'libopus', '-b:a', '48k', '-ac', '1', '-t', sec(duration), soundOut] : []),
@@ -180,6 +181,41 @@ export async function convertClip(
   throw new VideoStickerError(422, 'The clip is too detailed to fit in a sticker; try a shorter one');
 }
 
+/** Part of the frame to keep, as fractions (0..1) of its width and height. */
+export interface VideoCrop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Reads a crop sent as "x,y,w,h" (fractions of the frame). Missing or empty means the whole frame;
+ * anything malformed or outside the frame is refused.
+ */
+export function parseCrop(raw: unknown): VideoCrop | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parts = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : null;
+  if (!parts || parts.length !== 4) throw new VideoStickerError(400, 'Invalid crop');
+  const [x, y, w, h] = parts.map((p) => (typeof p === 'string' && p.trim() !== '' ? Number(p) : typeof p === 'number' ? p : NaN)) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  const ok =
+    [x, y, w, h].every(Number.isFinite) && x >= 0 && y >= 0 && w >= 0.01 && h >= 0.01 && x + w <= 1.0001 && y + h <= 1.0001;
+  if (!ok) throw new VideoStickerError(400, 'Invalid crop');
+  return { x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) };
+}
+
+const frac = (n: number) => n.toFixed(4);
+/** ffmpeg filter (with its trailing comma) that keeps only the cropped part, or nothing. */
+function cropFilter(crop: VideoCrop | null): string {
+  if (!crop) return '';
+  return `crop=w=iw*${frac(crop.w)}:h=ih*${frac(crop.h)}:x=iw*${frac(crop.x)}:y=ih*${frac(crop.y)},`;
+}
+
 /** Checks a requested stretch against the limits; `end` may be omitted for a whole short video. */
 export function clipRange(
   maxSec: number,
@@ -201,8 +237,8 @@ export function clipRange(
 export interface StickerVideoService {
   /** Whether ffmpeg and ffprobe answer (checked once). */
   available(): Promise<boolean>;
-  fromUpload(userId: number, video: Buffer, start: unknown, end: unknown): Promise<VideoClip>;
-  fromUrl(userId: number, url: string, start: unknown, end: unknown): Promise<VideoClip>;
+  fromUpload(userId: number, video: Buffer, start: unknown, end: unknown, crop?: unknown): Promise<VideoClip>;
+  fromUrl(userId: number, url: string, start: unknown, end: unknown, crop?: unknown): Promise<VideoClip>;
 }
 
 /**
@@ -243,8 +279,9 @@ export function createStickerVideoService(config: AppConfig): StickerVideoServic
     }
   };
 
-  const fromUpload = (userId: number, video: Buffer, start: unknown, end: unknown) =>
+  const fromUpload = (userId: number, video: Buffer, start: unknown, end: unknown, rawCrop?: unknown) =>
     job(userId, async (dir, deadline) => {
+      const crop = parseCrop(rawCrop);
       if (video.length === 0) throw new VideoStickerError(400, 'Send the video as the request body');
       if (video.length > config.stickerVideoMaxUploadBytes) throw new VideoStickerError(413, 'The video is too large');
       const input = join(dir, 'in.video');
@@ -252,11 +289,12 @@ export function createStickerVideoService(config: AppConfig): StickerVideoServic
       const info = await probeMedia(config, input, deadline);
       if (!info?.hasVideo) throw new VideoStickerError(400, 'That file is not a video');
       const range = clipRange(config.stickerVideoMaxSec, start, end, info.duration || null);
-      return convertClip(config, input, range.start, range.duration, info.hasAudio, deadline);
+      return convertClip(config, input, range.start, range.duration, info.hasAudio, deadline, crop);
     });
 
-  const fromUrl = (userId: number, url: string, start: unknown, end: unknown) =>
+  const fromUrl = (userId: number, url: string, start: unknown, end: unknown, rawCrop?: unknown) =>
     job(userId, async (dir, deadline) => {
+      const crop = parseCrop(rawCrop);
       const range = clipRange(config.stickerVideoMaxSec, start, end, null);
       const from = range.start;
       const to = range.start + range.duration;
@@ -290,7 +328,7 @@ export function createStickerVideoService(config: AppConfig): StickerVideoServic
       if (!info?.hasVideo) throw new VideoStickerError(422, 'That link has no video');
       // The downloaded piece already starts at the chosen point.
       const duration = Math.min(range.duration, info.duration || range.duration);
-      return convertClip(config, input, 0, duration, info.hasAudio, deadline);
+      return convertClip(config, input, 0, duration, info.hasAudio, deadline, crop);
     });
 
   return { available, fromUpload, fromUrl };
