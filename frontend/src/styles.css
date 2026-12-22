@@ -4850,6 +4850,14 @@ button.chat-image-wrap {
   border: 1px solid var(--mx-linea-fuerte);
 }
 
+.studio-gif-preview {
+  object-fit: contain;
+}
+
+.studio-notice {
+  color: var(--mx-aviso);
+}
+
 .studio-clip {
   display: flex;
   flex-wrap: wrap;
