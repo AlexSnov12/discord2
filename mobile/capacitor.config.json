@@ -1,0 +1,12 @@
+{
+  "appId": "com.yoylosx.discord2",
+  "appName": "Yo y los X",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": ["*.jsnov.com", "yo.jsnov.com"]
+  },
+  "android": {
+    "webContentsDebuggingEnabled": true
+  }
+}
