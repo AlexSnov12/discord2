@@ -47,7 +47,7 @@ describe('Crear sticker desde un vídeo', () => {
     expect((screen.getByLabelText('Inicio en segundos') as HTMLInputElement).value).toBe('15');
 
     fireEvent.click(screen.getByRole('button', { name: /Convertir en sticker/ }));
-    await waitFor(() => expect(convert).toHaveBeenCalledWith(file, 15, 25));
+    await waitFor(() => expect(convert).toHaveBeenCalledWith(file, 15, 25, null));
     expect(await screen.findByText(/sacado del vídeo \(10\.0 s, con su sonido\)/)).toBeTruthy();
     expect((screen.getByLabelText('Nombre del sticker') as HTMLInputElement).value).toBe('gol');
 

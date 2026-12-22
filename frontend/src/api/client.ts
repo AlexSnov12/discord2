@@ -21,6 +21,7 @@ import type {
   User,
 } from '../types/discord.js';
 import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
+import type { CropRect } from '../utils/stickerImage.js';
 
 export class ApiError extends Error {
   status: number;
@@ -641,10 +642,11 @@ export const api = {
   },
 
   /** Converts (part of) an uploaded video; nothing is saved until the sticker is created. */
-  async convertVideoToSticker(file: Blob, start?: number, end?: number): Promise<VideoStickerClip> {
+  async convertVideoToSticker(file: Blob, start?: number, end?: number, crop?: CropRect | null): Promise<VideoStickerClip> {
     const q = new URLSearchParams();
     if (start !== undefined) q.set('start', start.toFixed(2));
     if (end !== undefined) q.set('end', end.toFixed(2));
+    if (crop) q.set('crop', [crop.x, crop.y, crop.w, crop.h].map((n) => n.toFixed(4)).join(','));
     const qs = q.toString();
     return requestJson(`/api/stickers/video/upload${qs ? `?${qs}` : ''}`, {
       method: 'POST',
