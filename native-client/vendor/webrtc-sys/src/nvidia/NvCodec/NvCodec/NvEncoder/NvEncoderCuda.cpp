@@ -41,7 +41,7 @@ NvEncoderCuda::NvEncoderCuda(CUcontext cuContext,
 }
 
 NvEncoderCuda::~NvEncoderCuda() {
-  ReleaseCudaResources();
+  DestroyEncoder();
 }
 
 void NvEncoderCuda::AllocateInputBuffers(int32_t numInputBuffers) {
@@ -87,22 +87,28 @@ void NvEncoderCuda::SetIOCudaStreams(NV_ENC_CUSTREAM_PTR inputStream,
 }
 
 void NvEncoderCuda::ReleaseInputBuffers() {
-  ReleaseCudaResources();
+  UnregisterInputResources();
+}
+
+bool NvEncoderCuda::DestroyEncoder() {
+  if (!m_cuContext) return !m_hEncoder;
+  // WebRTC can release the encoder on a different thread from InitEncode.
+  // Keep its original CUDA context current through NVENC destruction and
+  // only free the CUDA memory after the driver has released the session.
+  const auto status = cuCtxPushCurrent(m_cuContext);
+  if (status != CUDA_SUCCESS) {
+    std::cerr << "NVENC teardown: cannot activate CUDA context (status="
+              << status << ")" << std::endl;
+    return false;
+  }
+  const bool closed = NvEncoder::DestroyEncoder();
+  if (closed) ReleaseCudaResources();
+  CUcontext popped = nullptr;
+  cuCtxPopCurrent(&popped);
+  return closed;
 }
 
 void NvEncoderCuda::ReleaseCudaResources() {
-  if (!m_hEncoder) {
-    return;
-  }
-
-  if (!m_cuContext) {
-    return;
-  }
-
-  UnregisterInputResources();
-
-  cuCtxPushCurrent(m_cuContext);
-
   for (uint32_t i = 0; i < m_vInputFrames.size(); ++i) {
     if (m_vInputFrames[i].inputPtr) {
       cuMemFree(reinterpret_cast<CUdeviceptr>(m_vInputFrames[i].inputPtr));
@@ -117,7 +123,6 @@ void NvEncoderCuda::ReleaseCudaResources() {
   }
   m_vReferenceFrames.clear();
 
-  cuCtxPopCurrent(NULL);
   m_cuContext = nullptr;
 }
 

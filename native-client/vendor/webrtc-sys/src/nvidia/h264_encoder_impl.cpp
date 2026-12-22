@@ -254,7 +254,7 @@ bool NvidiaH264EncoderImpl::OpenSession(
     ID3D11Device* device
 #endif
 ) {
-  CloseSession();  // Release the old hardware session before opening another.
+  if (!CloseSession()) return false;  // Do not consume another hardware slot.
   try {
     std::unique_ptr<NvEncoder> next;
     auto format = nv_format_;
@@ -306,15 +306,17 @@ bool NvidiaH264EncoderImpl::OpenSession(
     return true;
   } catch (const NVENCException& e) {
     RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
+    std::cerr << "NVENC session initialization failed: " << e.what() << std::endl;
     return false;
   }
 }
 
-void NvidiaH264EncoderImpl::CloseSession() {
+bool NvidiaH264EncoderImpl::CloseSession() {
   if (encoder_) {
-    encoder_->DestroyEncoder();
+    if (!encoder_->DestroyEncoder()) return false;
     encoder_.reset();
   }
+  return true;
 }
 
 #ifdef _WIN32
@@ -336,7 +338,7 @@ int32_t NvidiaH264EncoderImpl::RegisterEncodeCompleteCallback(
 }
 
 int32_t NvidiaH264EncoderImpl::Release() {
-  CloseSession();
+  if (!CloseSession()) return WEBRTC_VIDEO_CODEC_ERROR;
 #ifdef _WIN32
   dxgi_disabled_ = false;
   dxgi_logged_ = false;
