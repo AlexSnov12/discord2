@@ -55,6 +55,7 @@ import {
   setChatScrollSpot,
   type ChatDraft,
 } from '../state/chatDrafts.js';
+import { pastedFile } from '../utils/clipboardMedia.js';
 
 interface TextChatProps {
   channel: Channel | null;
@@ -969,18 +970,10 @@ export function TextChat({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of Array.from(items)) {
-      if (item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          void stageFile(file);
-          return;
-        }
-      }
-    }
+    const file = pastedFile(e.clipboardData, (type) => type.startsWith('image/'));
+    if (!file) return;
+    e.preventDefault();
+    void stageFile(file);
   };
 
   const canAttach = wsConnected && !uploading;

@@ -93,6 +93,8 @@ interface StickerStudioVideoProps {
   mode: 'video' | 'link';
   maxSec: number;
   maxUploadBytes: number;
+  /** A file to start with (a pasted video or animated GIF). */
+  initialFile?: File | null;
   /** A converted clip, with a name suggestion. */
   onClip: (clip: VideoStickerClip, name: string) => void;
 }
@@ -101,7 +103,7 @@ interface StickerStudioVideoProps {
  * Step 1 when the sticker comes from a video: an uploaded file, or a link found with the
  * playlist search. Picks a stretch of up to `maxSec`, previews it and asks the server to convert.
  */
-export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, onClip }: StickerStudioVideoProps) {
+export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, initialFile, onClip }: StickerStudioVideoProps) {
   const [file, setFile] = useState<{ file: File; url: string } | null>(null);
   const [link, setLink] = useState<{ url: string; title: string; durationSec: number | null } | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
@@ -134,12 +136,20 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, onClip }: Sti
   const pickFile = (f: File | null) => {
     if (!f) return;
     setError(null);
-    if (!f.type.startsWith('video/') && !/\.(mp4|webm|mov|mkv|m4v|gif)$/i.test(f.name)) return setError('Elige un archivo de vídeo.');
+    if (!f.type.startsWith('video/') && f.type !== 'image/gif' && !/\.(mp4|webm|mov|mkv|m4v|gif)$/i.test(f.name))
+      return setError('Elige un archivo de vídeo.');
     if (f.size > maxUploadBytes) return setError(`El vídeo pesa demasiado (máx. ${Math.round(maxUploadBytes / 1024 / 1024)} MB).`);
     setFile({ file: f, url: URL.createObjectURL(f) });
     setDuration(null);
     setRange({ start: 0, end: maxSec });
   };
+
+  // Started with a pasted file: load it once, as if it had been chosen.
+  const [initial] = useState(initialFile);
+  useEffect(() => {
+    if (initial) pickFile(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial]);
 
   const chooseLink = (url: string, title: string, durationSec: number | null) => {
     setLink({ url, title, durationSec });
@@ -234,7 +244,11 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, onClip }: Sti
         </>
       )}
 
-      {mode === 'video' && file && (
+      {mode === 'video' && file && file.file.type === 'image/gif' && (
+        <img className="studio-video-preview studio-gif-preview" src={file.url} alt="Vista previa del GIF" />
+      )}
+
+      {mode === 'video' && file && file.file.type !== 'image/gif' && (
         <video
           ref={videoRef}
           className="studio-video-preview"
@@ -283,7 +297,7 @@ export function StickerStudioVideo({ mode, maxSec, maxUploadBytes, onClip }: Sti
             onChange={(start, end) => setRange({ start, end })}
           />
           <div className="studio-row">
-            {mode === 'video' && (
+            {mode === 'video' && file?.file.type !== 'image/gif' && (
               <button
                 type="button"
                 className="btn-ghost btn-sm"

@@ -1,7 +1,16 @@
-import { useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Film, ImagePlus, Link2, Music, Plus, Save } from 'lucide-react';
+import { useCallback, useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
+import { ClipboardPaste, Film, ImagePlus, Link2, Music, Plus, Save } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { StickerInfo } from '../types/discord.js';
+import {
+  canReadClipboard,
+  isAnimatedGif,
+  isTextTarget,
+  pastedFile,
+  pastedUrl,
+  readClipboard,
+  STICKER_IMAGE_TYPES,
+} from '../utils/clipboardMedia.js';
 import { SOUND_MAX_SEC, STICKER_PREVIEW, takeFile, useStickerDraft } from '../utils/useStickerDraft.js';
 import { StickerThumb } from './StickerCell.js';
 import { StickerStudioVideo } from './StickerStudioVideo.js';
@@ -35,6 +44,9 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
   /** Video options, when the server has ffmpeg. */
   const [video, setVideo] = useState<{ maxSec: number; maxUploadBytes: number } | null>(null);
   const [clipMs, setClipMs] = useState<number | null>(null);
+  /** A pasted video or animated GIF, handed to the "Vídeo" step. */
+  const [pastedVideo, setPastedVideo] = useState<File | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -67,6 +79,62 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
     if (file) {
       setClipMs(null);
       void draft.pickImage(file);
+    }
+  };
+
+  /** Pasted media: images go to the image step; videos and animated GIFs to "Vídeo" when available. */
+  const takePasted = useCallback(
+    async (file: File) => {
+      setPasteNotice(null);
+      const moving = file.type.startsWith('video/') || (await isAnimatedGif(file));
+      if (moving && video) {
+        setPastedVideo(file);
+        setSource('video');
+        return;
+      }
+      if (file.type.startsWith('video/')) {
+        setPasteNotice('Has pegado un vídeo, pero este servidor no convierte vídeos. Pega una imagen.');
+        return;
+      }
+      setSource('image');
+      setClipMs(null);
+      void draft.pickImage(file);
+    },
+    [video, draft.pickImage],
+  );
+
+  const acceptPaste = (type: string) => STICKER_IMAGE_TYPES.includes(type) || type.startsWith('video/');
+  const LINK_NOTICE = 'Has copiado un enlace, no la imagen. Copia la imagen en sí, o usa «Enlace» para un vídeo.';
+
+  // Ctrl+V anywhere in the Crear tab while the image step is shown (not while typing in a field).
+  useEffect(() => {
+    if (created || source !== 'image') return;
+    const onPaste = (e: ClipboardEvent) => {
+      if (isTextTarget(e.target)) return;
+      const file = pastedFile(e.clipboardData, acceptPaste);
+      if (file) {
+        e.preventDefault();
+        void takePasted(file);
+        return;
+      }
+      if (pastedUrl(e.clipboardData?.getData('text/plain'))) {
+        e.preventDefault();
+        setPasteNotice(LINK_NOTICE);
+      }
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [created, source, takePasted]);
+
+  const pasteButton = async () => {
+    setPasteNotice(null);
+    try {
+      const got = await readClipboard(acceptPaste);
+      if (got.kind === 'file') await takePasted(got.file);
+      else if (got.kind === 'url') setPasteNotice(LINK_NOTICE);
+      else setPasteNotice('No hay ninguna imagen en el portapapeles. Copia una imagen (png, jpg, webp o gif) y vuelve a probar.');
+    } catch {
+      setPasteNotice('El navegador no dejó leer el portapapeles. Pulsa Ctrl+V aquí, o elige el archivo.');
     }
   };
 
@@ -114,7 +182,11 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
                   type="button"
                   className={`btn-ghost btn-sm ${source === id ? 'active' : ''}`}
                   aria-pressed={source === id}
-                  onClick={() => setSource(id)}
+                  onClick={() => {
+                    setSource(id);
+                    setPastedVideo(null);
+                    setPasteNotice(null);
+                  }}
                 >
                   <Icon size={14} aria-hidden="true" /> {label}
                 </button>
@@ -134,7 +206,7 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
               >
                 <ImagePlus size={22} aria-hidden="true" />
                 <span>{hasImage ? 'Cambiar imagen' : 'Elegir imagen'}</span>
-                <small>o arrástrala aquí</small>
+                <small>o arrástrala aquí, o pégala con Ctrl+V</small>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/gif"
@@ -146,12 +218,18 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
                   }}
                 />
               </label>
+              {canReadClipboard() && (
+                <button type="button" className="btn-ghost btn-sm" onClick={() => void pasteButton()}>
+                  <ClipboardPaste size={14} aria-hidden="true" /> Pegar del portapapeles
+                </button>
+              )}
               <p className="studio-hint">png, jpg, webp o gif. Los WebP animados se guardan animados.</p>
             </>
           ) : (
             <StickerStudioVideo
-              key={source}
+              key={`${source}-${pastedVideo ? pastedVideo.name + pastedVideo.size : ''}`}
               mode={source}
+              initialFile={source === 'video' ? pastedVideo : null}
               maxSec={video!.maxSec}
               maxUploadBytes={video!.maxUploadBytes}
               onClip={(clip, base) => {
@@ -159,6 +237,11 @@ export function StickerStudioCreate({ onCreated, onAddToPack, forPack }: Sticker
                 setClipMs(clip.durationMs);
               }}
             />
+          )}
+          {pasteNotice && (
+            <p className="studio-hint studio-notice" role="status">
+              {pasteNotice}
+            </p>
           )}
         </li>
 
