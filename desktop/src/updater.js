@@ -37,6 +37,8 @@ const { SIGNATURE_FIELD, verifyInstallerFile } = require('./updateSignature');
 const { UPDATE_PUBLIC_KEYS } = require('./updateKeys');
 
 const CHECK_COOLDOWN_MS = 15 * 60 * 1000;
+/** Background re-check while the app stays open (the page loads once and then never navigates). */
+const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000;
 
 /** Text for the tray tooltip / status: `null` when idle. Pure, exported for tests. */
 function describeUpdaterStatus(state) {
@@ -485,12 +487,35 @@ function createUpdater({
     void checkNow({ interactive: false });
   }
 
+  /**
+   * Keeps looking for updates while the app stays open (tray for days): every `intervalMs` and
+   * when the computer wakes up (`powerMonitor` 'resume'). Each check is a normal background one
+   * (cooldown, configured server only). Returns a function that stops it.
+   */
+  function startPeriodicChecks({
+    intervalMs = PERIODIC_CHECK_MS,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval,
+    powerMonitor = null,
+  } = {}) {
+    if (!isActive()) return () => {};
+    const check = () => void checkNow({ interactive: false });
+    const timer = setIntervalFn(check, intervalMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    if (powerMonitor && typeof powerMonitor.on === 'function') powerMonitor.on('resume', check);
+    return () => {
+      clearIntervalFn(timer);
+      if (powerMonitor && typeof powerMonitor.removeListener === 'function') powerMonitor.removeListener('resume', check);
+    };
+  }
+
   return {
     init,
     setServer,
     checkNow,
     getStatus,
+    startPeriodicChecks,
   };
 }
 
-module.exports = { createUpdater, describeUpdaterStatus, normalizeOrigin, appImageInstallBlocker };
+module.exports = { createUpdater, describeUpdaterStatus, normalizeOrigin, appImageInstallBlocker, PERIODIC_CHECK_MS };

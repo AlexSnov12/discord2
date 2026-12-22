@@ -10,18 +10,25 @@
 // 2026-12-11: 20 MB through the domain took 58 s and sent ~38 MB through tun0; through 127.0.0.1,
 // 0.07 s and nothing through the tunnel.
 //
-// Docker publishes Caddy's HTTPS port on the host, so the same site answers on 127.0.0.1. Before
-// Chromium starts we check that 127.0.0.1:<port> presents a *valid certificate for the server's
+// Docker publishes Caddy's HTTPS port on the host, so the same site answers on 127.0.0.1. We
+// check that 127.0.0.1:<port> presents a *valid certificate for the server's
 // domain* (so it really is that server, not something else listening on the port) and, only then,
 // map the domain to 127.0.0.1 with `--host-resolver-rules`. On any other PC nothing listens there
 // (or the certificate does not match) and nothing changes. DISCORD2_LOCAL_SERVER=0 turns it off.
 //
-// The check must finish before `app.ready` (Chromium reads the switch when its network service
-// starts), so it runs synchronously in a short-lived child process (Electron as Node).
+// Chromium reads `--host-resolver-rules` before `app.ready`, but checking the certificate takes a
+// round trip, and doing it synchronously on every launch (it used to spawn a second Electron as
+// Node) slowed down every PC although only the one hosting the server benefits. So the decision
+// is cached in `<userData>/local-server.json`: at launch we only read it, and after `ready` an
+// in-process async probe refreshes it for the next launch. If the shortcut is on but the probe
+// finds nothing listening (the server moved to another machine), the app restarts once without it.
 
+const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
+const tls = require('node:tls');
 
-const PROBE_TIMEOUT_MS = 600;
+const PROBE_TIMEOUT_MS = 1500;
 
 function isDisabled(env = process.env) {
   const v = String(env.DISCORD2_LOCAL_SERVER ?? '').trim().toLowerCase();
@@ -49,41 +56,71 @@ function mappableServer(serverUrl) {
   return { host, port };
 }
 
-// Runs in the child: exit 0 only if 127.0.0.1:<port> completes a TLS handshake whose certificate
-// is valid for <host> (system/Node CA store, hostname check).
-const PROBE_SCRIPT = `
-const tls = require('node:tls');
-const [host, port, timeout] = process.argv.slice(-3);
-const socket = tls.connect({ host: '127.0.0.1', port: Number(port), servername: host, rejectUnauthorized: true });
-const done = (code) => { socket.destroy(); process.exit(code); };
-socket.setTimeout(Number(timeout), () => done(3));
-socket.once('secureConnect', () => done(socket.authorized ? 0 : 2));
-socket.once('error', () => done(1));
-`;
+const CACHE_FILE = 'local-server.json';
 
-/**
- * Returns the host to map to 127.0.0.1 (`serverUrl`'s domain) when this PC serves that very site
- * on its loopback, otherwise null. Synchronous (blocks at most ~PROBE_TIMEOUT_MS + spawn time).
- */
-function detectLocalServer(
-  serverUrl,
-  { env = process.env, execPath = process.execPath, spawnSync = require('node:child_process').spawnSync, timeoutMs = PROBE_TIMEOUT_MS } = {},
-) {
-  if (isDisabled(env)) return null;
-  const server = mappableServer(serverUrl);
-  if (!server) return null;
-  let result;
+/** Host saved by the last probe as «served on this PC», or null. */
+function loadLocalServerCache(userDataDir, readFile = fs.readFileSync) {
   try {
-    result = spawnSync(execPath, ['-e', PROBE_SCRIPT, server.host, String(server.port), String(timeoutMs)], {
-      env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: timeoutMs + 1500,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+    const data = JSON.parse(readFile(path.join(userDataDir, CACHE_FILE), 'utf8'));
+    const host = data && typeof data.host === 'string' ? data.host.toLowerCase() : null;
+    return host && /^[a-z0-9.-]+$/.test(host) ? host : null;
   } catch {
     return null;
   }
-  return result && result.status === 0 ? server.host : null;
+}
+
+function saveLocalServerCache(userDataDir, host, writeFile = fs.writeFileSync) {
+  try {
+    writeFile(path.join(userDataDir, CACHE_FILE), `${JSON.stringify({ host: host || null })}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Launch-time decision, without any I/O beyond the cache: the host to map to 127.0.0.1 when the
+ * last probe found `serverUrl`'s domain served on this PC, otherwise null.
+ */
+function cachedLocalServer(serverUrl, cachedHost, { env = process.env } = {}) {
+  if (isDisabled(env)) return null;
+  const server = mappableServer(serverUrl);
+  if (!server || !cachedHost) return null;
+  return server.host === cachedHost ? server.host : null;
+}
+
+/**
+ * Async probe (after `ready`): does 127.0.0.1:<port> complete a TLS handshake whose certificate
+ * is valid for the server's domain? Resolves 'local' (yes), 'refused' (nothing listens there),
+ * 'other' (something else, a bad certificate, a timeout) or 'n/a' (not a mappable server / off).
+ */
+function probeLocalServer(serverUrl, { env = process.env, timeoutMs = PROBE_TIMEOUT_MS, connect = tls.connect } = {}) {
+  if (isDisabled(env)) return Promise.resolve('n/a');
+  const server = mappableServer(serverUrl);
+  if (!server) return Promise.resolve('n/a');
+  return new Promise((resolve) => {
+    let socket;
+    let settled = false;
+    const done = (verdict) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket && socket.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(verdict);
+    };
+    try {
+      socket = connect({ host: '127.0.0.1', port: server.port, servername: server.host, rejectUnauthorized: true });
+    } catch {
+      done('other');
+      return;
+    }
+    socket.setTimeout(timeoutMs, () => done('other'));
+    socket.once('secureConnect', () => done(socket.authorized ? 'local' : 'other'));
+    socket.once('error', (err) => done(err && err.code === 'ECONNREFUSED' ? 'refused' : 'other'));
+  });
 }
 
 /** Chromium `--host-resolver-rules` value that sends `host` to this PC. */
@@ -91,4 +128,12 @@ function hostResolverRule(host) {
   return `MAP ${host} 127.0.0.1`;
 }
 
-module.exports = { detectLocalServer, hostResolverRule, mappableServer, isDisabled, PROBE_SCRIPT };
+module.exports = {
+  cachedLocalServer,
+  probeLocalServer,
+  loadLocalServerCache,
+  saveLocalServerCache,
+  hostResolverRule,
+  mappableServer,
+  isDisabled,
+};

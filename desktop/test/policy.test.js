@@ -54,3 +54,16 @@ test('media permissions are granted only to the trusted server page', () => {
   assert.equal(isPermissionAllowed({ permission: 'media', topLevelUrl: SETUP, serverOrigin: SERVER }), false);
   assert.equal(isPermissionAllowed({ permission: 'media', topLevelUrl: 'https://evil.example/', serverOrigin: SERVER }), false);
 });
+
+test('checkJoinRoomUrl: wss only (ws to loopback), and flags another host', () => {
+  const { checkJoinRoomUrl } = require('../src/policy');
+  const server = 'https://disc2.duckdns.org:18178';
+  assert.deepEqual(checkJoinRoomUrl('wss://disc2.duckdns.org:18178/livekit', server), { ok: true, sameHost: true, host: 'disc2.duckdns.org' });
+  assert.deepEqual(checkJoinRoomUrl('wss://yo.example.com:18178/livekit', server), { ok: true, sameHost: false, host: 'yo.example.com' });
+  assert.equal(checkJoinRoomUrl('ws://evil.example/livekit', server).ok, false);
+  assert.equal(checkJoinRoomUrl('https://disc2.duckdns.org/livekit', server).ok, false);
+  assert.equal(checkJoinRoomUrl('ws://127.0.0.1:7880', server).ok, true);
+  assert.equal(checkJoinRoomUrl('not a url', server).ok, false);
+  assert.equal(checkJoinRoomUrl(undefined, server).ok, false);
+  assert.equal(checkJoinRoomUrl('wss://disc2.duckdns.org/livekit', null).sameHost, false);
+});
