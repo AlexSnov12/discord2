@@ -397,4 +397,146 @@ describe('Mini reproductor de la playlist', () => {
       expect(section(container)).not.toHaveClass('is-mini');
     });
   });
+
+  describe('sobre otra pantalla completa', () => {
+    // jsdom no trae Fullscreen ni Popover API: se simulan con lo mínimo que usa la app.
+    let fsElement: Element | null = null;
+    let topLayer: HTMLElement[] = [];
+    const proto = HTMLElement.prototype as unknown as {
+      showPopover?: (this: HTMLElement) => void;
+      hidePopover?: (this: HTMLElement) => void;
+    };
+
+    beforeEach(() => {
+      fsElement = null;
+      topLayer = [];
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fsElement });
+      proto.showPopover = function (this: HTMLElement) {
+        if (this.getAttribute('popover') === null) throw new DOMException('not a popover', 'NotSupportedError');
+        topLayer.push(this);
+      };
+      proto.hidePopover = function (this: HTMLElement) {
+        topLayer = topLayer.filter((el) => el !== this);
+      };
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1200);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+      window.localStorage.setItem(MINI_GEOMETRY_KEY, JSON.stringify({ x: 500, y: 300, w: 320 }));
+    });
+
+    afterEach(() => {
+      delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      delete proto.showPopover;
+      delete proto.hidePopover;
+    });
+
+    const setFullscreen = (el: Element | null, event = 'fullscreenchange') => {
+      fsElement = el;
+      act(() => {
+        document.dispatchEvent(new Event(event));
+      });
+    };
+
+    /** Un elemento ajeno a pantalla completa, como la escena de voz o el cine. */
+    const otherStage = () => {
+      const el = document.createElement('div');
+      el.className = 'stage-area is-fullscreen';
+      document.body.append(el);
+      return el;
+    };
+
+    it('sube vídeo y barra a la top layer (barra encima) sin recrear el iframe; al salir vuelve como estaba', async () => {
+      const { container } = render(<Harness playlist={ytPlaylist} />);
+      join();
+      await waitFor(() => expect(ytPlayers).toHaveLength(1));
+      const iframe = ytPlayers[0]!.iframe;
+      goToChat();
+      const stage = section(container);
+      const bar = miniRegion() as HTMLElement;
+      const before = geom(stage);
+      expect(stage).not.toHaveAttribute('popover');
+      expect(topLayer).toEqual([]);
+
+      const fs = otherStage();
+      setFullscreen(fs);
+
+      expect(stage).toHaveAttribute('popover', 'manual');
+      expect(bar).toHaveAttribute('popover', 'manual');
+      // Orden de apertura = orden de apilado: la barra (con el tirador) queda encima del vídeo.
+      expect(topLayer).toEqual([stage, bar]);
+      expect(stage).toHaveClass('is-mini');
+      expect(geom(stage)).toEqual(before);
+      expect(container.querySelector('iframe')).toBe(iframe);
+      expect(stage.contains(iframe)).toBe(true);
+      expect(ytPlayers).toHaveLength(1);
+      expect(ytPlayers[0]!.destroy).not.toHaveBeenCalled();
+
+      setFullscreen(null);
+
+      expect(topLayer).toEqual([]);
+      expect(stage).not.toHaveAttribute('popover');
+      expect(bar).not.toHaveAttribute('popover');
+      expect(stage).toHaveClass('is-mini');
+      expect(geom(stage)).toEqual(before);
+      expect(container.querySelector('iframe')).toBe(iframe);
+      fs.remove();
+    });
+
+    it('mover y redimensionar siguen funcionando en pantalla completa', () => {
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      const video = container.querySelector('video');
+      goToChat();
+      const fs = otherStage();
+      setFullscreen(fs, 'webkitfullscreenchange');
+      const stage = section(container);
+      expect(topLayer).toEqual([stage, miniRegion()]);
+
+      const bar = miniRegion() as HTMLElement;
+      fireEvent.pointerDown(bar, { pointerId: 1, button: 0, clientX: 600, clientY: 500 });
+      fireEvent.pointerMove(bar, { pointerId: 1, clientX: 500, clientY: 450 });
+      fireEvent.pointerUp(bar, { pointerId: 1, clientX: 500, clientY: 450 });
+      expect(geom(stage)).toMatchObject({ x: 400, y: 250 });
+
+      fireEvent.keyDown(screen.getByRole('slider', { name: /tamaño del mini reproductor/i }), { key: 'ArrowUp' });
+      expect(geom(stage).w).toBe(340);
+      expect(geom(stage).h).toBe(Math.round((340 * 9) / 16));
+      // Sigue en la top layer y con el mismo <video>.
+      expect(topLayer).toEqual([stage, bar]);
+      expect(container.querySelector('video')).toBe(video);
+      fs.remove();
+    });
+
+    it('si ya había pantalla completa al salir de la playlist, entra directo en la top layer', () => {
+      const fs = otherStage();
+      fsElement = fs;
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      expect(topLayer).toEqual([section(container), miniRegion()]);
+
+      // Volver a la playlist: deja la top layer y el reproductor vuelve a grande.
+      fireEvent.click(screen.getByRole('button', { name: /volver a la playlist/i }));
+      expect(topLayer).toEqual([]);
+      expect(section(container)).not.toHaveAttribute('popover');
+      expect(section(container)).not.toHaveClass('is-mini');
+      fs.remove();
+    });
+
+    it('sin pantalla completa o sin Popover API no toca el apilado', () => {
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      expect(section(container)).not.toHaveAttribute('popover');
+
+      delete proto.showPopover;
+      delete proto.hidePopover;
+      fireEvent.click(screen.getByRole('button', { name: /volver a la playlist/i }));
+      goToChat();
+      const fs = otherStage();
+      setFullscreen(fs);
+      expect(section(container)).not.toHaveAttribute('popover');
+      expect(section(container)).toHaveClass('is-mini');
+      fs.remove();
+    });
+  });
 });
