@@ -4820,6 +4820,59 @@ button.chat-image-wrap {
   gap: 0.5rem;
 }
 
+/* Sticker desde un vídeo o un enlace: el paso 1 ocupa toda la fila. */
+.studio-step-wide {
+  grid-column: 1 / -1;
+}
+
+.studio-video {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.studio-dropzone-sm {
+  min-height: 6rem;
+}
+
+.studio-grow {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.studio-video-preview {
+  width: 100%;
+  max-width: 32rem;
+  aspect-ratio: 16 / 9;
+  background: var(--mx-tinta);
+  border: 1px solid var(--mx-linea-fuerte);
+}
+
+.studio-clip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-cartel);
+}
+
+.studio-clip label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.studio-clip input[type='number'] {
+  width: 5.5rem;
+}
+
+.studio-clip input[type='range'] {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
 /* Galería y rejillas de stickers. */
 .studio-gallery,
 .studio-packs {

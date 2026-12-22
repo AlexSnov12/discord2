@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { api } from '../api/client.js';
-import type { StickerInfo } from '../types/discord.js';
+import type { StickerInfo, VideoStickerClip } from '../types/discord.js';
 import {
   ANIMATED_MAX_BYTES,
   DEFAULT_FIT,
@@ -139,6 +139,23 @@ export function useStickerDraft() {
     }
   }, [image, animated, fit, name, sound]);
 
+  /** Uses a clip converted by the server: its animated WebP, and its sound when it has one. */
+  const applyClip = useCallback((clip: VideoStickerClip, baseName: string) => {
+    const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const image = new File([bytes(clip.image)], 'video.webp', { type: 'image/webp' });
+    setImage(null);
+    setFit(DEFAULT_FIT);
+    setAnimated({ file: image, url: URL.createObjectURL(image) });
+    if (clip.sound) {
+      const audio = new File([bytes(clip.sound)], 'video.ogg', { type: 'audio/ogg' });
+      setSound({ file: audio, url: URL.createObjectURL(audio) });
+    } else {
+      setSound(null);
+    }
+    setName((n) => n || baseName.replace(/\.[^.]+$/, '').slice(0, 40));
+    setError(null);
+  }, []);
+
   /** Back to an empty draft, to make another one. */
   const reset = useCallback(() => {
     setImage(null);
@@ -163,6 +180,7 @@ export function useStickerDraft() {
     canvasRef,
     pickImage,
     pickSound,
+    applyClip,
     save,
     reset,
     hasImage: Boolean(image || animated),

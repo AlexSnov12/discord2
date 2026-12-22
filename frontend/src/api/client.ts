@@ -16,6 +16,7 @@ import type {
   FavoriteSticker,
   StickerCollection,
   StickerGalleryAuthor,
+  VideoStickerClip,
   PresenceUser,
   User,
 } from '../types/discord.js';
@@ -616,6 +617,33 @@ export const api = {
 
   async setStickerCollectionInBar(id: string, inBar: boolean): Promise<void> {
     await requestJson<unknown>(`/api/stickers/collections/${encodeURIComponent(id)}/bar`, { method: inBar ? 'PUT' : 'DELETE' });
+  },
+
+  /** Whether the server can turn videos into stickers, and its limits. */
+  async getVideoStickerStatus(): Promise<{ available: boolean; maxSec: number; maxUploadBytes: number }> {
+    return requestJson('/api/stickers/video');
+  },
+
+  /** Converts (part of) an uploaded video; nothing is saved until the sticker is created. */
+  async convertVideoToSticker(file: Blob, start?: number, end?: number): Promise<VideoStickerClip> {
+    const q = new URLSearchParams();
+    if (start !== undefined) q.set('start', start.toFixed(2));
+    if (end !== undefined) q.set('end', end.toFixed(2));
+    const qs = q.toString();
+    return requestJson(`/api/stickers/video/upload${qs ? `?${qs}` : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  },
+
+  /** Converts a stretch of a video link (YouTube and other sites the playlist accepts). */
+  async convertLinkToSticker(url: string, start: number, end: number): Promise<VideoStickerClip> {
+    return requestJson('/api/stickers/video/link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, start, end }),
+    });
   },
 
   async deleteStickerPack(id: string): Promise<void> {

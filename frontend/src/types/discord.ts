@@ -254,6 +254,15 @@ export interface StickerCollection {
   stickers: StickerInfo[];
 }
 
+/** A video stretch converted by the server: animated WebP and its Ogg/Opus sound, in base64. */
+export interface VideoStickerClip {
+  image: string;
+  sound: string | null;
+  durationMs: number;
+  width: number;
+  height: number;
+}
+
 /** One author's stickers in the public gallery. */
 export interface StickerGalleryAuthor {
   userId: number;
