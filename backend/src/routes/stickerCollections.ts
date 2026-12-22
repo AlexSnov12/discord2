@@ -149,8 +149,9 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
     return { authors };
   });
 
-  app.get('/api/stickers/collections', { preHandler: auth }, async (request) => ({
-    collections: readCollections(db, request.user!.id),
+  // ?bar=1 → only the packs in my bar, in its order (what the sticker picker shows).
+  app.get<{ Querystring: { bar?: string } }>('/api/stickers/collections', { preHandler: auth }, async (request) => ({
+    collections: readCollections(db, request.user!.id, request.query.bar === '1'),
   }));
 
   app.post<{ Body: { name?: unknown; stickerIds?: unknown; coverId?: unknown } }>(

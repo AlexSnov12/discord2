@@ -8,7 +8,6 @@ import { requireAuth } from '../auth.js';
 import { ensureFolder, FileHttpError, isInside, resolveFilesDir } from './files.js';
 import { sniffAudio, sniffImage, webpSize, type AudioInfo } from '../stickerMedia.js';
 import { openZip, ZipError } from '../zip.js';
-import { readCollections } from './stickerCollections.js';
 
 const STICKER_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
 const MAX_PACKS = 200;
@@ -607,7 +606,6 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   app.get('/api/stickers', { preHandler: auth }, async (request) => ({
     packs: packInfos(),
-    bar: readCollections(db, request.user!.id, true),
     personal: (listMine.all(request.user!.id) as Array<{ id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null }>).map(
       (r) => ({ id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs }),
     ),

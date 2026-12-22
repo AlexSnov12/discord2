@@ -126,7 +126,7 @@ describe('Stickers activity: gallery, created packs and bar', () => {
     expect(empty).toMatchObject({ coverId: null, stickers: [] });
   });
 
-  it('each person adds packs to their own bar, which /api/stickers returns in order', async () => {
+  it('each person adds packs to their own bar, listed in order with ?bar=1', async () => {
     const { bea, cai, call, sticker } = await setup();
     const b1 = await sticker(bea, 'Uno');
     const p1 = (await call('POST', '/api/stickers/collections', bea, { name: 'A', stickerIds: [b1] })).json().collection.id;
@@ -136,18 +136,18 @@ describe('Stickers activity: gallery, created packs and bar', () => {
     expect((await call('PUT', `/api/stickers/collections/${p1}/bar`, cai)).statusCode).toBe(204);
     expect((await call('PUT', `/api/stickers/collections/${p1}/bar`, cai)).statusCode).toBe(204); // idempotent
 
-    const bar = (await call('GET', '/api/stickers', cai)).json().bar;
+    const bar = (await call('GET', '/api/stickers/collections?bar=1', cai)).json().collections;
     expect(bar.map((c: { name: string }) => c.name)).toEqual(['B', 'A']);
     expect(bar[0].stickers.map((s: { id: string }) => s.id)).toEqual([b1]);
-    expect((await call('GET', '/api/stickers', bea)).json().bar).toEqual([]);
+    expect((await call('GET', '/api/stickers/collections?bar=1', bea)).json().collections).toEqual([]);
     const forCai = (await call('GET', '/api/stickers/collections', cai)).json().collections;
     expect(forCai.map((c: { inBar: boolean }) => c.inBar)).toEqual([true, true]);
 
     expect((await call('DELETE', `/api/stickers/collections/${p2}/bar`, cai)).statusCode).toBe(204);
-    expect((await call('GET', '/api/stickers', cai)).json().bar.map((c: { name: string }) => c.name)).toEqual(['A']);
+    expect((await call('GET', '/api/stickers/collections?bar=1', cai)).json().collections.map((c: { name: string }) => c.name)).toEqual(['A']);
     // deleting the pack takes it out of every bar
     await call('DELETE', `/api/stickers/collections/${p1}`, bea);
-    expect((await call('GET', '/api/stickers', cai)).json().bar).toEqual([]);
+    expect((await call('GET', '/api/stickers/collections?bar=1', cai)).json().collections).toEqual([]);
   });
 
   it('imported pack stickers can go into a created pack, and the pack loses them with the import', async () => {
