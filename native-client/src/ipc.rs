@@ -767,6 +767,8 @@ mod tests {
         assert_eq!(
             r["result"],
             json!({
+                "engine_version": crate::livekit_client::ENGINE_VERSION,
+                "protocol": crate::livekit_client::IPC_PROTOCOL_VERSION,
                 "connected": false,
                 "room": null,
                 "mic_muted": true,
