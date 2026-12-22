@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import Fastify from 'fastify';
 import { buildApp } from '../src/index.js';
+import { registerStickerRoutes } from '../src/routes/stickers.js';
 import { webpSize } from '../src/stickerMedia.js';
 import { register, registerAndGetCookie, sessionCookie, testConfig } from './helpers.js';
 import { fakePng, fakeWebp, sizedWebp } from './stickerFixtures.js';
@@ -152,18 +154,69 @@ describe('Personal stickers', () => {
     expect((await call('DELETE', '/api/stickers/aaaaaaaa-0001', ana)).statusCode).toBe(404);
   });
 
-  it('shares favorites across users: others star it, deletion removes it from their favorites', async () => {
-    const { bea, cai, create, call } = await setup();
+  it('shares favorites across users: others star it and keep it after its author deletes it', async () => {
+    const { bea, cai, create, call, filesDir } = await setup();
     const { sticker } = (await create(bea, sizedWebp(512, 512), 'Compartido')).json();
+    expect((await call('PUT', `/api/stickers/${sticker.id}/sound`, bea, audio('a.mp3'))).statusCode).toBe(200);
     expect((await call('PUT', `/api/stickers/${sticker.id}/favorite`, cai)).statusCode).toBe(204);
+    expect((await call('PUT', `/api/stickers/${sticker.id}/favorite`, bea)).statusCode).toBe(204);
     const favs = (await call('GET', '/api/stickers/favorites', cai)).json();
     expect(favs.ids).toEqual([sticker.id]);
     expect(favs.stickers[0]).toMatchObject({ id: sticker.id, name: 'Compartido', packName: 'Personal' });
     // cai still does not see it in "mine"
     expect((await call('GET', '/api/stickers', cai)).json().personal).toEqual([]);
 
-    expect((await call('DELETE', `/api/stickers/${sticker.id}`, bea)).statusCode).toBe(200);
+    const del = await call('DELETE', `/api/stickers/${sticker.id}`, bea);
+    expect(del.statusCode).toBe(200);
+    expect(del.json()).toEqual({ ok: true, kept: true });
+    // gone for its author (mine, own favorite, gallery) and no longer manageable
+    expect((await call('GET', '/api/stickers', bea)).json().personal).toEqual([]);
+    expect((await call('GET', '/api/stickers/favorites', bea)).json().ids).toEqual([]);
+    expect((await call('GET', '/api/stickers/gallery', cai)).json().authors).toEqual([]);
+    expect((await call('PATCH', `/api/stickers/${sticker.id}`, bea, { name: 'x' })).statusCode).toBe(404);
+    expect((await call('DELETE', `/api/stickers/${sticker.id}`, bea)).statusCode).toBe(404);
+    expect((await call('DELETE', `/api/stickers/${sticker.id}/sound`, bea)).statusCode).toBe(404);
+    // nobody new can star it
+    expect((await call('PUT', `/api/stickers/${sticker.id}/favorite`, bea)).statusCode).toBe(404);
+    // cai keeps it: listed, image and sound still served
+    expect((await call('GET', '/api/stickers/favorites', cai)).json().ids).toEqual([sticker.id]);
+    expect((await call('GET', `/api/stickers/${sticker.id}/image`, cai)).statusCode).toBe(200);
+    expect((await call('GET', `/api/stickers/${sticker.id}/sound`, cai)).statusCode).toBe(200);
+    expect((await call('GET', `/api/stickers/${sticker.id}`, cai)).json().sticker).toMatchObject({ hasSound: true });
+
+    // unstarring it as the last one purges the row and the files
+    const dir = join(filesDir, 'stickers', 'personales', readdirSync(join(filesDir, 'stickers', 'personales'))[0]!);
+    expect(readdirSync(dir)).toHaveLength(2);
+    expect((await call('DELETE', `/api/stickers/${sticker.id}/favorite`, cai)).statusCode).toBe(204);
     expect((await call('GET', '/api/stickers/favorites', cai)).json().ids).toEqual([]);
+    expect((await call('GET', `/api/stickers/${sticker.id}/image`, cai)).statusCode).toBe(404);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('deleting a sticker nobody kept removes it at once, and a deleted one frees a slot', async () => {
+    const { bea, create, call, filesDir } = await setup({ stickerPersonalMax: 1 });
+    const { sticker } = (await create(bea)).json();
+    expect((await create(bea)).statusCode).toBe(409);
+    expect((await call('DELETE', `/api/stickers/${sticker.id}`, bea)).json()).toEqual({ ok: true, kept: false });
+    const dir = join(filesDir, 'stickers', 'personales', readdirSync(join(filesDir, 'stickers', 'personales'))[0]!);
+    expect(readdirSync(dir)).toEqual([]);
+    expect((await create(bea)).statusCode).toBe(201);
+  });
+
+  it('purges at startup deleted stickers whose favorites went away (e.g. a deleted user)', async () => {
+    const { app, bea, cai, create, call, filesDir } = await setup();
+    const { sticker } = (await create(bea)).json();
+    await call('PUT', `/api/stickers/${sticker.id}/favorite`, cai);
+    await call('DELETE', `/api/stickers/${sticker.id}`, bea);
+    const db = (app as unknown as { db: import('../src/db.js').DB }).db;
+    db.prepare("DELETE FROM users WHERE username = 'cai'").run(); // favorites cascade, no purge yet
+    expect(db.prepare('SELECT deleted_at FROM stickers WHERE id = ?').get(sticker.id)).toBeTruthy();
+    // registering the routes again on the same database and files is what a restart does
+    const other = Fastify();
+    registerStickerRoutes(other, db, testConfig({ filesDir }));
+    await other.ready();
+    await other.close();
+    expect(db.prepare('SELECT 1 FROM stickers WHERE id = ?').get(sticker.id)).toBeUndefined();
   });
 
   it('personal packs cannot be deleted as packs and do not count against the pack limit', async () => {

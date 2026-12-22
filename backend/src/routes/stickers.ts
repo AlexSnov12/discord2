@@ -8,13 +8,14 @@ import { requireAuth } from '../auth.js';
 import { ensureFolder, FileHttpError, isInside, resolveFilesDir } from './files.js';
 import { sniffAudio, sniffImage, webpSize, type AudioInfo } from '../stickerMedia.js';
 import { openZip, ZipError } from '../zip.js';
+import { readCollections } from './stickerCollections.js';
 
 const STICKER_ID_PATTERN = /^[a-f0-9-]{8,64}$/i;
 const MAX_PACKS = 200;
 export const MAX_FAVORITES = 500;
 const MAX_ZIP_ENTRIES = 300;
 const MAX_TEXT_BYTES = 2048;
-const MAX_TITLE_LENGTH = 40;
+export const MAX_TITLE_LENGTH = 40;
 export const STICKERS_DIR = 'stickers';
 const RECONCILE_TTL_MS = 5_000;
 const SWEEP_INTERVAL_MS = 10 * 60_000;
@@ -22,7 +23,7 @@ const SWEEP_INTERVAL_MS = 10 * 60_000;
 // eslint-disable-next-line no-control-regex
 const stripControl = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 
-function cleanText(raw: string | undefined, max: number): string {
+export function cleanText(raw: string | undefined, max: number): string {
   return stripControl((raw ?? '').split(/\r?\n/)[0] ?? '').slice(0, max);
 }
 
@@ -98,7 +99,8 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     'UPDATE stickers SET sound_file = ?, sound_mime = ?, sound_size = ?, sound_ms = ? WHERE id = ?',
   );
   const findSticker = db.prepare(`
-    SELECT s.id, s.sound_file AS soundFile, s.sound_mime AS soundMime, p.dir AS packDir, p.user_id AS packOwner
+    SELECT s.id, s.sound_file AS soundFile, s.sound_mime AS soundMime, p.dir AS packDir, p.user_id AS packOwner,
+      s.deleted_at IS NOT NULL AS deleted
     FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
   `);
   const stickerInfo = db.prepare(
@@ -120,18 +122,30 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   const listMine = db.prepare(`
     SELECT s.id, s.name, s.animated, s.sound_file IS NOT NULL AS hasSound, s.sound_ms AS soundMs
     FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id
-    WHERE p.personal = 1 AND p.user_id = ? ORDER BY s.position, s.rowid
+    WHERE p.personal = 1 AND p.user_id = ? AND s.deleted_at IS NULL ORDER BY s.position, s.rowid
   `);
   const findPersonalPack = db.prepare('SELECT id, dir FROM sticker_packs WHERE personal = 1 AND user_id = ?');
   const insertPersonalPack = db.prepare(
     "INSERT INTO sticker_packs (id, name, author, dir, user_id, created_at, personal) VALUES (?, 'Mis stickers', NULL, ?, ?, ?, 1)",
   );
-  const countMine = db.prepare('SELECT COUNT(*) AS n FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE p.personal = 1 AND p.user_id = ?');
+  const countMine = db.prepare('SELECT COUNT(*) AS n FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE p.personal = 1 AND p.user_id = ? AND s.deleted_at IS NULL');
   const nextPosition = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS n FROM stickers WHERE pack_id = ?');
   const renameSticker = db.prepare('UPDATE stickers SET name = ? WHERE id = ?');
   const findPersonal = db.prepare(`
     SELECT s.id, s.file_name AS fileName, s.sound_file AS soundFile, p.dir AS packDir, p.user_id AS owner
-    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ? AND p.personal = 1
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ? AND p.personal = 1 AND s.deleted_at IS NULL
+  `);
+  const setCreatedAt = db.prepare('UPDATE stickers SET created_at = ? WHERE id = ?');
+  const countStickerFavorites = db.prepare('SELECT COUNT(*) AS n FROM sticker_favorites WHERE sticker_id = ?');
+  const markDeleted = db.prepare('UPDATE stickers SET deleted_at = ? WHERE id = ?');
+  const isDeleted = db.prepare('SELECT 1 FROM stickers WHERE id = ? AND deleted_at IS NOT NULL');
+  const dropFromCollections = db.prepare('DELETE FROM sticker_collection_items WHERE sticker_id = ?');
+  const dropCover = db.prepare('UPDATE sticker_collections SET cover_id = NULL WHERE cover_id = ?');
+  const orphanDeleted = db.prepare(`
+    SELECT s.id, s.file_name AS fileName, s.sound_file AS soundFile, p.dir AS packDir
+    FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id
+    WHERE s.deleted_at IS NOT NULL AND (? IS NULL OR s.id = ?)
+      AND NOT EXISTS (SELECT 1 FROM sticker_favorites f WHERE f.sticker_id = s.id)
   `);
   const countFavorites = db.prepare('SELECT COUNT(*) AS n FROM sticker_favorites WHERE user_id = ?');
   const hasFavorite = db.prepare('SELECT 1 FROM sticker_favorites WHERE user_id = ? AND sticker_id = ?');
@@ -196,8 +210,34 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       }
     })();
   };
+  /** Files of a sticker whose row is gone; missing files are fine. */
+  const removeStickerFiles = (packDir: string, files: Array<string | null>) => {
+    for (const f of files) {
+      if (!f) continue;
+      try {
+        rmSync(join(realRoot(), STICKERS_DIR, packDir, f), { force: true });
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+
+  /** Purges deleted stickers nobody keeps in favorites any more (one id, or all of them). */
+  const purgeDeleted = (id: string | null = null): void => {
+    const rows = orphanDeleted.all(id, id) as Array<{ id: string; fileName: string; soundFile: string | null; packDir: string }>;
+    if (rows.length === 0) return;
+    db.transaction(() => {
+      for (const r of rows) deleteStickerRow.run(r.id);
+    })();
+    for (const r of rows) removeStickerFiles(r.packDir, [r.fileName, r.soundFile]);
+  };
+
   reconcile(true);
-  const sweep = setInterval(() => reconcile(true), SWEEP_INTERVAL_MS);
+  purgeDeleted(); // e.g. favorites gone with a deleted user
+  const sweep = setInterval(() => {
+    reconcile(true);
+    purgeDeleted();
+  }, SWEEP_INTERVAL_MS);
   sweep.unref();
   app.addHook('onClose', async () => clearInterval(sweep));
 
@@ -337,10 +377,10 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   const loadManageable = (id: string, user: { id: number; role: string }) => {
     const row = STICKER_ID_PATTERN.test(id)
       ? (findSticker.get(id) as
-          | { id: string; soundFile: string | null; soundMime: string | null; packDir: string; packOwner: number | null }
+          | { id: string; soundFile: string | null; soundMime: string | null; packDir: string; packOwner: number | null; deleted: number }
           | undefined)
       : undefined;
-    if (!row) throw new FileHttpError(404, 'Sticker not found');
+    if (!row || row.deleted === 1) throw new FileHttpError(404, 'Sticker not found');
     if (user.role !== 'admin' && row.packOwner !== user.id) {
       throw new FileHttpError(403, 'Only the person who imported the pack or an admin can change its sounds');
     }
@@ -476,6 +516,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
           try {
             insertSticker.run(id, pack.id, (nextPosition.get(pack.id) as { n: number }).n, fileName, 'image/webp', body.length, info.animated ? 1 : 0, null, null, null, null);
             renameSticker.run(name, id);
+            setCreatedAt.run(now, id);
           } catch (err) {
             rmSync(join(dir, fileName), { force: true });
             throw err;
@@ -510,16 +551,21 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   app.delete<{ Params: { id: string } }>('/api/stickers/:id', { preHandler: auth }, async (request, reply) => {
     try {
       const row = personalOwned(request.params.id, request.user!);
-      deleteStickerRow.run(row.id); // favorites cascade
-      for (const f of [row.fileName, row.soundFile]) {
-        if (!f) continue;
-        try {
-          rmSync(join(realRoot(), STICKERS_DIR, row.packDir, f), { force: true });
-        } catch {
-          /* already gone */
+      // It leaves the gallery, the personal pack and every created pack now. Whoever already has it
+      // in favorites keeps it (image and sound included) until they unstar it: only then is it purged.
+      const soft = db.transaction(() => {
+        removeFavorite.run(request.user!.id, row.id); // the person deleting it does not keep it
+        dropFromCollections.run(row.id);
+        dropCover.run(row.id);
+        if ((countStickerFavorites.get(row.id) as { n: number }).n > 0) {
+          markDeleted.run(Date.now(), row.id);
+          return true;
         }
-      }
-      return { ok: true };
+        deleteStickerRow.run(row.id);
+        return false;
+      })();
+      if (!soft) removeStickerFiles(row.packDir, [row.fileName, row.soundFile]);
+      return { ok: true, kept: soft };
     } catch (err) {
       if (err instanceof FileHttpError) return reply.code(err.status).send({ error: err.message });
       throw err;
@@ -542,7 +588,8 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   app.put<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
     const userId = request.user!.id;
-    if (!stickerExists(db, request.params.id)) return reply.code(404).send({ error: 'Sticker not found' });
+    // A deleted sticker stays for whoever already had it, but nobody new can star it.
+    if (!stickerExists(db, request.params.id) || isDeleted.get(request.params.id)) return reply.code(404).send({ error: 'Sticker not found' });
     if (!hasFavorite.get(userId, request.params.id)) {
       if ((countFavorites.get(userId) as { n: number }).n >= MAX_FAVORITES) {
         return reply.code(409).send({ error: `Favorites limit reached (${MAX_FAVORITES})` });
@@ -554,11 +601,13 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   app.delete<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
     removeFavorite.run(request.user!.id, request.params.id);
+    purgeDeleted(request.params.id);
     return reply.code(204).send();
   });
 
   app.get('/api/stickers', { preHandler: auth }, async (request) => ({
     packs: packInfos(),
+    bar: readCollections(db, request.user!.id, true),
     personal: (listMine.all(request.user!.id) as Array<{ id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null }>).map(
       (r) => ({ id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs }),
     ),

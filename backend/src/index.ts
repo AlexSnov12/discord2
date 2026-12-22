@@ -14,6 +14,7 @@ import { registerPlaylistRoutes } from './routes/playlists.js';
 import { registerUploadRoutes } from './routes/uploads.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerStickerRoutes } from './routes/stickers.js';
+import { registerStickerCollectionRoutes } from './routes/stickerCollections.js';
 import { registerWhiteboardRoutes } from './routes/whiteboard.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerJellyfinRoutes } from './routes/jellyfin.js';
@@ -63,6 +64,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerUploadRoutes(app, db, config);
   registerFileRoutes(app, db, config);
   registerStickerRoutes(app, db, config);
+  registerStickerCollectionRoutes(app, db, config);
   registerDiagnosticsRoutes(app, db, config);
   registerBrandRoutes(app, db, config, {
     onBrandChanged: (brand) => hub?.broadcast({ type: 'brand:updated', brand }),
