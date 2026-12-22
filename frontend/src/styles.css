@@ -4617,6 +4617,7 @@ button.chat-image-wrap {
   flex: 0 0 auto;
   width: 160px;
   height: 160px;
+  object-fit: contain; /* animated stickers from a video are not square */
   border-radius: var(--mx-radius);
   background: repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
