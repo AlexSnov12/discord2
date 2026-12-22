@@ -51,6 +51,7 @@ const {
   saveLocalServerCache,
 } = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
+const { CONSENT_TIMEOUT_MS, createScreenShareConsent } = require('./screenShareConsent');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
 const { getDeviceInfo } = require('./deviceInfo');
@@ -571,6 +572,37 @@ async function askDisplaySource(labels) {
   return response < labels.length ? response : -1;
 }
 
+/** Native confirmation for a screen share ordered without a click (screenShareConsent.js). */
+async function askScreenShareConsent(label) {
+  showMain();
+  const opts = {
+    type: 'warning',
+    title: 'Compartir pantalla',
+    message: `¿Compartir ${label}?`,
+    detail:
+      'La página ha pedido empezar a compartir sin que hayas pulsado nada. Si no lo has pedido tú, cancela.',
+    buttons: ['Compartir', 'Cancelar'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    signal: AbortSignal.timeout(CONSENT_TIMEOUT_MS),
+  };
+  const { response } =
+    mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, opts)
+      : await dialog.showMessageBox(opts);
+  return response === 0;
+}
+
+const screenShareConsent = createScreenShareConsent({
+  ask: askScreenShareConsent,
+  listSources: async () => {
+    const res = await forwarder.request({ id: 'consent', method: 'list_capture_sources' });
+    return res && res.result && Array.isArray(res.result.sources) ? res.result.sources : [];
+  },
+  log: (msg) => console.warn(msg),
+});
+
 function setupPermissions() {
   const ses = session.defaultSession;
   // A login sets the session cookie: write it to disk soon, not «some time later», so an
@@ -646,8 +678,10 @@ function buildTray() {
 // --- IPC ------------------------------------------------------------------------------------
 
 function setupIpc() {
-  ipcMain.handle(IPC.nativeRequest, async (event, request) => {
+  ipcMain.handle(IPC.nativeRequest, async (event, request, userGesture) => {
     if (!isTrustedSender(event)) throw new Error('Origen no autorizado para el cliente nativo');
+    const denied = await screenShareConsent(request, userGesture === true);
+    if (denied) return denied;
     if (request && request.method === 'join_room') {
       const url = request.params && request.params.url;
       const check = checkJoinRoomUrl(url, serverOrigin);

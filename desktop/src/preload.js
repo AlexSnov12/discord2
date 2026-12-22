@@ -29,6 +29,19 @@ const IPC = Object.freeze({
 // Keep in sync with OVERLAY_API_VERSION in `src/overlayPolicy.js`.
 const OVERLAY_API_VERSION = 2;
 
+/**
+ * Transient user activation of this frame (a recent click or key press). Read here, in the
+ * preload's isolated world, so page scripts cannot fake it; main asks before sharing the screen
+ * on an order without it (`src/screenShareConsent.js`).
+ */
+function hasUserGesture() {
+  try {
+    return navigator.userActivation ? navigator.userActivation.isActive === true : false;
+  } catch {
+    return false;
+  }
+}
+
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') return () => undefined;
   const listener = (_event, payload) => callback(payload);
@@ -43,7 +56,7 @@ contextBridge.exposeInMainWorld(
     shell: 'electron',
     platform: process.platform,
     /** Forwards a JSON-RPC 2.0 request to the native engine; resolves with the raw response. */
-    nativeRequest: (request) => ipcRenderer.invoke(IPC.nativeRequest, request),
+    nativeRequest: (request) => ipcRenderer.invoke(IPC.nativeRequest, request, hasUserGesture()),
     /** Subscribes to native media events; returns an unsubscribe function. */
     onNativeEvent: (callback) => subscribe(IPC.nativeEvent, callback),
     /** Screen/window thumbnails from Electron's desktopCapturer (for the native source picker). */
