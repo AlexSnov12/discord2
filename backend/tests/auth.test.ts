@@ -253,6 +253,26 @@ describe('auth routes', () => {
 
   });
 
+  it('lists every registered user with public fields only at GET /api/users', async () => {
+    const anaReg = await register(app, 'ana');
+    const cookie = sessionCookie(anaReg);
+    const anaId = anaReg.json().user.id as number;
+    await register(app, 'zoe');
+    const luisId = (await register(app, 'luis')).json().user.id as number;
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    await app.inject({ method: 'PATCH', url: '/api/auth/profile', headers: { cookie }, payload: { displayName: 'Ana G.', avatarUrl: png } });
+
+    expect((await app.inject({ method: 'GET', url: '/api/users' })).statusCode).toBe(401);
+    const res = await app.inject({ method: 'GET', url: '/api/users', headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    const users = res.json().users as Array<Record<string, unknown>>;
+    expect(users.map((u) => u.username)).toEqual(['Ana G.', 'luis', 'zoe']); // visible name, sorted
+    expect(users[0]).toEqual({ id: anaId, username: 'Ana G.', avatarUrl: expect.stringMatching(new RegExp(`^/api/users/${anaId}/avatar\\?v=`)), role: 'admin' });
+    expect(users[1]).toEqual({ id: luisId, username: 'luis', avatarUrl: null, role: 'member' });
+    expect(res.body).not.toContain('password');
+    expect(res.body).not.toContain('base64');
+  });
+
   it('exposes GET /api/auth/invite-info only to admin', async () => {
     const adminReg = await register(app, 'ana');
     const memberReg = await register(app, 'luis');

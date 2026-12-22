@@ -413,7 +413,8 @@ h4 {
 /* Main App Shell */
 .app-shell {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  /* sidebar · view · members panel (or its slim rail; 0 wide when neither shows) */
+  grid-template-columns: 268px minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -909,11 +910,55 @@ h4 {
 
 .members-drawer {
   width: 232px;
+  min-height: 0;
   flex-shrink: 0;
   border-left: var(--mx-border);
   background: var(--mx-persiana);
   padding: 0.85rem 0.65rem;
   overflow-y: auto;
+}
+
+.members-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+}
+
+.members-offline-label {
+  margin-top: var(--mx-space-4);
+}
+
+/* Offline people: same row, dimmed (name in the muted text colour, avatar faded). */
+.member-item.offline .member-name {
+  color: var(--mx-polvo);
+}
+
+.member-item.offline .avatar-button,
+.member-item.offline > .avatar-circle,
+.member-item.offline .role-tag {
+  opacity: 0.5;
+}
+
+/* The panel hidden outside the chat: a slim strip at the right edge to bring it back. */
+.members-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--mx-space-1);
+  width: 36px;
+  padding: var(--mx-space-3) 0;
+  color: var(--mx-cartel);
+  font: 500 var(--mx-text-xs) / 1 var(--mx-font-ui);
+  background: var(--mx-persiana);
+  border: 0;
+  border-left: var(--mx-border);
+  cursor: pointer;
+}
+
+.members-rail:hover {
+  color: var(--mx-tiza);
+  background: var(--mx-cinta);
 }
 
 .members-list {
@@ -2929,7 +2974,8 @@ body.is-queue-dragging * {
     grid-template-columns: 210px 1fr;
   }
 
-  .members-drawer {
+  .members-drawer,
+  .members-rail {
     display: none;
   }
 

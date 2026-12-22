@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Menu, PhoneCall, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.js';
 import { ChannelSidebar } from './components/ChannelSidebar.js';
+import { MembersPanel } from './components/MembersPanel.js';
 import { TextChat } from './components/TextChat.js';
 import { NsfwGate } from './components/NsfwGate.js';
 import { IncomingCallBanner } from './components/IncomingCallBanner.js';
@@ -438,6 +439,13 @@ export function App() {
           )}
         </div>
       </main>
+
+      {/* Third column of the shell, beside every view (hidden on narrow screens). The chat
+          header has its own show/hide button, so the slim rail is only for the other views. */}
+      <MembersPanel
+        onlineUsers={store.onlineUsers}
+        showRail={!(store.activeView === 'chat' && !shownTextChannelGated)}
+      />
 
       {settingsOpen && (
         <ProfileSettingsModal

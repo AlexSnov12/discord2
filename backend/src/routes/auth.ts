@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
-import { decodeAvatar } from '../avatar.js';
+import { avatarRef, decodeAvatar } from '../avatar.js';
 import {
   type AuthUser,
   type Role,
@@ -20,6 +20,7 @@ import {
   signToken,
   verifyPassword,
   verifyToken,
+  visibleName,
 } from '../auth.js';
 import { FailureCounter } from '../limiter.js';
 
@@ -230,6 +231,19 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         .send(avatar.data);
     },
   );
+
+  // Everyone registered, for the members panel (who is online comes from `presence:state`).
+  // Only public profile fields: the visible name, the avatar link and the role.
+  const listUsers = db.prepare(
+    'SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role FROM users ORDER BY id',
+  );
+  app.get('/api/users', { preHandler: requireAuth(db, config) }, async () => {
+    const rows = listUsers.all() as Array<{ id: number; username: string; displayName: string | null; avatarUrl: string | null; role: string }>;
+    const users = rows
+      .map((u) => ({ id: u.id, username: visibleName(u), avatarUrl: avatarRef(u.id, u.avatarUrl), role: u.role }))
+      .sort((a, b) => a.username.localeCompare(b.username));
+    return { users };
+  });
 
   app.get('/api/auth/me', { preHandler: requireAuth(db, config) }, async (request) => {
     const { id, username, displayName = null, avatarUrl = null, role } = request.user!;

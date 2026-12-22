@@ -36,7 +36,8 @@ import { MENU_ICONS, MessageMenu, type MenuAction } from './MessageMenu.js';
 import { ReactionChips, ReplyQuote } from './ChatMessageExtras.js';
 import { ImageLightbox } from './ImageLightbox.js';
 import { ChatFileCard, FileTypeIcon, formatBytes } from './ChatFileCard.js';
-import { Avatar } from './Avatar.js';
+import { ClickableAvatar } from './ClickableAvatar.js';
+import { toggleMembersPanel, useMembersPanelOpen } from '../utils/membersPanel.js';
 import { mentionsUser, renderChatText } from '../utils/chatMarkdown.js';
 import type { Channel, ChatMessage, PresenceUser, TypingUser, User } from '../types/discord.js';
 import {
@@ -115,20 +116,6 @@ const MAX_COMPOSER_PX = 200;
 
 const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
 let stagedKey = 0;
-
-/** Avatar that opens the enlarged view (same lightbox as chat images) when it has a picture. */
-function ClickableAvatar({ src, name }: { src?: string | null; name: string }) {
-  const [open, setOpen] = useState(false);
-  if (!src) return <Avatar src={src} name={name} className="small" />;
-  return (
-    <>
-      <button type="button" className="avatar-button" aria-label={`Ver foto de perfil de ${name}`} onClick={() => setOpen(true)}>
-        <Avatar src={src} name={name} className="small" />
-      </button>
-      {open && <ImageLightbox src={src} alt={`Foto de perfil de ${name}`} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
 
 function toDate(value: number | string): Date | null {
   const normalized = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
@@ -513,7 +500,7 @@ export function TextChat({
   const chatScale = useChatScale();
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [showMembers, setShowMembers] = useState(true);
+  const showMembers = useMembersPanelOpen();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // ---- scroll position, "Nuevos mensajes" and history paging ----
@@ -1333,9 +1320,11 @@ export function TextChat({
           </button>
           <button
             type="button"
-            className={`btn-ghost btn-sm ${showMembers ? 'active' : ''}`}
-            onClick={() => setShowMembers((v) => !v)}
-            title="Mostrar/ocultar conectados"
+            className={`btn-ghost btn-sm members-toggle ${showMembers ? 'active' : ''}`}
+            onClick={toggleMembersPanel}
+            aria-label={showMembers ? 'Ocultar miembros' : 'Mostrar miembros'}
+            aria-expanded={showMembers}
+            title={showMembers ? 'Ocultar miembros' : 'Mostrar miembros'}
           >
             <Users size={16} />
             <span>{onlineUsers.length}</span>
@@ -1633,21 +1622,6 @@ export function TextChat({
             </div>
           </div>
         </div>
-      )}
-
-      {showMembers && (
-        <aside className="members-drawer" aria-label="Usuarios conectados">
-          <div className="section-label">Conectados — {onlineUsers.length}</div>
-          <div className="members-list">
-            {onlineUsers.map((member) => (
-              <div key={`${member.userId}-${member.username}`} className="member-item">
-                <ClickableAvatar src={member.avatarUrl} name={member.username} />
-                <span className="member-name">{member.username}</span>
-                {member.role === 'admin' && <span className="role-tag">ADMIN</span>}
-              </div>
-            ))}
-          </div>
-        </aside>
       )}
     </div>
   );
