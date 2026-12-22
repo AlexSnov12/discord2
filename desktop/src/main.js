@@ -25,6 +25,7 @@ const {
   ipcMain,
   globalShortcut,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -713,6 +714,7 @@ if (!app.requestSingleInstanceLock()) {
     setupPermissions();
     setupIpc();
     updater.init();
+    updater.startPeriodicChecks({ powerMonitor });
     createWindow();
     watchDisplays();
     try {
