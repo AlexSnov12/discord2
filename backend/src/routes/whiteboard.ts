@@ -20,7 +20,7 @@ export function registerWhiteboardRoutes(app: FastifyInstance, db: DB, config: A
 
     scope.put<{ Params: { id: string } }>(
       '/api/whiteboard/files/:id',
-      { preHandler: auth, bodyLimit: maxBytes },
+      { onRequest: auth, bodyLimit: maxBytes },
       async (request, reply) => {
         const { id } = request.params;
         if (!FILE_ID_PATTERN.test(id)) return reply.code(400).send({ error: 'Invalid file id' });
@@ -40,7 +40,7 @@ export function registerWhiteboardRoutes(app: FastifyInstance, db: DB, config: A
     );
   });
 
-  app.get<{ Params: { id: string } }>('/api/whiteboard/files/:id', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/whiteboard/files/:id', { onRequest: auth }, async (request, reply) => {
     const { id } = request.params;
     const found = FILE_ID_PATTERN.test(id) ? board.filePath(id) : null;
     if (!found || !existsSync(found.path)) return reply.code(404).send({ error: 'Image not found' });
@@ -51,7 +51,7 @@ export function registerWhiteboardRoutes(app: FastifyInstance, db: DB, config: A
       .send(createReadStream(found.path));
   });
 
-  app.get('/api/whiteboard/limits', { preHandler: auth }, async () => ({
+  app.get('/api/whiteboard/limits', { onRequest: auth }, async () => ({
     maxImageBytes: board.options.maxImageBytes,
     maxImages: board.options.maxImages,
     maxElements: board.options.maxElements,

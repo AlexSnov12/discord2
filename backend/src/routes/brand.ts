@@ -22,7 +22,7 @@ export function registerBrandRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.put<{ Body: { word?: string; tagline?: string } }>(
     '/api/brand',
     {
-      preHandler: requireAdmin(db, config),
+      onRequest: requireAdmin(db, config),
       schema: {
         body: {
           type: 'object',

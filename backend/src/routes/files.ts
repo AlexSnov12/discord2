@@ -212,7 +212,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
     scope.post<{ Querystring: { name?: string; folder?: string; channelId?: string } }>(
       '/api/files',
       {
-        preHandler: auth,
+        onRequest: auth,
         schema: {
           querystring: {
             type: 'object',
@@ -301,11 +301,11 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
     );
   });
 
-  app.get('/api/files/folders', { preHandler: auth }, async () => {
+  app.get('/api/files/folders', { onRequest: auth }, async () => {
     return { folders: listFolders(realRoot()) };
   });
 
-  app.get<{ Params: { id: string } }>('/api/files/:id/meta', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/files/:id/meta', { onRequest: auth }, async (request, reply) => {
     const row = FILE_ID_PATTERN.test(request.params.id)
       ? (findFile.get(request.params.id) as FileRow | undefined)
       : undefined;
@@ -325,7 +325,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
 
   // Inline playback of videos with HTTP Range support (seeking). Only known video
   // extensions are served this way; everything else stays download-only.
-  app.get<{ Params: { id: string } }>('/api/files/:id/stream', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/files/:id/stream', { onRequest: auth }, async (request, reply) => {
     const row = FILE_ID_PATTERN.test(request.params.id)
       ? (findFile.get(request.params.id) as FileRow | undefined)
       : undefined;
@@ -380,7 +380,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       .send(createReadStream(real, { start, end }));
   });
 
-  app.get<{ Params: { id: string } }>('/api/files/:id', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/files/:id', { onRequest: auth }, async (request, reply) => {
     const row = FILE_ID_PATTERN.test(request.params.id)
       ? (findFile.get(request.params.id) as FileRow | undefined)
       : undefined;

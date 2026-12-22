@@ -82,7 +82,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.get<{ Querystring: { url: string } }>(
     '/api/media/playlist-info',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -163,7 +163,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.get<{ Querystring: { url: string } }>(
     '/api/media/spotify-info',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -187,7 +187,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.post<{ Body: { name: string; text: string } }>(
     '/api/playlists/paste',
     {
-      preHandler: auth,
+      onRequest: auth,
       bodyLimit: 128 * 1024,
       schema: {
         body: {
@@ -223,7 +223,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   }>(
     '/api/playlists/:id/items/:itemId',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         params: {
           type: 'object',
@@ -294,7 +294,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.post<{ Body: { name: string; tracks: Array<{ url: string; title?: string }> } }>(
     '/api/playlists/queue',
     {
-      preHandler: auth,
+      onRequest: auth,
       bodyLimit: 1024 * 1024,
       schema: {
         body: {
@@ -330,7 +330,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.post<{ Params: { id: number }; Body: { url: string; title?: string } }>(
     '/api/playlists/:id/items',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         params: { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } },
         body: trackSchema,
@@ -352,7 +352,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
     },
   );
 
-  app.get('/api/playlists', { preHandler: auth }, async (request) => {
+  app.get('/api/playlists', { onRequest: auth }, async (request) => {
     const user = request.user!;
     const ids = listPlaylists.all() as Array<{ id: number }>;
     return { playlists: ids.map(({ id }) => summarize(id, user)) };
@@ -366,7 +366,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
 
   app.get<{ Params: { id: number } }>(
     '/api/playlists/:id',
-    { preHandler: auth, schema: { params: idParams } },
+    { onRequest: auth, schema: { params: idParams } },
     async (request, reply) => {
       const summary = summarize(request.params.id, request.user!);
       if (!summary) return reply.code(404).send({ error: 'Playlist not found' });
@@ -378,7 +378,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   app.post<{ Body: { url: string; name?: string } }>(
     '/api/playlists',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         body: {
           type: 'object',
@@ -438,7 +438,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   /** Re-imports the list from YouTube on demand and replaces the stored tracks. */
   app.post<{ Params: { id: number } }>(
     '/api/playlists/:id/refresh',
-    { preHandler: auth, schema: { params: idParams } },
+    { onRequest: auth, schema: { params: idParams } },
     async (request, reply) => {
       const user = request.user!;
       const row = db.prepare('SELECT id, name, source, source_url AS sourceUrl FROM saved_playlists WHERE id = ?').get(request.params.id) as
@@ -481,7 +481,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
 
   app.delete<{ Params: { id: number } }>(
     '/api/playlists/:id',
-    { preHandler: auth, schema: { params: idParams } },
+    { onRequest: auth, schema: { params: idParams } },
     async (request, reply) => {
       const user = request.user!;
       const row = getPlaylist.get(request.params.id) as PlaylistRow | undefined;

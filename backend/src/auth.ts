@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
-import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import type { AppConfig } from './config.js';
 import type { DB } from './db.js';
 import { createLimiter } from './limiter.js';
@@ -233,7 +233,7 @@ export function resolveUser(token: string | null, db: DB, config: AppConfig): Au
   return resolveSession(token, db, config)?.user ?? null;
 }
 
-export function requireAuth(db: DB, config: AppConfig): preHandlerAsyncHookHandler {
+export function requireAuth(db: DB, config: AppConfig): onRequestAsyncHookHandler {
   return async function (request: FastifyRequest, reply: FastifyReply) {
     const session = resolveSession(extractToken(request.cookies, request.headers.authorization), db, config);
     if (!session) {
@@ -244,7 +244,7 @@ export function requireAuth(db: DB, config: AppConfig): preHandlerAsyncHookHandl
   };
 }
 
-export function requireAdmin(db: DB, config: AppConfig): preHandlerAsyncHookHandler {
+export function requireAdmin(db: DB, config: AppConfig): onRequestAsyncHookHandler {
   const auth = requireAuth(db, config);
   return async function (this: unknown, request: FastifyRequest, reply: FastifyReply) {
     await auth.call(this as never, request, reply);

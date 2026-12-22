@@ -60,7 +60,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.post<{ Body: { channelId: number; includeViewer?: boolean } }>(
     '/api/media/livekit-token',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         body: {
           type: 'object',
@@ -119,7 +119,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   const nekoLogins = new NekoLogins(config);
   app.addHook('onClose', async () => nekoLogins.close());
 
-  app.get('/api/media/neko-config', { preHandler: auth }, async (request, reply) => {
+  app.get('/api/media/neko-config', { onRequest: auth }, async (request, reply) => {
     const user = request.user!;
     const isAdmin = user.role === 'admin';
     const avatarUrl = avatarRef(user.id, user.avatarUrl);
@@ -159,7 +159,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.get<{ Querystring: { url: string } }>(
     '/api/media/audio-proxy',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -306,7 +306,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.get<{ Querystring: { url: string } }>(
     '/api/media/video-proxy',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -348,7 +348,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
 
   app.get<{ Querystring: { q?: string } }>(
     '/api/media/search',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       const q = (request.query.q ?? '').trim();
       if (!q || q.length > 120) {

@@ -32,7 +32,7 @@ export function registerStickerVideoRoutes(
     return reply.code(500).send({ error: 'Conversion failed' });
   };
 
-  app.get('/api/stickers/video', { preHandler: auth }, async () => ({
+  app.get('/api/stickers/video', { onRequest: auth }, async () => ({
     available: await service.available(),
     maxSec: config.stickerVideoMaxSec,
     maxUploadBytes: config.stickerVideoMaxUploadBytes,
@@ -43,7 +43,7 @@ export function registerStickerVideoRoutes(
     scope.post<{ Querystring: { start?: string; end?: string; crop?: string } }>(
       '/api/stickers/video/upload',
       {
-        preHandler: auth,
+        onRequest: auth,
         bodyLimit: config.stickerVideoMaxUploadBytes,
         schema: { querystring: { type: 'object', properties: { start: { type: 'string', maxLength: 16 }, end: { type: 'string', maxLength: 16 }, crop: { type: 'string', maxLength: 64 } } } },
       },
@@ -61,7 +61,7 @@ export function registerStickerVideoRoutes(
 
   app.post<{ Body: { url?: unknown; start?: unknown; end?: unknown; crop?: unknown } }>(
     '/api/stickers/video/link',
-    { preHandler: auth, schema: { body: { type: 'object', required: ['url', 'start', 'end'] } } },
+    { onRequest: auth, schema: { body: { type: 'object', required: ['url', 'start', 'end'] } } },
     async (request, reply) => {
       try {
         const url = validateMediaUrl(request.body.url);

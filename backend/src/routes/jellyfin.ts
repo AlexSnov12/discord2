@@ -95,7 +95,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
   };
 
   /** Whether the activity is set up and Jellyfin answers (never reveals the URL or the key). */
-  app.get('/api/jellyfin/status', { preHandler: auth }, async (_request, reply) => {
+  app.get('/api/jellyfin/status', { onRequest: auth }, async (_request, reply) => {
     reply.header('cache-control', 'no-store');
     if (!client.enabled) return { configured: false, reachable: false };
     try {
@@ -108,7 +108,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
     }
   });
 
-  app.get('/api/jellyfin/views', { preHandler: auth }, async (request, reply) => {
+  app.get('/api/jellyfin/views', { onRequest: auth }, async (request, reply) => {
     if (!ensureEnabled(reply)) return reply;
     try {
       return { items: await client.views() };
@@ -119,7 +119,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
 
   app.get<{ Querystring: { parentId?: string; search?: string; start?: string; limit?: string } }>(
     '/api/jellyfin/items',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       if (!ensureEnabled(reply)) return reply;
       const { parentId, search } = request.query;
@@ -137,7 +137,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
     },
   );
 
-  app.get<{ Params: { id: string } }>('/api/jellyfin/items/:id', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/jellyfin/items/:id', { onRequest: auth }, async (request, reply) => {
     if (!ensureEnabled(reply)) return reply;
     if (!JELLYFIN_ID_RE.test(request.params.id)) return reply.code(400).send({ error: 'BAD_REQUEST', message: 'id inválido' });
     try {
@@ -149,7 +149,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
 
   app.get<{ Params: { id: string }; Querystring: { w?: string } }>(
     '/api/jellyfin/image/:id',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       if (!ensureEnabled(reply)) return reply;
       if (!JELLYFIN_ID_RE.test(request.params.id)) return reply.code(400).send({ error: 'BAD_REQUEST', message: 'id inválido' });
@@ -168,7 +168,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
   );
 
   /** Picks what the group watches; everyone with the panel open follows it. */
-  app.post<{ Body: { itemId?: unknown } }>('/api/jellyfin/watch', { preHandler: auth }, async (request, reply) => {
+  app.post<{ Body: { itemId?: unknown } }>('/api/jellyfin/watch', { onRequest: auth }, async (request, reply) => {
     if (!ensureEnabled(reply)) return reply;
     const itemId = request.body?.itemId;
     if (typeof itemId !== 'string' || !JELLYFIN_ID_RE.test(itemId)) {
@@ -188,7 +188,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
    * Appends to the shared queue: one title, or every episode/video under a series, season or
    * folder (in viewing order, up to the queue capacity).
    */
-  app.post<{ Body: { itemId?: unknown } }>('/api/jellyfin/queue', { preHandler: auth }, async (request, reply) => {
+  app.post<{ Body: { itemId?: unknown } }>('/api/jellyfin/queue', { onRequest: auth }, async (request, reply) => {
     if (!ensureEnabled(reply)) return reply;
     const itemId = request.body?.itemId;
     if (typeof itemId !== 'string' || !JELLYFIN_ID_RE.test(itemId)) {
@@ -210,7 +210,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
   /** This viewer's stream for the item (direct file or HLS transcode), plus its tracks. */
   app.post<{ Body: { itemId?: unknown; audioStreamIndex?: unknown } }>(
     '/api/jellyfin/playback',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       if (!ensureEnabled(reply)) return reply;
       const { itemId, audioStreamIndex } = request.body ?? {};
@@ -232,7 +232,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
   );
 
   /** Ends this viewer's transcode (switching title, leaving the panel). Accepts sendBeacon bodies. */
-  app.post<{ Body: { playSessionId?: unknown } | string }>('/api/jellyfin/playback/stop', { preHandler: auth }, async (request, reply) => {
+  app.post<{ Body: { playSessionId?: unknown } | string }>('/api/jellyfin/playback/stop', { onRequest: auth }, async (request, reply) => {
     if (!client.enabled) return reply.code(204).send();
     let body = request.body;
     if (typeof body === 'string') {
@@ -249,7 +249,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
 
   app.get<{ Params: { id: string }; Querystring: { mediaSourceId?: string; playSessionId?: string } }>(
     '/api/jellyfin/direct/:id',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       if (!ensureEnabled(reply)) return reply;
       const { id } = request.params;
@@ -268,7 +268,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
    * HLS transcode proxy: mirrors Jellyfin's `/videos/<id>/…` tree so the relative URLs inside
    * the playlists keep working. Playlists are rewritten (no key), segments are streamed.
    */
-  app.get<{ Params: { '*': string } }>('/api/jellyfin/hls/*', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { '*': string } }>('/api/jellyfin/hls/*', { onRequest: auth }, async (request, reply) => {
     if (!ensureEnabled(reply)) return reply;
     const path = safeHlsPath(request.params['*'] ?? '');
     if (!path) return reply.code(400).send({ error: 'BAD_REQUEST', message: 'Ruta HLS inválida' });
@@ -289,7 +289,7 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
 
   app.get<{ Params: { id: string; source: string; index: string } }>(
     '/api/jellyfin/subtitles/:id/:source/:index',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       if (!ensureEnabled(reply)) return reply;
       const { id, source } = request.params;

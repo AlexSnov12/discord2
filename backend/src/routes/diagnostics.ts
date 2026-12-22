@@ -81,7 +81,7 @@ export function registerDiagnosticsRoutes(
 ): void {
   app.get(
     '/api/diagnostics',
-    { preHandler: requireAdmin(db, config) },
+    { onRequest: requireAdmin(db, config) },
     async () => {
       const mem = process.memoryUsage();
       const users = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as CountRow).count;
