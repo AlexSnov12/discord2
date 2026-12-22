@@ -85,6 +85,7 @@ function ChatVideo({ url, meta }: { url: string; meta: ChatFileMeta }) {
       {/* "#t=0.1" makes browsers paint the first frame as the thumbnail. */}
       <video
         className="chat-video"
+        draggable={false}
         src={`${streamUrl}#t=0.1`}
         controls
         preload="metadata"

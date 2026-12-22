@@ -85,3 +85,46 @@ export async function isAnimatedGif(file: Blob): Promise<boolean> {
   }
   return false;
 }
+
+/** Whether this browser lets the page put an image on the clipboard. */
+export function canWriteImageToClipboard(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.write === 'function' &&
+    typeof ClipboardItem !== 'undefined'
+  );
+}
+
+/** Re-encodes any image the browser can decode (WebP, JPEG, GIF's first frame…) as PNG. */
+export async function imageBlobAsPng(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('No 2D canvas');
+    ctx.drawImage(bitmap, 0, 0);
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((png) => (png ? resolve(png) : reject(new Error('PNG encoding failed'))), 'image/png'),
+    );
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+/**
+ * Copies the image at `url` to the clipboard as PNG (the type every clipboard accepts). The
+ * item gets a promise, so the copy stays tied to the click that asked for it (Safari, Chromium).
+ */
+export async function copyImageToClipboard(url: string): Promise<void> {
+  if (!canWriteImageToClipboard()) throw new Error('Clipboard images are not supported');
+  const png = fetch(url, { credentials: 'same-origin' }).then(async (res) => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return imageBlobAsPng(await res.blob());
+  });
+  // If the clipboard refuses first, nobody else waits on `png`: keep its failure handled.
+  png.catch(() => undefined);
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+}
