@@ -9,6 +9,8 @@ import {
   JELLYFIN_ID_RE,
   JellyfinClient,
   JellyfinError,
+  ViewerBudget,
+  capHlsQuery,
   deviceIdFor,
   rewriteM3u8,
   safeHlsPath,
@@ -34,6 +36,38 @@ const ERROR_STATUS: Record<JellyfinError['code'], number> = {
 /** Headers copied from Jellyfin's media responses to the browser. */
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag'];
 const MEDIA_TIMEOUT_MS = 30_000;
+/** How long a cap or a direct-play grant handed out by /playback stays valid. */
+const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_GRANTS = 2000;
+
+/** Small TTL map (play sessions and direct-play grants), bounded in size. */
+class Grants<V> {
+  private readonly map = new Map<string, { value: V; expires: number }>();
+  set(key: string, value: V): void {
+    const now = Date.now();
+    this.map.delete(key);
+    this.map.set(key, { value, expires: now + GRANT_TTL_MS });
+    for (const [k, v] of this.map) {
+      if (this.map.size <= MAX_GRANTS && v.expires > now) break;
+      this.map.delete(k);
+    }
+  }
+  get(key: string): V | undefined {
+    const entry = this.map.get(key);
+    if (!entry) return undefined;
+    if (entry.expires <= Date.now()) {
+      this.map.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+}
+
+/** PlaySessionId of an HLS query, matched case-insensitively. */
+function playSessionOf(query: string): string | null {
+  for (const [k, v] of new URLSearchParams(query)) if (k.toLowerCase() === 'playsessionid') return v;
+  return null;
+}
 
 function sendJellyfinError(reply: FastifyReply, err: unknown, request: FastifyRequest) {
   if (err instanceof JellyfinError) {
@@ -87,6 +121,11 @@ async function pipeMedia(
 export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: AppConfig, hooks: JellyfinRouteHooks = {}): JellyfinClient {
   const auth = requireAuth(db, config);
   const client = new JellyfinClient(config);
+  const budget = new ViewerBudget(config.jellyfinMaxBitrate, config.jellyfinTotalBitrate);
+  /** Cap each HLS play session was started with (`<userId>:<playSessionId>`). */
+  const sessionCaps = new Grants<number>();
+  /** Titles this user was told to play directly (`<userId>:<itemId>`). */
+  const directGrants = new Grants<true>();
 
   const ensureEnabled = (reply: FastifyReply): boolean => {
     if (client.enabled) return true;
@@ -100,7 +139,14 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
     if (!client.enabled) return { configured: false, reachable: false };
     try {
       const info = await client.status();
-      return { configured: true, reachable: true, ...info, maxBitrate: config.jellyfinMaxBitrate };
+      return {
+        configured: true,
+        reachable: true,
+        ...info,
+        maxBitrate: config.jellyfinMaxBitrate,
+        totalBitrate: config.jellyfinTotalBitrate,
+        viewers: budget.activeViewers(),
+      };
     } catch (err) {
       const code = err instanceof JellyfinError ? err.code : 'JELLYFIN_ERROR';
       const message = err instanceof JellyfinError ? err.message : 'Error al consultar Jellyfin';
@@ -221,10 +267,16 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
         return reply.code(400).send({ error: 'BAD_REQUEST', message: 'audioStreamIndex inválido' });
       }
       reply.header('cache-control', 'no-store');
+      const userId = request.user!.id;
+      const maxBitrate = budget.capFor(userId);
       try {
-        return await client.playback(itemId, request.user!.id, {
+        const playback = await client.playback(itemId, userId, {
+          maxBitrate,
           ...(audioStreamIndex !== undefined ? { audioStreamIndex: audioStreamIndex as number } : {}),
         });
+        if (playback.kind === 'direct') directGrants.set(`${userId}:${itemId}`, true);
+        else if (playback.playSessionId) sessionCaps.set(`${userId}:${playback.playSessionId}`, maxBitrate);
+        return { ...playback, maxBitrate };
       } catch (err) {
         return sendJellyfinError(reply, err, request);
       }
@@ -257,6 +309,11 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
       if (!JELLYFIN_ID_RE.test(id) || (mediaSourceId !== undefined && !JELLYFIN_ID_RE.test(mediaSourceId))) {
         return reply.code(400).send({ error: 'BAD_REQUEST', message: 'id inválido' });
       }
+      // Only what /playback offered as direct play: the original file is not capped.
+      if (!directGrants.get(`${request.user!.id}:${id}`)) {
+        return reply.code(403).send({ error: 'NOT_GRANTED', message: 'Pide antes la reproducción (/api/jellyfin/playback)' });
+      }
+      budget.touch(request.user!.id);
       const q = new URLSearchParams({ static: 'true', deviceId: deviceIdFor(request.user!.id) });
       if (mediaSourceId) q.set('mediaSourceId', mediaSourceId);
       if (typeof playSessionId === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(playSessionId)) q.set('playSessionId', playSessionId);
@@ -273,8 +330,16 @@ export function registerJellyfinRoutes(app: FastifyInstance, db: DB, config: App
     const path = safeHlsPath(request.params['*'] ?? '');
     if (!path) return reply.code(400).send({ error: 'BAD_REQUEST', message: 'Ruta HLS inválida' });
     const rawQuery = request.raw.url?.includes('?') ? request.raw.url.slice(request.raw.url.indexOf('?')) : '';
-    const target = stripKeyParams(`${path}${rawQuery}`);
-    const deviceId = deviceIdFor(request.user!.id);
+    const userId = request.user!.id;
+    const keyless = stripKeyParams(`${path}${rawQuery}`);
+    const query = keyless.includes('?') ? keyless.slice(keyless.indexOf('?') + 1) : '';
+    // The cap the session started with (so a normal request is never altered), else this
+    // viewer's current share. Either way the browser cannot ask for more.
+    const session = playSessionOf(query);
+    const cap = (session ? sessionCaps.get(`${userId}:${session}`) : undefined) ?? budget.capFor(userId);
+    budget.touch(userId);
+    const target = `${path}?${capHlsQuery(query, cap)}`;
+    const deviceId = deviceIdFor(userId);
     if (!/\.m3u8$/i.test(path)) return pipeMedia(client, request, reply, target, deviceId);
     try {
       const res = await client.request(target, { deviceId, signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });

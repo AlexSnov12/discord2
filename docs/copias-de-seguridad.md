@@ -14,7 +14,11 @@ El backend hace copias de lo que no se puede regenerar (`backend/src/backup.ts`)
 
 ## Cuándo y dónde
 
-- Una copia a los 2 minutos de arrancar el backend y otra cada día a `BACKUP_HOUR` (hora de `TZ`).
+- Una copia cada día a `BACKUP_HOUR` (hora de `TZ`). Al arrancar el backend se hace otra solo si falta
+  la del último `BACKUP_HOUR` (el servidor estaba apagado), entre 2 y 4 minutos después (al azar), para no
+  coincidir con la reconexión de todos tras `scripts/rearmar.sh`.
+- La copia no congela el servidor: la base se copia por pasos, `integrity_check` corre en un hilo aparte
+  y los archivos se copian con E/S asíncrona.
 - Destino: `BACKUP_HOST_DIR` (por defecto `/mnt/media/Discord2-backups`), montado en `/backups`.
   Está **fuera** del volumen de Docker y también fuera de `FILES_HOST_DIR`, porque esa carpeta la lista el
   explorador de archivos del chat y la sirve Caddy. La carpeta debe existir y ser escribible por el uid

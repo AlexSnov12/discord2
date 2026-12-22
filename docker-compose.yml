@@ -210,7 +210,8 @@ services:
       - JELLYFIN_URL=${JELLYFIN_URL:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - JELLYFIN_USER=${JELLYFIN_USER:-}
-      - JELLYFIN_MAX_BITRATE=${JELLYFIN_MAX_BITRATE:-8000000}
+      - JELLYFIN_MAX_BITRATE=${JELLYFIN_MAX_BITRATE:-4000000}
+      - JELLYFIN_TOTAL_BITRATE=${JELLYFIN_TOTAL_BITRATE:-8000000}
       # Copias de seguridad automáticas (backend/src/backup.ts): base de datos + stickers, pizarrón y
       # archivos del chat, al arrancar y cada día a BACKUP_HOUR (hora de TZ). Restaurar:
       # scripts/restaurar-backup.sh. BACKUP_DIR vacío las desactiva.

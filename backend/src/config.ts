@@ -96,8 +96,10 @@ export interface AppConfig {
   jellyfinApiKey: string | null;
   /** Jellyfin user whose libraries are browsed (JELLYFIN_USER); null = first administrator. */
   jellyfinUser: string | null;
-  /** Bitrate cap (bps) for direct play and transcodes (JELLYFIN_MAX_BITRATE). */
+  /** Bitrate cap (bps) per viewer for direct play and transcodes (JELLYFIN_MAX_BITRATE). */
   jellyfinMaxBitrate: number;
+  /** Bitrate budget (bps) shared by everyone watching at once (JELLYFIN_TOTAL_BITRATE). */
+  jellyfinTotalBitrate: number;
   trustProxy: boolean;
   /** Automatic backups (BACKUP_*). `dir` null = disabled. */
   backup: BackupConfig;
@@ -248,7 +250,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nekoLoginTtlSec = parseIntInRange('NEKO_LOGIN_TTL_SEC', env.NEKO_LOGIN_TTL_SEC, 60, 10, 3600, errors);
   const nekoInternalPort = parseIntInRange('NEKO_PUERTO_INTERNO', env.NEKO_PUERTO_INTERNO, 8080, 1, 65535, errors);
   const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
-  const jellyfinMaxBitrate = parseIntInRange('JELLYFIN_MAX_BITRATE', env.JELLYFIN_MAX_BITRATE, 8_000_000, 500_000, 200_000_000, errors);
+  // Defaults sized for a 10–16 Mbps VPN uplink that also carries voice and screen share.
+  const jellyfinMaxBitrate = parseIntInRange('JELLYFIN_MAX_BITRATE', env.JELLYFIN_MAX_BITRATE, 4_000_000, 500_000, 200_000_000, errors);
+  const jellyfinTotalBitrate = parseIntInRange('JELLYFIN_TOTAL_BITRATE', env.JELLYFIN_TOTAL_BITRATE, 8_000_000, 500_000, 2_000_000_000, errors);
   const jellyfinUrl = nonEmpty(env.JELLYFIN_URL)?.replace(/\/+$/, '') ?? null;
   if (jellyfinUrl && !/^https?:\/\/[^/]+$/i.test(jellyfinUrl)) {
     errors.push(`JELLYFIN_URL must be an http(s) origin such as http://192.168.1.50:8096 (got "${jellyfinUrl}")`);
@@ -347,6 +351,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jellyfinApiKey: nonEmpty(env.JELLYFIN_API_KEY),
     jellyfinUser: nonEmpty(env.JELLYFIN_USER),
     jellyfinMaxBitrate,
+    jellyfinTotalBitrate,
     trustProxy: parseBool(env.TRUST_PROXY, true),
     backup: {
       dir: nonEmpty(env.BACKUP_DIR),

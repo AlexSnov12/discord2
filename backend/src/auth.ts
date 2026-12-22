@@ -275,7 +275,9 @@ export function resolveSession(token: string | null, db: DB, config: AppConfig):
   if (!claims?.sessionId) return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl, u.role
+      // No avatar here: it is a data URI of up to 180 KB and this runs on every authenticated
+      // request (HLS segments, sticker images…). Use avatarCache(db) where it is needed.
+      `SELECT u.id, u.username, u.display_name AS displayName, u.role
          FROM auth_sessions s JOIN users u ON u.id = s.user_id
         WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?`,
     )

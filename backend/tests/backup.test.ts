@@ -6,11 +6,13 @@ import { createDatabase, type DB } from '../src/db.js';
 import { loadConfig } from '../src/config.js';
 import {
   BackupScheduler,
+  checkCopyInWorker,
   listSnapshots,
   msUntilHour,
   runBackup,
   selectToKeep,
   snapshotName,
+  startupBackupDelayMs,
   type BackupOptions,
 } from '../src/backup.js';
 
@@ -173,6 +175,49 @@ describe('runBackup', () => {
     mkdirSync(join(backupDir, '2026-12-01_040000Z.partial'));
     await runBackup(db, opts());
     expect(readdirSync(backupDir).some((n) => n.endsWith('.partial'))).toBe(false);
+  });
+});
+
+describe('without freezing the server', () => {
+  it('lets timers run while the backup is in progress', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 0);
+    try {
+      await runBackup(db, opts());
+    } finally {
+      clearInterval(timer);
+    }
+    expect(ticks).toBeGreaterThan(0);
+  });
+
+  it('checks the copy in a worker thread and reports a corrupt one', async () => {
+    const copy = join(tmp, 'copia.db');
+    await db.backup(copy);
+    const ok = await checkCopyInWorker(copy);
+    expect(ok.check).toBe('ok');
+    expect(ok.counts.users).toBe(1);
+    expect(ok.counts.messages).toBe(50);
+
+    writeFileSync(join(tmp, 'roto.db'), Buffer.alloc(8192, 7));
+    await expect(checkCopyInWorker(join(tmp, 'roto.db'))).rejects.toThrow(/checking the copy failed/);
+  });
+});
+
+describe('backup at start', () => {
+  const config = { hour: 4, startDelayMs: 120_000 };
+
+  it('skips it when a snapshot newer than the last daily slot exists', () => {
+    const now = new Date(2026, 11, 22, 10, 0, 0); // local 10:00, slot was today 04:00
+    const fresh = snapshotName(new Date(2026, 11, 22, 4, 0, 5));
+    expect(startupBackupDelayMs(fresh, config, now)).toBeNull();
+  });
+
+  it('runs it after a random delay when the last slot was missed', () => {
+    const now = new Date(2026, 11, 22, 10, 0, 0);
+    const old = snapshotName(new Date(2026, 11, 21, 4, 0, 0));
+    expect(startupBackupDelayMs(old, config, now, () => 0)).toBe(120_000);
+    expect(startupBackupDelayMs(old, config, now, () => 0.5)).toBe(180_000);
+    expect(startupBackupDelayMs(null, config, now, () => 0.999)).toBeLessThan(240_000);
   });
 });
 

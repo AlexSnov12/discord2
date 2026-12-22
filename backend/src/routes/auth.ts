@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
-import { avatarRef, decodeAvatar } from '../avatar.js';
+import { avatarCache } from '../avatar.js';
 import {
   type AuthUser,
   type Role,
@@ -236,14 +236,13 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     return reply.send({ ok: true });
   });
 
-  const avatarOf = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
+  const avatars = avatarCache(db);
   app.get<{ Params: { id: string } }>(
     '/api/users/:id/avatar',
     { onRequest: requireAuth(db, config) },
     async (request, reply) => {
       const id = Number(request.params.id);
-      const row = Number.isInteger(id) ? (avatarOf.get(id) as { avatarUrl: string | null } | undefined) : undefined;
-      const avatar = decodeAvatar(row?.avatarUrl);
+      const avatar = Number.isInteger(id) ? avatars.image(id) : null;
       if (!avatar) return reply.code(404).send({ error: 'Avatar not found' });
       return reply
         .header('Content-Type', avatar.mime)
@@ -256,18 +255,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   // Everyone registered, for the members panel (who is online comes from `presence:state`).
   // Only public profile fields: the visible name, the avatar link and the role.
   const listUsers = db.prepare(
-    'SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role FROM users ORDER BY id',
+    'SELECT id, username, display_name AS displayName, role FROM users ORDER BY id',
   );
   app.get('/api/users', { onRequest: requireAuth(db, config) }, async () => {
-    const rows = listUsers.all() as Array<{ id: number; username: string; displayName: string | null; avatarUrl: string | null; role: string }>;
+    const rows = listUsers.all() as Array<{ id: number; username: string; displayName: string | null; role: string }>;
     const users = rows
-      .map((u) => ({ id: u.id, username: visibleName(u), avatarUrl: avatarRef(u.id, u.avatarUrl), role: u.role }))
+      .map((u) => ({ id: u.id, username: visibleName(u), avatarUrl: avatars.ref(u.id), role: u.role }))
       .sort((a, b) => a.username.localeCompare(b.username));
     return { users };
   });
 
   app.get('/api/auth/me', { onRequest: requireAuth(db, config) }, async (request, reply) => {
-    const { id, username, displayName = null, avatarUrl = null, role } = request.user!;
+    const { id, username, displayName = null, role } = request.user!;
+    // The profile editor needs the data URI itself (it sends it back unchanged).
+    const avatarUrl = avatars.dataUri(id);
     // Android sessions slide: every app start (which asks /me) pushes the expiry forward, at most once an hour,
     // so a phone in regular use is never logged out. Browser sessions keep their fixed lifetime.
     const info = sessionInfo(db, request.sessionId!);
@@ -345,7 +346,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
             ? null
             : request.body.displayName.trim() || null;
 
-      let nextAvatarUrl = current.avatarUrl ?? null;
+      let nextAvatarUrl = avatars.dataUri(current.id);
       if (request.body.avatarUrl !== undefined) {
         if (request.body.avatarUrl === null || request.body.avatarUrl === '') {
           nextAvatarUrl = null;
@@ -359,6 +360,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
       }
 
       updateProfileStmt.run(nextUsername, nextDisplayName, nextAvatarUrl, current.id);
+      avatars.invalidate(current.id);
       const updated: AuthUser = {
         id: current.id,
         username: nextUsername,
