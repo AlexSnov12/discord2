@@ -5,7 +5,8 @@
   "description": "Cascarón Android (Capacitor) de Discord 2: carga la web del servidor y añade servicio de llamada y audio nativos.",
   "scripts": {
     "sync": "cap sync android",
-    "build:debug": "cap sync android && cd android && ./gradlew assembleDebug"
+    "build:debug": "cap sync android && cd android && ./gradlew assembleDebug",
+    "test": "bash test/run-java-tests.sh"
   },
   "dependencies": {
     "@capacitor/android": "~9.2.0",

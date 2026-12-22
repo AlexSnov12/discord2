@@ -17,6 +17,8 @@ export JAVA_HOME=$HOME/Android/jdk-21 ANDROID_HOME=$HOME/Android/Sdk
 npm run build:debug          # APK en android/app/build/outputs/apk/debug/
 ```
 
+Pruebas de la lógica Java pura (sin descargar JUnit): `npm test` (necesita `JAVA_HOME`).
+
 Para probar contra un servidor de desarrollo:
 1. Arranca el backend y `vite` en tu máquina.
 2. Ejecuta `adb reverse tcp:5173 tcp:5173`.

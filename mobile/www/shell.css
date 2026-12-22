@@ -19,6 +19,9 @@ input { width: 100%; min-height: 48px; padding: 0 12px; background: var(--mx-asf
   border: var(--mx-border); border-radius: var(--mx-radius); font: inherit; }
 input:focus, button:focus-visible, a:focus-visible { outline: 3px solid var(--mx-neon); outline-offset: 2px; }
 .help { margin: 8px 0 0; font-size: 13px; color: var(--mx-polvo); }
+.notice { margin: 12px 0 0; padding: 8px 10px; font: 13px/1.4 ui-monospace, monospace; color: var(--mx-tiza);
+  background: var(--mx-asfalto); border-left: 3px solid var(--mx-acido); word-break: break-all; }
+.notice[hidden] { display: none; }
 .error { margin: 12px 0 0; font-size: 13px; color: var(--mx-alarma-texto); min-height: 1.2em; }
 button { width: 100%; min-height: 48px; margin-top: 16px; border: var(--mx-border); border-radius: var(--mx-radius);
   box-shadow: 3px 3px 0 var(--mx-tinta); font: 600 15px system-ui, sans-serif; background: var(--mx-cinta); color: var(--mx-tiza); }
