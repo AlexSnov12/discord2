@@ -212,6 +212,9 @@ export function createDatabase(dbPath: string): Database.Database {
 
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
+  // With WAL, NORMAL only syncs at checkpoints: no corruption, at worst the last commit is lost on
+  // a power cut, and no fsync per chat message, reaction or whiteboard stroke (FULL is the default).
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
@@ -265,6 +268,10 @@ export function createDatabase(dbPath: string): Database.Database {
   ] as const) {
     if (!msgCols.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${def}`);
   }
+  // Deleting a message with an attachment checks whether another message still uses the file.
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_messages_attachment ON messages(attachment_url) WHERE attachment_url IS NOT NULL',
+  );
   db.exec('CREATE INDEX IF NOT EXISTS idx_messages_pinned ON messages(channel_id, pinned_at) WHERE pinned_at IS NOT NULL');
 
   const itemCols = (db.prepare('PRAGMA table_info(saved_playlist_items)').all() as Array<{ name: string }>).map((c) => c.name);

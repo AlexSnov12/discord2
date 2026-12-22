@@ -85,7 +85,34 @@ function isPermissionAllowed({ permission, topLevelUrl, serverOrigin }) {
   return ALLOWED_PERMISSIONS.has(permission) && isTrustedServerUrl(topLevelUrl, serverOrigin);
 }
 
+/**
+ * Checks the LiveKit URL the page hands to the engine's `join_room`. Only `wss://` (or `ws://` to
+ * this machine's loopback, for development) is accepted. A host other than the server's is let
+ * through but flagged (`sameHost: false`): the server announces the LiveKit URL of its main
+ * domain even when the page was opened through another of its domains (e.g. DuckDNS).
+ * @returns {{ ok: boolean, sameHost: boolean, host: string | null }}
+ */
+function checkJoinRoomUrl(url, serverOrigin) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return { ok: false, sameHost: false, host: null };
+  }
+  const host = u.hostname.toLowerCase();
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+  const ok = u.protocol === 'wss:' || (u.protocol === 'ws:' && loopback);
+  let serverHost = null;
+  try {
+    serverHost = serverOrigin ? new URL(serverOrigin).hostname.toLowerCase() : null;
+  } catch {
+    serverHost = null;
+  }
+  return { ok, sameHost: Boolean(serverHost) && host === serverHost, host };
+}
+
 module.exports = {
+  checkJoinRoomUrl,
   originOf,
   isSetupPage,
   classifyNavigation,

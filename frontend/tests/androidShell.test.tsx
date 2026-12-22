@@ -168,3 +168,14 @@ describe('ChannelSidebar inside the Android app', () => {
     expect(screen.getByRole('button', { name: /creación de stickers/i })).toBeInTheDocument();
   });
 });
+
+describe('androidClientHeaders', () => {
+  it('identifies the Android app on login, and nothing in a browser', async () => {
+    const { androidClientHeaders } = await import('../src/utils/androidShell.js');
+    expect(androidClientHeaders()).toEqual({});
+    installFakeShell();
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Discord2Android/0.1.0 (Pixel 6; Android 16)');
+    expect(androidClientHeaders()).toEqual({ 'X-Discord2-Client': 'android/0.1.0' });
+    ua.mockRestore();
+  });
+});

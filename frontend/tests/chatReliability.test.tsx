@@ -289,3 +289,49 @@ describe('Logout', () => {
     expect(input().value).toBe('');
   });
 });
+
+describe('useRoomStore profile edits', () => {
+  it('editing the profile keeps the same WebSocket and does not reload the session data', async () => {
+    const { result } = await setupStore();
+    const listChannels = vi.mocked(api.listChannels);
+    const channelCalls = listChannels.mock.calls.length;
+    vi.spyOn(api, 'updateProfile').mockResolvedValue({ id: 1, username: 'alex2', role: 'member' });
+    await act(async () => {
+      await result.current.updateProfile({ displayName: 'alex2' });
+    });
+    expect(result.current.user?.username).toBe('alex2');
+    expect(MockWebSocket.sockets).toHaveLength(1);
+    expect(MockWebSocket.sockets[0]!.close).not.toHaveBeenCalled();
+    expect(listChannels.mock.calls.length).toBe(channelCalls);
+  });
+});
+
+describe('useRoomStore user:updated', () => {
+  it('leaves the history untouched when nobody on it changed, and only replaces the renamed messages', async () => {
+    const history = [message({ id: 1, userId: 1 }), message({ id: 2, userId: 2, username: 'bea' })];
+    const { result, socket } = await setupStore(history);
+    await waitFor(() => expect(result.current.messagesByChannel[1]).toHaveLength(2));
+    const before = result.current.messagesByChannel;
+
+    socket().emit({ type: 'user:updated', user: { id: 99, username: 'nadie', avatarUrl: null } });
+    expect(result.current.messagesByChannel).toBe(before);
+
+    socket().emit({ type: 'user:updated', user: { id: 2, username: 'Bea', avatarUrl: null } });
+    const after = result.current.messagesByChannel[1]!;
+    expect(after[1]!.username).toBe('Bea');
+    expect(after[0]).toBe(before[1]![0]);
+  });
+});
+
+describe('useRoomStore server clock', () => {
+  it('a delayed playlist:state does not move the clock offset', async () => {
+    const { result, socket } = await setupStore();
+    const state = { queue: [], currentIndex: -1, isPlaying: false, positionSec: 0, updatedAtMs: 0 };
+    socket().emit({ type: 'playlist:state', state, serverNowMs: Date.now() + 5000 });
+    const first = result.current.serverClockOffsetMs;
+    expect(first).toBeGreaterThan(4900);
+    // Same server clock, but this frame spent 400 ms more on the way.
+    socket().emit({ type: 'playlist:state', state, serverNowMs: Date.now() + 4600 });
+    expect(result.current.serverClockOffsetMs).toBe(first);
+  });
+});

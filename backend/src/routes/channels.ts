@@ -110,12 +110,12 @@ export function registerChannelRoutes(
     LIMIT ?
   `);
 
-  app.get('/api/channels', { preHandler: auth }, async () => ({ channels: listChannels(db) }));
+  app.get('/api/channels', { onRequest: auth }, async () => ({ channels: listChannels(db) }));
 
   app.post<{ Body: { name: string; type: ChannelType; nsfw?: boolean } }>(
     '/api/channels',
     {
-      preHandler: admin,
+      onRequest: admin,
       schema: {
         body: {
           type: 'object',
@@ -158,7 +158,7 @@ export function registerChannelRoutes(
   app.patch<{ Params: { id: number }; Body: { nsfw: boolean } }>(
     '/api/channels/:id',
     {
-      preHandler: admin,
+      onRequest: admin,
       schema: {
         params: idParamSchema,
         body: {
@@ -187,13 +187,13 @@ export function registerChannelRoutes(
   );
 
   // NSFW confirmations of the current user (ids of the NSFW channels already accepted).
-  app.get('/api/channels/nsfw-acks', { preHandler: auth }, async (request) => ({
+  app.get('/api/channels/nsfw-acks', { onRequest: auth }, async (request) => ({
     channelIds: nsfw.acceptedChannels(request.user!.id),
   }));
 
   app.put<{ Params: { id: number } }>(
     '/api/channels/:id/nsfw-ack',
-    { preHandler: auth, schema: { params: idParamSchema } },
+    { onRequest: auth, schema: { params: idParamSchema } },
     async (request, reply) => {
       const channel = findChannel(request.params.id);
       if (!channel || channel.type !== 'text') return reply.code(404).send({ error: 'Channel not found' });
@@ -205,7 +205,7 @@ export function registerChannelRoutes(
 
   app.delete<{ Params: { id: number } }>(
     '/api/channels/:id',
-    { preHandler: admin, schema: { params: idParamSchema } },
+    { onRequest: admin, schema: { params: idParamSchema } },
     async (request, reply) => {
       const result = deleteChannel.run(request.params.id);
       if (result.changes === 0) return reply.code(404).send({ error: 'Channel not found' });
@@ -217,7 +217,7 @@ export function registerChannelRoutes(
   app.get<{ Params: { id: number }; Querystring: { limit: number; before?: number } }>(
     '/api/channels/:id/messages',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         params: idParamSchema,
         querystring: {
@@ -241,7 +241,7 @@ export function registerChannelRoutes(
     },
   );
 
-  app.get('/api/channels/reads', { preHandler: auth }, async (request) => ({
+  app.get('/api/channels/reads', { onRequest: auth }, async (request) => ({
     reads: getReadStates(db, request.user!.id),
   }));
 
@@ -249,7 +249,7 @@ export function registerChannelRoutes(
   app.put<{ Params: { id: number }; Body: { messageId: number } }>(
     '/api/channels/:id/read',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         params: idParamSchema,
         body: {
@@ -273,7 +273,7 @@ export function registerChannelRoutes(
 
   app.get<{ Params: { id: number } }>(
     '/api/channels/:id/pins',
-    { preHandler: auth, schema: { params: idParamSchema } },
+    { onRequest: auth, schema: { params: idParamSchema } },
     async (request, reply) => {
       const channel = findChannel(request.params.id);
       if (!channel) return reply.code(404).send({ error: 'Channel not found' });

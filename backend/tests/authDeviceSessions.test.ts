@@ -18,6 +18,13 @@ describe('detectSessionDevice', () => {
     expect(detectSessionDevice('Mozilla/5.0 Discord2Android/0.1.0')).toEqual({ client: 'android', label: 'Android' });
   });
 
+  it('also accepts the shell header (X-Discord2-Client: android/<version>) without the User-Agent marker', () => {
+    expect(detectSessionDevice(DESKTOP_UA, 'android/0.1.0')).toEqual({ client: 'android', label: 'Android' });
+    expect(detectSessionDevice(ANDROID_UA, 'android/0.1.0').label).toBe('Redmi Note 13 · Android 15');
+    expect(detectSessionDevice(DESKTOP_UA, 'ios/1.0').client).toBe('web');
+    expect(detectSessionDevice(DESKTOP_UA, 'android/<script>').client).toBe('web');
+  });
+
   it('treats everything else (browsers, desktop app, no header) as web', () => {
     expect(detectSessionDevice(DESKTOP_UA)).toEqual({ client: 'web', label: null });
     expect(detectSessionDevice('Mozilla/5.0 (Linux; Android 15; Pixel 8) Chrome/131.0 Mobile Safari/537.36').client).toBe('web');
@@ -114,6 +121,16 @@ describe('sessions per device', () => {
     const del = await app.inject({ method: 'DELETE', url: `/api/auth/sessions/${id}`, headers: { cookie: other } });
     expect(del.statusCode).toBe(404);
     expect(sessionRow('android')).toBeDefined();
+  });
+
+  it('a login with only the shell header also gets the Android lifetime', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { 'user-agent': DESKTOP_UA, 'x-discord2-client': 'android/0.1.0' },
+      payload: { username: 'ana', password: 'contraseña-larga' },
+    });
+    expect(cookieMaxAge(res)).toBe(180 * DAY);
   });
 
   it('changing the password keeps the Android session lifetime', async () => {

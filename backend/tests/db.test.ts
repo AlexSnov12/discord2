@@ -23,6 +23,27 @@ describe('SQLite schema', () => {
     db.close();
   });
 
+  it('uses WAL with synchronous=NORMAL (no fsync per commit)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-sync-'));
+    try {
+      const db = createDatabase(join(dir, 'x.db'));
+      expect(db.pragma('journal_mode', { simple: true })).toBe('wal');
+      expect(db.pragma('synchronous', { simple: true })).toBe(1); // 1 = NORMAL, 2 = FULL
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('indexes message attachments so deleting one does not scan every message', () => {
+    const db = createDatabase(':memory:');
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT 1 FROM messages WHERE attachment_url IN (?, ?) LIMIT 1')
+      .all('/api/files/a', '/api/uploads/a') as Array<{ detail: string }>;
+    expect(plan.map((r) => r.detail).join(' ')).toContain('idx_messages_attachment');
+    db.close();
+  });
+
   it('enables foreign keys and cascades message deletion with the channel', () => {
     const db = createDatabase(':memory:');
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);

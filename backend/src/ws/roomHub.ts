@@ -26,6 +26,7 @@ import { getBrand } from '../brand.js';
 import { getEveryoneWords, mentionsEveryone } from '../mentions.js';
 import { NsfwGate } from '../nsfw.js';
 import type { JellyfinItem } from '../jellyfin.js';
+import { RingTone } from '../ringTone.js';
 import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
 
 export type { JellyfinState };
@@ -298,6 +299,7 @@ export function attachWebSocketHub(
   db: DB,
   config: AppConfig,
   board: Whiteboard = new Whiteboard(db, config),
+  ring: RingTone = new RingTone(config, server.log),
 ): RoomHub {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   const clients = new Set<Client>();
@@ -862,7 +864,8 @@ export function attachWebSocketHub(
         channelName: channel.name,
         fromUserId: client.user.id,
         fromUsername: visibleName(client.user),
-        audioUrl: `/api/media/audio-proxy?url=${encodeURIComponent('https://www.youtube.com/watch?v=Oul16InkxWg')}`,
+        // The cached song (downloaded once), or the built-in ring while it is not there.
+        audioUrl: ring.audioUrl(),
       };
       for (const peer of clients) {
         if (peer.user.id !== client.user.id && peer.voiceChannelId !== channel.id) {

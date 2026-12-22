@@ -102,6 +102,8 @@ from git history.
     target and RC mode; `discord2_encoder_stats_snapshot()` is read by the engine
     (`native-client/src/encoder_stats.rs`) so `screen-share sender stats` can tell frames
     dropped by WebRTC before the encoder (`drop_pre_enc_fps`) from frames lost inside it.
+    `discord2_encoder_stats_size()` returns `sizeof(Discord2EncoderStats)`: the engine reads
+    nothing if its Rust mirror has a different size (audit N17).
     Standalone test: `src/vaapi/rate_control_params_test.cpp` (build line in the file).
 
 12. **Real key-frame type, long GOP and NVENC rate updates (audit block E, after 2.6.5)**

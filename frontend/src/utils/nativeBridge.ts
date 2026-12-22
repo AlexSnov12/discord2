@@ -121,6 +121,10 @@ export interface NativeParticipant {
 }
 
 export interface NativeStatus {
+  /** Engine build (`ENGINE_VERSION`); engines older than protocol 1 omit it. */
+  engine_version?: string;
+  /** IPC contract version (`IPC_PROTOCOL_VERSION`); missing = older engine = 0. */
+  protocol?: number;
   connected: boolean;
   room?: string | null;
   mic_muted?: boolean;
@@ -128,6 +132,43 @@ export interface NativeStatus {
   screen_sharing?: boolean;
   local_identity?: string | null;
   participants?: NativeParticipant[];
+}
+
+/**
+ * IPC protocol this UI is written for: `IPC_PROTOCOL_VERSION` in
+ * `native-client/src/livekit_client.rs`. Bump both together.
+ */
+export const NATIVE_PROTOCOL_CURRENT = 1;
+/**
+ * Oldest engine protocol this UI can still drive. The UI comes from the server and the
+ * engine from the installed desktop app, so an older engine is the normal case after a
+ * server update: raise this only when the UI starts *depending* on something older
+ * engines lack (a new required method or a changed parameter). Protocol 1 only added
+ * fields and events, so engines without the field (0) still work.
+ */
+export const NATIVE_PROTOCOL_MIN = 0;
+
+/** Message shown when the installed app's engine is too old for this UI. */
+export const NATIVE_ENGINE_OUTDATED_MESSAGE =
+  'Actualiza la app de escritorio: su motor de voz es demasiado antiguo para esta versión del servidor. ' +
+  'Mientras tanto, la voz va por el navegador integrado.';
+
+/**
+ * Whether this UI can use an engine that reported `status`:
+ * - `outdated`: protocol below {@link NATIVE_PROTOCOL_MIN} → do not use the engine;
+ * - `newer`: protocol above {@link NATIVE_PROTOCOL_CURRENT} (the server's UI is behind
+ *   the app) → use it, engines keep older methods working;
+ * - `ok` otherwise, also when the status could not be read (same as before the check).
+ */
+export function nativeProtocolCompatibility(
+  status: Pick<NativeStatus, 'protocol'> | null | undefined,
+): 'ok' | 'outdated' | 'newer' {
+  if (!status) return 'ok';
+  const raw = status.protocol;
+  const protocol = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+  if (protocol < NATIVE_PROTOCOL_MIN) return 'outdated';
+  if (protocol > NATIVE_PROTOCOL_CURRENT) return 'newer';
+  return 'ok';
 }
 
 /**

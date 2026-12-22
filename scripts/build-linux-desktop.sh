@@ -8,6 +8,7 @@
 # Output (NOT published: scripts/publicar-linux.sh signs and copies it to /download):
 #   $APPIMAGE_OUT_DIR/Discord2-<version>.AppImage
 #   $APPIMAGE_OUT_DIR/latest-linux.yml   (electron-updater feed, unsigned)
+#   $APPIMAGE_OUT_DIR/discord2-native-client-<version>.debug   (engine debug info, not published)
 # APPIMAGE_OUT_DIR defaults to releases/linux in the checkout.
 # APPIMAGE_VERSION=<x.y.z> overrides desktop/package.json's version (only for update tests:
 # docs/actualizaciones-firmadas.md, «Prueba manual»).
@@ -95,6 +96,15 @@ podman run --rm \
     mkdir -p desktop/binaries
     install -m 755 "${CARGO_TARGET_DIR}/release/discord2-native-client" \
       desktop/binaries/discord2-native-client
+    # The release profile keeps line tables for readable backtraces (~113 MB, ~32 MB without
+    # them). Ship the engine stripped and keep its debug info next to the AppImage, outside the
+    # package, to symbolize a crash later (gdb finds it through the debuglink).
+    DEBUG_FILE="/out/discord2-native-client-${VERSION}.debug"
+    objcopy --only-keep-debug --compress-debug-sections=zlib \
+      desktop/binaries/discord2-native-client "${DEBUG_FILE}"
+    strip --strip-debug --strip-unneeded desktop/binaries/discord2-native-client
+    objcopy --add-gnu-debuglink="${DEBUG_FILE}" desktop/binaries/discord2-native-client
+    ls -lh desktop/binaries/discord2-native-client "${DEBUG_FILE}"
 
     cd /src/desktop
     npm ci --no-audit --no-fund --silent

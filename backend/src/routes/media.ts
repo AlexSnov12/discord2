@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
@@ -13,6 +12,8 @@ import { requireAuth, visibleName } from '../auth.js';
 import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
+import { killGroup, spawnGroup } from '../processGroup.js';
+import { FALLBACK_RING_URL, RING_ROUTE, RingTone } from '../ringTone.js';
 
 const FIRST_BYTE_TIMEOUT_MS = 30_000;
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -52,7 +53,12 @@ function sniffAudioType(chunk: Buffer): string {
   return 'application/octet-stream';
 }
 
-export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+export function registerMediaRoutes(
+  app: FastifyInstance,
+  db: DB,
+  config: AppConfig,
+  ring: RingTone = new RingTone(config, app.log),
+): void {
   const auth = requireAuth(db, config);
   const getChannel = db.prepare('SELECT id, type FROM channels WHERE id = ?');
   let activeAudioStreams = 0;
@@ -60,7 +66,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.post<{ Body: { channelId: number; includeViewer?: boolean } }>(
     '/api/media/livekit-token',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         body: {
           type: 'object',
@@ -119,7 +125,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   const nekoLogins = new NekoLogins(config);
   app.addHook('onClose', async () => nekoLogins.close());
 
-  app.get('/api/media/neko-config', { preHandler: auth }, async (request, reply) => {
+  app.get('/api/media/neko-config', { onRequest: auth }, async (request, reply) => {
     const user = request.user!;
     const isAdmin = user.role === 'admin';
     const avatarUrl = avatarRef(user.id, user.avatarUrl);
@@ -159,7 +165,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.get<{ Querystring: { url: string } }>(
     '/api/media/audio-proxy',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -184,7 +190,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       }
 
       activeAudioStreams++;
-      const child = spawn(
+      const child = spawnGroup(
         config.ytDlpPath,
         [
           ...cookieArgs(config),
@@ -208,7 +214,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
         if (released) return;
         released = true;
         activeAudioStreams--;
-        if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+        killGroup(child);
       };
       child.once('close', release);
       request.raw.once('close', release);
@@ -219,8 +225,8 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
           clearTimeout(timer);
           resolve(value);
         };
-        child.stdout.once('data', (chunk: Buffer) => {
-          child.stdout.pause();
+        child.stdout!.once('data', (chunk: Buffer) => {
+          child.stdout!.pause();
           done(chunk);
         });
         child.once('error', () => done(null));
@@ -235,7 +241,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
 
       const out = new PassThrough();
       out.write(first);
-      child.stdout.pipe(out);
+      child.stdout!.pipe(out);
       return reply
         .header('content-type', sniffAudioType(first))
         .header('cache-control', 'no-store')
@@ -306,7 +312,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
   app.get<{ Querystring: { url: string } }>(
     '/api/media/video-proxy',
     {
-      preHandler: auth,
+      onRequest: auth,
       schema: {
         querystring: {
           type: 'object',
@@ -346,9 +352,38 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
     },
   );
 
+  /**
+   * The «Llamar a todos» ring song, cached once on the server (see ringTone.ts). While it is not
+   * there, this redirects to the built-in ring tone. `?v=` follows CALL_RING_URL, so it can be cached.
+   */
+  app.get(RING_ROUTE, { onRequest: auth }, async (request, reply) => {
+    const file = ring.file();
+    if (!file) {
+      void ring.ensure();
+      return reply.code(302).header('cache-control', 'no-store').header('location', FALLBACK_RING_URL).send();
+    }
+    const { size } = await stat(file.path);
+    reply
+      .header('content-type', file.mime)
+      .header('accept-ranges', 'bytes')
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', 'private, max-age=86400');
+    const rangeHeader = request.headers.range;
+    if (rangeHeader) {
+      const range = parseRange(rangeHeader, size);
+      if (!range) return reply.code(416).header('content-range', `bytes */${size}`).send();
+      return reply
+        .code(206)
+        .header('content-range', `bytes ${range.start}-${range.end}/${size}`)
+        .header('content-length', range.end - range.start + 1)
+        .send(createReadStream(file.path, { start: range.start, end: range.end }));
+    }
+    return reply.header('content-length', size).send(createReadStream(file.path));
+  });
+
   app.get<{ Querystring: { q?: string } }>(
     '/api/media/search',
-    { preHandler: auth },
+    { onRequest: auth },
     async (request, reply) => {
       const q = (request.query.q ?? '').trim();
       if (!q || q.length > 120) {

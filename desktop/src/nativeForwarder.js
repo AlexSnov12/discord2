@@ -12,23 +12,46 @@ function requestTimeoutFor(method) {
   return method === 'start_screen_share' ? SCREEN_SHARE_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
 }
 
-/** Validates a JSON-RPC 2.0 request coming from the renderer. */
+/**
+ * Engine methods the page may call (`native-client/src/ipc.rs`, `handle_request`). Anything else
+ * is refused here, before it reaches the engine: a new engine method must be added on purpose.
+ */
+const ALLOWED_METHODS = new Set([
+  'get_status',
+  'join_room',
+  'leave_room',
+  'set_mic_muted',
+  'set_deafened',
+  'set_participant_volume',
+  'set_stream_volume',
+  'set_voice_volume',
+  'set_input_gain',
+  'get_input_level',
+  'set_screen_preview_visible',
+  'set_voice_leveling',
+  'set_participant_muted',
+  'set_hidden_screen_shares',
+  'list_devices',
+  'list_capture_sources',
+  'set_audio_settings',
+  'start_screen_share',
+  'stop_screen_share',
+]);
+
+/** Validates a JSON-RPC 2.0 request coming from the renderer (shape + allowed method). */
 function isValidRequest(request) {
   return (
     request !== null &&
     typeof request === 'object' &&
     !Array.isArray(request) &&
     typeof request.method === 'string' &&
-    request.method.length > 0 &&
-    request.method.length <= 64
+    ALLOWED_METHODS.has(request.method)
   );
 }
 
 /**
- * IPC fallback for the JSON-RPC bridge (renderer ⇄ main ⇄ ws://127.0.0.1:47821).
- *
- * The renderer normally talks to the engine directly over `ws://`; this path is used when
- * Chromium refuses the loopback WebSocket (e.g. Local Network Access restrictions).
+ * JSON-RPC bridge for the page (renderer ⇄ main ⇄ ws://127.0.0.1:47821). Inside Electron the
+ * page always goes through here: only this process knows the launch secret the engine requires.
  * Contract (mirrors the old Tauri `native_ipc_request` command):
  *  - `request(req)` resolves with the raw JSON-RPC response `{ jsonrpc, id, result | error }`
  *    using the caller's original id (ids are rewritten internally so callers never clash).
@@ -191,4 +214,4 @@ class NativeForwarder {
   }
 }
 
-module.exports = { NativeForwarder, isValidRequest, requestTimeoutFor };
+module.exports = { NativeForwarder, isValidRequest, requestTimeoutFor, ALLOWED_METHODS };

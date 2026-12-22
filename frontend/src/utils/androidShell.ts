@@ -77,6 +77,17 @@ export function isAndroidShell(): boolean {
   return Boolean(capacitor()?.Plugins?.Call);
 }
 
+/**
+ * Cabecera con la que la app Android se identifica al entrar o registrarse (`X-Discord2-Client: android/<versión>`),
+ * además de la marca del User-Agent. El backend da a esas sesiones la duración del móvil. No es una barrera de
+ * seguridad: solo alarga la sesión de quien ya puso su propia contraseña (ver backend/src/auth.ts).
+ */
+export function androidClientHeaders(): Record<string, string> {
+  if (!isAndroidShell()) return {};
+  const version = /\bDiscord2Android\/([\w.+-]{1,32})/.exec(typeof navigator === 'undefined' ? '' : navigator.userAgent)?.[1] ?? '0';
+  return { 'X-Discord2-Client': `android/${version}` };
+}
+
 /** Estado del foco de audio que manda el plugin: `gain`, `loss`, `loss_transient`, `duck`, `denied`. */
 export type AudioFocusState = string;
 

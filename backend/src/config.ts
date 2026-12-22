@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 export interface AppConfig {
   /** HTTP port the backend listens on (behind Caddy). */
@@ -41,6 +41,10 @@ export interface AppConfig {
   ytdlpCookiesPath: string | null;
   /** Directory where the video relay caches yt-dlp downloads (TikTok). */
   videoCacheDir: string;
+  /** Song used as the «Llamar a todos» ring (CALL_RING_URL); null = only the built-in ring tone. */
+  callRingUrl: string | null;
+  /** Where the ring song is cached (RING_CACHE_DIR, else `ring/` next to the database). */
+  ringCacheDir: string;
   /** Minimum pause between YouTube searches made while resolving Spotify/pasted tracks. */
   ytSearchGapMs: number;
   /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
@@ -117,6 +121,14 @@ export interface BackupConfig {
 }
 
 const MIN_JWT_SECRET_LENGTH = 16;
+
+/** Song of the «Llamar a todos» ring when CALL_RING_URL is not set. */
+export const DEFAULT_CALL_RING_URL = 'https://www.youtube.com/watch?v=Oul16InkxWg';
+
+/** `ring/` next to the database file (the data volume in Docker); a temp folder for in-memory DBs. */
+function ringDirFor(dbPath: string): string {
+  return dbPath === ':memory:' || dbPath.startsWith('file:') ? join(tmpdir(), 'discord2-ring') : join(dirname(dbPath), 'ring');
+}
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value.trim() === '') return fallback;
@@ -299,6 +311,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     audioProxyMaxConcurrent,
     ytSearchGapMs: parseIntInRange('YT_SEARCH_GAP_MS', env.YT_SEARCH_GAP_MS, 1000, 0, 60_000, errors),
     videoCacheDir: nonEmpty(env.VIDEO_CACHE_DIR) ?? join(tmpdir(), 'discord2-video-cache'),
+    // Unset = the ring chosen for this server; set but empty = only the built-in ring tone.
+    callRingUrl: env.CALL_RING_URL === undefined ? DEFAULT_CALL_RING_URL : nonEmpty(env.CALL_RING_URL),
+    ringCacheDir: nonEmpty(env.RING_CACHE_DIR) ?? ringDirFor(nonEmpty(env.DB_PATH) ?? './data/discord2.db'),
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,

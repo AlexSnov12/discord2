@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef, decodeAvatar } from '../avatar.js';
@@ -7,6 +7,7 @@ import {
   type Role,
   burnPasswordCheck,
   clearSessionCookie,
+  CLIENT_HEADER,
   createSession,
   detectSessionDevice,
   extendSession,
@@ -100,12 +101,12 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const passwordFailures = new FailureCounter(config.loginMaxFailuresPerUser, windowMs);
 
   /**
-   * Opens a new login session for the device that sent `request` (Android app or browser, by its
-   * User-Agent), sets the cookie and returns the token.
+   * Opens a new login session for the device that sent the request (Android app or browser, see
+   * detectSessionDevice: a hint, not a security boundary), sets the cookie and returns the token.
    */
-  const issueSession = (user: AuthUser, reply: FastifyReply, userAgent: string | undefined) => {
+  const issueSession = (user: AuthUser, reply: FastifyReply, headers: FastifyRequest['headers']) => {
     pruneExpiredSessions(db);
-    const device = detectSessionDevice(userAgent);
+    const device = detectSessionDevice(headers['user-agent'], headers[CLIENT_HEADER]);
     const ttlSec = sessionTtlFor(device.client, config);
     const sessionId = createSession(db, user.id, ttlSec, device);
     const token = signToken(user, config.jwtSecret, ttlSec, sessionId);
@@ -168,7 +169,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         return reply.code(409).send({ error: 'Username already taken' });
       }
 
-      const token = issueSession(user, reply, request.headers['user-agent']);
+      const token = issueSession(user, reply, request.headers);
       return reply.code(201).send({ user, token });
     },
   );
@@ -212,7 +213,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         avatarUrl: row.avatarUrl ?? null,
         role: row.role,
       };
-      const token = issueSession(user, reply, request.headers['user-agent']);
+      const token = issueSession(user, reply, request.headers);
       return reply.send({ user, token });
     },
   );
@@ -238,7 +239,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const avatarOf = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
   app.get<{ Params: { id: string } }>(
     '/api/users/:id/avatar',
-    { preHandler: requireAuth(db, config) },
+    { onRequest: requireAuth(db, config) },
     async (request, reply) => {
       const id = Number(request.params.id);
       const row = Number.isInteger(id) ? (avatarOf.get(id) as { avatarUrl: string | null } | undefined) : undefined;
@@ -257,7 +258,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   const listUsers = db.prepare(
     'SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl, role FROM users ORDER BY id',
   );
-  app.get('/api/users', { preHandler: requireAuth(db, config) }, async () => {
+  app.get('/api/users', { onRequest: requireAuth(db, config) }, async () => {
     const rows = listUsers.all() as Array<{ id: number; username: string; displayName: string | null; avatarUrl: string | null; role: string }>;
     const users = rows
       .map((u) => ({ id: u.id, username: visibleName(u), avatarUrl: avatarRef(u.id, u.avatarUrl), role: u.role }))
@@ -265,7 +266,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     return { users };
   });
 
-  app.get('/api/auth/me', { preHandler: requireAuth(db, config) }, async (request, reply) => {
+  app.get('/api/auth/me', { onRequest: requireAuth(db, config) }, async (request, reply) => {
     const { id, username, displayName = null, avatarUrl = null, role } = request.user!;
     // Android sessions slide: every app start (which asks /me) pushes the expiry forward, at most once an hour,
     // so a phone in regular use is never logged out. Browser sessions keep their fixed lifetime.
@@ -282,7 +283,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
        FROM auth_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC`,
   );
   const ownSession = db.prepare('SELECT 1 FROM auth_sessions WHERE id = ? AND user_id = ?');
-  app.get('/api/auth/sessions', { preHandler: requireAuth(db, config) }, async (request) => {
+  app.get('/api/auth/sessions', { onRequest: requireAuth(db, config) }, async (request) => {
     const rows = listSessions.all(request.user!.id, Date.now()) as Array<{
       id: string;
       client: string;
@@ -294,7 +295,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   });
   app.delete<{ Params: { id: string } }>(
     '/api/auth/sessions/:id',
-    { preHandler: requireAuth(db, config) },
+    { onRequest: requireAuth(db, config) },
     async (request, reply) => {
       const { id } = request.params;
       if (!ownSession.get(id, request.user!.id)) return reply.code(404).send({ error: 'Session not found' });
@@ -314,7 +315,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   }>(
     '/api/auth/profile',
     {
-      preHandler: requireAuth(db, config),
+      onRequest: requireAuth(db, config),
       schema: {
         body: {
           type: 'object',
@@ -385,7 +386,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   app.post<{ Body: PasswordBody }>(
     '/api/auth/password',
     {
-      preHandler: requireAuth(db, config),
+      onRequest: requireAuth(db, config),
       schema: {
         body: {
           type: 'object',
@@ -433,7 +434,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     },
   );
 
-  app.get('/api/auth/invite-info', { preHandler: requireAdmin(db, config) }, async () => {
+  app.get('/api/auth/invite-info', { onRequest: requireAdmin(db, config) }, async () => {
     return { inviteCode: config.inviteCode, inviteBaseUrl: config.inviteBaseUrl };
   });
 }

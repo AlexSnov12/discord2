@@ -94,6 +94,9 @@ pub enum MediaEvent {
     /// = the share was lowered to the software budget (720p30, no mid layer).
     ScreenShareEncoderFallback { encoder: String, software_layers: u32, layers: u32, limited: bool },
     Error { message: String },
+    /// Full state (same as `get_status`), sent only to an IPC client that fell behind
+    /// and lost events, so it can replace whatever state it missed (audit N2).
+    StatusResync(ClientStatus),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,9 +118,19 @@ pub struct ParticipantInfo {
     pub screen_sharing: bool,
 }
 
+/// Version of the IPC contract (methods, params, events). Bump it on any change the
+/// UI must know about; the UI compares it with the one it was built for (audit N16).
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+/// Version of this engine build.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Snapshot returned by the `get_status` RPC.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClientStatus {
+    /// [`ENGINE_VERSION`].
+    pub engine_version: &'static str,
+    /// [`IPC_PROTOCOL_VERSION`].
+    pub protocol: u32,
     pub connected: bool,
     pub room: Option<String>,
     pub mic_muted: bool,
@@ -127,6 +140,22 @@ pub struct ClientStatus {
     pub local_identity: Option<String>,
     /// Current roster (same content as the last `participants_changed`).
     pub participants: Vec<ParticipantInfo>,
+}
+
+impl Default for ClientStatus {
+    fn default() -> Self {
+        Self {
+            engine_version: ENGINE_VERSION,
+            protocol: IPC_PROTOCOL_VERSION,
+            connected: false,
+            room: None,
+            mic_muted: false,
+            deafened: false,
+            screen_sharing: false,
+            local_identity: None,
+            participants: Vec::new(),
+        }
+    }
 }
 
 /// Partial update of [`RuntimeAudioSettings`] (only `Some` fields change).
@@ -571,7 +600,8 @@ impl LiveKitClient {
         }
         if let Some(mic) = active.mic.take() {
             mic.pump_task.abort();
-            mic.pipeline.stop();
+            let pipeline = mic.pipeline;
+            stop_blocking("microphone pipeline", move || pipeline.stop()).await;
         }
         active.room_events_task.abort();
 
@@ -715,7 +745,8 @@ impl LiveKitClient {
             .map(|m| (m.source.clone(), m.config, m.track_sid.clone()));
         if let Some(old) = old {
             old.pump_task.abort();
-            old.pipeline.stop();
+            let pipeline = old.pipeline;
+            stop_blocking("microphone pipeline", move || pipeline.stop()).await;
         }
 
         match start_mic_chain(&active.room, &next, &self.mixer, reuse.clone()).await {
@@ -766,11 +797,9 @@ impl LiveKitClient {
             }
         }
 
-        let result = self
-            .start_screen_share_inner(config, audio_mode)
-            .await;
-        self.screen_share_starting.store(false, Ordering::Release);
-        result
+        // Cleared on every exit, including a panic or a cancelled request (N13).
+        let _starting = StartingFlag(&self.screen_share_starting);
+        self.start_screen_share_inner(config, audio_mode).await
     }
 
     async fn start_screen_share_inner(
@@ -872,9 +901,9 @@ impl LiveKitClient {
 
         let mut guard = self.state.lock().await;
         let Some(active) = guard.as_mut() else {
-            capture_session.stop();
+            stop_blocking("screen capture", move || capture_session.stop()).await;
             if let Some((capture, _)) = system_audio {
-                capture.stop();
+                stop_blocking("system audio capture", move || capture.stop()).await;
             }
             bail!("Left the LiveKit room while screen share was starting");
         };
@@ -954,11 +983,11 @@ impl LiveKitClient {
             Ok(p) => p,
             Err(err) => {
                 video_pump_task.abort();
-                capture_session.stop();
+                stop_blocking("screen capture", move || capture_session.stop()).await;
                 #[cfg(target_os = "windows")]
                 let _ = video_pump_task.await;
                 if let Some((capture, _)) = system_audio {
-                    capture.stop();
+                    stop_blocking("system audio capture", move || capture.stop()).await;
                 }
                 return Err(anyhow!(err).context("Failed to publish native screenshare track"));
             }
@@ -1032,7 +1061,7 @@ impl LiveKitClient {
                     track_sid: audio_sid,
                 }),
                 Err(err) => {
-                    capture.stop();
+                    stop_blocking("system audio capture", move || capture.stop()).await;
                     warn!(error = %err, "Failed to publish system audio; sharing video only");
                     if !application_audio {
                         self.emit(MediaEvent::Error {
@@ -1082,7 +1111,8 @@ impl LiveKitClient {
         };
         if let Some(audio) = share.audio.take() {
             self.emit(MediaEvent::ApplicationAudioUnavailable);
-            audio.capture.stop();
+            let capture = audio.capture;
+            stop_blocking("application audio capture", move || capture.stop()).await;
             if let Err(err) = active.room.local_participant().unpublish_track(&audio.track_sid).await {
                 warn!(error = %err, "Failed to unpublish the ended application audio track");
             }
@@ -1114,6 +1144,28 @@ impl LiveKitClient {
 
 fn lock_std<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Clears the "screen share is starting" flag when dropped, so a panic or a
+/// cancelled start never leaves it stuck (audit N13).
+struct StartingFlag<'a>(&'a AtomicBool);
+
+impl Drop for StartingFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs a stop that joins OS threads (capture, cpal, WASAPI, portal D-Bus) on the
+/// blocking pool, so it never stalls a tokio worker: on a 2-core machine that would
+/// starve the remote and microphone audio pumps (audit N3).
+async fn stop_blocking<F>(what: &'static str, stop: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    if let Err(err) = tokio::task::spawn_blocking(stop).await {
+        warn!(what, error = %err, "Blocking stop task failed");
+    }
 }
 
 /// Starts the audio pipeline and wires it to a published mic track. When
@@ -1169,7 +1221,7 @@ async fn start_mic_chain(
             {
                 Ok(p) => p,
                 Err(err) => {
-                    pipeline.stop();
+                    stop_blocking("microphone pipeline", move || pipeline.stop()).await;
                     return Err(anyhow!(err).context("Failed to publish native microphone track"));
                 }
             };
@@ -1271,7 +1323,8 @@ async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     share.video_pump_task.abort();
     share.stats_task.abort();
     share.dynacast_task.abort();
-    share.capture_session.stop();
+    let capture_session = share.capture_session;
+    stop_blocking("screen capture", move || capture_session.stop()).await;
     #[cfg(target_os = "windows")]
     // The pump is the only sender of preview events. Finish its cancellation
     // before the stopped notification, without waiting on the preview worker.
@@ -1285,7 +1338,8 @@ async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
     }
     if let Some(audio) = share.audio {
         audio.pump_task.abort();
-        audio.capture.stop();
+        let capture = audio.capture;
+        stop_blocking("system audio capture", move || capture.stop()).await;
         if let Err(err) = room
             .local_participant()
             .unpublish_track(&audio.track_sid)
@@ -2511,6 +2565,14 @@ async fn run_room_events(
                 | RoomEvent::ParticipantMetadataChanged { .. }
                 | RoomEvent::Reconnected
         );
+        if let Some(state) = reconnect_state(&event) {
+            // The SDK retries on its own (up to 10 times); tell the UI meanwhile (N10).
+            info!(state, room = %room_name, "LiveKit connection state");
+            let _ = events_tx.send(MediaEvent::ConnectionStateChanged {
+                state: state.to_string(),
+                room: Some(room_name.clone()),
+            });
+        }
         match event {
             RoomEvent::Connected {
                 participants_with_tracks,
@@ -2647,6 +2709,16 @@ async fn run_room_events(
     }
 }
 
+/// UI connection state for the SDK's reconnection events: `reconnecting` while it
+/// retries, `connected` once the session is back (audit N10).
+fn reconnect_state(event: &RoomEvent) -> Option<&'static str> {
+    match event {
+        RoomEvent::Reconnecting => Some("reconnecting"),
+        RoomEvent::Reconnected => Some("connected"),
+        _ => None,
+    }
+}
+
 async fn run_remote_audio_pump(mut stream: NativeAudioStream, mixer: Arc<AudioMixer>, key: String) {
     while let Some(frame) = stream.next().await {
         mixer.push_remote_samples(
@@ -2723,6 +2795,8 @@ mod tests {
             ..Default::default()
         };
         let v = serde_json::to_value(status).unwrap();
+        assert_eq!(v["engine_version"], ENGINE_VERSION);
+        assert_eq!(v["protocol"], IPC_PROTOCOL_VERSION);
         assert_eq!(v["local_identity"], "user-1");
         assert_eq!(v["participants"][0]["name"], "Alice");
     }
@@ -3341,5 +3415,52 @@ mod tests {
         let (w, h, url) = encode_windows_preview(&frame, &mut reader, true, 4).unwrap();
         assert_eq!((w, h), (4, 4));
         assert!(url.starts_with("data:image/bmp;base64,Qk"));
+    }
+
+    /// N3: a stop that joins threads must not stall the async workers. On a
+    /// current-thread runtime an inline 150 ms stop would freeze the ticker.
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocking_stops_leave_the_async_runtime_responsive() {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let ticker = {
+            let ticks = Arc::clone(&ticks);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        };
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stopped);
+        stop_blocking("test", move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            flag.store(true, Ordering::Relaxed);
+        })
+        .await;
+        ticker.abort();
+        assert!(stopped.load(Ordering::Relaxed));
+        assert!(ticks.load(Ordering::Relaxed) >= 5, "runtime stalled during the stop");
+    }
+
+    #[test]
+    fn starting_flag_is_cleared_even_after_a_panic() {
+        let flag = AtomicBool::new(true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = StartingFlag(&flag);
+            panic!("capture start blew up");
+        }));
+        assert!(result.is_err());
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn reconnection_events_map_to_ui_connection_states() {
+        assert_eq!(reconnect_state(&RoomEvent::Reconnecting), Some("reconnecting"));
+        assert_eq!(reconnect_state(&RoomEvent::Reconnected), Some("connected"));
+        assert_eq!(
+            reconnect_state(&RoomEvent::ActiveSpeakersChanged { speakers: vec![] }),
+            None
+        );
     }
 }

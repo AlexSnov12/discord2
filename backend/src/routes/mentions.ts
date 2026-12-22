@@ -11,12 +11,12 @@ export interface MentionRouteHooks {
 
 /** Words that mention everyone: read by any signed-in user, changed by the admin. */
 export function registerMentionRoutes(app: FastifyInstance, db: DB, config: AppConfig, hooks: MentionRouteHooks = {}): void {
-  app.get('/api/mentions', { preHandler: requireAuth(db, config) }, async () => ({ everyone: getEveryoneWords(db) }));
+  app.get('/api/mentions', { onRequest: requireAuth(db, config) }, async () => ({ everyone: getEveryoneWords(db) }));
 
   app.put<{ Body: { everyone?: unknown } }>(
     '/api/mentions',
     {
-      preHandler: requireAdmin(db, config),
+      onRequest: requireAdmin(db, config),
       schema: { body: { type: 'object', required: ['everyone'], properties: { everyone: { type: 'array', maxItems: 50 } } } },
     },
     async (request, reply) => {

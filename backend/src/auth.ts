@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
-import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import type { AppConfig } from './config.js';
 import type { DB } from './db.js';
 import { createLimiter } from './limiter.js';
@@ -175,15 +175,26 @@ export interface SessionDevice {
  */
 const ANDROID_SHELL_UA = /\bDiscord2Android\/[\w.+-]{1,32}(?: \(([^;()]{1,60}); Android ([\d.]{1,10})\))?/;
 
+/** Header the Android shell sends with the HTML request (`X-Discord2-Client: android/<version>`). */
+export const CLIENT_HEADER = 'x-discord2-client';
+const ANDROID_CLIENT_HEADER = /^android\/[\w.+-]{1,32}$/i;
+
 /**
- * Tells the Android app from a browser by its User-Agent. Only decides the session's lifetime and
- * label (a forged User-Agent still needs the password), so it is not a security boundary.
+ * Tells the Android app from a browser by the shell's header or its User-Agent marker (either is enough: the
+ * header only reaches requests the shell itself makes, the User-Agent reaches all of them).
+ *
+ * NOT a security boundary: anyone can send either one. It only decides the lifetime and the label of a session
+ * that still needs the user's own password, i.e. someone can at most make *their own* session last
+ * MOBILE_SESSION_TTL_SEC instead of SESSION_TTL_SEC. Sessions stay revocable (logout, password change,
+ * DELETE /api/auth/sessions/:id).
  */
-export function detectSessionDevice(userAgent: string | undefined): SessionDevice {
+export function detectSessionDevice(userAgent: string | undefined, clientHeader?: string | string[]): SessionDevice {
   const m = userAgent ? ANDROID_SHELL_UA.exec(userAgent) : null;
-  if (!m) return { client: 'web', label: null };
-  const model = m[1]?.trim();
-  const label = model ? `${model} · Android ${m[2]}` : 'Android';
+  const header = Array.isArray(clientHeader) ? clientHeader[0] : clientHeader;
+  const fromHeader = typeof header === 'string' && ANDROID_CLIENT_HEADER.test(header.trim());
+  if (!m && !fromHeader) return { client: 'web', label: null };
+  const model = m?.[1]?.trim();
+  const label = model ? `${model} · Android ${m![2]}` : 'Android';
   return { client: 'android', label };
 }
 
@@ -276,7 +287,7 @@ export function resolveUser(token: string | null, db: DB, config: AppConfig): Au
   return resolveSession(token, db, config)?.user ?? null;
 }
 
-export function requireAuth(db: DB, config: AppConfig): preHandlerAsyncHookHandler {
+export function requireAuth(db: DB, config: AppConfig): onRequestAsyncHookHandler {
   return async function (request: FastifyRequest, reply: FastifyReply) {
     const session = resolveSession(extractToken(request.cookies, request.headers.authorization), db, config);
     if (!session) {
@@ -287,7 +298,7 @@ export function requireAuth(db: DB, config: AppConfig): preHandlerAsyncHookHandl
   };
 }
 
-export function requireAdmin(db: DB, config: AppConfig): preHandlerAsyncHookHandler {
+export function requireAdmin(db: DB, config: AppConfig): onRequestAsyncHookHandler {
   const auth = requireAuth(db, config);
   return async function (this: unknown, request: FastifyRequest, reply: FastifyReply) {
     await auth.call(this as never, request, reply);

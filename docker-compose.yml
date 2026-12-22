@@ -1,3 +1,12 @@
+# Rotación de los logs de Docker (json-file), igual para todos los servicios: sin esto crecen sin
+# límite (el backend escribe una línea por petición: segmentos del cine, imágenes de stickers…).
+# 3 archivos de 10 MB por contenedor como mucho. Ajustable con LOG_MAX_SIZE y LOG_MAX_FILE.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-10m}"
+    max-file: "${LOG_MAX_FILE:-3}"
+
 services:
   gluetun:
     # Fijada por digest (build de "latest" del 2026-12-04, commit 8e39ca5): el entrypoint propio
@@ -5,6 +14,7 @@ services:
     # Al actualizar, comprobar ambos y que siguen apareciendo las reglas DNAT (iptables -t nat -S).
     image: qmcgaw/gluetun@sha256:ebc2f52f2a7bd31fa48f37fb68be2bd56718280171e1a6b6393f1fb168afef5c
     container_name: discord2-gluetun
+    logging: *logging
     restart: unless-stopped
     # Antes de arrancar gluetun genera las reglas DNAT que dejan publicar en local al AppImage del
     # mismo PC (docs/historico/propuesta-publicar-local.md). DISCORD2_LOCAL_RTC=0 las desactiva.
@@ -63,6 +73,7 @@ services:
       context: ./infra/caddy
       dockerfile: Dockerfile
     container_name: discord2-caddy
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -95,6 +106,7 @@ services:
     # configuración en modo estricto y seguir docs/historico/mediciones-pantalla-compartida.md.
     image: livekit/livekit-server:v1.13.11
     container_name: discord2-livekit
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -120,6 +132,7 @@ services:
     profiles: ["neko"]
     image: m1k1o/neko:chromium
     container_name: discord2-neko
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -150,6 +163,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: discord2-backend
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -175,6 +189,9 @@ services:
       - NEKO_PASSWORD=${NEKO_PASSWORD}
       - NEKO_ADMIN_PASSWORD=${NEKO_ADMIN_PASSWORD}
       - AUDIO_PROXY_ENABLED=${AUDIO_PROXY_ENABLED:-true}
+      # Canción del timbre de «Llamar a todos»: se descarga una vez a /data/ring. Sin definir = la de
+      # siempre; definida y vacía = solo el tono sintetizado del frontend.
+      - CALL_RING_URL=${CALL_RING_URL-https://www.youtube.com/watch?v=Oul16InkxWg}
       - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
       - FILES_DIR=/media/Discord2
       - MAX_FILE_BYTES=${MAX_FILE_BYTES:-2147483648}
@@ -221,6 +238,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: discord2-frontend
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -233,6 +251,7 @@ services:
   ddns:
     image: qmcgaw/ddns-updater:v2.10.0
     container_name: discord2-ddns
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:gluetun"
     depends_on:
@@ -262,6 +281,7 @@ services:
   vigilante:
     image: docker:29-cli
     container_name: discord2-vigilante
+    logging: *logging
     restart: unless-stopped
     network_mode: none
     entrypoint: ["/bin/sh", "/vigilante.sh"]

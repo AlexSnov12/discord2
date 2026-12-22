@@ -136,7 +136,7 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
 
   const one = (id: string, userId: number) => readCollections(db, userId).find((c) => c.id === id)!;
 
-  app.get('/api/stickers/gallery', { preHandler: auth }, async () => {
+  app.get('/api/stickers/gallery', { onRequest: auth }, async () => {
     const authors: GalleryAuthor[] = [];
     for (const r of galleryRows.all() as Array<StickerRow & { userId: number; username: string }>) {
       let last = authors[authors.length - 1];
@@ -150,13 +150,13 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
   });
 
   // ?bar=1 → only the packs in my bar, in its order (what the sticker picker shows).
-  app.get<{ Querystring: { bar?: string } }>('/api/stickers/collections', { preHandler: auth }, async (request) => ({
+  app.get<{ Querystring: { bar?: string } }>('/api/stickers/collections', { onRequest: auth }, async (request) => ({
     collections: readCollections(db, request.user!.id, request.query.bar === '1'),
   }));
 
   app.post<{ Body: { name?: unknown; stickerIds?: unknown; coverId?: unknown } }>(
     '/api/stickers/collections',
-    { preHandler: auth, schema: { body: { type: 'object', required: ['name', 'stickerIds'] } } },
+    { onRequest: auth, schema: { body: { type: 'object', required: ['name', 'stickerIds'] } } },
     async (request, reply) => {
       try {
         const user = request.user!;
@@ -182,7 +182,7 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
 
   app.patch<{ Params: { id: string }; Body: { name?: unknown; stickerIds?: unknown; coverId?: unknown } }>(
     '/api/stickers/collections/:id',
-    { preHandler: auth, schema: { body: { type: 'object' } } },
+    { onRequest: auth, schema: { body: { type: 'object' } } },
     async (request, reply) => {
       try {
         const user = request.user!;
@@ -207,7 +207,7 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
     },
   );
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/collections/:id', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/collections/:id', { onRequest: auth }, async (request, reply) => {
     try {
       const row = owned(request.params.id, request.user!);
       deleteCollection.run(row.id); // items and bars cascade; the stickers stay
@@ -217,7 +217,7 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
     }
   });
 
-  app.put<{ Params: { id: string } }>('/api/stickers/collections/:id/bar', { preHandler: auth }, async (request, reply) => {
+  app.put<{ Params: { id: string } }>('/api/stickers/collections/:id/bar', { onRequest: auth }, async (request, reply) => {
     const userId = request.user!.id;
     const id = request.params.id;
     if (!ID_PATTERN.test(id) || !getCollection.get(id)) return reply.code(404).send({ error: 'Pack not found' });
@@ -230,7 +230,7 @@ export function registerStickerCollectionRoutes(app: FastifyInstance, db: DB, co
     return reply.code(204).send();
   });
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/collections/:id/bar', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/collections/:id/bar', { onRequest: auth }, async (request, reply) => {
     removeBar.run(request.user!.id, request.params.id);
     return reply.code(204).send();
   });

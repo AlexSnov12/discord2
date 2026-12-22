@@ -25,6 +25,7 @@ const {
   ipcMain,
   globalShortcut,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -37,9 +38,18 @@ const { IPC, NATIVE_IPC_PORT, NATIVE_IPC_URL, SIDECAR_NAME } = require('./config
 const { SidecarManager } = require('./sidecar');
 const { probeEngine, resolveSecret } = require('./ipcAuth');
 const { createRotatingLog } = require('./logFile');
+const { startupLine, teeConsole } = require('./desktopLog');
+const { RELOAD_DELAY_MS, decideRendererRecovery } = require('./crashRecovery');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
-const { detectLocalServer, hostResolverRule } = require('./localServer');
+const {
+  cachedLocalServer,
+  hostResolverRule,
+  loadLocalServerCache,
+  mappableServer,
+  probeLocalServer,
+  saveLocalServerCache,
+} = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
@@ -52,6 +62,7 @@ const {
   isServerDownStatus,
 } = require('./connectionFailure');
 const { chooseDisplaySource } = require('./displaySource');
+const { mainWindowSize } = require('./windowSize');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
@@ -63,6 +74,7 @@ const {
   saveDesktopState,
 } = require('./persistence');
 const {
+  checkJoinRoomUrl,
   classifyNavigation,
   isPermissionAllowed,
   isSafeExternalUrl,
@@ -84,6 +96,15 @@ let updaterStatusText = null;
 // versions, renames and reinstalls (`src/persistence.js`). Must run before anything reads it.
 const USER_DATA = pinUserDataPath(app);
 const desktopState = loadDesktopState(USER_DATA);
+
+// Everything the shell prints also goes to logs/desktop.log (Windows has no console for a GUI
+// app). Lines printed before `ready` wait in memory: the logs path is only safe to ask then.
+const desktopLogFile = createRotatingLog({ dir: () => app.getPath('logs'), name: 'desktop.log' });
+const earlyDesktopLines = [];
+const rawConsole = teeConsole(console, (line) => {
+  if (app.isReady()) desktopLogFile(line);
+  else if (earlyDesktopLines.length < 200) earlyDesktopLines.push(line);
+});
 
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
@@ -131,10 +152,19 @@ if (
   app.exit(0);
 }
 
+// Only one copy of the app: a second launch (impatient double click) hands over to the first and
+// quits before doing anything else. Taken after the overlay relaunch above, which must exit
+// without holding the lock.
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) app.quit();
+
 // When the saved server runs on this PC, talk to it over loopback instead of through the VPN
 // tunnel that hides it (`src/localServer.js`): its upload is what limits screen-share viewers.
-// Must be decided before `ready`. RTC media has its own shortcut (`src/localRtc.js`).
-const localServerHost = detectLocalServer(desktopState.serverUrl);
+// Must be decided before `ready`, so it comes from the cache the last probe left (no I/O beyond
+// reading it). RTC media has its own shortcut (`src/localRtc.js`).
+const localServerHost = isPrimaryInstance
+  ? cachedLocalServer(desktopState.serverUrl, loadLocalServerCache(USER_DATA))
+  : null;
 if (localServerHost) {
   app.commandLine.appendSwitch('host-resolver-rules', hostResolverRule(localServerHost));
   console.log(`[desktop] ${localServerHost} is served on this PC: using 127.0.0.1 (no VPN round trip)`);
@@ -195,6 +225,26 @@ function rememberServer(origin) {
   if (!origin || desktopState.serverUrl === origin) return;
   desktopState.serverUrl = origin;
   saveDesktopState(USER_DATA, desktopState);
+  void refreshLocalServerCache(origin);
+}
+
+/**
+ * Probes (async, in this process) whether `serverUrl` is served on this PC and saves the answer
+ * for the next launch. If the shortcut is active now but nothing listens on loopback any more
+ * (the server moved to another machine), restart once without it.
+ */
+async function refreshLocalServerCache(serverUrl) {
+  const verdict = await probeLocalServer(serverUrl);
+  if (verdict === 'n/a') return;
+  const host = verdict === 'local' ? mappableServer(serverUrl).host : null;
+  saveLocalServerCache(USER_DATA, host);
+  if (localServerHost && !host && verdict === 'refused' && serverUrl === desktopState.serverUrl) {
+    console.warn(`[desktop] ${localServerHost} is no longer served on this PC: restarting without the loopback shortcut`);
+    relaunchApp();
+    app.quit();
+  } else if (host && host !== localServerHost) {
+    console.log(`[desktop] ${host} is served on this PC: the next launch will use 127.0.0.1`);
+  }
 }
 
 function sidecarBinaryPath() {
@@ -243,7 +293,8 @@ const sidecar = new SidecarManager({
   probeEngine: () => probeEngine({ url: NATIVE_IPC_URL, secret: nativeSecret }),
   onForeignEngine: warnForeignEngine,
   log: (msg) => {
-    console.error(msg);
+    // The engine's output has its own file (native-client.log): keep it out of desktop.log.
+    rawConsole.error(msg);
     nativeLogFile(msg);
   },
   onGiveUp: () =>
@@ -355,12 +406,11 @@ function isTrustedSender(event) {
 }
 
 function createWindow() {
+  // Fits the work area of the main display (small laptops, high scaling: windowSize.js).
+  const size = mainWindowSize(screen.getPrimaryDisplay().workAreaSize);
   mainWindow = new BrowserWindow({
     title: FALLBACK_APP_NAME,
-    width: 1280,
-    height: 800,
-    minWidth: 940,
-    minHeight: 560,
+    ...size,
     center: true,
     show: false,
     backgroundColor: '#1e1f22',
@@ -452,6 +502,28 @@ function createWindow() {
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (event) => event.preventDefault());
+  // A dead renderer (out of memory, GPU driver crash) would leave the window blank: log it and
+  // reload, a few times at most (crashRecovery.js).
+  let rendererReloads = [];
+  wc.on('render-process-gone', (_event, details) => {
+    const reason = details && details.reason;
+    console.error(`[desktop] renderer gone: ${reason} (exit code ${details && details.exitCode})`);
+    if (quitting) return;
+    const decision = decideRendererRecovery({ reason, history: rendererReloads, now: Date.now() });
+    rendererReloads = decision.history;
+    if (!decision.reload) {
+      if (reason !== 'clean-exit') console.error('[desktop] renderer keeps crashing: not reloading again (tray › Recargar página)');
+      return;
+    }
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || quitting) return;
+      // A blank page has no URL worth keeping: start from the server picker, which reconnects.
+      if (serverOrigin) mainWindow.webContents.reload();
+      else void loadSetupPage();
+    }, RELOAD_DELAY_MS);
+  });
+  wc.on('unresponsive', () => console.warn('[desktop] main window unresponsive'));
+  wc.on('responsive', () => console.warn('[desktop] main window responsive again'));
 
   // Closing the window hides it to the tray; "Salir" really quits. Without a tray (e.g. GNOME
   // without the AppIndicator extension) closing quits, so the window can never get lost.
@@ -576,6 +648,12 @@ function buildTray() {
 function setupIpc() {
   ipcMain.handle(IPC.nativeRequest, async (event, request) => {
     if (!isTrustedSender(event)) throw new Error('Origen no autorizado para el cliente nativo');
+    if (request && request.method === 'join_room') {
+      const url = request.params && request.params.url;
+      const check = checkJoinRoomUrl(url, serverOrigin);
+      if (!check.ok) throw new Error('URL de LiveKit no válida para el motor nativo');
+      if (!check.sameHost) console.warn(`[desktop] join_room to LiveKit at ${check.host}, not on the server's host`);
+    }
     return forwarder.request(request);
   });
   ipcMain.handle(IPC.captureThumbnails, async (event) => {
@@ -644,17 +722,40 @@ function watchDisplays() {
 
 // --- App lifecycle --------------------------------------------------------------------------
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+if (isPrimaryInstance) {
   app.on('second-instance', showMain);
+  // GPU / utility / zygote crashes: Chromium falls back on its own, but leave a trace.
+  app.on('child-process-gone', (_event, details) => {
+    if (details && details.reason !== 'clean-exit') {
+      console.error(`[desktop] ${details.type} process gone: ${details.reason} (exit code ${details.exitCode})`);
+    }
+  });
 
   app.whenReady().then(() => {
+    for (const line of earlyDesktopLines.splice(0)) desktopLogFile(line);
+    console.log(
+      `[desktop] ${startupLine({
+        appVersion: app.getVersion(),
+        versions: process.versions,
+        platform: process.platform,
+        osRelease: require('node:os').release(),
+        arch: process.arch,
+        ozone: runningOzone,
+        argv: process.argv,
+        packaged: app.isPackaged,
+      })}`,
+    );
+    try {
+      console.log(`[desktop] GPU: ${JSON.stringify(app.getGPUFeatureStatus())}`);
+    } catch {
+      // not available on this platform/version
+    }
     app.setAppUserModelId('app.discord2.desktop');
     Menu.setApplicationMenu(null);
     setupPermissions();
     setupIpc();
     updater.init();
+    updater.startPeriodicChecks({ powerMonitor });
     createWindow();
     watchDisplays();
     try {
@@ -663,6 +764,7 @@ if (!app.requestSingleInstanceLock()) {
       console.error(`[desktop] system tray unavailable: ${err && err.message ? err.message : err}`);
     }
     void sidecar.start();
+    if (desktopState.serverUrl) void refreshLocalServerCache(desktopState.serverUrl);
   });
 
   for (const signal of ['SIGINT', 'SIGTERM']) {

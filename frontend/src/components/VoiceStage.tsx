@@ -114,10 +114,13 @@ import {
   isCaptureSourceGone,
   isViewerParticipant,
   isWindowsDesktop,
+  NATIVE_ENGINE_OUTDATED_MESSAGE,
   nativeBridge,
+  nativeProtocolCompatibility,
   parseNativeParticipants,
   toNativeAudioSettings,
   type NativeBridgeEvent,
+  type NativeStatus,
   type NativeCaptureSource,
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
@@ -1049,6 +1052,49 @@ export function VoiceStage({
       nativeRoster = next;
     };
 
+    // Kicked, room closed or connection lost: the engine already released the mic and
+    // any capture; reset what this UI shows for them so a re-join starts clean.
+    const resetNativeSession = () => {
+      nativeJoined = false;
+      setScreenSharing(false);
+      setActiveShare(null);
+      setNativePreviewUrl(null);
+      setSourcePickerOpen(false);
+      setNativeParticipants([]);
+      updateSpeakerIds([]);
+      setConnState(ConnectionState.Disconnected);
+      setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
+    };
+
+    // A full engine status: the `get_status` reply after joining, or `status_resync`, which
+    // the engine sends when this UI fell behind and lost events (then it is the fresher state).
+    const applyNativeStatus = (status: NativeStatus, resync: boolean) => {
+      if (resync && nativeJoined && status.connected === false) {
+        resetNativeSession();
+        return;
+      }
+      if (typeof status.mic_muted === 'boolean') setMicEnabled(!status.mic_muted);
+      if (typeof status.deafened === 'boolean') setDeafened(status.deafened);
+      if (typeof status.screen_sharing === 'boolean') {
+        setScreenSharing(status.screen_sharing);
+        if (resync && !status.screen_sharing) {
+          setActiveShare(null);
+          setNativePreviewUrl(null);
+        }
+      }
+      if (Array.isArray(status.participants)) {
+        const roster = parseNativeParticipants(status.participants);
+        if (resync) {
+          cueNativeRoster(roster);
+          setNativeParticipants((prev) => reuseSnapshotRows(prev, roster, (p) => p.identity));
+        } else {
+          if (nativeRoster === null) cueNativeRoster(roster);
+          // Events may already have delivered a fresher roster.
+          setNativeParticipants((prev) => (prev.length > 0 ? prev : roster));
+        }
+      }
+    };
+
     const handleBridgeEvent = (ev: NativeBridgeEvent) => {
       if (cancelled) return;
       const data = ev.data ?? {};
@@ -1091,22 +1137,21 @@ export function VoiceStage({
           break;
         }
         case 'connection_state_changed': {
+          if (!nativeJoined) break;
           const state = String(data.state ?? '').toLowerCase();
-          if (nativeJoined && (state.includes('disconnect') || state.includes('fail'))) {
-            // Kicked, room closed or connection lost: the engine already released the mic and
-            // any capture; reset what this UI shows for them so a re-join starts clean.
-            nativeJoined = false;
-            setScreenSharing(false);
-            setActiveShare(null);
-            setNativePreviewUrl(null);
-            setSourcePickerOpen(false);
-            setNativeParticipants([]);
-            updateSpeakerIds([]);
-            setConnState(ConnectionState.Disconnected);
-            setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
+          if (state.includes('disconnect') || state.includes('fail')) {
+            resetNativeSession();
+          } else if (state === 'reconnecting') {
+            // LiveKit retries on its own; same notice and cue as the browser room.
+            setConnState(ConnectionState.Reconnecting);
+          } else if (state === 'connected') {
+            setConnState(ConnectionState.Connected);
           }
           break;
         }
+        case 'status_resync':
+          applyNativeStatus(data as unknown as NativeStatus, true);
+          break;
         case 'screen_share_encoder_fallback': {
           const notice = encoderFallbackNotice(data);
           setActiveShare((prev) => (prev ? { ...prev, encoderNotice: notice } : prev));
@@ -1208,8 +1253,20 @@ export function VoiceStage({
         updateSpeakerIds([]);
         setConnState(ConnectionState.Connecting);
 
-        const bridgeAvailable = await nativeBridge.connect();
+        let bridgeAvailable = await nativeBridge.connect();
         if (cancelled) return;
+        if (bridgeAvailable) {
+          const engineStatus = await nativeBridge.getStatus().catch(() => null);
+          if (cancelled) return;
+          const compatibility = nativeProtocolCompatibility(engineStatus);
+          if (compatibility === 'outdated') {
+            // Too old for this UI: keep the voice in the browser room instead.
+            bridgeAvailable = false;
+            setMicWarning(NATIVE_ENGINE_OUTDATED_MESSAGE);
+          } else if (compatibility === 'newer') {
+            console.info('El motor nativo usa un protocolo más nuevo que esta interfaz', engineStatus?.protocol);
+          }
+        }
 
         let browserToken: string;
         let serverUrl: string;
@@ -1255,17 +1312,7 @@ export function VoiceStage({
               .getStatus()
               .then((status) => {
                 if (cancelled || !status) return;
-                if (typeof status.mic_muted === 'boolean') setMicEnabled(!status.mic_muted);
-                if (typeof status.deafened === 'boolean') setDeafened(status.deafened);
-                if (typeof status.screen_sharing === 'boolean') {
-                  setScreenSharing(status.screen_sharing);
-                }
-                if (Array.isArray(status.participants)) {
-                  const roster = parseNativeParticipants(status.participants);
-                  if (nativeRoster === null) cueNativeRoster(roster);
-                  // Events may already have delivered a fresher roster.
-                  setNativeParticipants((prev) => (prev.length > 0 ? prev : roster));
-                }
+                applyNativeStatus(status, false);
               })
               .catch(() => undefined);
 
@@ -2041,7 +2088,7 @@ export function VoiceStage({
         if (nativeMode && (settingsFailed || gainFailed)) return 'Revisa Ajustes › Audio';
         return nativeMode ? 'Motor nativo · Opus HQ' : 'Opus HQ · Simulcast + Dynacast';
       case ConnectionState.Reconnecting:
-        return 'Reconectando WebRTC...';
+        return nativeMode ? 'Reconectando la voz...' : 'Reconectando WebRTC...';
       case ConnectionState.Disconnected:
         return 'Desconectado';
       default:

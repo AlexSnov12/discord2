@@ -478,3 +478,68 @@ test('release script: reads latest.yml, replaces the signature line, refuses a k
   assert.match(res.stderr, /no verifica/);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'latest.yml'), 'utf8'), /discord2Signature/);
 });
+
+test('periodic checks: every 6 h and on resume, with the usual cooldown', async () => {
+  const { EventEmitter: Emitter } = require('node:events');
+  const { PERIODIC_CHECK_MS } = require('../src/updater');
+  const autoUpdater = makeFakeAutoUpdater();
+  let currentTime = 1_000_000;
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+    cooldownMs: 60_000,
+    now: () => currentTime,
+  });
+  let tick = null;
+  let intervalMs = null;
+  const powerMonitor = new Emitter();
+  const stop = updater.startPeriodicChecks({
+    setIntervalFn: (fn, ms) => {
+      tick = fn;
+      intervalMs = ms;
+      return 1;
+    },
+    clearIntervalFn: () => {
+      tick = null;
+    },
+    powerMonitor,
+  });
+  assert.equal(intervalMs, PERIODIC_CHECK_MS);
+  assert.equal(PERIODIC_CHECK_MS, 6 * 60 * 60 * 1000);
+
+  tick();
+  assert.equal(autoUpdater.checkCount, 0, 'no server configured yet: nothing to check');
+
+  connect(updater, autoUpdater);
+  assert.equal(autoUpdater.checkCount, 1);
+  currentTime += 61_000;
+  tick();
+  assert.equal(autoUpdater.checkCount, 2);
+  autoUpdater.emit('update-not-available');
+
+  powerMonitor.emit('resume');
+  assert.equal(autoUpdater.checkCount, 2, 'cooldown still applies');
+  currentTime += 61_000;
+  powerMonitor.emit('resume');
+  assert.equal(autoUpdater.checkCount, 3);
+  autoUpdater.emit('update-not-available');
+
+  stop();
+  assert.equal(powerMonitor.listenerCount('resume'), 0);
+});
+
+test('periodic checks do nothing when updates are inactive (unpackaged)', () => {
+  const updater = createUpdater({
+    app: { isPackaged: false },
+    dialog: {},
+    getMainWindow: () => null,
+    autoUpdater: makeFakeAutoUpdater(),
+  });
+  let started = false;
+  updater.startPeriodicChecks({ setIntervalFn: () => (started = true) });
+  assert.equal(started, false);
+});

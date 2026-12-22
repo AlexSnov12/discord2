@@ -352,7 +352,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     scope.post<{ Querystring: { name?: string } }>(
       '/api/stickers/packs',
       {
-        preHandler: auth,
+        onRequest: auth,
         schema: { querystring: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } } } },
       },
       async (request, reply) => {
@@ -404,7 +404,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
     scope.put<{ Params: { id: string } }>(
       '/api/stickers/:id/sound',
-      { preHandler: auth, bodyLimit: config.stickerMaxSoundBytes },
+      { onRequest: auth, bodyLimit: config.stickerMaxSoundBytes },
       async (request, reply) => {
         try {
           const row = loadManageable(request.params.id, request.user!);
@@ -428,7 +428,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     );
   });
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/:id/sound', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id/sound', { onRequest: auth }, async (request, reply) => {
     try {
       const row = loadManageable(request.params.id, request.user!);
       setSound.run(null, null, null, null, row.id);
@@ -440,7 +440,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     }
   });
 
-  app.get<{ Params: { id: string } }>('/api/stickers/:id/sound', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/stickers/:id/sound', { onRequest: auth }, async (request, reply) => {
     const row = STICKER_ID_PATTERN.test(request.params.id)
       ? (findSticker.get(request.params.id) as { id: string; soundFile: string | null; soundMime: string | null; packDir: string } | undefined)
       : undefined;
@@ -474,7 +474,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     scope.post<{ Querystring: { name?: string } }>(
       '/api/stickers/personal',
       {
-        preHandler: auth,
+        onRequest: auth,
         bodyLimit: config.stickerMaxImageBytes,
         schema: { querystring: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } } } },
       },
@@ -532,7 +532,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   app.patch<{ Params: { id: string }; Body: { name?: unknown } }>(
     '/api/stickers/:id',
-    { preHandler: auth, schema: { body: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } }, required: ['name'] } } },
+    { onRequest: auth, schema: { body: { type: 'object', properties: { name: { type: 'string', maxLength: 255 } }, required: ['name'] } } },
     async (request, reply) => {
       try {
         const row = personalOwned(request.params.id, request.user!);
@@ -547,7 +547,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     },
   );
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/:id', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id', { onRequest: auth }, async (request, reply) => {
     try {
       const row = personalOwned(request.params.id, request.user!);
       // It leaves the gallery, the personal pack and every created pack now. Whoever already has it
@@ -572,7 +572,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
   });
 
   // Favorites are per user: every query is scoped to request.user.
-  app.get('/api/stickers/favorites', { preHandler: auth }, async (request) => {
+  app.get('/api/stickers/favorites', { onRequest: auth }, async (request) => {
     const rows = favoriteInfos.all(request.user!.id) as Array<{
       id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null; packName: string; personal: number;
     }>;
@@ -585,7 +585,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     };
   });
 
-  app.put<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
+  app.put<{ Params: { id: string } }>('/api/stickers/:id/favorite', { onRequest: auth }, async (request, reply) => {
     const userId = request.user!.id;
     // A deleted sticker stays for whoever already had it, but nobody new can star it.
     if (!stickerExists(db, request.params.id) || isDeleted.get(request.params.id)) return reply.code(404).send({ error: 'Sticker not found' });
@@ -598,13 +598,13 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     return reply.code(204).send();
   });
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/:id/favorite', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/:id/favorite', { onRequest: auth }, async (request, reply) => {
     removeFavorite.run(request.user!.id, request.params.id);
     purgeDeleted(request.params.id);
     return reply.code(204).send();
   });
 
-  app.get('/api/stickers', { preHandler: auth }, async (request) => ({
+  app.get('/api/stickers', { onRequest: auth }, async (request) => ({
     packs: packInfos(),
     personal: (listMine.all(request.user!.id) as Array<{ id: string; name: string | null; animated: number; hasSound: number; soundMs: number | null }>).map(
       (r) => ({ id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs }),
@@ -613,7 +613,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
 
   // What a chat message needs to know about any sticker (including someone else's personal one)
   // without downloading its sound: whether it has one, and how long it lasts.
-  app.get<{ Params: { id: string } }>('/api/stickers/:id', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/stickers/:id', { onRequest: auth }, async (request, reply) => {
     const row = STICKER_ID_PATTERN.test(request.params.id)
       ? (stickerInfo.get(request.params.id) as { id: string; animated: number; hasSound: number; soundMs: number | null } | undefined)
       : undefined;
@@ -621,7 +621,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     return { sticker: { id: row.id, animated: row.animated === 1, hasSound: row.hasSound === 1, soundMs: row.soundMs } };
   });
 
-  app.delete<{ Params: { id: string } }>('/api/stickers/packs/:id', { preHandler: auth }, async (request, reply) => {
+  app.delete<{ Params: { id: string } }>('/api/stickers/packs/:id', { onRequest: auth }, async (request, reply) => {
     const pack = STICKER_ID_PATTERN.test(request.params.id)
       ? (getPack.get(request.params.id) as { id: string; dir: string; userId: number | null } | undefined)
       : undefined;
@@ -654,7 +654,7 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     }
   };
 
-  app.get<{ Params: { id: string } }>('/api/stickers/:id/image', { preHandler: auth }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>('/api/stickers/:id/image', { onRequest: auth }, async (request, reply) => {
     const row = STICKER_ID_PATTERN.test(request.params.id)
       ? (findImage.get(request.params.id) as StickerFileRow | undefined)
       : undefined;
