@@ -19,6 +19,7 @@ import { nativeBridge } from './utils/nativeBridge.js';
 import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { StickerStudio } from './components/StickerStudio.js';
 import { EmptyState } from './components/ui/EmptyState.js';
+import { PanelErrorBoundary } from './components/ui/PanelErrorBoundary.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
 import { deferPanel } from './components/ui/deferPanel.js';
@@ -174,31 +175,41 @@ export function App() {
         tabIndex={-1}
         onClick={() => setNavOpen(false)}
       />
-      <ChannelSidebar
-        user={store.user}
-        channels={store.channels}
-        activeChannelId={activeTextChannel?.id ?? null}
-        unreadByChannel={store.unreadByChannel}
-        activeVoiceChannelId={store.activeVoiceChannelId}
-        activeView={store.activeView}
-        wsStatus={store.wsStatus}
-        onlineUsers={store.onlineUsers}
-        playlistPlaying={store.playlist.isPlaying}
-        playlistCount={store.playlist.queue.length}
-        nekoEnabled={store.nekoEnabled}
-        jellyfinPlaying={store.jellyfin.item !== null && store.jellyfin.isPlaying}
-        onSelectTextChannel={store.selectTextChannel}
-        onJoinVoiceChannel={store.joinVoiceChannel}
-        onLeaveVoiceChannel={store.leaveVoiceChannel}
-        onSelectView={store.setActiveView}
-        onCreateChannel={store.createChannel}
-        onSetChannelNsfw={store.setChannelNsfw}
-        onDeleteChannel={store.deleteChannel}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onLogout={() => {
-          if (!store.logoutPending) void store.logout();
-        }}
-      />
+      <PanelErrorBoundary
+        name="la barra lateral"
+        compact
+        frame={(content) => (
+          <aside className="sidebar" aria-label="Navegación del servidor" role="alert">
+            {content}
+          </aside>
+        )}
+      >
+        <ChannelSidebar
+          user={store.user}
+          channels={store.channels}
+          activeChannelId={activeTextChannel?.id ?? null}
+          unreadByChannel={store.unreadByChannel}
+          activeVoiceChannelId={store.activeVoiceChannelId}
+          activeView={store.activeView}
+          wsStatus={store.wsStatus}
+          onlineUsers={store.onlineUsers}
+          playlistPlaying={store.playlist.isPlaying}
+          playlistCount={store.playlist.queue.length}
+          nekoEnabled={store.nekoEnabled}
+          jellyfinPlaying={store.jellyfin.item !== null && store.jellyfin.isPlaying}
+          onSelectTextChannel={store.selectTextChannel}
+          onJoinVoiceChannel={store.joinVoiceChannel}
+          onLeaveVoiceChannel={store.leaveVoiceChannel}
+          onSelectView={store.setActiveView}
+          onCreateChannel={store.createChannel}
+          onSetChannelNsfw={store.setChannelNsfw}
+          onDeleteChannel={store.deleteChannel}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onLogout={() => {
+            if (!store.logoutPending) void store.logout();
+          }}
+        />
+      </PanelErrorBoundary>
 
       <main className="main-stage">
         <div className="mobile-topbar">
@@ -277,31 +288,33 @@ export function App() {
             />
           )}
           {store.activeView === 'chat' && !shownTextChannelGated && (
-            <TextChat
-              channel={activeTextChannel}
-              messages={activeMessages}
-              onlineUsers={store.onlineUsers}
-              wsConnected={store.wsStatus === 'connected'}
-              currentUser={store.user}
-              onSendMessage={store.sendChatMessage}
-              currentUserId={store.user.id}
-              isAdmin={store.user.role === 'admin'}
-              onDeleteMessage={store.deleteChatMessage}
-              onEditMessage={store.editChatMessage}
-              onReact={store.reactToMessage}
-              onPinMessage={store.pinChatMessage}
-              soundsEnabled={!voiceDeafened}
-              pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
-              lastReadId={store.lastReadByChannel[activeTextChannel?.id ?? -1] ?? null}
-              waitForReadState={!store.readStatesLoaded}
-              onMarkRead={markActiveChannelRead}
-              historyLoaded={store.historyByChannel[activeTextChannel?.id ?? -1]?.loaded ?? false}
-              hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
-              onLoadOlder={loadOlderActive}
-              onHistoryFollowingLatest={store.setHistoryFollowingLatest}
-              typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
-              onTyping={typingActive}
-            />
+            <PanelErrorBoundary name="el chat" resetKey={activeTextChannel?.id ?? null}>
+              <TextChat
+                channel={activeTextChannel}
+                messages={activeMessages}
+                onlineUsers={store.onlineUsers}
+                wsConnected={store.wsStatus === 'connected'}
+                currentUser={store.user}
+                onSendMessage={store.sendChatMessage}
+                currentUserId={store.user.id}
+                isAdmin={store.user.role === 'admin'}
+                onDeleteMessage={store.deleteChatMessage}
+                onEditMessage={store.editChatMessage}
+                onReact={store.reactToMessage}
+                onPinMessage={store.pinChatMessage}
+                soundsEnabled={!voiceDeafened}
+                pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
+                lastReadId={store.lastReadByChannel[activeTextChannel?.id ?? -1] ?? null}
+                waitForReadState={!store.readStatesLoaded}
+                onMarkRead={markActiveChannelRead}
+                historyLoaded={store.historyByChannel[activeTextChannel?.id ?? -1]?.loaded ?? false}
+                hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
+                onLoadOlder={loadOlderActive}
+                onHistoryFollowingLatest={store.setHistoryFollowingLatest}
+                typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? []}
+                onTyping={typingActive}
+              />
+            </PanelErrorBoundary>
           )}
 
           {/* Posición estable en el árbol: al cambiar de vista el panel (y su reproductor)
