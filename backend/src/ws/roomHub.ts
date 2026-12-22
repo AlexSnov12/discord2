@@ -132,6 +132,11 @@ const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const CLIENT_ID_MEMORY = 200;
 /** "Escribiendo…" pings: at most one relayed per user every this many ms (clients send every ~3 s). */
 const TYPING_MIN_INTERVAL_MS = 1500;
+/**
+ * Ring tone of «Llamar a todos»: a static file of the frontend (`frontend/public/sounds/`), so a
+ * call costs no yt-dlp process nor audio-relay slot per person called.
+ */
+export const RING_AUDIO_URL = '/sounds/llamada.mp3';
 
 class HubError extends Error {
   constructor(
@@ -862,7 +867,7 @@ export function attachWebSocketHub(
         channelName: channel.name,
         fromUserId: client.user.id,
         fromUsername: visibleName(client.user),
-        audioUrl: `/api/media/audio-proxy?url=${encodeURIComponent('https://www.youtube.com/watch?v=Oul16InkxWg')}`,
+        audioUrl: RING_AUDIO_URL,
       };
       for (const peer of clients) {
         if (peer.user.id !== client.user.id && peer.voiceChannelId !== channel.id) {
