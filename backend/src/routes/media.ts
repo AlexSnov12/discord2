@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
-import { avatarRef } from '../avatar.js';
+import { avatarCache } from '../avatar.js';
 import { requireAuth, visibleName } from '../auth.js';
 import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
@@ -128,7 +128,7 @@ export function registerMediaRoutes(
   app.get('/api/media/neko-config', { onRequest: auth }, async (request, reply) => {
     const user = request.user!;
     const isAdmin = user.role === 'admin';
-    const avatarUrl = avatarRef(user.id, user.avatarUrl);
+    const avatarUrl = avatarCache(db).ref(user.id);
     // The answer may carry a one-time password: never cache it.
     reply.header('cache-control', 'no-store');
     if (!config.nekoEnabled) {

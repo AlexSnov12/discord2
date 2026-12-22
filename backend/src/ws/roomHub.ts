@@ -5,7 +5,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { fetchMediaTitle, fileTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import { type DB, userNameSql } from '../db.js';
-import { avatarRef } from '../avatar.js';
+import { avatarCache } from '../avatar.js';
 import { type AuthUser, isSessionActive, resolveSession, SESSION_COOKIE, visibleName } from '../auth.js';
 import { hydrateMessages, listChannels, MSG_COLUMNS, type ChatMessage } from '../routes/channels.js';
 import {
@@ -335,9 +335,8 @@ export function attachWebSocketHub(
   const lastTypingAt = new Map<number, number>();
 
   // ---- prepared statements -------------------------------------------------
-  const getAvatar = db.prepare('SELECT avatar_url AS avatarUrl FROM users WHERE id = ?');
-  const avatarOfUser = (id: number) =>
-    avatarRef(id, (getAvatar.get(id) as { avatarUrl: string | null } | undefined)?.avatarUrl);
+  const avatars = avatarCache(db);
+  const avatarOfUser = (id: number) => avatars.ref(id);
   const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
   const nsfw = new NsfwGate(db);
   /** NSFW text channels: nothing of their content reaches a user who has not accepted the warning. */
@@ -1346,7 +1345,8 @@ export function attachWebSocketHub(
 
     send(client, {
       type: 'hello',
-      user,
+      // The avatar as its short reference, never the data URI (GET /api/auth/me has that).
+      user: { ...user, avatarUrl: avatarOfUser(user.id) },
       serverNowMs: Date.now(),
       brand: getBrand(db),
       mentionsEveryone: getEveryoneWords(db),
@@ -1393,7 +1393,7 @@ export function attachWebSocketHub(
     let online = false;
     for (const c of clients) {
       if (c.user.id !== user.id) continue;
-      c.user = { ...c.user, username: user.username, displayName: user.displayName ?? null, avatarUrl: user.avatarUrl ?? null };
+      c.user = { ...c.user, username: user.username, displayName: user.displayName ?? null };
       online = true;
     }
     const name = visibleName(user);
