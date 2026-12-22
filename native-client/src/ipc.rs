@@ -13,7 +13,9 @@
 //! `list_devices`, `set_audio_settings`, `list_capture_sources`,
 //! `start_screen_share`, `stop_screen_share`.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -21,7 +23,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{header, HeaderValue, StatusCode};
@@ -340,15 +342,21 @@ async fn handle_connection(
     }
     info!(%peer, "UI connected to native media IPC");
     let mut events_rx = client.subscribe();
+    let (replies_tx, mut replies_rx) = mpsc::unbounded_channel::<String>();
+    let lanes = LaneRouter::new(replies_tx);
 
     loop {
         tokio::select! {
             msg = ws_rx.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        let response = dispatch_rpc(&text, &client).await;
-                        if let Some(resp_json) = response {
-                            ws_tx.send(Message::Text(resp_json.into())).await?;
+                        let (lane, fut) = prepare_rpc(&text, &client);
+                        if lane == Lane::Inline {
+                            if let Some(resp_json) = fut.await {
+                                ws_tx.send(Message::Text(resp_json.into())).await?;
+                            }
+                        } else {
+                            lanes.submit(lane, fut);
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -364,6 +372,9 @@ async fn handle_connection(
                         break;
                     }
                 }
+            }
+            Some(reply) = replies_rx.recv() => {
+                ws_tx.send(Message::Text(reply.into())).await?;
             }
             ev = events_rx.recv() => {
                 match ev {
@@ -386,22 +397,131 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
+/// Where a request runs (audit N1). JSON-RPC replies carry their `id`, so they may
+/// come back in a different order than the requests (the UI matches them by `id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// Fast, non-blocking methods: answered in the read loop, in arrival order.
+    Inline,
+    /// Room lifecycle (join, leave, audio restart, stop share): one at a time and in
+    /// order, but off the read loop, so mute, deafen and the mic meter keep working.
+    Room,
+    /// Short commands that only wait for the room lock (mute, hidden shares): in order
+    /// among themselves, never blocking the read loop while a join holds that lock.
+    Control,
+    /// Independent and possibly very slow (the portal source picker can take 58 s,
+    /// device enumeration): each on its own task.
+    Detached,
+}
+
+fn lane_of(method: &str) -> Lane {
+    match method {
+        "join_room" | "leave_room" | "set_audio_settings" | "stop_screen_share" => Lane::Room,
+        "set_mic_muted" | "set_hidden_screen_shares" => Lane::Control,
+        "start_screen_share" | "list_devices" | "list_capture_sources" => Lane::Detached,
+        _ => Lane::Inline,
+    }
+}
+
+type RpcFuture = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+
+/// Parses a request and returns its lane and the future that answers it. What must
+/// follow the arrival order across lanes is done here, synchronously: a
+/// `stop_screen_share` cancels a `start_screen_share` that arrived before it and is
+/// still waiting on the portal, and never one that arrives after it.
+fn prepare_rpc(raw: &str, client: &Arc<LiveKitClient>) -> (Lane, RpcFuture) {
     let req: JsonRpcRequest = match serde_json::from_str(raw) {
         Ok(r) => r,
         Err(err) => {
-            return Some(encode_error(
-                Value::Null,
-                -32700,
-                format!("Invalid JSON-RPC payload: {err}"),
-            ));
+            let reply = encode_error(Value::Null, -32700, format!("Invalid JSON-RPC payload: {err}"));
+            return (Lane::Inline, Box::pin(std::future::ready(Some(reply))));
         }
     };
-
     let id = req.id.unwrap_or(Value::Null);
+    let lane = lane_of(&req.method);
+    let share_epoch = match req.method.as_str() {
+        "stop_screen_share" => {
+            client.cancel_pending_screen_share_start();
+            0
+        }
+        "start_screen_share" => client.screen_share_start_epoch(),
+        _ => 0,
+    };
+    let client = Arc::clone(client);
+    let fut = async move { execute_rpc(id, req.method, req.params, &client, share_epoch).await };
+    (lane, Box::pin(fut))
+}
 
-    let method = req.method.as_str();
-    let params = req.params;
+#[cfg(test)]
+async fn dispatch_rpc(raw: &str, client: &Arc<LiveKitClient>) -> Option<String> {
+    prepare_rpc(raw, client).1.await
+}
+
+/// Per-connection executors of the [`Lane::Room`], [`Lane::Control`] and
+/// [`Lane::Detached`] requests. Their replies go to `replies`, which the connection
+/// loop writes to the socket together with the events.
+struct LaneRouter {
+    room: mpsc::UnboundedSender<RpcFuture>,
+    control: mpsc::UnboundedSender<RpcFuture>,
+    replies: mpsc::UnboundedSender<String>,
+}
+
+impl LaneRouter {
+    fn new(replies: mpsc::UnboundedSender<String>) -> Self {
+        Self {
+            room: spawn_ordered_lane("room", replies.clone()),
+            control: spawn_ordered_lane("control", replies.clone()),
+            replies,
+        }
+    }
+
+    fn submit(&self, lane: Lane, fut: RpcFuture) {
+        let queue = match lane {
+            Lane::Room => &self.room,
+            Lane::Control => &self.control,
+            Lane::Inline | Lane::Detached => {
+                let replies = self.replies.clone();
+                tokio::spawn(async move {
+                    if let Some(reply) = fut.await {
+                        let _ = replies.send(reply);
+                    }
+                });
+                return;
+            }
+        };
+        if queue.send(fut).is_err() {
+            error!(?lane, "IPC lane worker is gone; request dropped");
+        }
+    }
+}
+
+/// A worker that runs one request at a time, in order. Each request runs in its own
+/// task so a panic loses that reply only, never the lane. When the connection closes,
+/// the requests already queued still run (a queued `leave_room` must still leave).
+fn spawn_ordered_lane(name: &'static str, replies: mpsc::UnboundedSender<String>) -> mpsc::UnboundedSender<RpcFuture> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<RpcFuture>();
+    tokio::spawn(async move {
+        while let Some(fut) = rx.recv().await {
+            match tokio::spawn(fut).await {
+                Ok(Some(reply)) => {
+                    let _ = replies.send(reply);
+                }
+                Ok(None) => {}
+                Err(err) => error!(lane = name, error = %err, "IPC request task failed"),
+            }
+        }
+    });
+    tx
+}
+
+async fn execute_rpc(
+    id: Value,
+    method: String,
+    params: Value,
+    client: &LiveKitClient,
+    share_epoch: u64,
+) -> Option<String> {
+    let method = method.as_str();
     let outcome: Result<Value> = match method {
         "get_status" => serde_json::to_value(client.status()).map_err(Into::into),
         "join_room" => match parse_required::<JoinRoomParams>(method, params) {
@@ -496,7 +616,7 @@ async fn dispatch_rpc(raw: &str, client: &LiveKitClient) -> Option<String> {
             Ok(p) => {
                 let (cfg, audio_mode) = p.into_config();
                 client
-                    .start_screen_share(cfg, audio_mode)
+                    .start_screen_share(cfg, audio_mode, share_epoch)
                     .await
                     .map(|audio_active| json!({ "ok": true, "audio_active": audio_active }))
             }
@@ -568,7 +688,7 @@ mod tests {
         LiveKitClient::new(AudioMixer::new(48_000, 2)).0
     }
 
-    async fn call(client: &LiveKitClient, raw: Value) -> Value {
+    async fn call(client: &Arc<LiveKitClient>, raw: Value) -> Value {
         let resp = dispatch_rpc(&raw.to_string(), client)
             .await
             .expect("response");
@@ -861,6 +981,64 @@ mod tests {
             .contains("Not connected"));
     }
 
+    #[test]
+    fn slow_methods_leave_the_read_loop() {
+        for m in ["join_room", "leave_room", "set_audio_settings", "stop_screen_share"] {
+            assert_eq!(lane_of(m), Lane::Room, "{m}");
+        }
+        for m in ["set_mic_muted", "set_hidden_screen_shares"] {
+            assert_eq!(lane_of(m), Lane::Control, "{m}");
+        }
+        for m in ["start_screen_share", "list_devices", "list_capture_sources"] {
+            assert_eq!(lane_of(m), Lane::Detached, "{m}");
+        }
+        for m in ["get_status", "set_deafened", "get_input_level", "set_participant_volume", "nope"] {
+            assert_eq!(lane_of(m), Lane::Inline, "{m}");
+        }
+    }
+
+    fn gated(reply: &str) -> (tokio::sync::oneshot::Sender<()>, RpcFuture) {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let reply = reply.to_string();
+        (tx, Box::pin(async move {
+            let _ = rx.await;
+            Some(reply)
+        }))
+    }
+
+    #[tokio::test]
+    async fn ordered_lanes_keep_order_and_never_block_each_other() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let lanes = LaneRouter::new(tx);
+        let (open_join, join) = gated("join");
+        lanes.submit(Lane::Room, join);
+        lanes.submit(Lane::Room, Box::pin(std::future::ready(Some("leave".to_string()))));
+        lanes.submit(Lane::Control, Box::pin(std::future::ready(Some("mute".to_string()))));
+        lanes.submit(Lane::Detached, Box::pin(std::future::ready(Some("list".to_string()))));
+        macro_rules! next {
+            () => {
+                tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await.ok().flatten()
+            };
+        }
+        let mut early = vec![next!().unwrap(), next!().unwrap()];
+        early.sort();
+        assert_eq!(early, ["list", "mute"], "other lanes answer while the room lane waits");
+        open_join.send(()).unwrap();
+        assert_eq!(next!().as_deref(), Some("join"));
+        assert_eq!(next!().as_deref(), Some("leave"), "the room lane keeps its order");
+    }
+
+    #[tokio::test]
+    async fn stop_request_cancels_only_starts_that_arrived_before_it() {
+        let c = client();
+        let start_before = c.screen_share_start_epoch();
+        let _ = prepare_rpc(&json!({ "id": 1, "method": "stop_screen_share" }).to_string(), &c);
+        assert_ne!(c.screen_share_start_epoch(), start_before);
+        let start_after = c.screen_share_start_epoch();
+        let _ = prepare_rpc(&json!({ "id": 2, "method": "get_status" }).to_string(), &c);
+        assert_eq!(c.screen_share_start_epoch(), start_after);
+    }
+
     // --- Authentication over a real socket (ipc_auth.rs) -----------------------------------
 
     use crate::ipc_auth::{engine_proof, shell_proof, SUBPROTOCOL};
@@ -966,6 +1144,41 @@ mod tests {
         let (resp, ev) = if r.get("id").is_some() { (r, other) } else { (other, r) };
         assert_eq!(resp["result"], json!({ "ok": true }));
         assert_eq!(ev["params"]["event"], json!("deafened_changed"));
+        assert!(c.status().deafened);
+    }
+
+    /// N1 end to end: a `join_room` stuck on a server that never answers (like the
+    /// portal picker) does not stop deafen, the mic meter or the events.
+    #[tokio::test]
+    async fn a_stuck_join_does_not_freeze_the_connection() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = silent.accept().await {
+                held.push(sock);
+            }
+        });
+        let (addr, c) = spawn_server(IpcAuth::Insecure).await;
+        let mut ws = open(addr, false).await.unwrap();
+        let join = json!({ "id": 1, "method": "join_room", "params": { "url": format!("ws://{silent_addr}"), "token": "t" } });
+        ws.send(Message::Text(join.to_string().into())).await.unwrap();
+        let mut saw = (false, false, false);
+        ws.send(Message::Text(json!({ "id": 2, "method": "set_deafened", "params": { "deafened": true } }).to_string().into())).await.unwrap();
+        ws.send(Message::Text(json!({ "id": 3, "method": "get_input_level" }).to_string().into())).await.unwrap();
+        while let Some(v) = next_json(&mut ws).await {
+            match (v["id"].as_i64(), v["params"]["event"].as_str()) {
+                (Some(1), _) => panic!("the join should still be pending: {v}"),
+                (Some(2), _) => saw.0 = true,
+                (Some(3), _) => saw.1 = true,
+                (None, Some("deafened_changed")) => saw.2 = true,
+                _ => {}
+            }
+            if saw == (true, true, true) {
+                break;
+            }
+        }
+        assert_eq!(saw, (true, true, true), "deafen reply, meter reply and the event all arrived");
         assert!(c.status().deafened);
     }
 
