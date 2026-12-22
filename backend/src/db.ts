@@ -115,6 +115,32 @@ CREATE TABLE IF NOT EXISTS sticker_favorites (
   PRIMARY KEY (user_id, sticker_id)
 );
 
+-- Packs made in the "Stickers" activity: they reference existing stickers (anyone's), no files of their own.
+CREATE TABLE IF NOT EXISTS sticker_collections (
+  id         TEXT    PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  cover_id   TEXT    REFERENCES stickers(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sticker_collection_items (
+  collection_id TEXT    NOT NULL REFERENCES sticker_collections(id) ON DELETE CASCADE,
+  sticker_id    TEXT    NOT NULL REFERENCES stickers(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL,
+  PRIMARY KEY (collection_id, sticker_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sticker_collection_items_sticker ON sticker_collection_items(sticker_id);
+
+-- Created packs each person put in their sticker bar.
+CREATE TABLE IF NOT EXISTS sticker_bar_collections (
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  collection_id TEXT    NOT NULL REFERENCES sticker_collections(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL,
+  PRIMARY KEY (user_id, collection_id)
+);
+
 CREATE TABLE IF NOT EXISTS playlist_items (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   url        TEXT    NOT NULL,
@@ -215,6 +241,11 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!packCols.includes('personal')) db.exec('ALTER TABLE sticker_packs ADD COLUMN personal INTEGER NOT NULL DEFAULT 0');
   const stickerCols = (db.prepare('PRAGMA table_info(stickers)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!stickerCols.includes('name')) db.exec('ALTER TABLE stickers ADD COLUMN name TEXT');
+  // Gallery order (2.9): older rows have no date and sort by rowid.
+  if (!stickerCols.includes('created_at')) db.exec('ALTER TABLE stickers ADD COLUMN created_at INTEGER');
+  // Soft delete (2.9): a deleted personal sticker leaves the gallery and the created packs but stays,
+  // with its files, while someone still has it in favorites; it is purged when the last one goes.
+  if (!stickerCols.includes('deleted_at')) db.exec('ALTER TABLE stickers ADD COLUMN deleted_at INTEGER');
 
   for (const [name, def] of [
     ['edited_at', 'INTEGER'],

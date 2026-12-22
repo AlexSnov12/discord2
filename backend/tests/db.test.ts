@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { describe, it, expect } from 'vitest';
 import { createDatabase } from '../src/db.js';
 import { loadConfig } from '../src/config.js';
@@ -34,6 +38,35 @@ describe('SQLite schema', () => {
     db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id);
     expect((db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n).toBe(0);
     db.close();
+  });
+
+  it('creates the sticker activity tables and the soft-delete columns', () => {
+    const db = createDatabase(':memory:');
+    const names = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(['sticker_collections', 'sticker_collection_items', 'sticker_bar_collections']));
+    const cols = (db.prepare('PRAGMA table_info(stickers)').all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(['created_at', 'deleted_at']));
+    db.close();
+  });
+
+  it('adds the soft-delete columns to an existing stickers table (migration)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-db-'));
+    const path = join(dir, 'old.db');
+    try {
+      const old = new Database(path);
+      old.exec(`CREATE TABLE sticker_packs (id TEXT PRIMARY KEY, name TEXT NOT NULL, author TEXT, dir TEXT NOT NULL UNIQUE, user_id INTEGER, created_at INTEGER NOT NULL);
+        CREATE TABLE stickers (id TEXT PRIMARY KEY, pack_id TEXT NOT NULL, position INTEGER NOT NULL, file_name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, animated INTEGER NOT NULL DEFAULT 0, sound_file TEXT, sound_mime TEXT, sound_size INTEGER, sound_ms INTEGER);
+        INSERT INTO sticker_packs VALUES ('p', 'P', NULL, 'p', NULL, 1);
+        INSERT INTO stickers (id, pack_id, position, file_name, mime_type, size) VALUES ('s1', 'p', 0, 'a.webp', 'image/webp', 1);`);
+      old.close();
+      const db = createDatabase(path);
+      expect(db.prepare('SELECT id, name, created_at AS createdAt, deleted_at AS deletedAt FROM stickers').get()).toEqual({
+        id: 's1', name: null, createdAt: null, deletedAt: null,
+      });
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('does not re-seed channels when the database already has channels', () => {
