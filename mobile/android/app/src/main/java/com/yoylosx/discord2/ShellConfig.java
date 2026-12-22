@@ -7,7 +7,6 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import com.getcapacitor.CapConfig;
-import java.util.Locale;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -56,26 +55,6 @@ final class ShellConfig {
 
     static void clearServer(Context context) {
         prefs(context).edit().remove(KEY_SERVER).apply();
-    }
-
-    /**
-     * Normaliza lo que escribe la persona a un origen (`https://host[:puerto]`), o null si no vale. Sin esquema se
-     * supone https. HTTP solo se acepta para localhost/10.0.2.2 en builds de depuración (servidor de desarrollo).
-     */
-    static String normalizeOrigin(String input, boolean debuggable) {
-        if (input == null) return null;
-        String text = input.trim();
-        if (text.isEmpty()) return null;
-        if (!text.contains("://")) text = "https://" + text;
-        Uri uri = Uri.parse(text);
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost();
-        if (host == null || host.isEmpty() || uri.getUserInfo() != null) return null;
-        host = host.toLowerCase(Locale.ROOT);
-        boolean devHost = host.equals("localhost") || host.equals("127.0.0.1") || host.equals("10.0.2.2");
-        if (!scheme.equals("https") && !(scheme.equals("http") && debuggable && devHost)) return null;
-        int port = uri.getPort();
-        return scheme + "://" + host + (port > 0 ? ":" + port : "");
     }
 
     static boolean isDebuggable(Context context) {

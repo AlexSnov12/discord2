@@ -6,19 +6,16 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.net.HttpURLConnection;
-import java.net.URL;
 
 /**
  * Cascarón: qué servidor carga la app y cómo se cambia.
- * `Shell.getServer()` → {url, version}; `Shell.setServer({url})` comprueba que responde como un servidor de
- * Discord 2, lo guarda y recarga la app; `Shell.resetServer()` vuelve a la pantalla de elegir servidor;
+ * `Shell.getServer()` → {url, version}; `Shell.checkServer({url})` → {url: origen final tras redirecciones};
+ * `Shell.setServer({url})` comprueba que responde como un servidor de Discord 2, guarda el origen final y recarga;
+ * `Shell.resetServer()` vuelve a la pantalla de elegir servidor;
  * `Shell.minimize()` manda la app al fondo (el botón Atrás sin nada que cerrar).
  */
 @CapacitorPlugin(name = "Shell")
 public class ShellPlugin extends Plugin {
-
-    private static final int CHECK_TIMEOUT_MS = 8000;
 
     @PluginMethod
     public void getServer(PluginCall call) {
@@ -28,25 +25,19 @@ public class ShellPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /**
+     * Comprueba la dirección sin guardarla y devuelve {url}: el origen final tras las redirecciones, para avisar
+     * «Se usará …» cuando no coincide con lo escrito.
+     */
+    @PluginMethod
+    public void checkServer(PluginCall call) {
+        resolveInBackground(call, false);
+    }
+
+    /** Comprueba la dirección, guarda el origen final y recarga la app con él. */
     @PluginMethod
     public void setServer(PluginCall call) {
-        String origin = ShellConfig.normalizeOrigin(call.getString("url"), ShellConfig.isDebuggable(getContext()));
-        if (origin == null) {
-            call.reject("Escribe una dirección https válida, por ejemplo yo.ejemplo.com", "INVALID_URL");
-            return;
-        }
-        new Thread(() -> {
-            String problem = checkServer(origin);
-            if (problem != null) {
-                call.reject(problem, "UNREACHABLE");
-                return;
-            }
-            ShellConfig.setServer(getContext(), origin);
-            JSObject ret = new JSObject();
-            ret.put("url", origin);
-            call.resolve(ret);
-            reload();
-        }).start();
+        resolveInBackground(call, true);
     }
 
     @PluginMethod
@@ -63,22 +54,26 @@ public class ShellPlugin extends Plugin {
         call.resolve();
     }
 
-    /** null si `origin` contesta como un servidor de Discord 2 (`/api/auth/me` → 200 o 401). */
-    private static String checkServer(String origin) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(origin + "/api/auth/me").openConnection();
-            conn.setConnectTimeout(CHECK_TIMEOUT_MS);
-            conn.setReadTimeout(CHECK_TIMEOUT_MS);
-            conn.setInstanceFollowRedirects(false);
-            int code = conn.getResponseCode();
-            if (code == 200 || code == 401) return null;
-            return "El servidor respondió " + code + ": ¿es la dirección de Yo y los X?";
-        } catch (Exception e) {
-            return "No se pudo conectar con " + origin + " (" + e.getClass().getSimpleName() + ")";
-        } finally {
-            if (conn != null) conn.disconnect();
+    private void resolveInBackground(PluginCall call, boolean save) {
+        boolean debuggable = ShellConfig.isDebuggable(getContext());
+        String origin = ServerCheck.normalizeOrigin(call.getString("url"), debuggable);
+        if (origin == null) {
+            call.reject("Escribe una dirección https válida, por ejemplo yo.ejemplo.com", "INVALID_URL");
+            return;
         }
+        new Thread(() -> {
+            ServerCheck.Result result = ServerCheck.resolve(origin, ServerCheck.HTTP, debuggable);
+            if (result.error != null) {
+                call.reject(result.error, "UNREACHABLE");
+                return;
+            }
+            if (save) ShellConfig.setServer(getContext(), result.origin);
+            JSObject ret = new JSObject();
+            ret.put("url", result.origin);
+            ret.put("requested", origin);
+            call.resolve(ret);
+            if (save) reload();
+        }).start();
     }
 
     private void reload() {
