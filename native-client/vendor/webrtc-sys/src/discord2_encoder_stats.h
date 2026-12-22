@@ -32,6 +32,8 @@ struct Discord2EncoderStats {
 
 // Copies up to `max` live encoders into `out`; returns how many were copied.
 size_t discord2_encoder_stats_snapshot(struct Discord2EncoderStats* out, size_t max);
+// sizeof(Discord2EncoderStats), checked by the engine against its Rust mirror.
+size_t discord2_encoder_stats_size(void);
 
 }  // extern "C"
 

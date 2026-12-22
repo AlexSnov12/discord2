@@ -25,6 +25,10 @@ Discord2EncoderStats* Get(int slot) {
 
 }  // namespace
 
+extern "C" size_t discord2_encoder_stats_size(void) {
+  return sizeof(Discord2EncoderStats);
+}
+
 extern "C" size_t discord2_encoder_stats_snapshot(Discord2EncoderStats* out,
                                                   size_t max) {
   if (out == nullptr) {

@@ -37,12 +37,36 @@ pub struct EncoderCounters {
 
 extern "C" {
     fn discord2_encoder_stats_snapshot(out: *mut EncoderCounters, max: usize) -> usize;
+    fn discord2_encoder_stats_size() -> usize;
 }
 
 const MAX_ENCODERS: usize = 8;
 
+/// `true` when [`EncoderCounters`] has the size of the C struct. A field added on one
+/// side only would make the snapshot write past our slots (audit N17).
+fn layout_matches() -> bool {
+    // SAFETY: returns a constant, no arguments.
+    unsafe { discord2_encoder_stats_size() == std::mem::size_of::<EncoderCounters>() }
+}
+
 /// Live VAAPI encoders right now (empty without VAAPI).
 pub fn snapshot() -> Vec<EncoderCounters> {
+    static LAYOUT_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = *LAYOUT_OK.get_or_init(|| {
+        let ok = layout_matches();
+        if !ok {
+            tracing::error!(
+                rust = std::mem::size_of::<EncoderCounters>(),
+                // SAFETY: as in `layout_matches`.
+                c = unsafe { discord2_encoder_stats_size() },
+                "EncoderCounters does not match Discord2EncoderStats; encoder counters disabled"
+            );
+        }
+        ok
+    });
+    if !ok {
+        return Vec::new();
+    }
     let mut buf = [EncoderCounters::default(); MAX_ENCODERS];
     // SAFETY: `buf` holds MAX_ENCODERS #[repr(C)] slots of the C struct's layout and the
     // C side writes at most `max` of them under its own lock.
@@ -122,6 +146,14 @@ pub fn drop_fps(before: f64, after: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_mirror_matches_the_c_struct_size() {
+        assert!(
+            layout_matches(),
+            "update EncoderCounters together with Discord2EncoderStats (discord2_encoder_stats.h)"
+        );
+    }
 
     fn enc(id: u64, w: u32, h: u32, fin: u64, fout: u64, bytes: u64, qp: u64) -> EncoderCounters {
         EncoderCounters {
