@@ -12,8 +12,16 @@
 //! `RLIMIT_RTTIME` to be set; the callbacks block in `poll()` every period, far
 //! below that limit. Falls back to a high nice level, then gives up with a
 //! single warning. `DISCORD2_AUDIO_RT=0` disables it.
+//!
+//! Safety net (audit N4): a real-time thread that burns `RLIMIT_RTTIME` of CPU
+//! without sleeping gets `SIGXCPU` at the soft limit and `SIGKILL` at the hard
+//! one, which would take the whole engine down with no log. The soft limit is
+//! set below the hard one and a `SIGXCPU` handler drops every promoted thread
+//! back to `SCHED_OTHER` (the PulseAudio/JACK pattern); a watcher logs it.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Once;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -29,6 +37,26 @@ const HIGH_PRIORITY_NICE: i32 = -11;
 const RTKIT_BUS: &str = "org.freedesktop.RealtimeKit1";
 const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
 const RLIMIT_RTTIME: i32 = 15;
+/// `SIGXCPU` on x86_64 and aarch64 Linux.
+const SIGXCPU: i32 = 24;
+const SCHED_OTHER: i32 = 0;
+/// Soft `RLIMIT_RTTIME` as a fraction of the hard one: `SIGXCPU` (demote) comes
+/// well before `SIGKILL`.
+const SOFT_RTTIME_NUM: u64 = 4;
+const SOFT_RTTIME_DEN: u64 = 5;
+/// Promoted threads the `SIGXCPU` handler demotes (0 = free slot).
+const MAX_RT_THREADS: usize = 16;
+#[allow(clippy::declare_interior_mutable_const)]
+const FREE_SLOT: AtomicI32 = AtomicI32::new(0);
+static RT_TIDS: [AtomicI32; MAX_RT_THREADS] = [FREE_SLOT; MAX_RT_THREADS];
+/// Set by the signal handler, read and cleared by the watcher thread.
+static DEMOTED: AtomicBool = AtomicBool::new(false);
+static SIGXCPU_HANDLER: Once = Once::new();
+
+#[repr(C)]
+struct SchedParam {
+    sched_priority: i32,
+}
 
 #[repr(C)]
 struct Rlimit {
@@ -40,6 +68,8 @@ extern "C" {
     fn gettid() -> i32;
     fn getrlimit(resource: i32, rlim: *mut Rlimit) -> i32;
     fn setrlimit(resource: i32, rlim: *const Rlimit) -> i32;
+    fn signal(signum: i32, handler: usize) -> usize;
+    fn sched_setscheduler(pid: i32, policy: i32, param: *const SchedParam) -> i32;
 }
 
 fn enabled_by_env() -> bool {
@@ -96,10 +126,53 @@ fn make_realtime(tid: i32) -> Result<u32> {
         bail!("rtkit allows no real-time (max priority {max_priority}, rttime {max_rttime})");
     }
     limit_rttime(max_rttime as u64)?;
+    install_sigxcpu_handler();
     let priority = RT_PRIORITY.min(max_priority).max(1) as u32;
     p.method_call::<(), _, _, _>(RTKIT_BUS, "MakeThreadRealtime", (tid as u64, priority))
         .context("MakeThreadRealtime")?;
+    remember_rt_thread(tid);
     Ok(priority)
+}
+
+fn remember_rt_thread(tid: i32) {
+    for slot in &RT_TIDS {
+        if slot.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return;
+        }
+    }
+    warn!(tid, "Too many real-time audio threads to track for SIGXCPU demotion");
+}
+
+/// Async-signal-safe: only atomics and the `sched_setscheduler` syscall.
+extern "C" fn on_sigxcpu(_signum: i32) {
+    let param = SchedParam { sched_priority: 0 };
+    for slot in &RT_TIDS {
+        let tid = slot.load(Ordering::Acquire);
+        if tid != 0 {
+            // SAFETY: plain syscall on a TID we promoted; a stale TID just fails.
+            unsafe { sched_setscheduler(tid, SCHED_OTHER, &param) };
+        }
+    }
+    DEMOTED.store(true, Ordering::Release);
+}
+
+fn install_sigxcpu_handler() {
+    SIGXCPU_HANDLER.call_once(|| {
+        // SAFETY: `on_sigxcpu` is async-signal-safe; glibc `signal` keeps the handler
+        // installed (BSD semantics).
+        unsafe { signal(SIGXCPU, on_sigxcpu as extern "C" fn(i32) as usize) };
+        let _ = std::thread::Builder::new()
+            .name("audio-rt-watch".to_string())
+            .spawn(|| loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if DEMOTED.swap(false, Ordering::AcqRel) {
+                    warn!(
+                        "An audio thread used up its real-time CPU budget (SIGXCPU); \
+                         audio threads dropped to normal priority instead of the engine being killed"
+                    );
+                }
+            });
+    });
 }
 
 fn make_high_priority(tid: i32) -> Result<()> {
@@ -115,12 +188,48 @@ fn limit_rttime(max_usec: u64) -> Result<()> {
     if unsafe { getrlimit(RLIMIT_RTTIME, &mut current) } != 0 {
         bail!("getrlimit(RLIMIT_RTTIME) failed: {}", std::io::Error::last_os_error());
     }
-    if current.rlim_max <= max_usec && current.rlim_cur <= current.rlim_max {
+    let Some((rlim_cur, rlim_max)) = rttime_limits((current.rlim_cur, current.rlim_max), max_usec) else {
         return Ok(());
-    }
-    let limit = Rlimit { rlim_cur: max_usec, rlim_max: max_usec };
+    };
+    let limit = Rlimit { rlim_cur, rlim_max };
     if unsafe { setrlimit(RLIMIT_RTTIME, &limit) } != 0 {
         bail!("setrlimit(RLIMIT_RTTIME) failed: {}", std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// New `(soft, hard)` `RLIMIT_RTTIME` for rtkit's maximum `max_usec`, or `None` when the
+/// current limits already qualify: hard at most `max_usec` and soft clearly below hard,
+/// so `SIGXCPU` arrives before `SIGKILL`.
+fn rttime_limits((cur, max): (u64, u64), max_usec: u64) -> Option<(u64, u64)> {
+    let hard = max.min(max_usec).max(2);
+    let soft = (hard / SOFT_RTTIME_DEN * SOFT_RTTIME_NUM).max(1);
+    if max <= max_usec && cur <= soft {
+        return None;
+    }
+    Some((soft, hard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rttime_soft_limit_sits_below_the_hard_one() {
+        // Unlimited (the usual default) -> rtkit's 200 ms hard, 160 ms soft.
+        assert_eq!(rttime_limits((u64::MAX, u64::MAX), 200_000), Some((160_000, 200_000)));
+        // The old setting (soft == hard) is corrected.
+        assert_eq!(rttime_limits((200_000, 200_000), 200_000), Some((160_000, 200_000)));
+        // A stricter hard limit is kept and only the soft one is lowered.
+        assert_eq!(rttime_limits((100_000, 100_000), 200_000), Some((80_000, 100_000)));
+        // Already fine: left alone.
+        assert_eq!(rttime_limits((150_000, 200_000), 200_000), None);
+    }
+
+    #[test]
+    fn sigxcpu_handler_demotes_only_registered_threads_and_flags_it() {
+        // No registered thread: the handler only raises the flag.
+        on_sigxcpu(SIGXCPU);
+        assert!(DEMOTED.swap(false, Ordering::AcqRel));
+    }
 }
