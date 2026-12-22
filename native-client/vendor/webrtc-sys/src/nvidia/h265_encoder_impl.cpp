@@ -206,6 +206,11 @@ int32_t NvidiaH265EncoderImpl::Encode(
     ReportError();
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
   }
+  if (!encoder_->IsUsable()) {
+    // A teardown failed half-way: its buffers may be gone (Discord 2, patch 17).
+    ReportError();
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+  }
   if (!encoded_image_callback_) {
     RTC_LOG(LS_WARNING)
         << "InitEncode() has been called, but a callback function "

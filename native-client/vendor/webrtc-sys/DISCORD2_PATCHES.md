@@ -311,3 +311,23 @@ y `VAOn12 input totals` permite comprobar las entradas NV12 e I420 de cada
 instancia al cerrar. No cambia la carga de texturas mediante D3D12 ni la
 prioridad de los codificadores. `surface_upload_test.cpp` añade verificaciones
 de pitches independientes, formatos de imagen planares y datos de croma.
+
+17. **NVENC sessions released when a share stops (Juan Diego, `2796222`, plus fixes).**
+    The NVIDIA SDK sample code under `src/nvidia/NvCodec/NvCodec/NvEncoder/` is patched, so
+    re-vendoring it overwrites this: `NvEncoder.{h,cpp}`, `NvEncoderCuda.{h,cpp}` and the new
+    `nvenc_log.h`, plus `src/nvidia/{h264,h265}_encoder_impl.cpp`, `h264_encoder_impl.h` and
+    `nvenc_d3d11.{h,cpp}`.
+    - `DestroyEncoder()` returns whether the driver closed the session. Every release call is
+      checked, a failed `nvEncDestroyEncoder` is retried once, and `CloseSession()` refuses to
+      open a new session while the old one is alive (GeForce session limit).
+    - CUDA path: the session is destroyed with its context current, and the CUDA memory is
+      freed afterwards (upstream did it the other way round). Async EOS has its own event.
+    - A failed teardown marks the encoder unusable (`IsUsable()`): `Encode()` returns
+      `WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE` instead of touching released buffers.
+    - The teardown drain (pending frames + EOS) has one 1.5 s budget per encoder
+      (`kTeardownBudgetMs`) instead of 20 s per wait; on timeout the release goes on.
+    - If the session is still open in a destructor, it is logged and the NVENC library is not
+      unloaded under it.
+    - Logging goes through `NVENC_LOG` (`RTC_LOG` in the engine, so it reaches
+      `native-client.log`; stderr in the standalone test).
+    - Manual Windows-only test: `tests/nvenc_teardown_test.cpp` (see `tests/README.md`).

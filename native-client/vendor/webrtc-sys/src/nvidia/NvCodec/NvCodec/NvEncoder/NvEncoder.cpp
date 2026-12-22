@@ -10,6 +10,7 @@
  */
 
 #include "NvEncoder.h"
+#include "nvenc_log.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -31,8 +32,8 @@ static inline bool operator!=(const GUID& guid1, const GUID& guid2) {
 namespace {
 bool ReleaseSucceeded(const char* operation, NVENCSTATUS status) {
   if (status == NV_ENC_SUCCESS) return true;
-  std::cerr << "NVENC teardown: " << operation << " failed (status="
-            << status << ")" << std::endl;
+  NVENC_LOG(LS_WARNING) << "NVENC teardown: " << operation << " failed (status="
+                        << status << ")";
   return false;
 }
 }  // namespace
@@ -155,7 +156,14 @@ void NvEncoder::LoadNvEncApi() {
 }
 
 NvEncoder::~NvEncoder() {
-  DestroyHWEncoder();
+  if (!DestroyHWEncoder()) {
+    // Discord 2: the driver refused to close the session twice (DestroyEncoder
+    // already retried). Say so, and keep the NVENC library loaded: unloading it
+    // under a live session is worse than leaking one slot until the process exits.
+    NVENC_LOG(LS_ERROR) << "NVENC teardown: session still open when the encoder was "
+                           "destroyed; it stays reserved until the app restarts";
+    return;
+  }
   UnloadNvEncApi();
 }
 
@@ -522,7 +530,9 @@ bool NvEncoder::DestroyHWEncoder() {
   }
 
   if (!ReleaseSucceeded("destroy encoder", m_nvenc.nvEncDestroyEncoder(m_hEncoder))) {
-    // Keep the session handle and any failed resources for the next attempt.
+    // Keep the session handle and any failed resources for the next attempt,
+    // but never encode with it again: buffers and events may already be gone.
+    m_bEncoderInitialized = false;
     return false;
   }
 
@@ -543,8 +553,8 @@ bool NvEncoder::DestroyHWEncoder() {
   m_vRegisteredResources.clear();
   m_vRegisteredResourcesForReference.clear();
   m_lockedBitstream = nullptr;
-  std::clog << "NVENC session closed (device=" << m_eDeviceType << ", "
-            << m_nWidth << "x" << m_nHeight << ")" << std::endl;
+  NVENC_LOG(LS_INFO) << "NVENC session closed (device=" << m_eDeviceType << ", "
+                     << m_nWidth << "x" << m_nHeight << ")";
   return true;
 }
 
@@ -685,7 +695,7 @@ void NvEncoder::EndEncode(std::vector<std::vector<uint8_t>>& vPacket) {
   GetEncodedPacket(m_vBitstreamOutputBuffer, vPacket, false);
 #if defined(_WIN32)
   if (m_eosCompletionEvent &&
-      WaitForSingleObject(m_eosCompletionEvent, 20000) != WAIT_OBJECT_0) {
+      WaitForSingleObject(m_eosCompletionEvent, CompletionWaitMs()) != WAIT_OBJECT_0) {
     NVENC_THROW_ERROR("Timed out waiting for NVENC EOS", NV_ENC_ERR_GENERIC);
   }
 #endif
@@ -841,14 +851,31 @@ void NvEncoder::FlushEncoder() {
   if (m_initializeParams.enableEncodeAsync && !m_eosCompletionEvent && !m_bIsDX12Encode)
     return;
 #endif
-  // Flush before unregistering any resources, even when encoding failed.
+  // Flush before unregistering any resources, even when encoding failed. All the
+  // waits of this drain (pending frames + EOS) share one short budget, so a hung
+  // driver cannot hold "stop sharing" for 20 s per frame; on timeout the release
+  // goes on regardless.
+#if defined(_WIN32)
+  m_teardownDeadlineMs = GetTickCount64() + kTeardownBudgetMs;
+#endif
   try {
     std::vector<std::vector<uint8_t>> vPacket;
     EndEncode(vPacket);
   } catch (const std::exception& e) {
-    std::cerr << "NVENC teardown: drain failed: " << e.what() << std::endl;
+    NVENC_LOG(LS_WARNING) << "NVENC teardown: drain failed: " << e.what();
   }
+#if defined(_WIN32)
+  m_teardownDeadlineMs = 0;
+#endif
 }
+
+#if defined(_WIN32)
+unsigned long NvEncoder::CompletionWaitMs() const {
+  if (!m_teardownDeadlineMs) return 20000;
+  const unsigned long long now = GetTickCount64();
+  return now >= m_teardownDeadlineMs ? 0 : static_cast<unsigned long>(m_teardownDeadlineMs - now);
+}
+#endif
 
 void NvEncoder::UnregisterInputResources() {
   FlushEncoder();
@@ -887,8 +914,9 @@ void NvEncoder::WaitForCompletionEvent(int iEvent) {
   if (0U == sInitializeParams.enableEncodeAsync) {
     return;
   }
-  // wait for 20s which is infinite on terms of gpu time
-  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], 20000) != WAIT_OBJECT_0) {
+  // 20 s while encoding (infinite in GPU time); while closing, what is left of the
+  // teardown budget (CompletionWaitMs).
+  if (WaitForSingleObject(m_vpCompletionEvent[iEvent], CompletionWaitMs()) != WAIT_OBJECT_0) {
     NVENC_THROW_ERROR("Failed to encode frame", NV_ENC_ERR_GENERIC);
   }
 #endif

@@ -10,6 +10,7 @@
  */
 
 #include "NvEncoderCuda.h"
+#include "nvenc_log.h"
 
 NvEncoderCuda::NvEncoderCuda(CUcontext cuContext,
                              uint32_t nWidth,
@@ -41,7 +42,9 @@ NvEncoderCuda::NvEncoderCuda(CUcontext cuContext,
 }
 
 NvEncoderCuda::~NvEncoderCuda() {
-  DestroyEncoder();
+  if (!DestroyEncoder()) {
+    NVENC_LOG(LS_ERROR) << "NVENC teardown: CUDA encoder destroyed with its session still open";
+  }
 }
 
 void NvEncoderCuda::AllocateInputBuffers(int32_t numInputBuffers) {
@@ -97,8 +100,8 @@ bool NvEncoderCuda::DestroyEncoder() {
   // only free the CUDA memory after the driver has released the session.
   const auto status = cuCtxPushCurrent(m_cuContext);
   if (status != CUDA_SUCCESS) {
-    std::cerr << "NVENC teardown: cannot activate CUDA context (status="
-              << status << ")" << std::endl;
+    NVENC_LOG(LS_WARNING) << "NVENC teardown: cannot activate CUDA context (status="
+                          << status << ")";
     return false;
   }
   const bool closed = NvEncoder::DestroyEncoder();

@@ -306,14 +306,17 @@ bool NvidiaH264EncoderImpl::OpenSession(
     return true;
   } catch (const NVENCException& e) {
     RTC_LOG(LS_ERROR) << "Failed Initialize NvEncoder " << e.what();
-    std::cerr << "NVENC session initialization failed: " << e.what() << std::endl;
     return false;
   }
 }
 
 bool NvidiaH264EncoderImpl::CloseSession() {
   if (encoder_) {
-    if (!encoder_->DestroyEncoder()) return false;
+    if (!encoder_->DestroyEncoder()) {
+      // Kept for a later retry, but unusable: Encode() falls back to software.
+      RTC_LOG(LS_ERROR) << "NVENC session could not be closed; not opening another";
+      return false;
+    }
     encoder_.reset();
   }
   return true;
@@ -362,6 +365,11 @@ int32_t NvidiaH264EncoderImpl::Encode(
     if (dxgi_disabled_) return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
 #endif
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+  }
+  if (!encoder_->IsUsable()) {
+    // A teardown failed half-way: its buffers may be gone (Discord 2, patch 17).
+    ReportError();
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
   if (!encoded_image_callback_) {
     RTC_LOG(LS_WARNING)
@@ -604,7 +612,7 @@ void NvidiaH264EncoderImpl::SetRates(
 void NvidiaH264EncoderImpl::ReconfigureRates() {
   const uint32_t bps = configuration_.target_bps;
   const uint32_t fps = RoundFps(configuration_.max_frame_rate);
-  if (!encoder_ || (bps == applied_bps_ && fps == applied_fps_)) {
+  if (!encoder_ || !encoder_->IsUsable() || (bps == applied_bps_ && fps == applied_fps_)) {
     return;
   }
 

@@ -1,5 +1,9 @@
 // Windows-only teardown regression, using the real NvEncoder implementation
-// with a fake NVENC API. No GPU or NVIDIA session is needed.
+// with a fake NVENC API. No GPU or NVIDIA session is needed. Manual test: it is
+// not part of the cargo build nor of any CI job (see tests/README.md).
+// Checks must run in every build: never put side effects inside assert().
+#undef NDEBUG
+#define NVENC_TEARDOWN_STANDALONE_TEST
 #include <winsock2.h>
 #include <windows.h>
 #include <algorithm>
@@ -51,7 +55,8 @@ NVENCSTATUS NVENCAPI Encode(void*, NV_ENC_PIC_PARAMS* params) {
     eos_worker = std::thread([event] {
       Sleep(30);
       eos_finished = true;
-      assert(SetEvent(event));
+      const BOOL signalled = SetEvent(event);
+      assert(signalled);
     });
   } else {
     eos_finished = true;
@@ -138,10 +143,12 @@ int main() {
       params.enableEncodeAsync = async;
       params.encodeConfig = &config;
       encoder.CreateEncoder(&params);
-      assert(encoder.DestroyEncoder());
+      const bool closed = encoder.DestroyEncoder();
+      assert(closed);
       assert(eos_sent && sessions == 0 && events.empty());
       assert(destroy_calls == before + 2);
-      assert(encoder.DestroyEncoder());  // idempotent
+      const bool closed_again = encoder.DestroyEncoder();  // idempotent
+      assert(closed_again);
       assert(destroy_calls == before + 2);
     }
   }

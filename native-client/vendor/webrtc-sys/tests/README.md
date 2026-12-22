@@ -1,5 +1,9 @@
 # Cierre de sesiones NVENC en Windows
 
+**Test manual, solo para Windows.** No forma parte de `cargo test`, del build de
+`scripts/build-linux-desktop.sh` ni de ningún CI: hay que compilarlo y ejecutarlo
+a mano con Visual Studio, como se explica abajo.
+
 `nvenc_teardown_test.cpp` ejecuta la implementación de `NvEncoder` contra
 una API NVENC simulada. Comprueba el cierre síncrono y asíncrono, la espera
 del evento EOS, el reintento si el controlador rechaza la primera destrucción

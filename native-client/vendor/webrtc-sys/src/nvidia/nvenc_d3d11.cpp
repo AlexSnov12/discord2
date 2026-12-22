@@ -2,6 +2,8 @@
 #include <d3d11_4.h>
 #include <dxgi.h>
 
+#include "rtc_base/logging.h"
+
 namespace livekit_ffi {
 namespace {
 ID3D11Device* ValidateDevice(ID3D11Device* device) {
@@ -44,7 +46,9 @@ NvencD3D11::NvencD3D11(ID3D11Device* device, uint32_t width, uint32_t height)
 }
 
 NvencD3D11::~NvencD3D11() {
-  DestroyEncoder();
+  if (!DestroyEncoder()) {
+    RTC_LOG(LS_ERROR) << "NVENC teardown: D3D11 encoder destroyed with its session still open";
+  }
 }
 
 bool NvencD3D11::DestroyEncoder() {
