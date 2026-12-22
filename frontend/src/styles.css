@@ -3394,8 +3394,13 @@ body.is-queue-dragging * {
   color: var(--text-muted);
 }
 
+/* The cap lives on the frame, not the picture: a percentage max-width on the image is cyclic
+   inside this shrink-to-fit button, so the frame used to take the photo's natural width and
+   leave an empty strip (with border and shadow) to the right of it. */
 .chat-image-wrap {
   display: inline-block;
+  vertical-align: top;
+  max-width: min(420px, 100%);
   margin-top: 0.35rem;
   border-radius: 0;
   overflow: hidden;
@@ -3405,9 +3410,10 @@ body.is-queue-dragging * {
 
 .chat-image {
   display: block;
-  max-width: min(420px, 100%);
+  width: auto;
+  height: auto;
+  max-width: 100%;
   max-height: 320px;
-  object-fit: contain;
   background: var(--mx-asfalto);
 }
 
@@ -4235,8 +4241,11 @@ button.chat-image-wrap {
 }
 
 
-.chat-layout .chat-image {
+.chat-layout .chat-image-wrap {
   max-width: min(calc(420px * var(--chat-scale)), 100%);
+}
+
+.chat-layout .chat-image {
   max-height: calc(320px * var(--chat-scale));
 }
 
