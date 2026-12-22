@@ -34,10 +34,10 @@ import {
   type StickerGridSize,
 } from "../utils/stickerGridSize.js";
 import { StickerCreator } from "./StickerCreator.js";
-import { StickerCell } from "./StickerCell.js";
+import { StickerCell, StickerThumb } from "./StickerCell.js";
 
 export { StickerThumb } from "./StickerCell.js";
-import type { StickerInfo, StickerPack, User } from "../types/discord.js";
+import type { StickerCollection, StickerInfo, StickerPack, User } from "../types/discord.js";
 import { useWindowsUiVisible } from "../utils/windowVisibility.js";
 import { invalidateStickerSound } from "../utils/stickerSound.js";
 
@@ -74,6 +74,16 @@ function fetchPacks(): Promise<StickerPack[]> {
   return packsLoading;
 }
 
+/** Packs made in the Stickers activity that the user put in their bar (same caching as above). */
+let barCache: StickerCollection[] | null = null;
+
+function fetchBar(): Promise<StickerCollection[]> {
+  return api
+    .listStickerCollections(true)
+    .then((list) => (barCache = list))
+    .catch(() => barCache ?? []);
+}
+
 /** Warm metadata after login; media is loaded by thumbnails when they enter view. */
 export function preloadStickers(): void {
   void fetchPacks().catch(() => undefined);
@@ -84,12 +94,15 @@ export function preloadStickers(): void {
 export function resetStickerPacksCache(): void {
   packsCache = null;
   packsLoading = null;
+  barCache = null;
 }
 
 export const ALL_TAB_ID = "__all__";
 export const FAV_TAB_ID = "__fav__";
 export const MINE_TAB_ID = "__mine__";
 export const BASE_TAB_ID = "__base__";
+/** Tabs of the created packs in the bar are "col:<id>". */
+const COLLECTION_TAB_PREFIX = "col:";
 /** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
 export const ALL_PAGE_SIZE = 120;
 
@@ -126,6 +139,7 @@ export function StickerPicker({
   const thumbnailsActive = useWindowsUiVisible();
   const gridSize = useStickerGridSize(layout);
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
+  const [bar, setBar] = useState<StickerCollection[]>(() => barCache ?? []);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
   const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
   const [basePackId, setBasePackId] = useState<string>(ALL_TAB_ID);
@@ -153,7 +167,8 @@ export function StickerPicker({
         current === ALL_TAB_ID ||
         current === FAV_TAB_ID ||
         current === MINE_TAB_ID ||
-        current === BASE_TAB_ID
+        current === BASE_TAB_ID ||
+        current?.startsWith(COLLECTION_TAB_PREFIX)
           ? current
           : BASE_TAB_ID,
       );
@@ -170,6 +185,14 @@ export function StickerPicker({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchBar().then((list) => alive && setBar(list));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     void refreshStickerFavorites();
@@ -281,6 +304,9 @@ export function StickerPicker({
   const favSet = useMemo(() => new Set(favorites), [favorites]);
   const showMine = activeId === MINE_TAB_ID;
   const showBase = activeId === BASE_TAB_ID;
+  const shownCollection = activeId?.startsWith(COLLECTION_TAB_PREFIX)
+    ? (bar.find((c) => COLLECTION_TAB_PREFIX + c.id === activeId) ?? null)
+    : null;
   const basePacks = packs ?? [];
   const selectedBasePack = useMemo(() => {
     if (basePacks.length === 1) return basePacks[0]!;
@@ -318,11 +344,11 @@ export function StickerPicker({
   const favStickers = useMemo(() => {
     const byId = new Map<string, { sticker: StickerInfo; packName: string }>();
     for (const f of favInfos.values()) byId.set(f.id, { sticker: f, packName: f.packName });
-    for (const p of packs ?? [])
+    for (const p of [...(packs ?? []), ...bar])
       for (const sticker of p.stickers)
         byId.set(sticker.id, { sticker, packName: p.name });
     return favorites.flatMap((id) => byId.get(id) ?? []);
-  }, [packs, favorites, favInfos]);
+  }, [packs, bar, favorites, favInfos]);
   useEffect(() => {
     if (showMine) void loadMine();
   }, [showMine, loadMine]);
@@ -342,7 +368,13 @@ export function StickerPicker({
   };
 
   const handleDeleteMine = async () => {
-    if (!selectedMine || !window.confirm(`¿Borrar el sticker "${selectedMine.name ?? "Sticker"}" para todos?`)) return;
+    if (
+      !selectedMine ||
+      !window.confirm(
+        `¿Borrar «${selectedMine.name ?? "Sticker"}»? Se quitará de la galería y de los packs; quien lo tenga en favoritos lo conservará.`,
+      )
+    )
+      return;
     try {
       await api.deleteSticker(selectedMine.id);
       invalidateStickerSound(selectedMine.id);
@@ -475,6 +507,28 @@ export function StickerPicker({
           <Layers size={15} />
           <span>Stikers base</span>
         </button>
+        {bar.map((c) => {
+          const cover = c.stickers.find((st) => st.id === c.coverId) ?? c.stickers[0];
+          const id = COLLECTION_TAB_PREFIX + c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              role="tab"
+              aria-selected={activeId === id}
+              aria-label={`Pack ${c.name}`}
+              title={`${c.name} (${c.stickers.length})`}
+              className={`sticker-tab sticker-tab-cover ${activeId === id ? "active" : ""}`}
+              onClick={() => {
+                setActiveId(id);
+                setEditSounds(false);
+                setSelectedId(null);
+              }}
+            >
+              {cover ? <StickerThumb sticker={cover} active={thumbnailsActive} /> : <Layers size={15} />}
+            </button>
+          );
+        })}
         <button
           type="button"
           className="sticker-tab sticker-import"
@@ -594,7 +648,7 @@ export function StickerPicker({
             ) : mine.length === 0 ? (
               <p className="sticker-empty">
                 Aún no has creado stickers. Pulsa «Crear sticker» para hacer uno con tu imagen y, si quieres, un sonido.
-                Los demás solo lo ven cuando lo envías, y pueden guardarlo en sus favoritos.
+                Todos lo verán en la galería de «Creación de stickers» y podrán guardarlo en sus favoritos.
               </p>
             ) : (
               <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-mine">
@@ -636,6 +690,20 @@ export function StickerPicker({
             {editSounds && !selectedMine && (mine?.length ?? 0) > 0 && <small className="sticker-notice">Elige un sticker para editarlo</small>}
           </>
         )
+      ) : shownCollection ? (
+        <>
+          <div className="sticker-pack-header">
+            <span className="sticker-pack-name">{shownCollection.name}</span>
+            {shownCollection.username && <small>{shownCollection.username}</small>}
+          </div>
+          {shownCollection.stickers.length === 0 ? (
+            <p className="sticker-empty">Este pack se ha quedado vacío.</p>
+          ) : (
+            <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-collection">
+              {shownCollection.stickers.map((st) => renderCell(st, st.name ?? shownCollection.name, false))}
+            </div>
+          )}
+        </>
       ) : showFav ? (
         favStickers.length === 0 ? (
           <p className="sticker-empty">
