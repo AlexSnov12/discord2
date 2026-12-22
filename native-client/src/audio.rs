@@ -1034,44 +1034,84 @@ fn input_aec_enabled(params: &ThreadParams) -> bool {
 // Device selection & format negotiation
 // ---------------------------------------------------------------------------
 
-/// While alive, PipeWire's ALSA plugin connects newly opened `pipewire` PCMs
-/// to `node` (`PIPEWIRE_NODE`). Restores the previous value on drop.
-struct PipewireRoute {
-    previous: Option<std::ffi::OsString>,
+/// What to open for a requested device id.
+#[derive(Debug, PartialEq, Eq)]
+enum DeviceRoute<'a> {
+    /// A cpal device by name, or the default one (`None`).
+    Named(Option<&'a str>),
+    /// An ALSA PCM name with arguments, opened directly (Linux).
+    Pcm(String),
 }
 
-const PIPEWIRE_NODE_ENV: &str = "PIPEWIRE_NODE";
-
-impl PipewireRoute {
-    fn apply(node: &str) -> Self {
-        let previous = std::env::var_os(PIPEWIRE_NODE_ENV);
-        // The audio thread opens its streams one at a time; the variable only
-        // matters while the PCM is opened (cpal opens it while we hold this guard).
-        std::env::set_var(PIPEWIRE_NODE_ENV, node);
-        Self { previous }
-    }
-}
-
-impl Drop for PipewireRoute {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(v) => std::env::set_var(PIPEWIRE_NODE_ENV, v),
-            None => std::env::remove_var(PIPEWIRE_NODE_ENV),
-        }
-    }
-}
-
-/// Maps a requested device id to the cpal device to open: a `pw:<node>` id
-/// opens the ALSA `pipewire` PCM routed to that node (if the node is gone,
-/// PipeWire falls back to the default device). Other ids are cpal names.
-fn route_device(requested: Option<&str>) -> (Option<&str>, Option<PipewireRoute>) {
+/// Maps a requested device id to what to open: a `pw:<node>` id opens PipeWire's
+/// ALSA PCM with the node as its argument, `pipewire:NODE="<node>"` (if the node is
+/// gone, PipeWire falls back to the default device). Other ids are cpal names.
+///
+/// Audit N9: this used to set `PIPEWIRE_NODE` with `std::env::set_var` while
+/// libwebrtc, PipeWire and D-Bus threads were already running; `setenv` can move
+/// `environ` under a concurrent `getenv` and crash. The argument needs no global state.
+fn route_device(requested: Option<&str>) -> DeviceRoute<'_> {
     match crate::devices::pipewire_node(requested) {
-        Some(node) => (Some("pipewire"), Some(PipewireRoute::apply(node))),
+        Some(node) => match pipewire_pcm_name(node) {
+            Some(pcm) if cfg!(target_os = "linux") => DeviceRoute::Pcm(pcm),
+            // A name the ALSA argument syntax cannot quote: PipeWire's default device.
+            _ => DeviceRoute::Named(Some("pipewire")),
+        },
         None if requested.is_some_and(|r| r.starts_with(crate::devices::PIPEWIRE_ID_PREFIX)) => {
-            (None, None)
+            DeviceRoute::Named(None)
         }
-        None => (requested, None),
+        None => DeviceRoute::Named(requested),
     }
+}
+
+/// `pipewire:NODE="<node>"`, or `None` if `node` cannot go inside ALSA's quotes.
+fn pipewire_pcm_name(node: &str) -> Option<String> {
+    if node.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return None;
+    }
+    Some(format!("pipewire:NODE=\"{node}\""))
+}
+
+/// Opens the device `route` names for `dir`; `bool` = it is the requested one.
+fn open_routed_device(host: &cpal::Host, route: DeviceRoute<'_>, dir: Direction) -> Result<(cpal::Device, bool)> {
+    let kind = if dir == Direction::Input { "input" } else { "output" };
+    let requested = match route {
+        DeviceRoute::Named(requested) => requested,
+        #[cfg(target_os = "linux")]
+        DeviceRoute::Pcm(pcm) => {
+            let device = cpal::platform::alsa_device_with_pcm_name(pcm.clone());
+            let usable = match dir {
+                Direction::Input => device.default_input_config().is_ok(),
+                Direction::Output => device.default_output_config().is_ok(),
+            };
+            if usable {
+                return Ok((device, true));
+            }
+            warn!(pcm = %pcm, kind, "PipeWire ALSA PCM unavailable; using the default device");
+            return pick_routed_default(host, dir, kind).map(|(d, _)| (d, false));
+        }
+        #[cfg(not(target_os = "linux"))]
+        DeviceRoute::Pcm(_) => None,
+    };
+    match dir {
+        Direction::Input => {
+            let devices = host.input_devices().context("Failed to enumerate audio input devices")?;
+            pick_device(devices, host.default_input_device(), requested, kind)
+        }
+        Direction::Output => {
+            let devices = host.output_devices().context("Failed to enumerate audio output devices")?;
+            pick_device(devices, host.default_output_device(), requested, kind)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pick_routed_default(host: &cpal::Host, dir: Direction, kind: &str) -> Result<(cpal::Device, bool)> {
+    let default = match dir {
+        Direction::Input => host.default_input_device(),
+        Direction::Output => host.default_output_device(),
+    };
+    pick_device(std::iter::empty(), default, None, kind)
 }
 
 /// Picks the index of `requested` in `names` (exact match, then case-insensitive).
@@ -1222,13 +1262,10 @@ fn open_input_stream(
     health: Arc<StreamHealth>,
 ) -> Result<(cpal::Stream, String, bool)> {
     #[cfg(not(target_os = "windows"))]
-    let (requested, _route) = route_device(params.settings.input_device_id.as_deref());
+    let route = route_device(params.settings.input_device_id.as_deref());
     #[cfg(target_os = "windows")]
-    let requested = params.settings.input_device_id.as_deref();
-    let devices = host
-        .input_devices()
-        .context("Failed to enumerate audio input devices")?;
-    let (device, found) = pick_device(devices, host.default_input_device(), requested, "input")?;
+    let route = DeviceRoute::Named(params.settings.input_device_id.as_deref());
+    let (device, found) = open_routed_device(host, route, Direction::Input)?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-input".to_string());
@@ -1814,11 +1851,8 @@ fn open_output_stream(
     report_tx: std::sync::mpsc::SyncSender<IoReport>,
     health: Arc<StreamHealth>,
 ) -> Result<(cpal::Stream, String, bool)> {
-    let (requested, _route) = route_device(params.settings.output_device_id.as_deref());
-    let devices = host
-        .output_devices()
-        .context("Failed to enumerate audio output devices")?;
-    let (device, found) = pick_device(devices, host.default_output_device(), requested, "output")?;
+    let route = route_device(params.settings.output_device_id.as_deref());
+    let (device, found) = open_routed_device(host, route, Direction::Output)?;
     let name = device
         .name()
         .unwrap_or_else(|_| "unknown-output".to_string());
@@ -2290,19 +2324,29 @@ mod tests {
     }
 
     #[test]
-    fn pipewire_ids_route_through_the_pipewire_pcm() {
-        let (dev, route) = route_device(Some("pw:alsa_output.usb-G535"));
-        assert_eq!(dev, Some("pipewire"));
-        assert_eq!(std::env::var(PIPEWIRE_NODE_ENV).as_deref(), Ok("alsa_output.usb-G535"));
-        drop(route);
-        assert!(std::env::var_os(PIPEWIRE_NODE_ENV).is_none());
+    fn pipewire_ids_route_through_the_pipewire_pcm_argument() {
+        let route = route_device(Some("pw:alsa_output.usb-G535"));
+        if cfg!(target_os = "linux") {
+            assert_eq!(route, DeviceRoute::Pcm(r#"pipewire:NODE="alsa_output.usb-G535""#.to_string()));
+        }
+        // N9: the process environment is never touched.
+        assert!(std::env::var_os("PIPEWIRE_NODE").is_none());
         // Legacy ALSA names saved in the settings still open as before.
-        let (dev, route) = route_device(Some("front:CARD=Headset,DEV=0"));
-        assert_eq!(dev, Some("front:CARD=Headset,DEV=0"));
-        assert!(route.is_none());
-        let (dev, route) = route_device(Some("pw:"));
-        assert_eq!(dev, None);
-        assert!(route.is_none());
+        assert_eq!(
+            route_device(Some("front:CARD=Headset,DEV=0")),
+            DeviceRoute::Named(Some("front:CARD=Headset,DEV=0"))
+        );
+        assert_eq!(route_device(Some("pw:")), DeviceRoute::Named(None));
+        assert_eq!(route_device(None), DeviceRoute::Named(None));
+    }
+
+    #[test]
+    fn pipewire_node_names_that_alsa_cannot_quote_fall_back_to_the_default() {
+        assert_eq!(pipewire_pcm_name("bluez_output.AA_BB.1").as_deref(), Some(r#"pipewire:NODE="bluez_output.AA_BB.1""#));
+        assert_eq!(pipewire_pcm_name("odd,name=with:separators").as_deref(), Some(r#"pipewire:NODE="odd,name=with:separators""#));
+        assert_eq!(pipewire_pcm_name(r#"bad"quote"#), None);
+        assert_eq!(pipewire_pcm_name(r"bad\slash"), None);
+        assert_eq!(route_device(Some(r#"pw:bad"quote"#)), DeviceRoute::Named(Some("pipewire")));
     }
 
     fn drain(rx: &mut mpsc::Receiver<Vec<i16>>) -> Vec<Vec<i16>> {

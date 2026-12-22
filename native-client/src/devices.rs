@@ -6,8 +6,8 @@
 //! running we list its real nodes instead (`pw-dump`: `Audio/Sink` and
 //! `Audio/Source` with their `node.description`), give them ids of the form
 //! `pw:<node.name>`, and open them through the ALSA `pipewire` PCM with the
-//! `PIPEWIRE_NODE` environment variable naming the target node (honoured by
-//! PipeWire's ALSA plugin). Without PipeWire the ALSA list is filtered down to
+//! target node as its argument (`pipewire:NODE="<node.name>"`, audit N9: no
+//! `PIPEWIRE_NODE` environment variable). Without PipeWire the ALSA list is filtered down to
 //! one entry per card plus HDMI outputs, with readable labels.
 //!
 //! Windows (WASAPI) and macOS (CoreAudio) already report friendly names; they

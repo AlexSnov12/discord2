@@ -65,3 +65,6 @@ webrtc-sys = { path = "vendor/webrtc-sys" }
 livekit = { path = "vendor/livekit" }
 windows-capture = { path = "vendor/windows-capture" }
 libwebrtc = { path = "vendor/libwebrtc" }
+# cpal with a constructor for ALSA PCM names with arguments (`pipewire:NODE="…"`), so the
+# engine never calls setenv("PIPEWIRE_NODE") (audit N9). See vendor/cpal/DISCORD2_PATCHES.md.
+cpal = { path = "vendor/cpal" }
