@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppConfig } from './config.js';
 import { createLimiter, type Limiter } from './limiter.js';
+import { killGroup, spawnGroup } from './processGroup.js';
 import { sniffAudio, sniffImage, webpSize } from './stickerMedia.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR } from './ytdlp.js';
 
@@ -59,7 +59,7 @@ export function runProcess(
     const [bin, argv] = opts.nice > 0 ? ['nice', ['-n', String(opts.nice), cmd, ...args]] : [cmd, args];
     let child;
     try {
-      child = spawn(bin, argv, { stdio: ['ignore', 'pipe', 'ignore'] });
+      child = spawnGroup(bin, argv, { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve({ ok: false, reason: 'spawn', stdout: '' });
       return;
@@ -72,7 +72,8 @@ export function runProcess(
       settled = true;
       clearTimeout(timer);
       clearInterval(poll);
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      // The whole group: yt-dlp's ffmpeg must not outlive a timeout or a size cut.
+      if (!ok || (child.exitCode === null && child.signalCode === null)) killGroup(child);
       resolve({ ok, reason, stdout: out });
     };
     const timer = setTimeout(() => finish(false, 'timeout'), opts.timeoutMs);
@@ -82,7 +83,7 @@ export function runProcess(
         void folderBytes(dir).then((n) => n > maxBytes && finish(false, 'size'));
       }, 250);
     }
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
       if (out.length < 64 * 1024) out += chunk.toString('utf8');
     });
     child.once('error', () => finish(false, 'spawn'));

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
@@ -13,6 +12,7 @@ import { requireAuth, visibleName } from '../auth.js';
 import { absoluteAvatarUrl, NekoLogins } from '../neko.js';
 import { isPublicFetchUrl, isSafeServerFetchUrl, isTikTokUrl, validateMediaUrl } from '../urls.js';
 import { cookieArgs, NO_GENERIC_EXTRACTOR, runYtDlp } from '../ytdlp.js';
+import { killGroup, spawnGroup } from '../processGroup.js';
 
 const FIRST_BYTE_TIMEOUT_MS = 30_000;
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -184,7 +184,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
       }
 
       activeAudioStreams++;
-      const child = spawn(
+      const child = spawnGroup(
         config.ytDlpPath,
         [
           ...cookieArgs(config),
@@ -208,7 +208,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
         if (released) return;
         released = true;
         activeAudioStreams--;
-        if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+        killGroup(child);
       };
       child.once('close', release);
       request.raw.once('close', release);
@@ -219,8 +219,8 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
           clearTimeout(timer);
           resolve(value);
         };
-        child.stdout.once('data', (chunk: Buffer) => {
-          child.stdout.pause();
+        child.stdout!.once('data', (chunk: Buffer) => {
+          child.stdout!.pause();
           done(chunk);
         });
         child.once('error', () => done(null));
@@ -235,7 +235,7 @@ export function registerMediaRoutes(app: FastifyInstance, db: DB, config: AppCon
 
       const out = new PassThrough();
       out.write(first);
-      child.stdout.pipe(out);
+      child.stdout!.pipe(out);
       return reply
         .header('content-type', sniffAudioType(first))
         .header('cache-control', 'no-store')

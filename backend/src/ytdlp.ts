@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
 import type { AppConfig } from './config.js';
 import { createLimiter, type Limiter } from './limiter.js';
+import { killGroup, spawnGroup } from './processGroup.js';
 
 /**
  * For links that come from users: only yt-dlp's site-specific extractors, never the
@@ -49,7 +49,7 @@ function spawnYtDlp(
   opts: { timeoutMs: number; maxBytes: number },
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = spawn(config.ytDlpPath, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawnGroup(config.ytDlpPath, args, { stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks: Buffer[] = [];
     let total = 0;
     let overflow = false;
@@ -58,11 +58,12 @@ function spawnYtDlp(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+      // The whole group, so a download's ffmpeg does not outlive yt-dlp.
+      if (value === null || child.exitCode === null) killGroup(child);
       resolve(value);
     };
     const timer = setTimeout(() => finish(null), opts.timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
       total += chunk.length;
       if (total > opts.maxBytes) {
         overflow = true;
