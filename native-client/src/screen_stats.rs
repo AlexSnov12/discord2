@@ -494,7 +494,9 @@ pub async fn run_screen_share_stats(
     track: LocalVideoTrack,
     mut adapt: Option<(ResolutionAdapter, ResolutionCap)>,
     encoder: EncoderChoice,
+    mut on_fallback: impl FnMut(crate::encoder_fallback::FallbackChange) + Send,
 ) {
+    let mut fallback = crate::encoder_fallback::FallbackTracker::default();
     info!(
         codec = %encoder.codec,
         backend = %encoder.backend,
@@ -535,6 +537,12 @@ pub async fn run_screen_share_stats(
         };
         let now = tokio::time::Instant::now();
         let mut snap = snapshot_from_stats(&stats);
+        // P2: the encoder WebRTC really runs (`encoder=`) against the one we asked for.
+        if let Some(change) =
+            fallback.update(encoder.hardware, snap.layers.iter().map(|l| l.encoder.as_str()))
+        {
+            on_fallback(change);
+        }
         snap.encoders = crate::encoder_stats::snapshot();
         if let Some(tr) = snap.transport.as_ref() {
             if last_transport.as_ref() != Some(tr) {

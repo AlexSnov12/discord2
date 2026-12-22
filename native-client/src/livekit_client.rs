@@ -89,6 +89,10 @@ pub enum MediaEvent {
     /// The engine lost, re-opened or switched an audio device (`kind`: input/output;
     /// `state`: lost/reopened/switched; `device_id`: UI id in use, `None` = default).
     AudioDeviceChanged { kind: String, state: String, device_id: Option<String> },
+    /// The hardware screen-share encoder fell back to software on `software_layers` of
+    /// `layers` simulcast layers (`encoder` = libwebrtc's implementation name); `limited`
+    /// = the share was lowered to the software budget (720p30, no mid layer).
+    ScreenShareEncoderFallback { encoder: String, software_layers: u32, layers: u32, limited: bool },
     Error { message: String },
 }
 
@@ -988,10 +992,12 @@ impl LiveKitClient {
             config.rest.clone(),
             !config.preview_frames,
         ));
+        let on_fallback = encoder_fallback_handler(self.events_tx.clone());
         let stats_task = tokio::spawn(crate::screen_stats::run_screen_share_stats(
             local_video_track,
             adapt,
             encoder_choice(encoder),
+            on_fallback,
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
@@ -1603,6 +1609,35 @@ fn clamp_config_for_software(config: &CaptureConfig, limit: (u32, u32, u32)) -> 
     clamped.fps = fps;
     clamped.bitrate_bps = bitrate_bps;
     clamped
+}
+
+/// Reaction to a hardware encoder falling back to software (P2/P7), called by the
+/// screen-share stats loop: one clear warning, normal process priority and an event
+/// for the UI.
+fn encoder_fallback_handler(
+    events_tx: broadcast::Sender<MediaEvent>,
+) -> impl FnMut(crate::encoder_fallback::FallbackChange) + Send + 'static {
+    use crate::encoder_fallback::FallbackChange;
+    move |change| match change {
+        FallbackChange::Started { implementation, software, total } => {
+            warn!(
+                encoder = %implementation,
+                software_layers = software,
+                layers = total,
+                "Hardware encoder fell back to software (CPU)"
+            );
+            crate::gpu::set_sharing_priority(true, true);
+            let _ = events_tx.send(MediaEvent::ScreenShareEncoderFallback {
+                encoder: implementation,
+                software_layers: software as u32,
+                layers: total as u32,
+                limited: false,
+            });
+        }
+        FallbackChange::Recovered { implementation } => {
+            info!(encoder = %implementation, "Hardware encoder is back");
+        }
+    }
 }
 
 /// Codec + encoder backend for screen shares.

@@ -15,6 +15,7 @@ mod audio_rt;
 mod audio_stats;
 mod capture;
 mod devices;
+mod encoder_fallback;
 mod encoder_stats;
 mod gpu;
 mod ipc;

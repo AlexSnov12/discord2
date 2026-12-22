@@ -701,6 +701,24 @@ mod tests {
         assert_eq!(v, json!({ "event": "error", "data": { "message": "x" } }));
     }
 
+    #[test]
+    fn serializes_encoder_fallback_event() {
+        let v = serde_json::to_value(MediaEvent::ScreenShareEncoderFallback {
+            encoder: "SimulcastEncoderAdapter (NVENC, NVENC, OpenH264)".into(),
+            software_layers: 1,
+            layers: 3,
+            limited: true,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({ "event": "screen_share_encoder_fallback", "data": {
+                "encoder": "SimulcastEncoderAdapter (NVENC, NVENC, OpenH264)",
+                "software_layers": 1, "layers": 3, "limited": true
+            } })
+        );
+    }
+
     #[tokio::test]
     async fn get_status_reflects_deafen_and_mute() {
         let c = client();
