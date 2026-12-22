@@ -79,6 +79,8 @@ export interface PresenceUser {
   role: AuthUser['role'];
   avatarUrl: string | null;
   voiceChannelId: number | null;
+  /** Unido a la reproducción de la playlist en alguna de sus pestañas. */
+  playlistListening: boolean;
 }
 
 interface Client {
@@ -87,6 +89,8 @@ interface Client {
   /** Login session the socket was opened with; closing that session closes the socket. */
   sessionId: string;
   voiceChannelId: number | null;
+  /** Unido a la reproducción compartida de la playlist (solo estado vivo, no se guarda). */
+  playlistListening: boolean;
   alive: boolean;
   rateWindowStart: number;
   rateCount: number;
@@ -516,6 +520,7 @@ export function attachWebSocketHub(
       const existing = byUser.get(c.user.id);
       if (existing) {
         existing.voiceChannelId ??= c.voiceChannelId;
+        existing.playlistListening ||= c.playlistListening;
       } else {
         byUser.set(c.user.id, {
           id: c.user.id,
@@ -523,6 +528,7 @@ export function attachWebSocketHub(
           role: c.user.role,
           avatarUrl: avatarOfUser(c.user.id),
           voiceChannelId: c.voiceChannelId,
+          playlistListening: c.playlistListening,
         });
       }
     }
@@ -777,6 +783,14 @@ export function attachWebSocketHub(
 
     'voice:leave': (client) => {
       client.voiceChannelId = null;
+      broadcastPresence();
+    },
+
+    /** Quien se une o se desconecta de la reproducción de la playlist (para «Escuchando»). */
+    'playlist:listening': (client, msg) => {
+      if (typeof msg.listening !== 'boolean') throw new HubError('BAD_REQUEST', 'listening must be a boolean');
+      if (client.playlistListening === msg.listening) return;
+      client.playlistListening = msg.listening;
       broadcastPresence();
     },
 
@@ -1197,6 +1211,7 @@ export function attachWebSocketHub(
       user,
       sessionId: session.sessionId,
       voiceChannelId: null,
+      playlistListening: false,
       alive: true,
       rateWindowStart: Date.now(),
       rateCount: 0,

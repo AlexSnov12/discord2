@@ -654,6 +654,59 @@ describe('WebSocket hub', () => {
     expect(left).toBeDefined();
   });
 
+  describe('playlist:listening', () => {
+    type P = { username: string; playlistListening: boolean };
+    const listening = (m: Msg) =>
+      (m.users as P[]).filter((u) => u.playlistListening).map((u) => u.username);
+
+    it('marks the user as listening in presence and back', async () => {
+      const ana = await connectReady(anaCookie);
+      const on = await ana.request(
+        { type: 'playlist:listening', listening: true },
+        (m) => m.type === 'presence:state' && listening(m).includes('ana'),
+      );
+      expect((on.users as P[]).find((u) => u.username === 'ana')?.playlistListening).toBe(true);
+      const off = await ana.request(
+        { type: 'playlist:listening', listening: false },
+        (m) => m.type === 'presence:state' && listening(m).length === 0,
+      );
+      expect(off).toBeDefined();
+    });
+
+    it('only rebroadcasts presence when the value changes, and rejects non-booleans', async () => {
+      const ana = await connectReady(anaCookie);
+      await ana.request(
+        { type: 'playlist:listening', listening: true },
+        (m) => m.type === 'presence:state' && listening(m).includes('ana'),
+      );
+      const mark = ana.messages.length;
+      ana.send({ type: 'playlist:listening', listening: true });
+      const bad = await ana.request({ type: 'playlist:listening', listening: 'yes' }, (m) => m.type === 'error');
+      expect(bad.code).toBe('BAD_REQUEST');
+      await ana.request({ type: 'ping' }, (m) => m.type === 'pong');
+      expect(ana.messages.slice(mark).some((m) => m.type === 'presence:state')).toBe(false);
+    });
+
+    it('counts several tabs of the same user once and drops them on disconnect', async () => {
+      const ana = await connectReady(anaCookie);
+      const betoTab1 = await connectReady(betoCookie);
+      const betoTab2 = await connectReady(betoCookie);
+      betoTab1.send({ type: 'playlist:listening', listening: true });
+      const both = await ana.next((m) => m.type === 'presence:state' && listening(m).includes('beto'));
+      expect((both.users as P[]).filter((u) => u.username === 'beto')).toHaveLength(1);
+      expect(listening(both)).toEqual(['beto']);
+
+      // La otra pestaña sigue sin escuchar; cerrar la que escuchaba lo quita de la lista.
+      const mark = ana.messages.length;
+      betoTab1.close();
+      await betoTab1.closed;
+      const after = await ana.next((m) => m.type === 'presence:state', mark);
+      expect(listening(after)).toEqual([]);
+      expect((after.users as P[]).map((u) => u.username)).toContain('beto');
+      betoTab2.close();
+    });
+  });
+
   it('notifies clients when an admin changes channels over REST', async () => {
     const beto = await connectReady(betoCookie);
     const mark = beto.messages.length;

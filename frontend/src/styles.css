@@ -5264,3 +5264,65 @@ textarea.message-edit-input {
   background: var(--mx-directo-suave);
   box-shadow: inset 0 -2px 0 var(--mx-directo);
 }
+
+/* --- Playlist › «Escuchando · N» (presencia playlistListening) ---------------------------- */
+.playlist-listeners {
+  position: relative;
+}
+
+.playlist-listeners-count {
+  min-width: 1.4em;
+  padding: 0 0.3rem;
+  font: 400 var(--mx-text-xs) / 1.5 var(--mx-font-mono);
+  text-align: center;
+  color: var(--mx-cartel);
+  background: var(--mx-cinta);
+  border-radius: var(--mx-radius);
+}
+
+.playlist-listeners-panel {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 30;
+  width: min(240px, calc(100vw - 1.5rem));
+  max-height: min(320px, calc(100dvh - 8rem));
+  overflow-y: auto;
+  padding: 0.6rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+}
+
+.playlist-listeners-title {
+  margin: 0 0 0.45rem;
+  font: 400 var(--mx-text-sm) / 1.2 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--mx-cartel);
+}
+
+.playlist-listeners-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.playlist-listeners-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.playlist-listeners-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mx-text-sm);
+  color: var(--mx-tiza);
+}

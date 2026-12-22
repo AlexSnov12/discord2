@@ -41,7 +41,12 @@ import {
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { DEFAULT_ASPECT, useMiniPlayerGeometry } from '../utils/miniPlayerGeometry.js';
-import { useTopLayerWhileFullscreen } from '../utils/useTopLayerWhileFullscreen.js';
+import {
+  fullscreenPortalHost,
+  useFullscreenElement,
+  useTopLayerWhileFullscreen,
+} from '../utils/useTopLayerWhileFullscreen.js';
+import { createPortal } from 'react-dom';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -52,7 +57,8 @@ import { StickerPicker } from './StickerPicker.js';
 import { StreamReactionButton } from './StreamReactions.js';
 import { useCooldownSeconds } from './StickerReactionLayer.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
-import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview, User } from '../types/discord.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState, PresenceUser, SpotifyPreview, User } from '../types/discord.js';
+import { PlaylistListeners } from './PlaylistListeners.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
@@ -90,6 +96,8 @@ interface PlaylistPanelProps {
   background?: boolean;
   /** Pide volver a la vista Playlist (botón de la barra en segundo plano). */
   onOpen?: () => void;
+  /** Quién está unido ahora a la reproducción (presencia `playlistListening`). */
+  listeners?: PresenceUser[];
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
   reactionLayer?: ReactNode;
   /** Sticker reactions on the video (only while in a voice channel). */
@@ -175,6 +183,7 @@ export function PlaylistPanel({
   onLeave,
   background = false,
   onOpen,
+  listeners,
   reactionLayer,
   reactions,
 }: PlaylistPanelProps) {
@@ -700,7 +709,12 @@ export function PlaylistPanel({
   });
   const miniStyle = miniActive ? mini.style : undefined;
   // Por encima de cualquier otra pantalla completa (voz, cine, Neko, pizarrón): top layer.
-  useTopLayerWhileFullscreen(miniActive, [sectionRef, miniBarRef]);
+  // Sobre otra pantalla completa (voz, cine, Neko, pizarrón): la barra se monta dentro de ese
+  // elemento (lo único interactivo para Blink) y vídeo y barra suben a la top layer. El vídeo
+  // no se mueve: solo la barra, que no tiene medio que recargar.
+  const fullscreenElement = useFullscreenElement();
+  const miniPortalHost = miniActive ? fullscreenPortalHost(fullscreenElement, sectionRef.current) : null;
+  useTopLayerWhileFullscreen(miniActive, [sectionRef, miniBarRef], miniPortalHost);
 
   const handleReactivate = () => {
     if (relayError) {
@@ -726,6 +740,56 @@ export function PlaylistPanel({
     }
   };
 
+  const miniBarNode = (
+    <div
+      ref={miniBarRef}
+      className={`playlist-mini-player${mini.dragging ? ' is-dragging' : ''}`}
+      role="region"
+      aria-label="Mini reproductor de la playlist"
+      style={miniStyle}
+      title="Arrastra para mover"
+      {...mini.moveHandlers}
+    >
+      {/* Tirador de tamaño en la esquina superior izquierda del vídeo (conserva la proporción). */}
+      <div
+        className="playlist-mini-resize"
+        role="slider"
+        tabIndex={0}
+        aria-label="Tamaño del mini reproductor"
+        aria-valuemin={mini.widthBounds.min}
+        aria-valuemax={mini.widthBounds.max}
+        aria-valuenow={mini.geometry.w}
+        aria-valuetext={`${mini.geometry.w} píxeles de ancho`}
+        title="Arrastra o usa las flechas para cambiar el tamaño"
+        {...mini.resizeHandlers}
+      >
+        <MoveDiagonal2 size={14} aria-hidden="true" />
+      </div>
+      <GripHorizontal size={16} className="playlist-mini-grip" aria-hidden="true" />
+      <span className="playlist-mini-player-title" title={currentItem?.title ?? undefined}>
+        {currentItem?.title}
+      </span>
+      <button
+        type="button"
+        className="icon-btn-sm"
+        aria-label="Volver a la playlist"
+        title="Volver a la playlist"
+        onClick={() => onOpen?.()}
+      >
+        <Maximize2 size={16} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn-sm"
+        aria-label="Ocultar vídeo (la música sigue)"
+        title="Ocultar vídeo (la música sigue)"
+        onClick={() => setMiniHidden(true)}
+      >
+        <EyeOff size={16} />
+      </button>
+    </div>
+  );
+
   return (
     <>
     <section
@@ -746,6 +810,12 @@ export function PlaylistPanel({
         </div>
 
         <div className="stage-actions">
+          {listeners && (
+            <>
+              <PlaylistListeners listeners={listeners} />
+              <span className="toolbar-sep" aria-hidden="true" />
+            </>
+          )}
           <label className="switch-field" title="El servidor reproduce solo el audio, sin anuncios">
             <input
               type="checkbox"
@@ -1236,56 +1306,9 @@ export function PlaylistPanel({
     </section>
 
     {/* Controles del mini reproductor: hermanos de la sección, que sigue inert (así un clic en
-        el vídeo no lo pausa solo aquí y no se pierde la sincronía con la sala). */}
-    {miniActive && (
-      <div
-        ref={miniBarRef}
-        className={`playlist-mini-player${mini.dragging ? ' is-dragging' : ''}`}
-        role="region"
-        aria-label="Mini reproductor de la playlist"
-        style={miniStyle}
-        title="Arrastra para mover"
-        {...mini.moveHandlers}
-      >
-        {/* Tirador de tamaño en la esquina superior izquierda del vídeo (conserva la proporción). */}
-        <div
-          className="playlist-mini-resize"
-          role="slider"
-          tabIndex={0}
-          aria-label="Tamaño del mini reproductor"
-          aria-valuemin={mini.widthBounds.min}
-          aria-valuemax={mini.widthBounds.max}
-          aria-valuenow={mini.geometry.w}
-          aria-valuetext={`${mini.geometry.w} píxeles de ancho`}
-          title="Arrastra o usa las flechas para cambiar el tamaño"
-          {...mini.resizeHandlers}
-        >
-          <MoveDiagonal2 size={14} aria-hidden="true" />
-        </div>
-        <GripHorizontal size={16} className="playlist-mini-grip" aria-hidden="true" />
-        <span className="playlist-mini-player-title" title={currentItem?.title ?? undefined}>
-          {currentItem?.title}
-        </span>
-        <button
-          type="button"
-          className="icon-btn-sm"
-          aria-label="Volver a la playlist"
-          title="Volver a la playlist"
-          onClick={() => onOpen?.()}
-        >
-          <Maximize2 size={16} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn-sm"
-          aria-label="Ocultar vídeo (la música sigue)"
-          title="Ocultar vídeo (la música sigue)"
-          onClick={() => setMiniHidden(true)}
-        >
-          <EyeOff size={16} />
-        </button>
-      </div>
-    )}
+        el vídeo no lo pausa solo aquí y no se pierde la sincronía con la sala). Sobre otra
+        pantalla completa se montan DENTRO de ese elemento: Blink deja inert todo lo demás. */}
+    {miniActive && (miniPortalHost ? createPortal(miniBarNode, miniPortalHost) : miniBarNode)}
 
     {/* Barra en segundo plano: hermana de la sección (fuera del contenedor oculto). */}
     {background && joined && (

@@ -459,10 +459,13 @@ describe('Mini reproductor de la playlist', () => {
       const fs = otherStage();
       setFullscreen(fs);
 
+      // La barra se vuelve a montar dentro del elemento a pantalla completa (otro nodo).
+      const fsBar = miniRegion() as HTMLElement;
+      expect(fsBar).not.toBe(bar);
       expect(stage).toHaveAttribute('popover', 'manual');
-      expect(bar).toHaveAttribute('popover', 'manual');
+      expect(fsBar).toHaveAttribute('popover', 'manual');
       // Orden de apertura = orden de apilado: la barra (con el tirador) queda encima del vídeo.
-      expect(topLayer).toEqual([stage, bar]);
+      expect(topLayer).toEqual([stage, fsBar]);
       expect(stage).toHaveClass('is-mini');
       expect(geom(stage)).toEqual(before);
       expect(container.querySelector('iframe')).toBe(iframe);
@@ -474,7 +477,10 @@ describe('Mini reproductor de la playlist', () => {
 
       expect(topLayer).toEqual([]);
       expect(stage).not.toHaveAttribute('popover');
-      expect(bar).not.toHaveAttribute('popover');
+      const backBar = miniRegion() as HTMLElement;
+      expect(fs.contains(backBar)).toBe(false);
+      expect(backBar.parentElement).toBe(stage.parentElement);
+      expect(backBar).not.toHaveAttribute('popover');
       expect(stage).toHaveClass('is-mini');
       expect(geom(stage)).toEqual(before);
       expect(container.querySelector('iframe')).toBe(iframe);
@@ -520,6 +526,60 @@ describe('Mini reproductor de la playlist', () => {
       expect(section(container)).not.toHaveAttribute('popover');
       expect(section(container)).not.toHaveClass('is-mini');
       fs.remove();
+    });
+
+    it('la barra y el tirador quedan dentro del elemento a pantalla completa y fuera de todo inert', async () => {
+      // Blink deja inert todo lo que no desciende del elemento a pantalla completa, aunque
+      // esté en la top layer: la barra tiene que vivir dentro para recibir clics.
+      const { container } = render(<Harness playlist={ytPlaylist} />);
+      join();
+      await waitFor(() => expect(ytPlayers).toHaveLength(1));
+      const iframe = ytPlayers[0]!.iframe;
+      goToChat();
+      const fs = otherStage();
+      setFullscreen(fs);
+
+      const bar = miniRegion() as HTMLElement;
+      const handle = screen.getByRole('slider', { name: /tamaño del mini reproductor/i });
+      expect(fs.contains(bar)).toBe(true);
+      expect(fs.contains(handle)).toBe(true);
+      expect(bar.closest('[inert]')).toBeNull();
+      expect(handle.closest('[inert]')).toBeNull();
+      for (const button of within(bar).getAllByRole('button')) {
+        expect(fs.contains(button)).toBe(true);
+      }
+      // El vídeo no se movió: sigue en su sección (inert a propósito) y es el mismo iframe.
+      const stage = section(container);
+      expect(fs.contains(stage)).toBe(false);
+      expect(stage.contains(iframe)).toBe(true);
+      expect(container.querySelector('iframe')).toBe(iframe);
+      expect(ytPlayers).toHaveLength(1);
+
+      // Y responde: arrastrar, redimensionar y los botones.
+      fireEvent.pointerDown(bar, { pointerId: 1, button: 0, clientX: 600, clientY: 500 });
+      fireEvent.pointerMove(bar, { pointerId: 1, clientX: 550, clientY: 450 });
+      fireEvent.pointerUp(bar, { pointerId: 1, clientX: 550, clientY: 450 });
+      expect(geom(stage)).toMatchObject({ x: 450, y: 250 });
+      fireEvent.keyDown(handle, { key: 'ArrowUp' });
+      expect(geom(stage).w).toBe(340);
+      fireEvent.click(within(bar).getByRole('button', { name: /ocultar vídeo/i }));
+      expect(miniRegion()).toBeNull();
+      expect(fs.querySelector('.playlist-mini-player')).toBeNull();
+      expect(container.querySelector('iframe')).toBe(iframe);
+      fs.remove();
+    });
+
+    it('si lo que está a pantalla completa es un <video> suelto, la barra se queda en su sitio', () => {
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      const fsVideo = document.createElement('video');
+      document.body.append(fsVideo);
+      setFullscreen(fsVideo);
+      const bar = miniRegion() as HTMLElement;
+      expect(fsVideo.contains(bar)).toBe(false);
+      expect(bar.parentElement).toBe(section(container).parentElement);
+      fsVideo.remove();
     });
 
     it('sin pantalla completa o sin Popover API no toca el apilado', () => {
