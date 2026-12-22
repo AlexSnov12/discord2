@@ -4,6 +4,9 @@ import {
   isDesktopApp,
   NATIVE_BRIDGE_URL,
   isViewerParticipant,
+  NATIVE_PROTOCOL_CURRENT,
+  NATIVE_PROTOCOL_MIN,
+  nativeProtocolCompatibility,
   parseNativeParticipants,
 } from '../src/utils/nativeBridge.js';
 
@@ -287,5 +290,22 @@ describe('NativeBridgeClient', () => {
     const bridge = new NativeBridgeClient({ connectTimeoutMs: 20 });
     await bridge.connect();
     await expect(bridge.leaveRoom()).rejects.toThrow('sin micrófono');
+  });
+});
+
+describe('nativeProtocolCompatibility', () => {
+  it('accepts engines from the minimum up to the current protocol, and older engines without the field', () => {
+    expect(NATIVE_PROTOCOL_MIN).toBeLessThanOrEqual(NATIVE_PROTOCOL_CURRENT);
+    expect(nativeProtocolCompatibility({ protocol: NATIVE_PROTOCOL_CURRENT })).toBe('ok');
+    expect(nativeProtocolCompatibility({ protocol: NATIVE_PROTOCOL_MIN })).toBe('ok');
+    // Engines before protocol 1 report nothing: they count as 0.
+    expect(nativeProtocolCompatibility({})).toBe(NATIVE_PROTOCOL_MIN > 0 ? 'outdated' : 'ok');
+    expect(nativeProtocolCompatibility(null)).toBe('ok');
+  });
+
+  it('rejects engines below the minimum and flags newer ones without rejecting them', () => {
+    expect(nativeProtocolCompatibility({ protocol: NATIVE_PROTOCOL_MIN - 1 })).toBe('outdated');
+    expect(nativeProtocolCompatibility({ protocol: NATIVE_PROTOCOL_CURRENT + 1 })).toBe('newer');
+    expect(nativeProtocolCompatibility({ protocol: Number.NaN })).toBe(NATIVE_PROTOCOL_MIN > 0 ? 'outdated' : 'ok');
   });
 });

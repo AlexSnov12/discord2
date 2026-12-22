@@ -1199,6 +1199,77 @@ describe('VoiceStage and useRoomStore integration', () => {
     await waitFor(() => expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(2));
   });
 
+  it('VoiceStage shows the native engine reconnecting and applies status_resync as a full status', async () => {
+    resetBridgeMocks(true);
+    let bridgeHandler: ((ev: { event: string; data?: Record<string, unknown> }) => void) | null =
+      null;
+    bridgeMocks.onEvent.mockImplementation((cb: typeof bridgeHandler) => {
+      bridgeHandler = cb;
+      return () => undefined;
+    });
+    // An engine newer than this UI is still used.
+    bridgeMocks.getStatus.mockResolvedValue({ connected: false, protocol: 99 });
+    roomFixture.localIdentity = 'user-1-viewer';
+    roomFixture.remotes = [makeRemote('user-1')];
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main',
+      url: '/livekit',
+      viewerToken: 'lk-viewer',
+    });
+    render(
+      <VoiceStage channel={{ id: 2, name: 'Sala', type: 'voice' }} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      bridgeHandler!({ event: 'connection_state_changed', data: { state: 'reconnecting', room: 'sala' } });
+    });
+    expect(screen.getByText('Reconectando la voz...')).toBeInTheDocument();
+    act(() => {
+      bridgeHandler!({ event: 'connection_state_changed', data: { state: 'connected', room: 'sala' } });
+    });
+    expect(screen.queryByText('Reconectando la voz...')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^compartir$/i }));
+    expect(await screen.findByText('Tu transmisión · Pantalla (Motor nativo)')).toBeInTheDocument();
+
+    // Lost events: the resync says the share already ended.
+    act(() => {
+      bridgeHandler!({
+        event: 'status_resync',
+        data: { connected: true, screen_sharing: false, mic_muted: false, deafened: false, participants: [] },
+      });
+    });
+    expect(screen.queryByText('Tu transmisión · Pantalla (Motor nativo)')).not.toBeInTheDocument();
+
+    // ...or that the session itself is gone.
+    act(() => {
+      bridgeHandler!({ event: 'status_resync', data: { connected: false } });
+    });
+    expect(screen.getByText('Desconectado')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/se desconectó/i);
+  });
+
+  it('VoiceStage keeps voice in the browser and asks to update when the engine protocol is too old', async () => {
+    resetBridgeMocks(true);
+    // Below NATIVE_PROTOCOL_MIN (0 today, so only a negative value is "too old").
+    bridgeMocks.getStatus.mockResolvedValue({ connected: false, protocol: -1 });
+    roomFixture.localIdentity = 'user-1';
+    roomFixture.remotes = [];
+    const tokenSpy = vi
+      .spyOn(api, 'getLiveKitToken')
+      .mockResolvedValue({ token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer' });
+    render(
+      <VoiceStage channel={{ id: 2, name: 'Sala', type: 'voice' }} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />,
+    );
+    await waitFor(() => expect(mockRoomConnect).toHaveBeenCalledTimes(1));
+    expect(bridgeMocks.joinRoom).not.toHaveBeenCalled();
+    expect(tokenSpy).toHaveBeenCalledWith(2);
+    expect(screen.getByText(/actualiza la app de escritorio/i)).toBeInTheDocument();
+  });
+
   it('VoiceStage keeps the source picker open with a fresh list when the chosen window was closed', async () => {
     resetBridgeMocks(true);
     bridgeMocks.listCaptureSources
