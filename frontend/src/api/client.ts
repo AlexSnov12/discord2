@@ -501,6 +501,12 @@ export const api = {
     };
   },
 
+  /** One sticker's details (whether it has a sound), for any sticker that appears in a chat. */
+  async getStickerInfo(id: string): Promise<StickerInfo | null> {
+    const data = await requestJson<{ sticker?: StickerInfo }>(`/api/stickers/${encodeURIComponent(id)}`);
+    return data.sticker ?? null;
+  },
+
   /** The current user's own (personal) stickers. */
   async listMyStickers(): Promise<StickerInfo[]> {
     const data = await requestJson<{ personal?: StickerInfo[] }>('/api/stickers');

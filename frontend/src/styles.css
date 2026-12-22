@@ -4480,6 +4480,35 @@ button.chat-image-wrap {
   }
 }
 
+/* Sticker with a sound: a small muted speaker to press (it shows a live speaker while sounding). */
+.chat-sticker-sound {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 3px;
+  display: grid;
+  place-items: center;
+  color: var(--mx-cartel);
+  background: var(--mx-cinta-alta);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.chat-sticker-sound:hover:not(:disabled) {
+  color: var(--mx-tiza);
+}
+
+.chat-sticker-sound.on {
+  color: var(--mx-acido);
+  cursor: default;
+}
+
+.chat-sticker-sound:disabled:not(.on) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .sticker-creator {
   display: flex;
   flex-direction: column;

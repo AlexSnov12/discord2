@@ -16,12 +16,22 @@ import {
   type MutableRefObject,
 } from 'react';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
-import { ArrowDown, Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, X } from 'lucide-react';
+import { ArrowDown, Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
 import { feedback } from '../utils/feedback.js';
 import { refreshStickerFavorites, setStickerFavorite, useStickerFavorites } from '../utils/stickerFavorites.js';
 import { StickerPicker } from './StickerPicker.js';
+import {
+  liveStickerMessages,
+  playChatStickerSound,
+  STICKER_REPLAY_TIMES,
+  stickerIdFromUrl,
+  useChatStickerPlaying,
+  useStickerHasSound,
+  type FeedTail,
+} from '../utils/chatStickerSound.js';
+import { stickerHasSound } from '../utils/stickerSound.js';
 import { MENU_ICONS, MessageMenu, type MenuAction } from './MessageMenu.js';
 import { ReactionChips, ReplyQuote } from './ChatMessageExtras.js';
 import { ImageLightbox } from './ImageLightbox.js';
@@ -85,6 +95,8 @@ interface TextChatProps {
   typingUsers?: TypingUser[];
   /** Called (throttled) while the user types in the composer. */
   onTyping?: () => void;
+  /** False while the listener is deafened: sticker sounds stay silent (default true). */
+  soundsEnabled?: boolean;
 }
 
 /** Distance from the bottom (px) still counted as "at the bottom". */
@@ -192,18 +204,39 @@ async function prepareChatImage(file: File): Promise<string> {
   return canvas.toDataURL('image/webp', 0.85);
 }
 
-function ChatSticker({ url }: { url: string }) {
+function ChatSticker({ message, soundsEnabled }: { message: ChatMessage; soundsEnabled: boolean }) {
+  const url = message.attachmentUrl ?? '';
   const [broken, setBroken] = useState(false);
   const { ids, loaded } = useStickerFavorites();
-  const id = /^\/api\/stickers\/([^/]+)\/image$/.exec(url)?.[1] ?? null;
+  const id = stickerIdFromUrl(url);
+  const hasSound = useStickerHasSound(id);
+  const sounding = useChatStickerPlaying(message.id);
   useEffect(() => {
     if (!loaded) void refreshStickerFavorites();
   }, [loaded]);
   if (broken) return <div className="chat-image-expired">Sticker no disponible</div>;
   const fav = id !== null && ids.includes(id);
+  const soundLabel = !soundsEnabled
+    ? 'Sonido del sticker (silenciado: tienes el audio desactivado)'
+    : sounding
+      ? 'Sonando'
+      : 'Reproducir el sonido del sticker';
   return (
     <div className="chat-sticker-wrap">
       <img src={url} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />
+      {hasSound && (
+        <button
+          type="button"
+          className={`chat-sticker-sound${sounding ? ' on' : ''}`}
+          aria-label={soundLabel}
+          aria-pressed={sounding}
+          title={soundLabel}
+          disabled={!soundsEnabled || sounding}
+          onClick={() => void playChatStickerSound(message, STICKER_REPLAY_TIMES)}
+        >
+          {sounding ? <Volume2 size={13} /> : <VolumeX size={13} />}
+        </button>
+      )}
       {id && (
         <button
           type="button"
@@ -272,13 +305,14 @@ interface ChatMessageRowProps {
   actions: { current: ChatRowActions | null };
   editRef: MutableRefObject<HTMLTextAreaElement | null>;
   longPress: MutableRefObject<number | undefined>;
+  soundsEnabled: boolean;
 }
 
 // The composer and other rows can update without parsing this message's text,
 // recalculating dates or rendering its attachments and reactions again.
 const ChatMessageRow = memo(function ChatMessageRow({
   msg, prev, showDivider, menuOpen, editingText, currentUserId, myName,
-  mentionableSet, actions, editRef, longPress,
+  mentionableSet, actions, editRef, longPress, soundsEnabled,
 }: ChatMessageRowProps) {
   const date = toDate(msg.createdAt);
   const prevDate = prev ? toDate(prev.createdAt) : null;
@@ -400,7 +434,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           )}
           {msg.attachmentUrl &&
             (msg.attachmentUrl.startsWith('/api/stickers/') ? (
-              <ChatSticker url={msg.attachmentUrl} />
+              <ChatSticker message={msg} soundsEnabled={soundsEnabled} />
             ) : msg.attachmentUrl.startsWith('/api/files/') ? (
               <ChatFileCard url={msg.attachmentUrl} />
             ) : (
@@ -440,6 +474,7 @@ export function TextChat({
   onHistoryFollowingLatest,
   typingUsers = [],
   onTyping,
+  soundsEnabled = true,
 }: TextChatProps) {
   const [showStickers, setShowStickers] = useState(false);
   // Composer contents (text, staged files, reply) belong to the channel on screen; the other
@@ -483,6 +518,28 @@ export function TextChat({
 
   // ---- scroll position, "Nuevos mensajes" and history paging ----
   const channelId = channel?.id ?? null;
+
+  // A sticker that arrives while this channel is open plays its sound once; opening a channel,
+  // older pages and other channels never do (their stickers show a muted icon to press instead).
+  const soundsEnabledRef = useRef(soundsEnabled);
+  soundsEnabledRef.current = soundsEnabled;
+  const feedTailRef = useRef<FeedTail | null>(null);
+  useEffect(() => {
+    if (channelId === null || !historyLoaded) return;
+    const previous = feedTailRef.current;
+    const live = liveStickerMessages(previous, channelId, messages);
+    const lastId = messages[messages.length - 1]?.id ?? 0;
+    feedTailRef.current = {
+      channelId,
+      lastId: Math.max(lastId, previous?.channelId === channelId ? previous.lastId : 0),
+    };
+    if (!soundsEnabledRef.current) return;
+    for (const m of live) {
+      void stickerHasSound(stickerIdFromUrl(m.attachmentUrl)!).then((has) => {
+        if (has && soundsEnabledRef.current) void playChatStickerSound(m);
+      });
+    }
+  }, [channelId, historyLoaded, messages]);
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const historyFollowRef = useRef(onHistoryFollowingLatest);
@@ -1352,6 +1409,7 @@ export function TextChat({
               actions={rowActionsRef}
               editRef={editRef}
               longPress={longPress}
+              soundsEnabled={soundsEnabled}
             />
           ))}
         </div>

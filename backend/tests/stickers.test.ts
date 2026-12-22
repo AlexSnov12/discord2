@@ -332,6 +332,25 @@ describe('Sticker packs', () => {
       expect((await app.inject({ method: 'GET', url: `/api/stickers/${stickers[0]!.id}/sound`, headers: { cookie: bea } })).statusCode).toBe(404);
     });
 
+    it('tells whether one sticker has a sound, without serving it', async () => {
+      const { app, bea, cai, importPack } = await setup();
+      const stickers = (await importPack(bea, soundZip())).json().pack.stickers as Array<{ id: string }>;
+      const info = (id: string, cookie?: string) =>
+        app.inject({ method: 'GET', url: `/api/stickers/${id}`, headers: cookie ? { cookie } : {} });
+
+      const withSound = await info(stickers[1]!.id, cai); // any signed-in user, not only the importer
+      expect(withSound.statusCode).toBe(200);
+      expect(withSound.json().sticker).toMatchObject({ id: stickers[1]!.id, hasSound: true, animated: false });
+      expect(withSound.json().sticker.soundMs).toBeGreaterThan(1900);
+      expect((await info(stickers[0]!.id, cai)).json().sticker).toMatchObject({ hasSound: false, soundMs: null });
+
+      expect((await info(stickers[1]!.id)).statusCode).toBe(401);
+      expect((await info('aaaaaaaa-0000', cai)).statusCode).toBe(404);
+      expect((await info('zzzz', cai)).statusCode).toBe(404);
+      // The fixed sub-routes still win over the parameter.
+      expect((await app.inject({ method: 'GET', url: '/api/stickers/favorites', headers: { cookie: cai } })).json()).toHaveProperty('ids');
+    });
+
     it.each([
       ['disguised html', 'x.mp3', () => Buffer.from('<script>alert(1)</script>'), 'not a valid'],
       ['too long', 'x.mp3', () => audio('long.mp3'), 'longer than 10 s'],

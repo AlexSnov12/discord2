@@ -288,6 +288,7 @@ export function App() {
               onEditMessage={store.editChatMessage}
               onReact={store.reactToMessage}
               onPinMessage={store.pinChatMessage}
+              soundsEnabled={!voiceDeafened}
               pins={store.pinsByChannel[activeTextChannel?.id ?? -1] ?? []}
               lastReadId={store.lastReadByChannel[activeTextChannel?.id ?? -1] ?? null}
               waitForReadState={!store.readStatesLoaded}

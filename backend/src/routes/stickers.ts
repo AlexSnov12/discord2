@@ -101,6 +101,9 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
     SELECT s.id, s.sound_file AS soundFile, s.sound_mime AS soundMime, p.dir AS packDir, p.user_id AS packOwner
     FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ?
   `);
+  const stickerInfo = db.prepare(
+    'SELECT id, animated, sound_file IS NOT NULL AS hasSound, sound_ms AS soundMs FROM stickers WHERE id = ?',
+  );
   const getPack = db.prepare('SELECT id, dir, user_id AS userId, personal FROM sticker_packs WHERE id = ?');
   const deletePack = db.prepare('DELETE FROM sticker_packs WHERE id = ?');
   const findImage = db.prepare(`
@@ -560,6 +563,16 @@ export function registerStickerRoutes(app: FastifyInstance, db: DB, config: AppC
       (r) => ({ id: r.id, name: r.name, animated: r.animated === 1, hasSound: r.hasSound === 1, soundMs: r.soundMs }),
     ),
   }));
+
+  // What a chat message needs to know about any sticker (including someone else's personal one)
+  // without downloading its sound: whether it has one, and how long it lasts.
+  app.get<{ Params: { id: string } }>('/api/stickers/:id', { preHandler: auth }, async (request, reply) => {
+    const row = STICKER_ID_PATTERN.test(request.params.id)
+      ? (stickerInfo.get(request.params.id) as { id: string; animated: number; hasSound: number; soundMs: number | null } | undefined)
+      : undefined;
+    if (!row) return reply.code(404).send({ error: 'Sticker not found' });
+    return { sticker: { id: row.id, animated: row.animated === 1, hasSound: row.hasSound === 1, soundMs: row.soundMs } };
+  });
 
   app.delete<{ Params: { id: string } }>('/api/stickers/packs/:id', { preHandler: auth }, async (request, reply) => {
     const pack = STICKER_ID_PATTERN.test(request.params.id)
