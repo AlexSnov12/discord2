@@ -22,6 +22,7 @@ import type {
 } from '../types/discord.js';
 import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
 import type { CropRect } from '../utils/stickerImage.js';
+import { androidClientHeaders } from '../utils/androidShell.js';
 
 export class ApiError extends Error {
   status: number;
@@ -244,6 +245,7 @@ export const api = {
   }): Promise<User> {
     const data = await requestJson<unknown>('/api/auth/register', {
       method: 'POST',
+      headers: androidClientHeaders(),
       body: JSON.stringify(input),
     });
     return normalizeUser(data);
@@ -252,6 +254,7 @@ export const api = {
   async login(input: { username: string; password: string }): Promise<User> {
     const data = await requestJson<unknown>('/api/auth/login', {
       method: 'POST',
+      headers: androidClientHeaders(),
       body: JSON.stringify(input),
     });
     return normalizeUser(data);

@@ -1,0 +1,12 @@
+{
+  "appId": "com.yoylosx.discord2",
+  "appName": "Yo y los X",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "webContentsDebuggingEnabled": true
+  },
+  "_comentario": "Valores base. MainActivity (ShellConfig.java) fija en tiempo de ejecución el servidor elegido, el User-Agent y la página de error."
+}

@@ -20,6 +20,7 @@ import {
 import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.js';
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
 import { nativeBridge } from '../utils/nativeBridge.js';
+import { isAndroidShell } from '../utils/androidShell.js';
 import { brandNameSize, useBrand } from '../utils/brand.js';
 import { BrandTitle } from './ui/BrandTitle.js';
 
@@ -74,6 +75,8 @@ export function ChannelSidebar({
   onOpenSettings,
   onLogout,
 }: ChannelSidebarProps) {
+  // En la app Android no se ofrecen Neko ni el pizarrón: necesitan ratón y teclado (docs/DISENO.md, móvil).
+  const touchShell = isAndroidShell();
   const [creatingType, setCreatingType] = useState<ChannelType | null>(null);
   const [newName, setNewName] = useState('');
   const [newNsfw, setNewNsfw] = useState(false);
@@ -139,7 +142,7 @@ export function ChannelSidebar({
             )}
           </button>
 
-          {nekoEnabled && (
+          {nekoEnabled && !touchShell && (
             <button
               type="button"
               className={`channel-item ${activeView === 'neko' ? 'active' : ''}`}
@@ -150,14 +153,16 @@ export function ChannelSidebar({
             </button>
           )}
 
-          <button
-            type="button"
-            className={`channel-item ${activeView === 'whiteboard' ? 'active' : ''}`}
-            onClick={() => onSelectView('whiteboard')}
-          >
-            <PenTool size={17} />
-            <span className="channel-name">Pizarrón</span>
-          </button>
+          {!touchShell && (
+            <button
+              type="button"
+              className={`channel-item ${activeView === 'whiteboard' ? 'active' : ''}`}
+              onClick={() => onSelectView('whiteboard')}
+            >
+              <PenTool size={17} />
+              <span className="channel-name">Pizarrón</span>
+            </button>
+          )}
 
           <button
             type="button"

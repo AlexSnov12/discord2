@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { avatarRef, decodeAvatar } from '../avatar.js';
@@ -7,7 +7,9 @@ import {
   type Role,
   burnPasswordCheck,
   clearSessionCookie,
+  CLIENT_HEADER,
   createSession,
+  detectSessionDevice,
   extendSession,
   extractToken,
   hashPassword,
@@ -16,6 +18,8 @@ import {
   requireAuth,
   revokeSession,
   safeEqual,
+  sessionInfo,
+  sessionTtlFor,
   setSessionCookie,
   signToken,
   verifyPassword,
@@ -23,6 +27,9 @@ import {
   visibleName,
 } from '../auth.js';
 import { FailureCounter } from '../limiter.js';
+
+/** An Android session is renewed by /api/auth/me at most this often. */
+const SESSION_RENEW_EVERY_SEC = 60 * 60;
 
 const USERNAME_PATTERN = '^[A-Za-z0-9_.-]{3,32}$';
 
@@ -93,11 +100,27 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
   // to brute-force the password (same limits as the login).
   const passwordFailures = new FailureCounter(config.loginMaxFailuresPerUser, windowMs);
 
-  /** Opens a new login session and returns its token. */
-  const issueSession = (user: AuthUser) => {
+  /**
+   * Opens a new login session for the device that sent the request (Android app or browser, see
+   * detectSessionDevice: a hint, not a security boundary), sets the cookie and returns the token.
+   */
+  const issueSession = (user: AuthUser, reply: FastifyReply, headers: FastifyRequest['headers']) => {
     pruneExpiredSessions(db);
-    const sessionId = createSession(db, user.id, config.sessionTtlSec);
-    return signToken(user, config.jwtSecret, config.sessionTtlSec, sessionId);
+    const device = detectSessionDevice(headers['user-agent'], headers[CLIENT_HEADER]);
+    const ttlSec = sessionTtlFor(device.client, config);
+    const sessionId = createSession(db, user.id, ttlSec, device);
+    const token = signToken(user, config.jwtSecret, ttlSec, sessionId);
+    setSessionCookie(reply, token, config, ttlSec);
+    return token;
+  };
+
+  /** Renews an existing session for its own lifetime and re-issues the cookie with `user`'s claims. */
+  const renewSession = (user: AuthUser, sessionId: string, reply: FastifyReply) => {
+    const ttlSec = sessionTtlFor(sessionInfo(db, sessionId)?.client ?? 'web', config);
+    extendSession(db, sessionId, ttlSec);
+    const token = signToken(user, config.jwtSecret, ttlSec, sessionId);
+    setSessionCookie(reply, token, config, ttlSec);
+    return token;
   };
 
   app.post<{ Body: RegisterBody }>(
@@ -146,8 +169,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         return reply.code(409).send({ error: 'Username already taken' });
       }
 
-      const token = issueSession(user);
-      setSessionCookie(reply, token, config);
+      const token = issueSession(user, reply, request.headers);
       return reply.code(201).send({ user, token });
     },
   );
@@ -191,8 +213,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         avatarUrl: row.avatarUrl ?? null,
         role: row.role,
       };
-      const token = issueSession(user);
-      setSessionCookie(reply, token, config);
+      const token = issueSession(user, reply, request.headers);
       return reply.send({ user, token });
     },
   );
@@ -245,10 +266,49 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
     return { users };
   });
 
-  app.get('/api/auth/me', { onRequest: requireAuth(db, config) }, async (request) => {
+  app.get('/api/auth/me', { onRequest: requireAuth(db, config) }, async (request, reply) => {
     const { id, username, displayName = null, avatarUrl = null, role } = request.user!;
+    // Android sessions slide: every app start (which asks /me) pushes the expiry forward, at most once an hour,
+    // so a phone in regular use is never logged out. Browser sessions keep their fixed lifetime.
+    const info = sessionInfo(db, request.sessionId!);
+    if (info?.client === 'android' && info.expiresAt < Date.now() + (config.mobileSessionTtlSec - SESSION_RENEW_EVERY_SEC) * 1000) {
+      renewSession(request.user!, request.sessionId!, reply);
+    }
     return { id, username, displayName, avatarUrl, role };
   });
+
+  // The signed-in user's open sessions (one per device), to see them and close a lost phone's.
+  const listSessions = db.prepare(
+    `SELECT id, client, label, created_at AS createdAt, expires_at AS expiresAt
+       FROM auth_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC`,
+  );
+  const ownSession = db.prepare('SELECT 1 FROM auth_sessions WHERE id = ? AND user_id = ?');
+  app.get('/api/auth/sessions', { onRequest: requireAuth(db, config) }, async (request) => {
+    const rows = listSessions.all(request.user!.id, Date.now()) as Array<{
+      id: string;
+      client: string;
+      label: string | null;
+      createdAt: number;
+      expiresAt: number;
+    }>;
+    return { sessions: rows.map((r) => ({ ...r, current: r.id === request.sessionId })) };
+  });
+  app.delete<{ Params: { id: string } }>(
+    '/api/auth/sessions/:id',
+    { onRequest: requireAuth(db, config) },
+    async (request, reply) => {
+      const { id } = request.params;
+      if (!ownSession.get(id, request.user!.id)) return reply.code(404).send({ error: 'Session not found' });
+      revokeSession(db, id);
+      try {
+        hooks.onSessionRevoked?.(id);
+      } catch (err) {
+        request.log.error({ err }, 'failed to close the WebSockets of a revoked session');
+      }
+      if (id === request.sessionId) clearSessionCookie(reply, config);
+      return reply.send({ ok: true });
+    },
+  );
 
   app.patch<{
     Body: { username?: string; displayName?: string | null; avatarUrl?: string | null };
@@ -307,10 +367,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         role: current.role,
       };
       // Same login session, fresh claims (the username may have changed).
-      const sessionId = request.sessionId!;
-      extendSession(db, sessionId, config.sessionTtlSec);
-      const token = signToken(updated, config.jwtSecret, config.sessionTtlSec, sessionId);
-      setSessionCookie(reply, token, config);
+      renewSession(updated, request.sessionId!, reply);
       try {
         hooks.onProfileUpdated?.(updated);
       } catch (err) {
@@ -367,8 +424,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         updatePasswordStmt.run(passwordHash, user.id);
         return revokeOtherSessions.run(user.id, sessionId).changes;
       })();
-      extendSession(db, sessionId, config.sessionTtlSec);
-      setSessionCookie(reply, signToken(user, config.jwtSecret, config.sessionTtlSec, sessionId), config);
+      renewSession(user, sessionId, reply);
       try {
         hooks.onOtherSessionsRevoked?.(user.id, sessionId);
       } catch (err) {

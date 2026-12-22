@@ -231,6 +231,7 @@ Puntos de corte (en `mixtape.css`; amplía estos, no inventes otros):
 - **Consultas de contenedor:** la escena de voz (`.voice-stage`, contenedor `voice`) compacta su barra de control según *su* ancho, no el de la ventana. Úsalas en cualquier panel que pueda vivir en anchos distintos.
 - **Usa estas utilidades:** `.mobile-only` (visible solo con el cajón), `100dvh` en lugar de `100vh`, y `min-width: 0` en los hijos flexibles con texto.
 - **Prueba siempre a 1100, 900, 720 y 375px.** No debe haber scroll horizontal ni botones cortados.
+- **App Android** (`mobile/`, misma web): el botón Atrás cierra, en orden, pantalla completa → diálogo, menú o visor (`[aria-modal]`, `[role=dialog]`, `[role=menu]`, vía Escape) → cajón de canales; si no hay nada, manda la app al fondo. Un panel flotante nuevo debe llevar uno de esos roles y cerrarse con Escape. Neko y el pizarrón no se ofrecen en la app (`isAndroidShell()`). Las barras del sistema son oscuras sobre `--mx-asfalto`.
 
 ---
 

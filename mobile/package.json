@@ -1,0 +1,18 @@
+{
+  "name": "discord2-mobile",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Cascarón Android (Capacitor) de Discord 2: carga la web del servidor y añade servicio de llamada y audio nativos.",
+  "scripts": {
+    "sync": "cap sync android",
+    "build:debug": "cap sync android && cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "~9.2.0",
+    "@capacitor/app": "~9.0.2",
+    "@capacitor/core": "~9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "~9.2.0"
+  }
+}

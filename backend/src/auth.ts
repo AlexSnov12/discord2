@@ -160,17 +160,71 @@ export function verifyToken(token: string, secret: string): TokenClaims | null {
 // Login sessions (revocable): every token carries `sid`, which must exist in auth_sessions
 // ---------------------------------------------------------------------------
 
+/** Which client opened a session: the browser/desktop window, or the Android app. */
+export type SessionClient = 'web' | 'android';
+
+export interface SessionDevice {
+  client: SessionClient;
+  /** Readable device name for the sessions list (e.g. "Android 14 · Pixel 6"), or null. */
+  label: string | null;
+}
+
+/**
+ * Marker the Android shell appends to the WebView's User-Agent: `Discord2Android/<version> (<model>; Android <n>)`.
+ * The shell writes the model itself because the WebView may report a reduced User-Agent ("Android 10; K").
+ */
+const ANDROID_SHELL_UA = /\bDiscord2Android\/[\w.+-]{1,32}(?: \(([^;()]{1,60}); Android ([\d.]{1,10})\))?/;
+
+/** Header the Android shell sends with the HTML request (`X-Discord2-Client: android/<version>`). */
+export const CLIENT_HEADER = 'x-discord2-client';
+const ANDROID_CLIENT_HEADER = /^android\/[\w.+-]{1,32}$/i;
+
+/**
+ * Tells the Android app from a browser by the shell's header or its User-Agent marker (either is enough: the
+ * header only reaches requests the shell itself makes, the User-Agent reaches all of them).
+ *
+ * NOT a security boundary: anyone can send either one. It only decides the lifetime and the label of a session
+ * that still needs the user's own password, i.e. someone can at most make *their own* session last
+ * MOBILE_SESSION_TTL_SEC instead of SESSION_TTL_SEC. Sessions stay revocable (logout, password change,
+ * DELETE /api/auth/sessions/:id).
+ */
+export function detectSessionDevice(userAgent: string | undefined, clientHeader?: string | string[]): SessionDevice {
+  const m = userAgent ? ANDROID_SHELL_UA.exec(userAgent) : null;
+  const header = Array.isArray(clientHeader) ? clientHeader[0] : clientHeader;
+  const fromHeader = typeof header === 'string' && ANDROID_CLIENT_HEADER.test(header.trim());
+  if (!m && !fromHeader) return { client: 'web', label: null };
+  const model = m?.[1]?.trim();
+  const label = model ? `${model} · Android ${m![2]}` : 'Android';
+  return { client: 'android', label };
+}
+
+/** Lifetime of a session of this client: Android sessions last longer and slide on every app start. */
+export function sessionTtlFor(client: SessionClient, config: Pick<AppConfig, 'sessionTtlSec' | 'mobileSessionTtlSec'>): number {
+  return client === 'android' ? config.mobileSessionTtlSec : config.sessionTtlSec;
+}
+
 /** Creates a login session for `userId` and returns its id (goes into the token as `sid`). */
-export function createSession(db: DB, userId: number, ttlSec: number): string {
+export function createSession(
+  db: DB,
+  userId: number,
+  ttlSec: number,
+  device: SessionDevice = { client: 'web', label: null },
+): string {
   const id = randomBytes(18).toString('base64url');
   const now = Date.now();
-  db.prepare('INSERT INTO auth_sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    id,
-    userId,
-    now,
-    now + ttlSec * 1000,
-  );
+  db.prepare(
+    'INSERT INTO auth_sessions (id, user_id, created_at, expires_at, client, label) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(id, userId, now, now + ttlSec * 1000, device.client, device.label);
   return id;
+}
+
+/** Client and expiry of a session (null when it no longer exists). */
+export function sessionInfo(db: DB, sessionId: string): { client: SessionClient; expiresAt: number } | null {
+  const row = db.prepare('SELECT client, expires_at AS expiresAt FROM auth_sessions WHERE id = ?').get(sessionId) as
+    | { client: string; expiresAt: number }
+    | undefined;
+  if (!row) return null;
+  return { client: row.client === 'android' ? 'android' : 'web', expiresAt: row.expiresAt };
 }
 
 /** Ends a session: tokens carrying this `sid` stop working. Returns true if it existed. */
@@ -255,13 +309,13 @@ export function requireAdmin(db: DB, config: AppConfig): onRequestAsyncHookHandl
   };
 }
 
-export function setSessionCookie(reply: FastifyReply, token: string, config: AppConfig): void {
+export function setSessionCookie(reply: FastifyReply, token: string, config: AppConfig, ttlSec = config.sessionTtlSec): void {
   reply.setCookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
     secure: config.cookieSecure,
     path: '/',
-    maxAge: config.sessionTtlSec,
+    maxAge: ttlSec,
   });
 }
 

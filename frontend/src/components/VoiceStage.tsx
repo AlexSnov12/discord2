@@ -125,6 +125,7 @@ import {
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
+import { useAndroidCallService } from '../utils/androidShell.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -1607,6 +1608,25 @@ export function VoiceStage({
       syncRoomSnapshot(room);
     }
   };
+
+  // App Android: servicio de llamada (la voz sigue con la pantalla apagada) y foco de audio. Si una llamada de
+  // teléfono u otra app se lleva el audio, se ensordece la sala; al volver se restaura como estaba.
+  const focusMutedRef = useRef<{ micWasOn: boolean } | null>(null);
+  useAndroidCallService({
+    channelName: channel.name,
+    onHangup: onLeave,
+    onFocusLost: () => {
+      if (focusMutedRef.current || deafened) return;
+      focusMutedRef.current = { micWasOn: micEnabled };
+      void toggleDeafen();
+    },
+    onFocusRegained: () => {
+      const muted = focusMutedRef.current;
+      focusMutedRef.current = null;
+      if (!muted || !deafened) return;
+      void toggleDeafen().then(() => (muted.micWasOn ? toggleMic() : undefined));
+    },
+  });
 
   const toggleCamera = async () => {
     if (nativeModeRef.current) return;

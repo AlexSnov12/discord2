@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Yo y los X</string>
+    <string name="title_activity_main">Yo y los X</string>
+    <string name="package_name">com.yoylosx.discord2</string>
+    <string name="custom_url_scheme">com.yoylosx.discord2</string>
+</resources>

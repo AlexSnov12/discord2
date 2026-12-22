@@ -21,6 +21,7 @@ frontend/src/       React + Vite. App.tsx compone la interfaz y state/useRoomSto
   overlay/, whiteboard/   Widgets del overlay y pizarrón (Excalidraw).
 desktop/src/        Cascarón Electron: main.js, preload.js, sidecar.js (arranca el motor), updater.js.
 native-client/src/  Motor nativo en Rust: audio, mezclador, captura y cliente LiveKit; IPC en 127.0.0.1:47821.
+mobile/             App Android (Capacitor): carga la web del servidor; plugins Java Call (voz en 2.º plano) y Shell.
 infra/              Caddy, gluetun, LiveKit, vigilante, unidades systemd y asistente de autoalojado.
 docker-compose.yml  Stack detrás de gluetun (AirVPN): caddy, livekit, backend, frontend, ddns y neko (perfil).
 scripts/            Arranque, publicación, versiones, diagnóstico y sincronización de estado (abajo).

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tokens de frontend/src/styles/tokens.css que usa el cascarón nativo. -->
+    <color name="mx_asfalto">#0e0e10</color>
+</resources>

@@ -12,6 +12,8 @@ export interface AppConfig {
   jwtSecret: string;
   /** Session lifetime in seconds. */
   sessionTtlSec: number;
+  /** Lifetime of a session opened from the Android app (MOBILE_SESSION_TTL_SEC); renewed on every app start. */
+  mobileSessionTtlSec: number;
   /** Mark the session cookie as Secure (HTTPS only). */
   cookieSecure: boolean;
   /** Code required to register (SERVER_INVITE_CODE). */
@@ -209,6 +211,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const port = parseIntInRange('PORT', env.PORT, 3000, 1, 65535, errors);
   const sessionTtlSec = parseIntInRange('SESSION_TTL_SEC', env.SESSION_TTL_SEC, 60 * 60 * 24 * 30, 60, 60 * 60 * 24 * 365, errors);
+  const mobileSessionTtlSec = parseIntInRange(
+    'MOBILE_SESSION_TTL_SEC',
+    env.MOBILE_SESSION_TTL_SEC,
+    60 * 60 * 24 * 180,
+    60,
+    60 * 60 * 24 * 365,
+    errors,
+  );
   const maxFileBytes = parseIntInRange('MAX_FILE_BYTES', env.MAX_FILE_BYTES, 2 * 1024 ** 3, 1, 2 ** 40, errors);
   const audioProxyMaxConcurrent = parseIntInRange('AUDIO_PROXY_MAX_CONCURRENT', env.AUDIO_PROXY_MAX_CONCURRENT, 2, 1, 16, errors);
 
@@ -281,6 +291,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     dbPath: nonEmpty(env.DB_PATH) ?? './data/discord2.db',
     jwtSecret,
     sessionTtlSec,
+    mobileSessionTtlSec,
     cookieSecure: parseBool(env.COOKIE_SECURE, isProduction),
     inviteCode,
     inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? null,
