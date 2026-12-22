@@ -28,10 +28,12 @@ import {
   STICKER_REPLAY_TIMES,
   stickerIdFromUrl,
   useChatStickerPlaying,
+  useChatStickerStarts,
   useStickerHasSound,
   type FeedTail,
 } from '../utils/chatStickerSound.js';
 import { stickerHasSound } from '../utils/stickerSound.js';
+import { loadStickerBlob, useRestartableStickerSrc } from '../utils/stickerAnimation.js';
 import { MENU_ICONS, MessageMenu, type MenuAction } from './MessageMenu.js';
 import { ReactionChips, ReplyQuote } from './ChatMessageExtras.js';
 import { ImageLightbox } from './ImageLightbox.js';
@@ -198,9 +200,15 @@ function ChatSticker({ message, soundsEnabled }: { message: ChatMessage; soundsE
   const id = stickerIdFromUrl(url);
   const hasSound = useStickerHasSound(id);
   const sounding = useChatStickerPlaying(message.id);
+  // Each time its sound starts, the animation starts again from frame 0, in step with it.
+  const src = useRestartableStickerSrc(id, useChatStickerStarts(message.id)) ?? url;
   useEffect(() => {
     if (!loaded) void refreshStickerFavorites();
   }, [loaded]);
+  useEffect(() => {
+    // Have the bytes ready, so the restart does not lag behind the sound.
+    if (id && hasSound) void loadStickerBlob(id);
+  }, [id, hasSound]);
   if (broken) return <div className="chat-image-expired">Sticker no disponible</div>;
   const fav = id !== null && ids.includes(id);
   const soundLabel = !soundsEnabled
@@ -210,7 +218,7 @@ function ChatSticker({ message, soundsEnabled }: { message: ChatMessage; soundsE
       : 'Reproducir el sonido del sticker';
   return (
     <div className="chat-sticker-wrap">
-      <img src={url} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />
+      <img src={src} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />
       {hasSound && (
         <button
           type="button"

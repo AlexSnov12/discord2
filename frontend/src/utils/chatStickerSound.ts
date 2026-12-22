@@ -19,6 +19,8 @@ export function stickerIdFromUrl(url: string | null | undefined): string | null 
 }
 
 const playingMessages = new Set<number>();
+/** messageId → how many times its sound has started (restarts the animation each time). */
+const starts = new Map<number, number>();
 const listeners = new Set<() => void>();
 const notify = () => {
   for (const l of listeners) l();
@@ -49,10 +51,13 @@ export async function playChatStickerSound(
       notify();
     },
   });
-  if (!started) {
+  if (started) {
+    // Only once the audio is really playing, so the animation restarts together with it.
+    starts.set(message.id, (starts.get(message.id) ?? 0) + 1);
+  } else {
     playingMessages.delete(message.id);
-    notify();
   }
+  notify();
   return started;
 }
 
@@ -62,6 +67,15 @@ export function useChatStickerPlaying(messageId: number): boolean {
     subscribe,
     () => playingMessages.has(messageId),
     () => false,
+  );
+}
+
+/** How many times this message's sticker sound has started (0: never). */
+export function useChatStickerStarts(messageId: number): number {
+  return useSyncExternalStore(
+    subscribe,
+    () => starts.get(messageId) ?? 0,
+    () => 0,
   );
 }
 
@@ -109,5 +123,6 @@ export function liveStickerMessages(
 /** Test helper. */
 export function resetChatStickerSoundForTests(): void {
   playingMessages.clear();
+  starts.clear();
   notify();
 }
