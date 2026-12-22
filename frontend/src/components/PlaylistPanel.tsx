@@ -33,9 +33,14 @@ import {
   ListOrdered,
   SlidersHorizontal,
   Shuffle,
+  Eye,
+  EyeOff,
+  GripHorizontal,
+  MoveDiagonal2,
 } from 'lucide-react';
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
+import { DEFAULT_ASPECT, useMiniPlayerGeometry } from '../utils/miniPlayerGeometry.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -238,6 +243,22 @@ export function PlaylistPanel({
 
   const useDirectRelay = Boolean(currentItem && audioOnlyRelay);
   const isYouTubeClientMode = Boolean(!useDirectRelay && mediaInfo?.kind === 'youtube');
+  // Hay imagen que enseñar: iframe de YouTube o <video> directo (no audio ni relay solo audio).
+  const showsVideo = Boolean(joined && currentItem && !useDirectRelay && mediaInfo?.kind !== 'audio');
+  // Mini reproductor: fuera de la vista playlist, el mismo panel (sin remontar el reproductor)
+  // se recoloca en la esquina y solo enseña el vídeo. «Ocultar vídeo» lo devuelve fuera de
+  // pantalla sin cortar el sonido; se restablece al volver a la vista playlist.
+  const [miniHidden, setMiniHidden] = useState(false);
+  useEffect(() => {
+    if (!background) setMiniHidden(false);
+  }, [background]);
+  const miniActive = background && showsVideo && !miniHidden;
+  const miniBarRef = useRef<HTMLDivElement | null>(null);
+  // Proporción real del <video> directo cuando se conoce; YouTube no la expone: 16:9.
+  const [videoAspect, setVideoAspect] = useState(DEFAULT_ASPECT);
+  useEffect(() => {
+    setVideoAspect(DEFAULT_ASPECT);
+  }, [currentUrl, audioOnlyRelay]);
 
   const syncDirectMedia = useCallback(
     (forceSeek = false) => {
@@ -670,6 +691,14 @@ export function PlaylistPanel({
   };
 
   // Reactivar tras autoplay bloqueado o fallo del relay (se ejecuta dentro de un gesto del usuario).
+  const mini = useMiniPlayerGeometry({
+    active: miniActive,
+    aspect: videoAspect,
+    ownerRef: sectionRef,
+    barRef: miniBarRef,
+  });
+  const miniStyle = miniActive ? mini.style : undefined;
+
   const handleReactivate = () => {
     if (relayError) {
       setRelayError(null);
@@ -698,9 +727,10 @@ export function PlaylistPanel({
     <>
     <section
       ref={sectionRef}
-      className={`panel-stage${background ? ' is-background' : ''}${fsClasses}`}
+      className={`panel-stage${background ? ' is-background' : ''}${miniActive ? ' is-mini' : ''}${fsClasses}`}
       aria-label="Playlist sincronizada"
       aria-hidden={background ? true : undefined}
+      style={miniStyle}
       {...(isFullscreen ? fsAutoHide.handlers : {})}
     >
       <header className="stage-header">
@@ -959,7 +989,13 @@ export function PlaylistPanel({
                 }
                 controls
                 className="direct-video"
-                onLoadedMetadata={() => syncDirectMedia(true)}
+                onLoadedMetadata={(e) => {
+                  const { videoWidth, videoHeight } = e.currentTarget;
+                  if (videoWidth > 0 && videoHeight > 0) {
+                    setVideoAspect(Math.min(2.5, Math.max(0.5, videoWidth / videoHeight)));
+                  }
+                  syncDirectMedia(true);
+                }}
                 onEnded={() => onEnded?.(currentItem.id)}
               />
             )}
@@ -1196,6 +1232,58 @@ export function PlaylistPanel({
       </div>
     </section>
 
+    {/* Controles del mini reproductor: hermanos de la sección, que sigue inert (así un clic en
+        el vídeo no lo pausa solo aquí y no se pierde la sincronía con la sala). */}
+    {miniActive && (
+      <div
+        ref={miniBarRef}
+        className={`playlist-mini-player${mini.dragging ? ' is-dragging' : ''}`}
+        role="region"
+        aria-label="Mini reproductor de la playlist"
+        style={miniStyle}
+        title="Arrastra para mover"
+        {...mini.moveHandlers}
+      >
+        {/* Tirador de tamaño en la esquina superior izquierda del vídeo (conserva la proporción). */}
+        <div
+          className="playlist-mini-resize"
+          role="slider"
+          tabIndex={0}
+          aria-label="Tamaño del mini reproductor"
+          aria-valuemin={mini.widthBounds.min}
+          aria-valuemax={mini.widthBounds.max}
+          aria-valuenow={mini.geometry.w}
+          aria-valuetext={`${mini.geometry.w} píxeles de ancho`}
+          title="Arrastra o usa las flechas para cambiar el tamaño"
+          {...mini.resizeHandlers}
+        >
+          <MoveDiagonal2 size={14} aria-hidden="true" />
+        </div>
+        <GripHorizontal size={16} className="playlist-mini-grip" aria-hidden="true" />
+        <span className="playlist-mini-player-title" title={currentItem?.title ?? undefined}>
+          {currentItem?.title}
+        </span>
+        <button
+          type="button"
+          className="icon-btn-sm"
+          aria-label="Volver a la playlist"
+          title="Volver a la playlist"
+          onClick={() => onOpen?.()}
+        >
+          <Maximize2 size={16} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn-sm"
+          aria-label="Ocultar vídeo (la música sigue)"
+          title="Ocultar vídeo (la música sigue)"
+          onClick={() => setMiniHidden(true)}
+        >
+          <EyeOff size={16} />
+        </button>
+      </div>
+    )}
+
     {/* Barra en segundo plano: hermana de la sección (fuera del contenedor oculto). */}
     {background && joined && (
       <div className="playlist-mini-bar" role="region" aria-label="Reproducción compartida en segundo plano">
@@ -1241,6 +1329,12 @@ export function PlaylistPanel({
           />
         </div>
 
+        {showsVideo && miniHidden && (
+          <button type="button" className="btn-ghost btn-xs" onClick={() => setMiniHidden(false)}>
+            <Eye size={13} />
+            Mostrar vídeo
+          </button>
+        )}
         <button type="button" className="btn-ghost btn-xs" onClick={() => onOpen?.()}>
           <ExternalLink size={13} />
           Abrir playlist
