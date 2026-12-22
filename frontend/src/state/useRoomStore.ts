@@ -1428,6 +1428,21 @@ export function useRoomStore() {
     [sendWs],
   );
 
+  // Stable identities: App hands these to memoized panels.
+  const clearJellyfinError = useCallback(() => setJellyfinError(null), []);
+  const clearAppError = useCallback(() => setAppError(null), []);
+  const clearPlaylistError = useCallback(() => setPlaylistError(null), []);
+  const clearLogoutError = useCallback(() => setLogoutError(null), []);
+  const updateProfile = useCallback(async (input: {
+    username?: string;
+    displayName?: string | null;
+    avatarUrl?: string | null;
+  }) => {
+    const updated = await api.updateProfile(input);
+    setUser(updated);
+    return updated;
+  }, []);
+
   return {
     user,
     authChecking,
@@ -1456,7 +1471,7 @@ export function useRoomStore() {
     playlistJoined,
     jellyfin,
     jellyfinError,
-    clearJellyfinError: () => setJellyfinError(null),
+    clearJellyfinError,
     controlJellyfin,
     sendJellyfin,
     joinPlaylist,
@@ -1467,24 +1482,16 @@ export function useRoomStore() {
     ringAllInVoice,
     dismissIncomingRing,
     appError,
-    clearAppError: () => setAppError(null),
+    clearAppError,
     playlistError,
-    clearPlaylistError: () => setPlaylistError(null),
+    clearPlaylistError,
     login,
     register,
     logout,
     logoutPending,
     logoutError,
-    clearLogoutError: () => setLogoutError(null),
-    updateProfile: async (input: {
-      username?: string;
-      displayName?: string | null;
-      avatarUrl?: string | null;
-    }) => {
-      const updated = await api.updateProfile(input);
-      setUser(updated);
-      return updated;
-    },
+    clearLogoutError,
+    updateProfile,
     selectTextChannel,
     nsfwAccepted,
     nsfwAcksLoaded,

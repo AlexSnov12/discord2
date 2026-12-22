@@ -8,7 +8,7 @@
  * lista de miembros son los reales, envueltos con un contador que respeta su memo.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createElement, memo, type ComponentType } from 'react';
 import type { Channel, User } from '../src/types/discord.js';
 
@@ -104,12 +104,14 @@ type Panel = (typeof PANELS)[number];
  * Máximo de renders por evento. «App» puede volver a pintarse (es barato) mientras el estado
  * frecuente siga en useRoomStore; lo caro son VoiceStage, PlaylistPanel y TextChat.
  */
-const ALL = { App: 1, VoiceStage: 1, PlaylistPanel: 1, TextChat: 1, ChannelSidebar: 1, MembersPanel: 1 };
 const BUDGET: Record<string, Record<Panel, number>> = {
-  typing: { ...ALL },
-  presence: { ...ALL },
-  otherChannelMessage: { ...ALL },
-  playlistState: { ...ALL },
+  typing: { App: 1, VoiceStage: 0, PlaylistPanel: 0, TextChat: 1, ChannelSidebar: 0, MembersPanel: 0 },
+  presence: { App: 1, VoiceStage: 1, PlaylistPanel: 1, TextChat: 1, ChannelSidebar: 1, MembersPanel: 1 },
+  otherChannelMessage: { App: 1, VoiceStage: 0, PlaylistPanel: 0, TextChat: 0, ChannelSidebar: 1, MembersPanel: 0 },
+  // Pasa de pausa a reproducción: la barra lateral muestra «sonando».
+  playlistState: { App: 1, VoiceStage: 0, PlaylistPanel: 1, TextChat: 0, ChannelSidebar: 1, MembersPanel: 0 },
+  // Solo se mueve la posición (seek): la barra lateral no cambia.
+  playlistSeek: { App: 1, VoiceStage: 0, PlaylistPanel: 1, TextChat: 0, ChannelSidebar: 0, MembersPanel: 0 },
 };
 
 async function mountEverything() {
@@ -187,7 +189,16 @@ describe('presupuesto de repintados ante eventos del WebSocket', () => {
       }),
     );
 
-    if (process.env.RENDER_REPORT) console.table(results);
+    results.playlistSeek = await measure(() =>
+      ws.emit({
+        type: 'playlist:state',
+        state: { queue: [{ id: 'a', url: 'https://example.com/a', title: 'A' }], currentIndex: 0, isPlaying: true, positionSec: 40, updatedAtMs: 3 },
+      }),
+    );
+
+    // RENDER_REPORT=1 npx vitest run tests/renderBudget.test.tsx imprime la tabla.
+    const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
+    if (env?.RENDER_REPORT) console.table(results);
     for (const [event, budget] of Object.entries(BUDGET)) {
       for (const panel of PANELS) {
         expect(`${event} → ${panel}: ${results[event]![panel]}`).toBe(

@@ -461,7 +461,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
-export function TextChat({
+function TextChatView({
   channel,
   messages,
   onlineUsers,
@@ -1781,3 +1781,6 @@ export function TextChat({
     </div>
   );
 }
+
+/** Memo: App se repinta con cada evento del WS; el chat solo cuando cambian sus props. */
+export const TextChat = memo(TextChatView);
