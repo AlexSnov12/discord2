@@ -245,3 +245,36 @@ describe('presupuesto de repintados ante eventos del WebSocket', () => {
     }
   });
 });
+
+describe('filas del chat ante cambios de presencia', () => {
+  it('un nombre nuevo en línea solo vuelve a procesar los mensajes con «@»', async () => {
+    const markdown = await import('../src/utils/chatMarkdown.js');
+    const { TextChat } = await import('../src/components/TextChat.js');
+    const parse = vi.spyOn(markdown, 'renderChatText');
+    const messages = Array.from({ length: 40 }, (_, i) => ({
+      id: i + 1,
+      channelId: 1,
+      userId: 2,
+      username: 'bea',
+      content: i === 10 ? 'hola @carla' : `mensaje ${i}`,
+      createdAt: 1_700_000_000_000 + i * 60_000,
+    }));
+    const send = async () => {};
+    const chat = (online: string[]) => (
+      <TextChat
+        channel={general}
+        messages={messages}
+        onlineUsers={online.map((username, i) => ({ userId: i + 1, username }))}
+        wsConnected
+        onSendMessage={send}
+      />
+    );
+    const { rerender } = render(chat(['alex']));
+    expect(document.querySelector('.md-mention')).toBeNull();
+    parse.mockClear();
+    rerender(chat(['alex', 'carla']));
+    // «@carla» pasa a ser una mención: esa fila se repinta; las otras 39 no.
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.md-mention')).toHaveTextContent('@carla');
+  });
+});

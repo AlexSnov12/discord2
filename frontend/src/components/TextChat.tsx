@@ -176,6 +176,7 @@ function typingText(users: TypingUser[]): string {
 }
 
 const NO_TYPING: TypingUser[] = [];
+const NO_NAMES: ReadonlySet<string> = new Set();
 
 function ChatTyping({ users }: { users: TypingUser[] }) {
   return (
@@ -1574,7 +1575,9 @@ function TextChatView({
               editingText={editing?.id === msg.id ? editing.text : null}
               currentUserId={currentUserId}
               myName={myName}
-              mentionableSet={mentionableSet}
+              // Names only matter to text with an «@»: someone coming online must not repaint
+              // (and re-parse) every other row.
+              mentionableSet={msg.content.includes('@') ? mentionableSet : NO_NAMES}
               everyoneWords={everyoneWords}
               everyoneSet={everyoneSet}
               today={today}
