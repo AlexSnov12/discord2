@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { VolumeSlider } from './ui/VolumeSlider.js';
-import { stickerImageUrl } from '../api/client.js';
+import { stickerAnimationMs, useRestartableStickerSrc } from '../utils/stickerAnimation.js';
 import type { StickerReaction } from '../types/discord.js';
 import {
   getStickerSoundPrefs,
@@ -11,7 +11,10 @@ import {
 } from '../utils/stickerSound.js';
 import { useWindowsUiVisible } from '../utils/windowVisibility.js';
 
+/** Shortest time a reaction stays on screen. */
 export const REACTION_DISPLAY_MS = 4000;
+/** Longest: a long sound or animation never keeps a sticker over the call for more than this. */
+export const MAX_REACTION_DISPLAY_MS = 15_000;
 export const REACTION_LEAVE_MS = 350;
 export const MAX_VISIBLE_REACTIONS = 4;
 
@@ -20,6 +23,25 @@ interface Shown extends StickerReaction {
   /** Centre of the sticker in % of the layer, only when scattering. */
   x: number;
   y: number;
+}
+
+/**
+ * How long a reaction stays: as long as the sticker lasts (its sound, or one loop of its
+ * animation), never less than `minMs` nor more than MAX_REACTION_DISPLAY_MS.
+ */
+export function reactionDurationMs(
+  soundMs: number | null | undefined,
+  animationMs: number | null | undefined,
+  minMs = REACTION_DISPLAY_MS,
+): number {
+  const lasts = Math.max(minMs, soundMs ?? 0, animationMs ?? 0);
+  return Math.min(Math.max(minMs, MAX_REACTION_DISPLAY_MS), lasts);
+}
+
+/** A reaction's picture; an animated one starts from its first frame, together with its sound. */
+function ReactionImage({ stickerId, animated, alt }: { stickerId: string; animated: boolean; alt: string }) {
+  const src = useRestartableStickerSrc(stickerId, animated ? 1 : 0);
+  return <img src={src} alt={alt} draggable={false} />;
 }
 
 /**
@@ -105,16 +127,32 @@ export function StickerReactionLayer({
       });
 
       const id = reaction.reactionId;
-      timers.current.set(id, [
-        setTimeout(
-          () => setShown((prev) => prev.map((r) => (r.reactionId === id ? { ...r, leaving: true } : r))),
-          displayMs,
-        ),
-        setTimeout(() => {
-          setShown((prev) => prev.filter((r) => r.reactionId !== id));
-          timers.current.delete(id);
-        }, displayMs + REACTION_LEAVE_MS),
-      ]);
+      const arrivedAt = Date.now();
+      let scheduledMs = 0;
+      const schedule = (totalMs: number) => {
+        clearTimers(id);
+        scheduledMs = totalMs;
+        const left = Math.max(0, totalMs - (Date.now() - arrivedAt));
+        timers.current.set(id, [
+          setTimeout(
+            () => setShown((prev) => prev.map((r) => (r.reactionId === id ? { ...r, leaving: true } : r))),
+            left,
+          ),
+          setTimeout(() => {
+            setShown((prev) => prev.filter((r) => r.reactionId !== id));
+            timers.current.delete(id);
+          }, left + REACTION_LEAVE_MS),
+        ]);
+      };
+      schedule(reactionDurationMs(reaction.soundMs, null, displayMs));
+      if (reaction.animated) {
+        // One loop of the animation, measured from the image once it is loaded.
+        void stickerAnimationMs(reaction.stickerId).then((animationMs) => {
+          const total = reactionDurationMs(reaction.soundMs, animationMs, displayMs);
+          // Still on screen (not replaced, not leaving yet) and the animation is longer.
+          if (timers.current.has(id) && total > scheduledMs && Date.now() - arrivedAt < scheduledMs) schedule(total);
+        });
+      }
     });
     const pending = timers.current;
     return () => {
@@ -127,7 +165,7 @@ export function StickerReactionLayer({
   if (shown.length === 0) return null;
   const figure = (r: Shown) => (
     <figure key={r.reactionId} className={`sticker-reaction${r.leaving ? ' leaving' : ''}`}>
-      <img src={stickerImageUrl(r.stickerId)} alt={`Sticker de ${r.username}`} draggable={false} />
+      <ReactionImage stickerId={r.stickerId} animated={r.animated} alt={`Sticker de ${r.username}`} />
     </figure>
   );
   if (scatter) {
