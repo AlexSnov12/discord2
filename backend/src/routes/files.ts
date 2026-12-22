@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
+import { runProcess } from '../stickerVideo.js';
 
 const MAX_FOLDER_DEPTH = 3;
 const MAX_SEGMENT_LENGTH = 64;
@@ -170,8 +171,35 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
     'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
   const findFile = db.prepare(
-    'SELECT id, original_name AS name, stored_path AS storedPath, folder, size, created_at AS createdAt FROM chat_files WHERE id = ?',
+    'SELECT id, original_name AS name, stored_path AS storedPath, folder, size, created_at AS createdAt, video_width AS videoWidth, video_height AS videoHeight FROM chat_files WHERE id = ?',
   );
+  const saveVideoSize = db.prepare('UPDATE chat_files SET video_width = ?, video_height = ? WHERE id = ?');
+  /** One ffprobe per file at a time, even with many clients asking for the same /meta. */
+  const probing = new Map<string, Promise<VideoSize | null>>();
+
+  /** Display size of a video, probed once and kept in the row (old uploads get it on first view). */
+  const videoSize = async (row: FileRow): Promise<VideoSize | null> => {
+    if (row.videoWidth != null && row.videoHeight != null) {
+      return row.videoWidth > 0 && row.videoHeight > 0 ? { width: row.videoWidth, height: row.videoHeight } : null;
+    }
+    let pending = probing.get(row.id);
+    if (!pending) {
+      pending = (async () => {
+        let size: VideoSize | null = null;
+        try {
+          const root = realRoot();
+          const real = realpathSync(resolve(root, row.storedPath));
+          if (isInside(root, real)) size = await probeVideoSize(config.ffprobePath, real);
+        } catch {
+          size = null;
+        }
+        saveVideoSize.run(size?.width ?? 0, size?.height ?? 0, row.id);
+        return size;
+      })().finally(() => probing.delete(row.id));
+      probing.set(row.id, pending);
+    }
+    return pending;
+  };
   const findChannel = db.prepare("SELECT name FROM channels WHERE id = ? AND type = 'text'");
 
   /** Real path of the files root, resolved on demand (the directory may be remounted). */
@@ -283,6 +311,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       : undefined;
     if (!row) return reply.code(404).send({ error: 'File not found' });
     const videoType = VIDEO_MIME_BY_EXT[extname(row.name).toLowerCase()];
+    const dims = videoType ? await videoSize(row) : null;
     return {
       id: row.id,
       name: row.name,
@@ -290,6 +319,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       folder: row.folder,
       createdAt: row.createdAt,
       ...(videoType ? { kind: 'video', mimeType: videoType } : {}),
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
     };
   });
 
@@ -378,6 +408,54 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
   });
 }
 
+export interface VideoSize {
+  width: number;
+  height: number;
+}
+
+/** Reads the first video stream's display size with ffprobe (rotation and pixel aspect applied). */
+export async function probeVideoSize(ffprobePath: string, file: string): Promise<VideoSize | null> {
+  const res = await runProcess(
+    ffprobePath,
+    [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation',
+      '-of', 'json', file,
+    ],
+    { timeoutMs: 10_000, nice: 0 },
+  );
+  if (!res.ok) return null;
+  try {
+    const data = JSON.parse(res.stdout) as {
+      streams?: Array<{
+        width?: number;
+        height?: number;
+        sample_aspect_ratio?: string;
+        tags?: { rotate?: string };
+        side_data_list?: Array<{ rotation?: number }>;
+      }>;
+    };
+    return videoSizeFromProbe(data.streams?.[0]);
+  } catch {
+    return null;
+  }
+}
+
+export function videoSizeFromProbe(
+  stream:
+    | { width?: number; height?: number; sample_aspect_ratio?: string; tags?: { rotate?: string }; side_data_list?: Array<{ rotation?: number }> }
+    | undefined,
+): VideoSize | null {
+  let width = Number(stream?.width);
+  let height = Number(stream?.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  const [num = 0, den = 0] = (stream?.sample_aspect_ratio ?? '').split(':').map(Number);
+  if (num > 0 && den > 0 && num !== den) width = Math.round((width * num) / den);
+  const rotation = Number(stream?.side_data_list?.find((d) => d.rotation != null)?.rotation ?? stream?.tags?.rotate ?? 0);
+  if (Math.abs(rotation) % 180 === 90) [width, height] = [height, width];
+  return { width: Math.min(width, 16384), height: Math.min(height, 16384) };
+}
+
 interface FileRow {
   id: string;
   name: string;
@@ -385,6 +463,8 @@ interface FileRow {
   folder: string;
   size: number;
   createdAt: number;
+  videoWidth: number | null;
+  videoHeight: number | null;
 }
 
 /**

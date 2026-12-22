@@ -233,6 +233,11 @@ export function createDatabase(dbPath: string): Database.Database {
     db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT');
   }
 
+  // Size of chat videos (ffprobe on first /meta): NULL = not probed yet, 0 = unknown.
+  const fileCols = (db.prepare('PRAGMA table_info(chat_files)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!fileCols.includes('video_width')) db.exec('ALTER TABLE chat_files ADD COLUMN video_width INTEGER');
+  if (!fileCols.includes('video_height')) db.exec('ALTER TABLE chat_files ADD COLUMN video_height INTEGER');
+
   // NSFW flag of text channels (2.8): existing channels stay safe-for-work.
   const channelCols = (db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!channelCols.includes('nsfw')) db.exec('ALTER TABLE channels ADD COLUMN nsfw INTEGER NOT NULL DEFAULT 0');
