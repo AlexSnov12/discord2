@@ -50,6 +50,8 @@ import {
   textAfterSend,
   getChatLeftAtBottom,
   setChatLeftAtBottom,
+  getChatScrollSpot,
+  setChatScrollSpot,
   type ChatDraft,
 } from '../state/chatDrafts.js';
 
@@ -115,6 +117,8 @@ const MAX_JUMP_PAGES = 20;
 const MARK_READ_DELAY_MS = 800;
 const TYPING_PING_MS = 3000;
 const MAX_COMPOSER_PX = 200;
+/** After restoring a reading position, content loading above it (images) does not move it for this long. */
+const RESTORE_HOLD_MS = 2000;
 
 const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
 let stagedKey = 0;
@@ -557,6 +561,10 @@ export function TextChat({
   const firstIdRef = useRef<number | undefined>(undefined);
   const lastIdRef = useRef<number | undefined>(undefined);
   const pendingJumpRef = useRef<number | null>(null);
+  /** Reading position (first visible message) while not at the bottom, kept on every scroll. */
+  const spotRef = useRef<{ channelId: number; anchorId: number; offset: number } | null>(null);
+  /** Just restored a reading position: images above it may still be loading, keep it in place. */
+  const holdSpotRef = useRef<{ anchorId: number; offset: number; until: number } | null>(null);
   /** Channel just left (switch or unmount): a pending "mark as read" is sent right away. */
   const leftChannelRef = useRef<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -632,7 +640,12 @@ export function TextChat({
     const positionedHere = entryRef.current !== id;
     const last = lastIdRef.current;
     setChatLeftAtBottom(id, positionedHere && atBottomRef.current && last !== undefined ? last : null);
-    if (positionedHere) leftChannelRef.current = id;
+    if (positionedHere) {
+      leftChannelRef.current = id;
+      // Left while reading older messages: come back to the same message, not to the end.
+      const spot = !atBottomRef.current && spotRef.current?.channelId === id ? spotRef.current : null;
+      setChatScrollSpot(id, spot && { anchorId: spot.anchorId, offset: spot.offset });
+    }
   };
 
   // Switching channel: park this channel's draft and bring back the other one's. Layout effect,
@@ -657,6 +670,7 @@ export function TextChat({
     // The new channel opens at its last read message (or at the bottom) once loaded.
     entryRef.current = channelId;
     entryPagesRef.current = 0;
+    holdSpotRef.current = null;
     pendingJumpRef.current = null;
     restoreRef.current = null;
     firstIdRef.current = undefined;
@@ -764,6 +778,25 @@ export function TextChat({
 
     if (entryRef.current === channelId) {
       if (!historyLoaded || waitForReadState) return;
+      // Coming back to a channel left mid-history: the same message at the same height.
+      const spot = getChatScrollSpot(channelId);
+      const anchor = spot ? findRow(spot.anchorId) : null;
+      if (spot && anchor) {
+        entryRef.current = null;
+        setPositioned(channelId);
+        feed.scrollTop += anchor.getBoundingClientRect().top - feed.getBoundingClientRect().top - spot.offset;
+        const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+        atBottomRef.current = dist < NEAR_BOTTOM_PX;
+        setAtBottom(atBottomRef.current);
+        spotRef.current = { channelId, ...spot };
+        holdSpotRef.current = { ...spot, until: Date.now() + RESTORE_HOLD_MS };
+        const marker = Math.max(lastReadId ?? 0, getChatLeftAtBottom(channelId) ?? 0);
+        if (marker > 0 && messages.some((m) => m.id > marker && m.userId !== currentUserId)) {
+          setDivider({ channelId, afterId: marker });
+        }
+        setSeenUpTo(marker);
+        return;
+      }
       // Left at the bottom last time: what was on screen then counts as read too.
       const marker = Math.max(lastReadId ?? 0, getChatLeftAtBottom(channelId) ?? 0);
       const firstUnread = messages.find((m) => m.id > marker && m.userId !== currentUserId);
@@ -810,11 +843,23 @@ export function TextChat({
     const feed = feedRef.current;
     if (!feed) return;
     const stick = () => {
+      const hold = holdSpotRef.current;
+      if (hold && Date.now() < hold.until && !atBottomRef.current) {
+        const row = feed.querySelector<HTMLElement>(`[data-message-id="${hold.anchorId}"]`);
+        if (row) feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - hold.offset;
+        return;
+      }
       if (atBottomRef.current && entryRef.current === null && restoreRef.current === null && pendingJumpRef.current === null) {
         feed.scrollTop = feed.scrollHeight;
       }
     };
     feed.addEventListener('load', stick, true);
+    // The reader taking over (wheel, touch, click, keys) ends the hold at once.
+    const release = () => {
+      holdSpotRef.current = null;
+    };
+    const userInput = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const type of userInput) feed.addEventListener(type, release, { passive: true });
     let resize: ResizeObserver | null = null;
     let rows: MutationObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -834,6 +879,7 @@ export function TextChat({
     }
     return () => {
       feed.removeEventListener('load', stick, true);
+      for (const type of userInput) feed.removeEventListener(type, release);
       resize?.disconnect();
       rows?.disconnect();
     };
@@ -1069,6 +1115,23 @@ export function TextChat({
     setUploadError('No se encontró ese mensaje en el historial.');
   };
 
+  /** First message visible at the top of the feed and its distance (px) from the top. */
+  const readingSpot = (feed: HTMLElement, id: number) => {
+    const rows = feed.querySelectorAll<HTMLElement>('[data-message-id]');
+    const top = feed.getBoundingClientRect().top;
+    let lo = 0;
+    let hi = rows.length - 1;
+    if (hi < 0) return null;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid]!.getBoundingClientRect().bottom > top) hi = mid;
+      else lo = mid + 1;
+    }
+    const row = rows[lo]!;
+    const anchorId = Number(row.dataset.messageId);
+    return Number.isFinite(anchorId) ? { channelId: id, anchorId, offset: row.getBoundingClientRect().top - top } : null;
+  };
+
   const handleScroll = () => {
     const feed = feedRef.current;
     if (!feed) return;
@@ -1081,6 +1144,9 @@ export function TextChat({
     if (bottom) {
       const last = messages[messages.length - 1];
       if (last && last.id > seenUpTo) setSeenUpTo(last.id);
+    }
+    if (channelId !== null && entryRef.current === null) {
+      spotRef.current = bottom ? null : readingSpot(feed, channelId);
     }
     if (channelId !== null && entryRef.current === null && !loadingOlderRef.current && pendingJumpRef.current === null) {
       historyFollowRef.current?.(channelId, bottom && !browsingOlderRef.current);

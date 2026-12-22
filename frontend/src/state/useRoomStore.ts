@@ -542,11 +542,13 @@ export function useRoomStore() {
     applyHistoryLimit();
   }, [activeChannelId, activeView, applyHistoryLimit]);
 
-  // Load message history when an uncached or stale channel becomes active.
+  // Load message history when an uncached or stale channel becomes active. A cached channel that
+  // is up to date asks for nothing: live updates reached its cache while it was not on screen.
   useEffect(() => {
     if (!user || activeView !== 'chat' || activeChannelId === null) return;
     if (!canViewChannel(channels, nsfwAccepted, activeChannelId)) return;
-    if (!historyByChannel[activeChannelId]?.loaded) {
+    const history = historyByChannel[activeChannelId];
+    if (!history?.loaded || history.stale) {
       void loadMessages(activeChannelId);
     }
   }, [user, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
@@ -590,7 +592,7 @@ export function useRoomStore() {
           pinRequestsRef.current.clear();
           setChatHistory((prev) => ({
             ...prev,
-            history: Object.fromEntries(Object.entries(prev.history).map(([id, state]) => [id, { ...state, loaded: false }])),
+            history: Object.fromEntries(Object.entries(prev.history).map(([id, state]) => [id, { ...state, stale: true }])),
           }));
           if (current !== null) void loadMessages(current);
           void refreshReadStates();

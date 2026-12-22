@@ -3,13 +3,19 @@ import type { ChatMessage } from '../types/discord.js';
 export interface ChannelHistory {
   loaded: boolean;
   hasMore: boolean;
+  /**
+   * Missed live updates (the WebSocket dropped): what is cached is still shown at once, and the
+   * latest page is read again on the next visit to reconcile new, edited and deleted messages.
+   */
+  stale?: boolean;
 }
 
 // Keep a compact, contiguous tail of recent conversations. An open history
 // being explored can grow temporarily until the reader returns to the end.
 export const ACTIVE_HISTORY_LIMIT = 300;
 export const INACTIVE_HISTORY_LIMIT = 100;
-export const CACHED_CHANNEL_LIMIT = 4;
+/** Text channels kept in memory (the most recently visited); the oldest is dropped past it. */
+export const CACHED_CHANNEL_LIMIT = 8;
 
 export interface ChatHistoryCache {
   messages: Record<number, ChatMessage[]>;
