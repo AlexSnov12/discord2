@@ -157,7 +157,8 @@ test('the allowed methods are exactly the engine methods of native-client/src/ip
   const fs = require('node:fs');
   const path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', '..', 'native-client', 'src', 'ipc.rs'), 'utf8');
-  const engine = [...src.matchAll(/^\s*"([a-z_]+)"\s*=>/gm)].map((m) => m[1]).sort();
+  // A method may appear in more than one match arm (e.g. the slow ones dispatched as tasks).
+  const engine = [...new Set([...src.matchAll(/^\s*"([a-z_]+)"\s*=>/gm)].map((m) => m[1]))].sort();
   const { ALLOWED_METHODS } = require('../src/nativeForwarder');
   assert.deepEqual([...ALLOWED_METHODS].sort(), engine);
 });
