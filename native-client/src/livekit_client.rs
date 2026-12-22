@@ -1026,8 +1026,9 @@ impl LiveKitClient {
             None => None,
         };
 
-        // Capture + encoding must never compete with the game (see `gpu.rs`).
-        crate::gpu::set_sharing_priority(true);
+        // Capture + encoding must never compete with the game (see `gpu.rs`), unless the
+        // encoder runs on the CPU: then lowering the priority only starves it (P7).
+        crate::gpu::set_sharing_priority(true, !is_hardware_backend(encoder.1));
         let audio_active = audio.is_some();
         active.screen_share = Some(ActiveScreenShare {
             generation,
@@ -1245,7 +1246,7 @@ async fn publish_screen_audio(
 }
 
 async fn stop_screen_share_chain(room: &Room, share: ActiveScreenShare) {
-    crate::gpu::set_sharing_priority(false);
+    crate::gpu::set_sharing_priority(false, false);
     share.video_pump_task.abort();
     share.stats_task.abort();
     share.dynacast_task.abort();

@@ -20,7 +20,9 @@
 //! While a screen share is active the process runs at `BELOW_NORMAL_PRIORITY_CLASS` so capture
 //! and encoding never compete with the game's threads; the audio callbacks register with MMCSS
 //! ("Pro Audio", [`register_audio_thread`]) so voice stays glitch-free regardless of the class.
-//! `DISCORD2_SHARE_PRIORITY=normal` disables the change.
+//! `DISCORD2_SHARE_PRIORITY=normal` disables the change. It is never lowered while the video is
+//! encoded on the CPU (software VP8, or a GPU encoder fallen back to OpenH264): that only
+//! starved the encoder against the game.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -181,12 +183,16 @@ pub fn luids_env_value(adapters: &[GpuAdapter]) -> String {
         .join(",")
 }
 
-/// Should the process drop to below-normal priority while sharing?
-pub fn lower_priority_while_sharing(spec: Option<&str>) -> bool {
-    !matches!(
-        spec.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        Some("normal") | Some("off") | Some("0")
-    )
+/// Should the process drop to below-normal priority while sharing? Never when the video
+/// is encoded on the CPU (software VP8, or a GPU encoder fallen back to OpenH264): a lower
+/// class then only starves the encoder (and WebRTC's audio/network threads) against the
+/// game, which is how a 1080p share ended at 320x180 (P7).
+pub fn lower_priority_while_sharing(spec: Option<&str>, software_encoder: bool) -> bool {
+    !software_encoder
+        && !matches!(
+            spec.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("normal") | Some("off") | Some("0")
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -372,21 +378,26 @@ pub fn log_selected_encoder_adapter(backend: &str) {
 }
 
 /// Lowers (or restores) the whole process priority class while a screen share runs.
-pub fn set_sharing_priority(sharing: bool) {
+/// `software_encoder` = the share is (or has fallen back to being) encoded on the CPU:
+/// keep (or go back to) the normal class.
+pub fn set_sharing_priority(sharing: bool, software_encoder: bool) {
     #[cfg(windows)]
     {
         use windows::Win32::System::Threading::{
             GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
         };
         let spec = std::env::var(SHARE_PRIORITY_ENV).ok();
-        if sharing && !lower_priority_while_sharing(spec.as_deref()) {
-            info!("Process priority unchanged while sharing ({SHARE_PRIORITY_ENV}={spec:?})");
-            return;
+        let lower = sharing && lower_priority_while_sharing(spec.as_deref(), software_encoder);
+        if sharing && !lower {
+            info!(
+                software_encoder,
+                "Process priority kept normal while sharing ({SHARE_PRIORITY_ENV}={spec:?})"
+            );
         }
-        let class = if sharing { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
+        let class = if lower { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
         match unsafe { SetPriorityClass(GetCurrentProcess(), class) } {
             Ok(()) => info!(
-                priority = if sharing { "below_normal" } else { "normal" },
+                priority = if lower { "below_normal" } else { "normal" },
                 "Process priority class set (screen share {})",
                 if sharing { "active" } else { "stopped" }
             ),
@@ -395,7 +406,7 @@ pub fn set_sharing_priority(sharing: bool) {
     }
     #[cfg(not(windows))]
     {
-        let _ = sharing;
+        let _ = (sharing, software_encoder);
     }
 }
 
@@ -515,10 +526,14 @@ mod tests {
 
     #[test]
     fn share_priority_spec() {
-        assert!(lower_priority_while_sharing(None));
-        assert!(lower_priority_while_sharing(Some("below_normal")));
-        assert!(!lower_priority_while_sharing(Some("normal")));
-        assert!(!lower_priority_while_sharing(Some(" OFF ")));
+        assert!(lower_priority_while_sharing(None, false));
+        assert!(lower_priority_while_sharing(Some("below_normal"), false));
+        assert!(!lower_priority_while_sharing(Some("normal"), false));
+        assert!(!lower_priority_while_sharing(Some(" OFF "), false));
+        assert!(!lower_priority_while_sharing(Some("0"), false));
+        // P7: a CPU encoder keeps the normal class whatever the setting.
+        assert!(!lower_priority_while_sharing(None, true));
+        assert!(!lower_priority_while_sharing(Some("below_normal"), true));
     }
 
     #[test]
