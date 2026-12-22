@@ -160,7 +160,7 @@ fn install_sigxcpu_handler() {
     SIGXCPU_HANDLER.call_once(|| {
         // SAFETY: `on_sigxcpu` is async-signal-safe; glibc `signal` keeps the handler
         // installed (BSD semantics).
-        unsafe { signal(SIGXCPU, on_sigxcpu as usize) };
+        unsafe { signal(SIGXCPU, on_sigxcpu as extern "C" fn(i32) as usize) };
         let _ = std::thread::Builder::new()
             .name("audio-rt-watch".to_string())
             .spawn(|| loop {
