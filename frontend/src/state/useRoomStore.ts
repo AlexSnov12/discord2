@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppWindowVisible, subscribeAppWindowVisibility } from '../utils/windowVisibility.js';
+import { ClockOffsetEstimator, nextPublishedOffset } from '../utils/clockOffset.js';
 import {
   api,
   ApiError,
@@ -287,6 +288,7 @@ export function useRoomStore() {
 
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const clockOffsetRef = useRef(new ClockOffsetEstimator());
   const [incomingRing, setIncomingRing] = useState<IncomingRing | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
@@ -621,7 +623,9 @@ export function useRoomStore() {
           const type = data.type;
 
           if (typeof data.serverNowMs === 'number') {
-            setServerClockOffsetMs(data.serverNowMs - Date.now());
+            const now = Date.now();
+            const estimate = clockOffsetRef.current.add(data.serverNowMs - now, now);
+            setServerClockOffsetMs((prev) => nextPublishedOffset(prev, estimate));
           }
 
           if (

@@ -322,3 +322,16 @@ describe('useRoomStore user:updated', () => {
     expect(after[0]).toBe(before[1]![0]);
   });
 });
+
+describe('useRoomStore server clock', () => {
+  it('a delayed playlist:state does not move the clock offset', async () => {
+    const { result, socket } = await setupStore();
+    const state = { queue: [], currentIndex: -1, isPlaying: false, positionSec: 0, updatedAtMs: 0 };
+    socket().emit({ type: 'playlist:state', state, serverNowMs: Date.now() + 5000 });
+    const first = result.current.serverClockOffsetMs;
+    expect(first).toBeGreaterThan(4900);
+    // Same server clock, but this frame spent 400 ms more on the way.
+    socket().emit({ type: 'playlist:state', state, serverNowMs: Date.now() + 4600 });
+    expect(result.current.serverClockOffsetMs).toBe(first);
+  });
+});
