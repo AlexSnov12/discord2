@@ -57,7 +57,8 @@ import { StickerPicker } from './StickerPicker.js';
 import { StreamReactionButton } from './StreamReactions.js';
 import { useCooldownSeconds } from './StickerReactionLayer.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
-import type { MediaSearchResult, PlaylistPreview, PlaylistState, SpotifyPreview, User } from '../types/discord.js';
+import type { MediaSearchResult, PlaylistPreview, PlaylistState, PresenceUser, SpotifyPreview, User } from '../types/discord.js';
+import { PlaylistListeners } from './PlaylistListeners.js';
 import {
   classifyMediaUrl,
   computeExpectedPosition,
@@ -95,6 +96,8 @@ interface PlaylistPanelProps {
   background?: boolean;
   /** Pide volver a la vista Playlist (botón de la barra en segundo plano). */
   onOpen?: () => void;
+  /** Quién está unido ahora a la reproducción (presencia `playlistListening`). */
+  listeners?: PresenceUser[];
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
   reactionLayer?: ReactNode;
   /** Sticker reactions on the video (only while in a voice channel). */
@@ -180,6 +183,7 @@ export function PlaylistPanel({
   onLeave,
   background = false,
   onOpen,
+  listeners,
   reactionLayer,
   reactions,
 }: PlaylistPanelProps) {
@@ -806,6 +810,12 @@ export function PlaylistPanel({
         </div>
 
         <div className="stage-actions">
+          {listeners && (
+            <>
+              <PlaylistListeners listeners={listeners} />
+              <span className="toolbar-sep" aria-hidden="true" />
+            </>
+          )}
           <label className="switch-field" title="El servidor reproduce solo el audio, sin anuncios">
             <input
               type="checkbox"

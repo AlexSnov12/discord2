@@ -322,6 +322,7 @@ export function App() {
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
               onOpen={() => store.setActiveView('playlist')}
+              listeners={store.onlineUsers.filter((u) => u.playlistListening)}
               reactions={{
                 user: store.user,
                 cooldownUntil: store.stickerCooldownUntil,
