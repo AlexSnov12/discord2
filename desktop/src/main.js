@@ -37,6 +37,8 @@ const { IPC, NATIVE_IPC_PORT, NATIVE_IPC_URL, SIDECAR_NAME } = require('./config
 const { SidecarManager } = require('./sidecar');
 const { probeEngine, resolveSecret } = require('./ipcAuth');
 const { createRotatingLog } = require('./logFile');
+const { startupLine, teeConsole } = require('./desktopLog');
+const { RELOAD_DELAY_MS, decideRendererRecovery } = require('./crashRecovery');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
 const { detectLocalServer, hostResolverRule } = require('./localServer');
@@ -84,6 +86,15 @@ let updaterStatusText = null;
 // versions, renames and reinstalls (`src/persistence.js`). Must run before anything reads it.
 const USER_DATA = pinUserDataPath(app);
 const desktopState = loadDesktopState(USER_DATA);
+
+// Everything the shell prints also goes to logs/desktop.log (Windows has no console for a GUI
+// app). Lines printed before `ready` wait in memory: the logs path is only safe to ask then.
+const desktopLogFile = createRotatingLog({ dir: () => app.getPath('logs'), name: 'desktop.log' });
+const earlyDesktopLines = [];
+const rawConsole = teeConsole(console, (line) => {
+  if (app.isReady()) desktopLogFile(line);
+  else if (earlyDesktopLines.length < 200) earlyDesktopLines.push(line);
+});
 
 // --- Chromium switches (must be set before `ready`) ----------------------------------------
 // Native Wayland when available (falls back to X11), with client-side decorations.
@@ -243,7 +254,8 @@ const sidecar = new SidecarManager({
   probeEngine: () => probeEngine({ url: NATIVE_IPC_URL, secret: nativeSecret }),
   onForeignEngine: warnForeignEngine,
   log: (msg) => {
-    console.error(msg);
+    // The engine's output has its own file (native-client.log): keep it out of desktop.log.
+    rawConsole.error(msg);
     nativeLogFile(msg);
   },
   onGiveUp: () =>
@@ -452,6 +464,28 @@ function createWindow() {
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (event) => event.preventDefault());
+  // A dead renderer (out of memory, GPU driver crash) would leave the window blank: log it and
+  // reload, a few times at most (crashRecovery.js).
+  let rendererReloads = [];
+  wc.on('render-process-gone', (_event, details) => {
+    const reason = details && details.reason;
+    console.error(`[desktop] renderer gone: ${reason} (exit code ${details && details.exitCode})`);
+    if (quitting) return;
+    const decision = decideRendererRecovery({ reason, history: rendererReloads, now: Date.now() });
+    rendererReloads = decision.history;
+    if (!decision.reload) {
+      if (reason !== 'clean-exit') console.error('[desktop] renderer keeps crashing: not reloading again (tray › Recargar página)');
+      return;
+    }
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || quitting) return;
+      // A blank page has no URL worth keeping: start from the server picker, which reconnects.
+      if (serverOrigin) mainWindow.webContents.reload();
+      else void loadSetupPage();
+    }, RELOAD_DELAY_MS);
+  });
+  wc.on('unresponsive', () => console.warn('[desktop] main window unresponsive'));
+  wc.on('responsive', () => console.warn('[desktop] main window responsive again'));
 
   // Closing the window hides it to the tray; "Salir" really quits. Without a tray (e.g. GNOME
   // without the AppIndicator extension) closing quits, so the window can never get lost.
@@ -648,8 +682,32 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showMain);
+  // GPU / utility / zygote crashes: Chromium falls back on its own, but leave a trace.
+  app.on('child-process-gone', (_event, details) => {
+    if (details && details.reason !== 'clean-exit') {
+      console.error(`[desktop] ${details.type} process gone: ${details.reason} (exit code ${details.exitCode})`);
+    }
+  });
 
   app.whenReady().then(() => {
+    for (const line of earlyDesktopLines.splice(0)) desktopLogFile(line);
+    console.log(
+      `[desktop] ${startupLine({
+        appVersion: app.getVersion(),
+        versions: process.versions,
+        platform: process.platform,
+        osRelease: require('node:os').release(),
+        arch: process.arch,
+        ozone: runningOzone,
+        argv: process.argv,
+        packaged: app.isPackaged,
+      })}`,
+    );
+    try {
+      console.log(`[desktop] GPU: ${JSON.stringify(app.getGPUFeatureStatus())}`);
+    } catch {
+      // not available on this platform/version
+    }
     app.setAppUserModelId('app.discord2.desktop');
     Menu.setApplicationMenu(null);
     setupPermissions();
