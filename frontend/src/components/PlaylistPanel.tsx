@@ -41,6 +41,7 @@ import {
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { DEFAULT_ASPECT, useMiniPlayerGeometry } from '../utils/miniPlayerGeometry.js';
+import { useTopLayerWhileFullscreen } from '../utils/useTopLayerWhileFullscreen.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -698,6 +699,8 @@ export function PlaylistPanel({
     barRef: miniBarRef,
   });
   const miniStyle = miniActive ? mini.style : undefined;
+  // Por encima de cualquier otra pantalla completa (voz, cine, Neko, pizarrón): top layer.
+  useTopLayerWhileFullscreen(miniActive, [sectionRef, miniBarRef]);
 
   const handleReactivate = () => {
     if (relayError) {
