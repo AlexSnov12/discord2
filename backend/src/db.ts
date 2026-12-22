@@ -238,6 +238,11 @@ export function createDatabase(dbPath: string): Database.Database {
   if (!fileCols.includes('video_width')) db.exec('ALTER TABLE chat_files ADD COLUMN video_width INTEGER');
   if (!fileCols.includes('video_height')) db.exec('ALTER TABLE chat_files ADD COLUMN video_height INTEGER');
 
+  // Session per device (Android app): which client opened it and a readable label, to list and revoke them.
+  const sessionCols = (db.prepare('PRAGMA table_info(auth_sessions)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!sessionCols.includes('client')) db.exec("ALTER TABLE auth_sessions ADD COLUMN client TEXT NOT NULL DEFAULT 'web'");
+  if (!sessionCols.includes('label')) db.exec('ALTER TABLE auth_sessions ADD COLUMN label TEXT');
+
   // NSFW flag of text channels (2.8): existing channels stay safe-for-work.
   const channelCols = (db.prepare('PRAGMA table_info(channels)').all() as Array<{ name: string }>).map((c) => c.name);
   if (!channelCols.includes('nsfw')) db.exec('ALTER TABLE channels ADD COLUMN nsfw INTEGER NOT NULL DEFAULT 0');
