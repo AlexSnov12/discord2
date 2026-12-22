@@ -55,6 +55,28 @@ const RATE_WINDOW_MS = 10_000;
 const RATE_MAX_MESSAGES = 40;
 /** Whiteboard traffic (strokes + cursors) has its own, larger budget per connection. */
 const WHITEBOARD_RATE_MAX_MESSAGES = 400;
+/**
+ * Slow clients. Above SOFT bytes pending on a socket, playlist updates for it are skipped (it gets
+ * the whole current state once it drains below SOFT/2); above HARD the socket is dropped (the
+ * client reconnects and starts again from the full state) so `ws` never piles up memory for it.
+ */
+export const WS_SOFT_BUFFER_BYTES = 512 * 1024;
+export const WS_HARD_BUFFER_BYTES = 4 * 1024 * 1024;
+const STALE_SWEEP_MS = 1_000;
+/** Version of the incremental playlist protocol announced in `hello` (`playlist:caps`). */
+export const PLAYLIST_PATCH_VERSION = 1;
+
+/**
+ * One change to the shared queue inside a `playlist:patch`. Applied in order, then the
+ * message's `playback` fields replace the current ones. See docs/ARQUITECTURA.md.
+ */
+export type PlaylistOp =
+  | { op: 'add'; items: PlaylistItem[] }
+  | { op: 'remove'; id: number }
+  | { op: 'move'; id: number; toIndex: number }
+  | { op: 'order'; ids: number[] }
+  | { op: 'update'; id: number; title?: string; addedBy?: string | null }
+  | { op: 'clear' };
 
 export interface PlaylistItem {
   id: number;
@@ -93,6 +115,10 @@ interface Client {
   voiceChannelId: number | null;
   /** Unido a la reproducción compartida de la playlist (solo estado vivo, no se guarda). */
   playlistListening: boolean;
+  /** Understands `playlist:patch` (said so with `playlist:caps`); otherwise it gets full states. */
+  playlistPatch: boolean;
+  /** Missed playlist updates while its buffer was full: gets the full state once it drains. */
+  playlistStale: boolean;
   alive: boolean;
   rateWindowStart: number;
   rateCount: number;
@@ -208,7 +234,7 @@ function createPlaylistTitleQueue(
   playlist: PlaylistState,
   config: AppConfig,
   persistTitle: (id: number, title: string) => void,
-  onUpdated: () => void,
+  onUpdated: (id: number, title: string) => void,
 ): TitleQueue {
   const attemptedIds = new Set<number>();
   let closed = false;
@@ -259,7 +285,7 @@ function createPlaylistTitleQueue(
           } catch {
             return; // database closed (shutting down)
           }
-          onUpdated();
+          onUpdated(item.id, nextTitle);
         }
       }
 
@@ -474,13 +500,28 @@ export function attachWebSocketHub(
   };
 
   // ---- messaging helpers ---------------------------------------------------
+  /** Drops a socket that is hopelessly behind (see WS_HARD_BUFFER_BYTES). True if dropped. */
+  const dropIfTooSlow = (client: Client): boolean => {
+    if (client.ws.bufferedAmount <= WS_HARD_BUFFER_BYTES) return false;
+    server.log.warn({ user: client.user.username, buffered: client.ws.bufferedAmount }, 'ws client too slow, dropping it');
+    client.ws.terminate();
+    return true;
+  };
+
+  /** Sends unless the socket is closed or hopelessly behind (then it is dropped). */
+  const sendRaw = (client: Client, data: string): boolean => {
+    if (client.ws.readyState !== WebSocket.OPEN || dropIfTooSlow(client)) return false;
+    client.ws.send(data);
+    return true;
+  };
+
   const send = (client: Client, message: unknown) => {
-    if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify(message));
+    sendRaw(client, JSON.stringify(message));
   };
 
   const broadcast = (message: unknown) => {
     const data = JSON.stringify(message);
-    for (const c of clients) if (c.ws.readyState === WebSocket.OPEN) c.ws.send(data);
+    for (const c of clients) sendRaw(c, data);
   };
 
   /**
@@ -493,14 +534,61 @@ export function attachWebSocketHub(
     const data = JSON.stringify(message);
     const other = redacted === undefined ? null : JSON.stringify(redacted);
     for (const c of clients) {
-      if (c.ws.readyState !== WebSocket.OPEN) continue;
-      if (audience.has(c.user.id)) c.ws.send(data);
-      else if (other) c.ws.send(other);
+      if (audience.has(c.user.id)) sendRaw(c, data);
+      else if (other) sendRaw(c, other);
     }
   };
 
-  const playlistMessage = () => ({ type: 'playlist:state', state: playlist, serverNowMs: Date.now() });
-  const broadcastPlaylist = () => broadcast(playlistMessage());
+  // ---- playlist sync ----------------------------------------------------------
+  // Every change bumps `playlistRev`. Clients that sent `playlist:caps` get `playlist:patch`
+  // (the ops plus the playback fields, a few hundred bytes) instead of the whole queue (up to
+  // ~300 KB with 1000 tracks); they get the full `playlist:state` on connect, after a gap
+  // (`playlist:sync`) and after skipping updates while slow. Older clients keep getting
+  // `playlist:state` on every change, as before.
+  let playlistRev = 0;
+  const playlistMessage = () => ({ type: 'playlist:state', state: playlist, rev: playlistRev, serverNowMs: Date.now() });
+  const playbackFields = () => ({
+    currentIndex: playlist.currentIndex,
+    isPlaying: playlist.isPlaying,
+    positionSec: playlist.positionSec,
+    updatedAtMs: playlist.updatedAtMs,
+  });
+  const staleClients = new Set<Client>();
+  const sendPlaylistState = (client: Client) => {
+    client.playlistStale = false;
+    staleClients.delete(client);
+    send(client, playlistMessage());
+  };
+  /** Announces a playlist change (already applied to `playlist`) to every client. */
+  const broadcastPlaylist = (ops: PlaylistOp[] = []) => {
+    playlistRev++;
+    let full: string | null = null;
+    let patch: string | null = null;
+    for (const c of clients) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      if (c.playlistStale) continue; // gets the full state when it drains
+      if (c.ws.bufferedAmount > WS_SOFT_BUFFER_BYTES) {
+        // Intermediate states are worthless to a slow client: skip them, send the latest later.
+        c.playlistStale = true;
+        staleClients.add(c);
+        continue;
+      }
+      if (c.playlistPatch) {
+        patch ??= JSON.stringify({ type: 'playlist:patch', rev: playlistRev, ops, playback: playbackFields(), serverNowMs: Date.now() });
+        sendRaw(c, patch);
+      } else {
+        full ??= JSON.stringify(playlistMessage());
+        sendRaw(c, full);
+      }
+    }
+  };
+  const staleSweep = setInterval(() => {
+    for (const c of staleClients) {
+      if (c.ws.readyState !== WebSocket.OPEN || dropIfTooSlow(c)) staleClients.delete(c);
+      else if (c.ws.bufferedAmount <= WS_SOFT_BUFFER_BYTES / 2) sendPlaylistState(c);
+    }
+  }, STALE_SWEEP_MS);
+  staleSweep.unref();
   const jellyfinMessage = () => ({ type: 'jellyfin:state', state: jellyfin, serverNowMs: Date.now() });
   const broadcastJellyfin = () => {
     saveCinema();
@@ -512,7 +600,7 @@ export function attachWebSocketHub(
     (id, title) => {
       updateItemTitle.run(title, id);
     },
-    broadcastPlaylist,
+    (id, title) => broadcastPlaylist([{ op: 'update', id, title }]),
   );
   wss.on('close', () => titleQueue.close());
   queueMicrotask(() => titleQueue.kick());
@@ -874,6 +962,17 @@ export function attachWebSocketHub(
       }
     },
 
+    /** The client understands `playlist:patch` (sent after `hello`); it gets the full state now. */
+    'playlist:caps': (client, msg) => {
+      client.playlistPatch = msg.patch === PLAYLIST_PATCH_VERSION;
+      sendPlaylistState(client);
+    },
+
+    /** The client saw a gap in the revisions (or lost its state): send the whole thing again. */
+    'playlist:sync': (client) => {
+      sendPlaylistState(client);
+    },
+
     'playlist:add': (client, msg) => {
       const url = validateMediaUrl(msg.url);
       if (!url) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
@@ -883,9 +982,10 @@ export function attachWebSocketHub(
       const addedAt = Date.now();
       const { p } = nextQueuePosition.get() as { p: number };
       const id = Number(insertItem.run(url.href, title, client.user.id, p, addedAt).lastInsertRowid);
-      playlist.queue.push({ id, url: url.href, title, addedBy: visibleName(client.user), addedAt });
+      const item: PlaylistItem = { id, url: url.href, title, addedBy: visibleName(client.user), addedAt };
+      playlist.queue.push(item);
       if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
-      broadcastPlaylist();
+      broadcastPlaylist([{ op: 'add', items: [item] }]);
       // Pasted link without a title: look it up in the background and rename the item.
       if (!rawTitle) titleQueue.kick();
     },
@@ -918,7 +1018,7 @@ export function attachWebSocketHub(
       insertAll();
       if (msg.play === true) setPlayback({ currentIndex: firstIndex, isPlaying: true, positionSec: 0 });
       else if (playlist.currentIndex === -1) setPlayback({ currentIndex: 0, isPlaying: false, positionSec: 0 });
-      broadcastPlaylist();
+      broadcastPlaylist([{ op: 'add', items: playlist.queue.slice(firstIndex) }]);
       titleQueue.kick();
     },
 
@@ -942,7 +1042,7 @@ export function attachWebSocketHub(
           setPlayback({ positionSec: 0 });
         }
       }
-      broadcastPlaylist();
+      broadcastPlaylist([{ op: 'remove', id: itemId as number }]);
     },
 
     'playlist:move': (_client, msg) => {
@@ -965,7 +1065,7 @@ export function attachWebSocketHub(
           playlist.currentIndex = playlist.queue.findIndex((item) => item.id === currentId);
         }
       }
-      broadcastPlaylist();
+      broadcastPlaylist(to !== from ? [{ op: 'move', id: itemId as number, toIndex: to }] : []);
     },
 
     /**
@@ -983,7 +1083,7 @@ export function attachWebSocketHub(
         // Same track, now at index 0; position/isPlaying/updatedAtMs stay untouched.
         if (current) playlist.currentIndex = 0;
       }
-      broadcastPlaylist();
+      broadcastPlaylist([{ op: 'order', ids: playlist.queue.map((item) => item.id) }]);
     },
 
     'playlist:clear': (client) => {
@@ -991,7 +1091,7 @@ export function attachWebSocketHub(
       clearItems.run();
       playlist.queue = [];
       setPlayback({ currentIndex: -1, isPlaying: false, positionSec: 0 });
-      broadcastPlaylist();
+      broadcastPlaylist([{ op: 'clear' }]);
     },
 
     'playlist:control': (_client, msg) => {
@@ -1217,6 +1317,8 @@ export function attachWebSocketHub(
       sessionId: session.sessionId,
       voiceChannelId: null,
       playlistListening: false,
+      playlistPatch: false,
+      playlistStale: false,
       alive: true,
       rateWindowStart: Date.now(),
       rateCount: 0,
@@ -1232,6 +1334,7 @@ export function attachWebSocketHub(
     ws.on('message', (data) => handleMessage(client, data));
     ws.on('error', (err) => server.log.warn({ err, user: user.username }, 'ws client error'));
     ws.on('close', () => {
+      staleClients.delete(client);
       if (!clients.delete(client)) return;
       try {
         broadcastPresence();
@@ -1241,7 +1344,15 @@ export function attachWebSocketHub(
       }
     });
 
-    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db), mentionsEveryone: getEveryoneWords(db), nekoEnabled: config.nekoEnabled });
+    send(client, {
+      type: 'hello',
+      user,
+      serverNowMs: Date.now(),
+      brand: getBrand(db),
+      mentionsEveryone: getEveryoneWords(db),
+      nekoEnabled: config.nekoEnabled,
+      playlistPatch: PLAYLIST_PATCH_VERSION,
+    });
     send(client, playlistMessage());
     send(client, jellyfinMessage());
     broadcastPresence();
@@ -1290,15 +1401,15 @@ export function attachWebSocketHub(
     if (online) broadcastPresence();
     // The shared queue keeps the adder's name as text: refresh it from the database.
     const names = new Map((loadQueue.all() as Array<{ id: number; addedBy: string | null }>).map((r) => [r.id, r.addedBy]));
-    let renamed = false;
+    const renamed: PlaylistOp[] = [];
     for (const item of playlist.queue) {
       const next = names.get(item.id);
       if (next && next !== item.addedBy) {
         item.addedBy = next;
-        renamed = true;
+        renamed.push({ op: 'update', id: item.id, addedBy: next });
       }
     }
-    if (renamed) broadcastPlaylist();
+    if (renamed.length > 0) broadcastPlaylist(renamed);
   };
 
   const heartbeat = setInterval(() => {
@@ -1351,6 +1462,7 @@ export function attachWebSocketHub(
       titleQueue.close();
       clearInterval(heartbeat);
       clearInterval(cinemaSaver);
+      clearInterval(staleSweep);
       saveCinema();
       server.server.off('upgrade', onUpgrade);
       for (const c of clients) c.ws.close(1001, 'Server shutting down');

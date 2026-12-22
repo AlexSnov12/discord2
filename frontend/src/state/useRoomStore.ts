@@ -8,6 +8,7 @@ import {
   normalizeChannel,
   normalizeMessage,
 } from '../api/client.js';
+import { PLAYLIST_PATCH_VERSION, applyPlaylistPatch, receivePlaylistMessage } from './playlistSync.js';
 import type {
   Channel,
   ChannelType,
@@ -804,8 +805,16 @@ export function useRoomStore() {
                 ? data.onlineUsers
                 : [];
             setOnlineUsers(normalizePresenceList(list));
-          } else if (type === 'playlist:state') {
-            setPlaylist(normalizePlaylistState(data));
+          } else if (type === 'playlist:state' || type === 'playlist:patch') {
+            // Incremental sync (state/playlistSync.ts): full state on join, patches afterwards.
+            const step = receivePlaylistMessage(socket, data);
+            if (step.kind === 'resync') socket.send(JSON.stringify({ type: 'playlist:sync' }));
+            else if (step.kind === 'full') setPlaylist(normalizePlaylistState(data));
+            else if (step.kind === 'patch') {
+              setPlaylist((prev) =>
+                applyPlaylistPatch(prev, step, (items) => normalizePlaylistState({ queue: items }).queue),
+              );
+            }
             setPlaylistError(null);
           } else if (type === 'jellyfin:state') {
             setJellyfin(normalizeJellyfinState(data));
@@ -823,6 +832,9 @@ export function useRoomStore() {
             });
           } else if (type === 'hello') {
             // hello carries the brand and server feature flags so clients catch up on connect/reconnect.
+            if (data.playlistPatch === PLAYLIST_PATCH_VERSION) {
+              socket.send(JSON.stringify({ type: 'playlist:caps', patch: PLAYLIST_PATCH_VERSION }));
+            }
             if (data.brand) setBrand(data.brand);
             if (data.mentionsEveryone) setMentionWords(data.mentionsEveryone);
             if (typeof data.nekoEnabled === 'boolean') {

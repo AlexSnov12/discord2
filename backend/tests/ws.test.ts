@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildApp } from '../src/index.js';
-import { shuffleInPlace, validateMediaUrl } from '../src/ws/roomHub.js';
+import { WS_HARD_BUFFER_BYTES, WS_SOFT_BUFFER_BYTES, shuffleInPlace, validateMediaUrl } from '../src/ws/roomHub.js';
 import { FALLBACK_RING_URL } from '../src/ringTone.js';
 import type { DB } from '../src/db.js';
 import { saveBufferToFiles } from '../src/routes/files.js';
@@ -294,6 +294,111 @@ describe('WebSocket hub', () => {
     await beto.request({ type: 'ping' }, (m) => m.type === 'pong');
     expect(beto.messages.slice(betoMark).some((m) => m.type === 'playlist:state')).toBe(false);
     expect(queueRows()).toBe(0);
+  });
+
+  describe('incremental playlist (playlist:patch)', () => {
+    /** Connects and opts in to patches, like the current frontend does after `hello`. */
+    const connectPatch = async (cookie: string) => {
+      const c = await connect(cookie);
+      const hello = await c.next((m) => m.type === 'hello');
+      expect(hello.playlistPatch).toBe(1);
+      await c.next((m) => m.type === 'playlist:state');
+      const full = await c.request({ type: 'playlist:caps', patch: 1 }, (m) => m.type === 'playlist:state');
+      return { c, rev: full.rev as number };
+    };
+
+    it('sends ops to clients that opted in and full states to older clients', async () => {
+      const { c: ana, rev } = await connectPatch(anaCookie);
+      const beto = await connectReady(betoCookie); // older client: never sends playlist:caps
+      const betoMark = beto.messages.length;
+
+      const add = await ana.request({ type: 'playlist:add', url: 'https://example.com/a.mp3', title: 'A' }, (m) => m.type.startsWith('playlist:'));
+      expect(add).toMatchObject({ type: 'playlist:patch', rev: rev + 1, playback: { currentIndex: 0, isPlaying: false } });
+      const ops = add.ops as Array<{ op: string; items: Array<{ id: number; title: string }> }>;
+      expect(ops).toHaveLength(1);
+      expect(ops[0]).toMatchObject({ op: 'add', items: [{ title: 'A', url: 'https://example.com/a.mp3' }] });
+      const id = ops[0]!.items[0]!.id;
+
+      const play = await ana.request({ type: 'playlist:control', action: 'play' }, (m) => m.type === 'playlist:patch');
+      expect(play).toMatchObject({ rev: rev + 2, ops: [], playback: { isPlaying: true } });
+      expect(JSON.stringify(play).length).toBeLessThan(300);
+
+      const removed = await ana.request({ type: 'playlist:remove', itemId: id }, (m) => m.type === 'playlist:patch');
+      expect(removed).toMatchObject({ rev: rev + 3, ops: [{ op: 'remove', id }] });
+
+      // The older client got a whole state for each change.
+      await beto.request({ type: 'ping' }, (m) => m.type === 'pong');
+      const states = beto.messages.slice(betoMark).filter((m) => m.type === 'playlist:state');
+      expect(states).toHaveLength(3);
+      expect(beto.messages.slice(betoMark).some((m) => m.type === 'playlist:patch')).toBe(false);
+
+      // After a gap the client asks for everything again.
+      const sync = await ana.request({ type: 'playlist:sync' }, (m) => m.type === 'playlist:state');
+      expect(sync.rev).toBe(rev + 3);
+    });
+
+    it('describes moves, shuffles and clears as ops', async () => {
+      const { c: ana } = await connectPatch(anaCookie);
+      const items = ['a', 'b', 'c'].map((n) => ({ url: `https://example.com/${n}.mp3`, title: n }));
+      const added = await ana.request({ type: 'playlist:addMany', items }, (m) => m.type === 'playlist:patch');
+      const ids = (added.ops as Array<{ items: Array<{ id: number }> }>)[0]!.items.map((i) => i.id);
+      const moved = await ana.request({ type: 'playlist:move', itemId: ids[2], toIndex: 0 }, (m) => m.type === 'playlist:patch');
+      expect(moved.ops).toEqual([{ op: 'move', id: ids[2], toIndex: 0 }]);
+      const shuffled = await ana.request({ type: 'playlist:shuffle' }, (m) => m.type === 'playlist:patch');
+      expect((shuffled.ops as Array<{ op: string; ids: number[] }>)[0]!.op).toBe('order');
+      expect([...(shuffled.ops as Array<{ ids: number[] }>)[0]!.ids].sort()).toEqual([...ids].sort());
+      const cleared = await ana.request({ type: 'playlist:clear' }, (m) => m.type === 'playlist:patch');
+      expect(cleared).toMatchObject({ ops: [{ op: 'clear' }], playback: { currentIndex: -1 } });
+    });
+
+    describe('slow clients', () => {
+      const proto = WebSocket.prototype as unknown as object;
+      const original = Object.getOwnPropertyDescriptor(proto, 'bufferedAmount')!;
+      /** Server-side sockets (by the client's local port) that pretend to have this much pending. */
+      const pending = new Map<number, number>();
+      const serverPortOf = (c: TestClient) => (c.ws as unknown as { _socket: { localPort: number } })._socket.localPort;
+
+      beforeEach(() => {
+        Object.defineProperty(proto, 'bufferedAmount', {
+          configurable: true,
+          get(this: { _socket?: { remotePort?: number } }) {
+            const fake = pending.get(this._socket?.remotePort ?? -1);
+            return fake ?? original.get!.call(this);
+          },
+        });
+      });
+      afterEach(() => {
+        Object.defineProperty(proto, 'bufferedAmount', original);
+        pending.clear();
+      });
+
+      it('skips intermediate states for a backed-up client and sends the latest once it drains', async () => {
+        const ana = await connectReady(anaCookie);
+        const beto = await connectReady(betoCookie);
+        pending.set(serverPortOf(beto), WS_SOFT_BUFFER_BYTES + 1);
+        const betoMark = beto.messages.length;
+        for (const n of ['a', 'b', 'c']) {
+          await ana.request({ type: 'playlist:add', url: `https://example.com/${n}.mp3`, title: n }, (m) => m.type === 'playlist:state');
+        }
+        await new Promise((r) => setTimeout(r, 50));
+        expect(beto.messages.slice(betoMark).some((m) => m.type === 'playlist:state')).toBe(false);
+
+        pending.delete(serverPortOf(beto));
+        const latest = await beto.next((m) => m.type === 'playlist:state', betoMark, 3000);
+        expect((latest.state as { queue: unknown[] }).queue).toHaveLength(3);
+        expect(beto.messages.slice(betoMark).filter((m) => m.type === 'playlist:state')).toHaveLength(1);
+      });
+
+      it('drops a client that is hopelessly behind', async () => {
+        const ana = await connectReady(anaCookie);
+        const beto = await connectReady(betoCookie);
+        pending.set(serverPortOf(beto), WS_HARD_BUFFER_BYTES + 1);
+        ana.send({ type: 'chat:typing', channelId: textChannelId() });
+        await ana.request({ type: 'playlist:add', url: 'https://example.com/a.mp3', title: 'a' }, (m) => m.type === 'playlist:state');
+        const closed = await beto.closed;
+        expect(closed.code).toBe(1006);
+      });
+    });
   });
 
   it('playlist:addMany adds valid tracks in one broadcast, skips bad URLs and can start playback', async () => {
