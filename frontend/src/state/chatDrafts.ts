@@ -58,10 +58,32 @@ export function setChatLeftAtBottom(channelId: number, lastId: number | null): v
   else leftAtBottom.set(channelId, lastId);
 }
 
+/** Where a channel was left while reading older messages: this message, at this distance (px) from the top of the feed. */
+export interface ChatScrollSpot {
+  anchorId: number;
+  offset: number;
+}
+
+/** Channels whose reading position is remembered (most recent first wins; oldest dropped). */
+export const SCROLL_SPOT_LIMIT = 20;
+const scrollSpots = new Map<number, ChatScrollSpot>();
+
+export function getChatScrollSpot(channelId: number): ChatScrollSpot | undefined {
+  return scrollSpots.get(channelId);
+}
+
+export function setChatScrollSpot(channelId: number, spot: ChatScrollSpot | null): void {
+  scrollSpots.delete(channelId);
+  if (!spot) return;
+  scrollSpots.set(channelId, spot);
+  if (scrollSpots.size > SCROLL_SPOT_LIMIT) scrollSpots.delete(scrollSpots.keys().next().value as number);
+}
+
 /** Forgets drafts and remembered positions (logout). */
 export function clearChatDrafts(): void {
   drafts.clear();
   leftAtBottom.clear();
+  scrollSpots.clear();
 }
 
 /** Random id accepted by the server as `clientId` (crypto.randomUUID is missing on plain http). */
