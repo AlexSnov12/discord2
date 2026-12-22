@@ -16,6 +16,7 @@ import { registerFileRoutes } from './routes/files.js';
 import { registerStickerRoutes } from './routes/stickers.js';
 import { registerWhiteboardRoutes } from './routes/whiteboard.js';
 import { registerBrandRoutes } from './routes/brand.js';
+import { registerMentionRoutes } from './routes/mentions.js';
 import { registerJellyfinRoutes } from './routes/jellyfin.js';
 import { Whiteboard } from './whiteboard.js';
 import { BackupScheduler } from './backup.js';
@@ -66,6 +67,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerDiagnosticsRoutes(app, db, config);
   registerBrandRoutes(app, db, config, {
     onBrandChanged: (brand) => hub?.broadcast({ type: 'brand:updated', brand }),
+  });
+  registerMentionRoutes(app, db, config, {
+    onEveryoneWordsChanged: (everyone) => hub?.broadcast({ type: 'mentions:updated', everyone }),
   });
   registerJellyfinRoutes(app, db, config, {
     onSelect: (item, username) => hub?.selectJellyfin(item, username),

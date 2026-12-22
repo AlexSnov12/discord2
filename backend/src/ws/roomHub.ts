@@ -23,6 +23,7 @@ import { validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
+import { getEveryoneWords, mentionsEveryone } from '../mentions.js';
 import { NsfwGate } from '../nsfw.js';
 import type { JellyfinItem } from '../jellyfin.js';
 import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
@@ -643,7 +644,8 @@ export function attachWebSocketHub(
       // Others who have not accepted a NSFW channel only learn that there is something new (unread badge).
       broadcastToChannel(
         channel.id,
-        { type: 'chat:message', message, ...ack },
+        // Tells the readers it mentions everyone (with the words accepted now): they are notified.
+        { type: 'chat:message', message, mentionsEveryone: mentionsEveryone(content, getEveryoneWords(db)), ...ack },
         { type: 'chat:activity', channelId: channel.id, messageId: id, userId: client.user.id },
       );
     },
@@ -1236,7 +1238,7 @@ export function attachWebSocketHub(
       }
     });
 
-    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db), nekoEnabled: config.nekoEnabled });
+    send(client, { type: 'hello', user, serverNowMs: Date.now(), brand: getBrand(db), mentionsEveryone: getEveryoneWords(db), nekoEnabled: config.nekoEnabled });
     send(client, playlistMessage());
     send(client, jellyfinMessage());
     broadcastPresence();
