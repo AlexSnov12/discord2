@@ -111,7 +111,7 @@ export function StickerReactionLayer({
       if (seen.current.has(reaction.reactionId)) return; // never show the same event twice
       seen.current.add(reaction.reactionId);
       if (reaction.hasSound && soundsEnabledRef.current) {
-        void playStickerSound(reaction.stickerId, reaction.userId);
+        void playStickerSound(reaction.stickerId);
       }
       if (seen.current.size > 200) seen.current = new Set([...seen.current].slice(-50));
 

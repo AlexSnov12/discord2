@@ -118,7 +118,7 @@ describe('StickerReactionLayer', () => {
 
     expect(screen.getByRole('img', { name: 'Sticker de u3' })).toBeInTheDocument();
     expect(playStickerSound).toHaveBeenCalledTimes(1);
-    expect(playStickerSound).toHaveBeenCalledWith(accepted.stickerId, accepted.userId);
+    expect(playStickerSound).toHaveBeenCalledWith(accepted.stickerId);
 
     // Una reacción rechazada no debe haber quedado marcada en `seen`
     allowOther = true;

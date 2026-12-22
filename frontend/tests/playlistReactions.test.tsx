@@ -53,7 +53,7 @@ describe('Reacciones dentro del reproductor de la lista', () => {
     emit(reaction());
     const img = screen.getByRole('img', { name: 'Sticker de Ana' });
     expect(container.querySelector('.player-frame')).toContainElement(img);
-    expect(playStickerSound).toHaveBeenCalledWith('aaaaaaaa-0001', 3);
+    expect(playStickerSound).toHaveBeenCalledWith('aaaaaaaa-0001');
   });
 
   it('ignora reacciones generales o de transmisiones y respeta el ensordecido', () => {

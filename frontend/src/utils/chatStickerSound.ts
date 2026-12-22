@@ -18,7 +18,13 @@ export function stickerIdFromUrl(url: string | null | undefined): string | null 
   return (url && STICKER_URL.exec(url)?.[1]) || null;
 }
 
-const playingMessages = new Set<number>();
+/** messageId → sounds of its sticker playing now (each message's icon follows its own). */
+const playingMessages = new Map<number, number>();
+const endPlay = (id: number) => {
+  const left = (playingMessages.get(id) ?? 1) - 1;
+  if (left > 0) playingMessages.set(id, left);
+  else playingMessages.delete(id);
+};
 /** messageId → how many times its sound has started (restarts the animation each time). */
 const starts = new Map<number, number>();
 const listeners = new Set<() => void>();
@@ -42,12 +48,12 @@ export async function playChatStickerSound(
 ): Promise<boolean> {
   const stickerId = stickerIdFromUrl(message.attachmentUrl);
   if (!stickerId) return false;
-  playingMessages.add(message.id);
+  playingMessages.set(message.id, (playingMessages.get(message.id) ?? 0) + 1);
   notify();
-  const started = await playStickerSound(stickerId, message.userId, {
+  const started = await playStickerSound(stickerId, {
     times,
     onEnded: () => {
-      playingMessages.delete(message.id);
+      endPlay(message.id);
       notify();
     },
   });
@@ -55,7 +61,7 @@ export async function playChatStickerSound(
     // Only once the audio is really playing, so the animation restarts together with it.
     starts.set(message.id, (starts.get(message.id) ?? 0) + 1);
   } else {
-    playingMessages.delete(message.id);
+    endPlay(message.id);
   }
   notify();
   return started;

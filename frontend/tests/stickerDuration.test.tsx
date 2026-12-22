@@ -116,7 +116,9 @@ describe('chat sticker animation restarts with its sound', () => {
     resume = vi.fn(() => Promise.resolve());
     decodeAudioData = vi.fn(() => Promise.resolve({ duration: 1, length: 4800, numberOfChannels: 1 }));
     createBufferSource() {
-      return { buffer: null, start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null as (() => void) | null };
+      const source = { buffer: null, start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null as (() => void) | null };
+      played.push(source);
+      return source;
     }
     createGain() {
       return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
@@ -128,6 +130,7 @@ describe('chat sticker animation restarts with its sound', () => {
   };
   let urls = 0;
   const revoke = vi.fn();
+  let played: Array<{ onended: (() => void) | null }> = [];
 
   beforeEach(() => {
     resetStickerSoundForTests();
@@ -135,6 +138,7 @@ describe('chat sticker animation restarts with its sound', () => {
     resetStickerAnimationForTests();
     localStorage.clear();
     urls = 0;
+    played = [];
     revoke.mockClear();
     Object.defineProperty(window, 'AudioContext', { value: FakeAudioContext, configurable: true });
     Object.defineProperty(URL, 'createObjectURL', { value: () => `blob:sticker-${++urls}`, configurable: true });
@@ -160,11 +164,8 @@ describe('chat sticker animation restarts with its sound', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Reproducir el sonido del sticker' }));
     await vi.waitFor(() => expect(img).toHaveAttribute('src', 'blob:sticker-1'));
 
-    // Ends (the fake source never fires on its own), then plays again: a new copy, the old one freed.
-    await act(async () => {
-      const { playStickerSound } = await import('../src/utils/stickerSound.js');
-      await playStickerSound(STICKER, 2); // cuts the first one (same sender), which reports its end
-    });
+    // It ends, then plays again: a new copy, the old one freed.
+    act(() => played[0]!.onended?.());
     fireEvent.click(await screen.findByRole('button', { name: 'Reproducir el sonido del sticker' }));
     await vi.waitFor(() => expect(img).toHaveAttribute('src', 'blob:sticker-2'));
     expect(revoke).toHaveBeenCalledWith('blob:sticker-1');
