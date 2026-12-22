@@ -772,10 +772,23 @@ export function useRoomStore() {
                 if (!own && reply === m.reply && reactions === m.reactions) return m;
                 return { ...m, ...(own ? { username, avatarUrl } : {}), reply, reactions };
               };
+              // Lo que no nombra a esa persona se queda como estaba (mismas referencias), para que
+              // un cambio de perfil no invalide todo el historial en memoria.
               const renameAll = (prev: Record<number, ChatMessage[]>) => {
-                const next: Record<number, ChatMessage[]> = {};
-                for (const [key, list] of Object.entries(prev)) next[Number(key)] = list.map(rename);
-                return next;
+                let next: Record<number, ChatMessage[]> | null = null;
+                for (const [key, list] of Object.entries(prev)) {
+                  let changed: ChatMessage[] | null = null;
+                  list.forEach((m, i) => {
+                    const renamed = rename(m);
+                    if (renamed === m) return;
+                    changed ??= list.slice();
+                    changed[i] = renamed;
+                  });
+                  if (!changed) continue;
+                  next ??= { ...prev };
+                  next[Number(key)] = changed;
+                }
+                return next ?? prev;
               };
               setMessagesByChannel(renameAll);
               setPinsByChannel(renameAll);

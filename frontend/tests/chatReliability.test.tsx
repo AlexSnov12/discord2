@@ -305,3 +305,20 @@ describe('useRoomStore profile edits', () => {
     expect(listChannels.mock.calls.length).toBe(channelCalls);
   });
 });
+
+describe('useRoomStore user:updated', () => {
+  it('leaves the history untouched when nobody on it changed, and only replaces the renamed messages', async () => {
+    const history = [message({ id: 1, userId: 1 }), message({ id: 2, userId: 2, username: 'bea' })];
+    const { result, socket } = await setupStore(history);
+    await waitFor(() => expect(result.current.messagesByChannel[1]).toHaveLength(2));
+    const before = result.current.messagesByChannel;
+
+    socket().emit({ type: 'user:updated', user: { id: 99, username: 'nadie', avatarUrl: null } });
+    expect(result.current.messagesByChannel).toBe(before);
+
+    socket().emit({ type: 'user:updated', user: { id: 2, username: 'Bea', avatarUrl: null } });
+    const after = result.current.messagesByChannel[1]!;
+    expect(after[1]!.username).toBe('Bea');
+    expect(after[0]).toBe(before[1]![0]);
+  });
+});
