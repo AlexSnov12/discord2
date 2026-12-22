@@ -42,7 +42,14 @@ const { startupLine, teeConsole } = require('./desktopLog');
 const { RELOAD_DELAY_MS, decideRendererRecovery } = require('./crashRecovery');
 const { NativeForwarder } = require('./nativeForwarder');
 const { createLocalRtcProber, createLocalRtcHostsResolver } = require('./localRtc');
-const { detectLocalServer, hostResolverRule } = require('./localServer');
+const {
+  cachedLocalServer,
+  hostResolverRule,
+  loadLocalServerCache,
+  mappableServer,
+  probeLocalServer,
+  saveLocalServerCache,
+} = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
@@ -143,10 +150,19 @@ if (
   app.exit(0);
 }
 
+// Only one copy of the app: a second launch (impatient double click) hands over to the first and
+// quits before doing anything else. Taken after the overlay relaunch above, which must exit
+// without holding the lock.
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) app.quit();
+
 // When the saved server runs on this PC, talk to it over loopback instead of through the VPN
 // tunnel that hides it (`src/localServer.js`): its upload is what limits screen-share viewers.
-// Must be decided before `ready`. RTC media has its own shortcut (`src/localRtc.js`).
-const localServerHost = detectLocalServer(desktopState.serverUrl);
+// Must be decided before `ready`, so it comes from the cache the last probe left (no I/O beyond
+// reading it). RTC media has its own shortcut (`src/localRtc.js`).
+const localServerHost = isPrimaryInstance
+  ? cachedLocalServer(desktopState.serverUrl, loadLocalServerCache(USER_DATA))
+  : null;
 if (localServerHost) {
   app.commandLine.appendSwitch('host-resolver-rules', hostResolverRule(localServerHost));
   console.log(`[desktop] ${localServerHost} is served on this PC: using 127.0.0.1 (no VPN round trip)`);
@@ -207,6 +223,26 @@ function rememberServer(origin) {
   if (!origin || desktopState.serverUrl === origin) return;
   desktopState.serverUrl = origin;
   saveDesktopState(USER_DATA, desktopState);
+  void refreshLocalServerCache(origin);
+}
+
+/**
+ * Probes (async, in this process) whether `serverUrl` is served on this PC and saves the answer
+ * for the next launch. If the shortcut is active now but nothing listens on loopback any more
+ * (the server moved to another machine), restart once without it.
+ */
+async function refreshLocalServerCache(serverUrl) {
+  const verdict = await probeLocalServer(serverUrl);
+  if (verdict === 'n/a') return;
+  const host = verdict === 'local' ? mappableServer(serverUrl).host : null;
+  saveLocalServerCache(USER_DATA, host);
+  if (localServerHost && !host && verdict === 'refused' && serverUrl === desktopState.serverUrl) {
+    console.warn(`[desktop] ${localServerHost} is no longer served on this PC: restarting without the loopback shortcut`);
+    relaunchApp();
+    app.quit();
+  } else if (host && host !== localServerHost) {
+    console.log(`[desktop] ${host} is served on this PC: the next launch will use 127.0.0.1`);
+  }
 }
 
 function sidecarBinaryPath() {
@@ -679,9 +715,7 @@ function watchDisplays() {
 
 // --- App lifecycle --------------------------------------------------------------------------
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+if (isPrimaryInstance) {
   app.on('second-instance', showMain);
   // GPU / utility / zygote crashes: Chromium falls back on its own, but leave a trace.
   app.on('child-process-gone', (_event, details) => {
@@ -723,6 +757,7 @@ if (!app.requestSingleInstanceLock()) {
       console.error(`[desktop] system tray unavailable: ${err && err.message ? err.message : err}`);
     }
     void sidecar.start();
+    if (desktopState.serverUrl) void refreshLocalServerCache(desktopState.serverUrl);
   });
 
   for (const signal of ['SIGINT', 'SIGTERM']) {
