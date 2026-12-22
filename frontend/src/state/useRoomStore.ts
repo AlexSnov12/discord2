@@ -202,6 +202,11 @@ function firstOpenTextChannel(
 
 export function useRoomStore() {
   const [user, setUser] = useState<User | null>(null);
+  /**
+   * Who is signed in, as a primitive: effects that open the WebSocket or load the session's data
+   * depend on it, so a new `user` object for the same person (profile edit) does not redo them.
+   */
+  const signedInId = user?.id ?? null;
   const [authChecking, setAuthChecking] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -509,7 +514,7 @@ export function useRoomStore() {
 
   // Load channels once authenticated
   useEffect(() => {
-    if (!user) {
+    if (signedInId === null) {
       setChannels([]);
       setActiveChannelId(null);
       setActiveVoiceChannelId(null);
@@ -538,7 +543,7 @@ export function useRoomStore() {
     });
     void refreshReadStates();
     void refreshNsfwAcks();
-  }, [user, refreshChannels, refreshReadStates, refreshNsfwAcks]);
+  }, [signedInId, refreshChannels, refreshReadStates, refreshNsfwAcks]);
 
   // Visiting a channel makes it most recent; switching away releases its older pages.
   useEffect(() => {
@@ -549,17 +554,17 @@ export function useRoomStore() {
   // Load message history when an uncached or stale channel becomes active. A cached channel that
   // is up to date asks for nothing: live updates reached its cache while it was not on screen.
   useEffect(() => {
-    if (!user || activeView !== 'chat' || activeChannelId === null) return;
+    if (signedInId === null || activeView !== 'chat' || activeChannelId === null) return;
     if (!canViewChannel(channels, nsfwAccepted, activeChannelId)) return;
     const history = historyByChannel[activeChannelId];
     if (!history?.loaded || history.stale) {
       void loadMessages(activeChannelId);
     }
-  }, [user, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
+  }, [signedInId, activeView, activeChannelId, channels, nsfwAccepted, historyByChannel, loadMessages]);
 
   // WebSocket lifecycle with exponential backoff (stops on 4001 unauthorized)
   useEffect(() => {
-    if (!user) {
+    if (signedInId === null) {
       setWsStatus((prev) => (prev === 'unauthorized' ? 'unauthorized' : 'disconnected'));
       return;
     }
@@ -950,7 +955,7 @@ export function useRoomStore() {
         wsRef.current = null;
       }
     };
-  }, [user, loadMessages, settleSend, failAllSends, refreshReadStates]);
+  }, [signedInId, loadMessages, settleSend, failAllSends, refreshReadStates]);
 
   const sendWs = useCallback((payload: ClientWsMessage): boolean => {
     const socket = wsRef.current;

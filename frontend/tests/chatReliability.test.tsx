@@ -289,3 +289,19 @@ describe('Logout', () => {
     expect(input().value).toBe('');
   });
 });
+
+describe('useRoomStore profile edits', () => {
+  it('editing the profile keeps the same WebSocket and does not reload the session data', async () => {
+    const { result } = await setupStore();
+    const listChannels = vi.mocked(api.listChannels);
+    const channelCalls = listChannels.mock.calls.length;
+    vi.spyOn(api, 'updateProfile').mockResolvedValue({ id: 1, username: 'alex2', role: 'member' });
+    await act(async () => {
+      await result.current.updateProfile({ displayName: 'alex2' });
+    });
+    expect(result.current.user?.username).toBe('alex2');
+    expect(MockWebSocket.sockets).toHaveLength(1);
+    expect(MockWebSocket.sockets[0]!.close).not.toHaveBeenCalled();
+    expect(listChannels.mock.calls.length).toBe(channelCalls);
+  });
+});
