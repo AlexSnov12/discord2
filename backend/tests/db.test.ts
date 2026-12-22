@@ -23,6 +23,18 @@ describe('SQLite schema', () => {
     db.close();
   });
 
+  it('uses WAL with synchronous=NORMAL (no fsync per commit)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd2-sync-'));
+    try {
+      const db = createDatabase(join(dir, 'x.db'));
+      expect(db.pragma('journal_mode', { simple: true })).toBe('wal');
+      expect(db.pragma('synchronous', { simple: true })).toBe(1); // 1 = NORMAL, 2 = FULL
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('enables foreign keys and cascades message deletion with the channel', () => {
     const db = createDatabase(':memory:');
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);

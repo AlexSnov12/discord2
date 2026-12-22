@@ -212,6 +212,9 @@ export function createDatabase(dbPath: string): Database.Database {
 
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
+  // With WAL, NORMAL only syncs at checkpoints: no corruption, at worst the last commit is lost on
+  // a power cut, and no fsync per chat message, reaction or whiteboard stroke (FULL is the default).
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
