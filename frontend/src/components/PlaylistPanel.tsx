@@ -35,10 +35,12 @@ import {
   Shuffle,
   Eye,
   EyeOff,
+  GripHorizontal,
+  MoveDiagonal2,
 } from 'lucide-react';
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
-import { useFloatingAnchor } from '../utils/useFloatingAnchor.js';
+import { DEFAULT_ASPECT, useMiniPlayerGeometry } from '../utils/miniPlayerGeometry.js';
 import { api } from '../api/client.js';
 import { PlaylistImportCard } from './PlaylistImportCard.js';
 import { SavedPlaylists } from './SavedPlaylists.js';
@@ -252,6 +254,11 @@ export function PlaylistPanel({
   }, [background]);
   const miniActive = background && showsVideo && !miniHidden;
   const miniBarRef = useRef<HTMLDivElement | null>(null);
+  // Proporción real del <video> directo cuando se conoce; YouTube no la expone: 16:9.
+  const [videoAspect, setVideoAspect] = useState(DEFAULT_ASPECT);
+  useEffect(() => {
+    setVideoAspect(DEFAULT_ASPECT);
+  }, [currentUrl, audioOnlyRelay]);
 
   const syncDirectMedia = useCallback(
     (forceSeek = false) => {
@@ -684,7 +691,13 @@ export function PlaylistPanel({
   };
 
   // Reactivar tras autoplay bloqueado o fallo del relay (se ejecuta dentro de un gesto del usuario).
-  const miniAnchor = useFloatingAnchor(miniActive, sectionRef, miniBarRef);
+  const mini = useMiniPlayerGeometry({
+    active: miniActive,
+    aspect: videoAspect,
+    ownerRef: sectionRef,
+    barRef: miniBarRef,
+  });
+  const miniStyle = miniActive ? mini.style : undefined;
 
   const handleReactivate = () => {
     if (relayError) {
@@ -717,7 +730,7 @@ export function PlaylistPanel({
       className={`panel-stage${background ? ' is-background' : ''}${miniActive ? ' is-mini' : ''}${fsClasses}`}
       aria-label="Playlist sincronizada"
       aria-hidden={background ? true : undefined}
-      style={miniAnchor}
+      style={miniStyle}
       {...(isFullscreen ? fsAutoHide.handlers : {})}
     >
       <header className="stage-header">
@@ -976,7 +989,13 @@ export function PlaylistPanel({
                 }
                 controls
                 className="direct-video"
-                onLoadedMetadata={() => syncDirectMedia(true)}
+                onLoadedMetadata={(e) => {
+                  const { videoWidth, videoHeight } = e.currentTarget;
+                  if (videoWidth > 0 && videoHeight > 0) {
+                    setVideoAspect(Math.min(2.5, Math.max(0.5, videoWidth / videoHeight)));
+                  }
+                  syncDirectMedia(true);
+                }}
                 onEnded={() => onEnded?.(currentItem.id)}
               />
             )}
@@ -1218,11 +1237,29 @@ export function PlaylistPanel({
     {miniActive && (
       <div
         ref={miniBarRef}
-        className="playlist-mini-player"
+        className={`playlist-mini-player${mini.dragging ? ' is-dragging' : ''}`}
         role="region"
         aria-label="Mini reproductor de la playlist"
-        style={miniAnchor}
+        style={miniStyle}
+        title="Arrastra para mover"
+        {...mini.moveHandlers}
       >
+        {/* Tirador de tamaño en la esquina superior izquierda del vídeo (conserva la proporción). */}
+        <div
+          className="playlist-mini-resize"
+          role="slider"
+          tabIndex={0}
+          aria-label="Tamaño del mini reproductor"
+          aria-valuemin={mini.widthBounds.min}
+          aria-valuemax={mini.widthBounds.max}
+          aria-valuenow={mini.geometry.w}
+          aria-valuetext={`${mini.geometry.w} píxeles de ancho`}
+          title="Arrastra o usa las flechas para cambiar el tamaño"
+          {...mini.resizeHandlers}
+        >
+          <MoveDiagonal2 size={14} aria-hidden="true" />
+        </div>
+        <GripHorizontal size={16} className="playlist-mini-grip" aria-hidden="true" />
         <span className="playlist-mini-player-title" title={currentItem?.title ?? undefined}>
           {currentItem?.title}
         </span>

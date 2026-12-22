@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react';
+import { useLayoutEffect, useState, type RefObject } from 'react';
 
 /**
  * Controles fijos de la parte baja de cada vista que un elemento flotante no debe tapar:
@@ -19,13 +19,13 @@ export interface FloatingAnchor {
  * Calcula dónde colocar un elemento `position: fixed` en la esquina inferior derecha del
  * contenedor de vistas (el padre de `ownerRef`), por encima del control fijo más alto
  * (ver FLOATING_AVOID_SELECTOR). Se recalcula al redimensionar y cuando cambia la vista.
- * Devuelve las variables CSS `--float-right` y `--float-bottom` en píxeles.
+ * Devuelve las distancias en píxeles al borde derecho e inferior de la ventana.
  */
 export function useFloatingAnchor(
   active: boolean,
   ownerRef: RefObject<HTMLElement | null>,
   heightRef?: RefObject<HTMLElement | null>,
-): CSSProperties | undefined {
+): FloatingAnchor | null {
   const [anchor, setAnchor] = useState<FloatingAnchor | null>(null);
 
   useLayoutEffect(() => {
@@ -76,6 +76,5 @@ export function useFloatingAnchor(
     };
   }, [active, ownerRef, heightRef]);
 
-  if (!active || !anchor) return undefined;
-  return { '--float-right': `${anchor.right}px`, '--float-bottom': `${anchor.bottom}px` } as CSSProperties;
+  return active ? anchor : null;
 }

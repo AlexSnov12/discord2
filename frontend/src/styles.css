@@ -1925,28 +1925,29 @@ h4 {
 }
 
 /* Mini reproductor: con vídeo en curso, la misma sección (mismo iframe/<video>, sin remontar)
-   pasa a la esquina inferior derecha de las vistas y solo enseña .player-frame. La posición
-   (--float-right/--float-bottom) la calcula useFloatingAnchor para no tapar composer, barra de
-   llamada, dock de voz ni la barra de la playlist. Vídeo y barra forman una sola pieza. */
+   flota sobre la app y solo enseña .player-frame. Posición y tamaño llegan como variables
+   (--mini-x/-y/-w/-h, de useMiniPlayerGeometry): se arrastra por la barra, se redimensiona
+   con el tirador conservando la proporción y se queda dentro de la ventana. Vídeo y barra
+   forman una sola pieza. */
 .panel-stage.is-background.is-mini,
 .playlist-mini-player {
-  --playlist-mini-w: 320px;
   position: fixed;
-  right: var(--float-right, 1rem);
-  width: var(--playlist-mini-w);
+  left: var(--mini-x, auto);
+  width: var(--mini-w, 320px);
 }
 
 .panel-stage.is-background.is-mini {
-  top: auto;
-  left: auto;
-  bottom: calc(var(--float-bottom, 5rem) + var(--mx-control-h-sm));
-  height: calc(var(--playlist-mini-w) * 9 / 16);
+  top: var(--mini-y, auto);
+  right: auto;
+  bottom: auto;
+  height: var(--mini-h, 180px);
   opacity: 1;
   z-index: 25;
   background: var(--mx-asfalto);
   border: var(--mx-border);
   border-bottom: 0;
   box-shadow: var(--mx-shadow);
+  box-sizing: content-box;
 }
 
 .panel-stage.is-background.is-mini > :not(.playlist-body),
@@ -1972,16 +1973,33 @@ h4 {
 }
 
 .playlist-mini-player {
-  bottom: var(--float-bottom, 1rem);
+  top: calc(var(--mini-y, 0px) + var(--mini-h, 180px));
   z-index: 26;
   height: var(--mx-control-h-sm);
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0 0.25rem 0 0.6rem;
+  padding: 0 0.25rem 0 0.4rem;
   background: var(--mx-persiana);
   border: var(--mx-border);
   box-shadow: var(--mx-shadow);
+  box-sizing: content-box;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.playlist-mini-player.is-dragging {
+  cursor: grabbing;
+}
+
+.playlist-mini-player button {
+  cursor: pointer;
+}
+
+.playlist-mini-grip {
+  flex-shrink: 0;
+  color: var(--mx-polvo);
 }
 
 .playlist-mini-player-title {
@@ -1992,6 +2010,37 @@ h4 {
   white-space: nowrap;
   font-size: var(--mx-text-xs);
   color: var(--mx-cartel);
+}
+
+/* Tirador de tamaño: esquina superior izquierda del vídeo (la barra está debajo). */
+.playlist-mini-resize {
+  position: absolute;
+  top: calc(-1 * var(--mini-h, 180px) - 2px);
+  left: -2px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--mx-persiana);
+  color: var(--mx-cartel);
+  border: var(--mx-border);
+  border-radius: var(--mx-radius);
+  cursor: nwse-resize;
+  touch-action: none;
+  transition: background var(--mx-fast), color var(--mx-fast);
+}
+
+.playlist-mini-resize:hover,
+.playlist-mini-resize:focus-visible {
+  background: var(--mx-cinta-alta);
+  color: var(--mx-acido);
+}
+
+@media (pointer: coarse) {
+  .playlist-mini-resize {
+    width: 40px;
+    height: 40px;
+  }
 }
 
 .player-join {
