@@ -92,15 +92,33 @@ export function useStickerDraft() {
     }
   }, []);
 
+  /** Sonido que se está midiendo: si se cierra el creador o se elige otro antes, se descarta. */
+  const soundProbeRef = useRef<{ probe: HTMLAudioElement; url: string } | null>(null);
+  const dropSoundProbe = useCallback(() => {
+    const pending = soundProbeRef.current;
+    if (!pending) return;
+    soundProbeRef.current = null;
+    pending.probe.onloadedmetadata = null;
+    pending.probe.onerror = null;
+    pending.probe.removeAttribute('src');
+    URL.revokeObjectURL(pending.url);
+  }, []);
+  useEffect(() => dropSoundProbe, [dropSoundProbe]);
+
   const pickSound = useCallback((file: File | null) => {
     if (!file) return;
     setError(null);
     if (!SOUND_PATTERN.test(file.name)) return setError('El sonido debe ser mp3, ogg, opus o m4a');
     if (file.size > SOUND_MAX_BYTES) return setError('El sonido pesa demasiado (máx. 300 KB)');
+    dropSoundProbe();
     const url = URL.createObjectURL(file);
     const probe = new Audio();
+    const pending = { probe, url };
+    soundProbeRef.current = pending;
     probe.preload = 'metadata';
     probe.onloadedmetadata = () => {
+      if (soundProbeRef.current !== pending) return;
+      soundProbeRef.current = null;
       if (Number.isFinite(probe.duration) && probe.duration > SOUND_MAX_SEC) {
         URL.revokeObjectURL(url);
         setError(`El sonido dura más de ${SOUND_MAX_SEC} s`);
@@ -109,11 +127,13 @@ export function useStickerDraft() {
       }
     };
     probe.onerror = () => {
+      if (soundProbeRef.current !== pending) return;
+      soundProbeRef.current = null;
       URL.revokeObjectURL(url);
       setError('No se pudo leer el sonido');
     };
     probe.src = url;
-  }, []);
+  }, [dropSoundProbe]);
 
   /** Saves the sticker; resolves to it, or null when it failed (the error is in `error`). */
   const save = useCallback(async (): Promise<StickerInfo | null> => {
@@ -158,13 +178,14 @@ export function useStickerDraft() {
 
   /** Back to an empty draft, to make another one. */
   const reset = useCallback(() => {
+    dropSoundProbe();
     setImage(null);
     setAnimated(null);
     setSound(null);
     setFit(DEFAULT_FIT);
     setName('');
     setError(null);
-  }, []);
+  }, [dropSoundProbe]);
 
   return {
     image,
