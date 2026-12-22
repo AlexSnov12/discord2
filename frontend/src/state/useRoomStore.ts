@@ -27,7 +27,7 @@ import { clearChatDrafts, newClientId } from './chatDrafts.js';
 import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
 export type { ChannelHistory } from './chatHistoryCache.js';
 
-export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard' | 'jellyfin';
+export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard' | 'jellyfin' | 'stickers';
 
 /** Raw `whiteboard:*` server message (and errors answering one), handled by the Pizarrón panel. */
 export type WhiteboardWsMessage = Record<string, unknown> & { type: string };

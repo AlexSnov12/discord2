@@ -21,7 +21,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { api, stickerImageUrl } from "../api/client.js";
+import { api } from "../api/client.js";
 import {
   refreshStickerFavorites,
   setStickerFavorite as setFavoriteSticker,
@@ -34,7 +34,10 @@ import {
   type StickerGridSize,
 } from "../utils/stickerGridSize.js";
 import { StickerCreator } from "./StickerCreator.js";
-import type { StickerInfo, StickerPack, User } from "../types/discord.js";
+import { StickerCell, StickerThumb } from "./StickerCell.js";
+
+export { StickerThumb } from "./StickerCell.js";
+import type { StickerCollection, StickerInfo, StickerPack, User } from "../types/discord.js";
 import { useWindowsUiVisible } from "../utils/windowVisibility.js";
 import { invalidateStickerSound } from "../utils/stickerSound.js";
 
@@ -47,175 +50,6 @@ interface StickerPickerProps {
   notice?: string | null;
   /** 'bar' renders a compact full-width horizontal strip (3 rows) with mouse-wheel horizontal scroll. */
   layout?: "popover" | "bar";
-}
-
-/** True when the canvas got at least a few visible pixels (sampled; tainted canvases count as drawn). */
-function canvasHasInk(ctx: CanvasRenderingContext2D, size: number): boolean {
-  try {
-    const data = ctx.getImageData(0, 0, size, size).data;
-    const step = Math.max(4, Math.floor(data.length / 4 / 2048) * 4);
-    for (let i = 3; i < data.length; i += step) if (data[i]! > 8) return true;
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-// One observer for all open pickers. The viewport intersection also clips each
-// thumbnail against its scrolling grid (including the horizontal call bar).
-const thumbnailListeners = new Map<Element, (visible: boolean) => void>();
-let thumbnailObserver: IntersectionObserver | null = null;
-
-function observeThumbnail(node: Element, listener: (visible: boolean) => void): () => void {
-  if (typeof IntersectionObserver === "undefined") {
-    listener(true);
-    return () => undefined;
-  }
-  if (!thumbnailObserver) {
-    const observer = new IntersectionObserver((entries) => {
-      if (thumbnailObserver !== observer) return;
-      for (const entry of entries) thumbnailListeners.get(entry.target)?.(entry.isIntersecting);
-    });
-    thumbnailObserver = observer;
-  }
-  thumbnailListeners.set(node, listener);
-  thumbnailObserver.observe(node);
-  return () => {
-    thumbnailObserver?.unobserve(node);
-    thumbnailListeners.delete(node);
-    if (thumbnailListeners.size === 0) {
-      thumbnailObserver?.disconnect();
-      thumbnailObserver = null;
-    }
-  };
-}
-
-/**
- * Animated stickers show a single still frame (drawn once on a canvas) so a grid of dozens
- * of animations does not burn CPU; the real animation plays only while hovered/focused.
- *
- * Chromium may hand `onload` an animated WebP whose first frame is not decoded yet: drawing it
- * then leaves the canvas blank (an empty cell with only the star). So the frame is decoded first,
- * the result is checked, retried once on the next frame, and if it is still blank the plain
- * `<img>` is shown instead. `resolution` changes redraw the still at the new cell size.
- */
-export function StickerThumb({ sticker, resolution = 0, active = true }: { sticker: StickerInfo; resolution?: number; active?: boolean }) {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [intersecting, setIntersecting] = useState(() => typeof IntersectionObserver === "undefined");
-  const [failedSticker, setFailedSticker] = useState<string | null>(null);
-  const thumbRef = useRef<HTMLSpanElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const animated = sticker.animated;
-  const visible = active && intersecting;
-  const live = visible && animated && (hovered || focused);
-  const stillFailed = failedSticker === sticker.id;
-
-  useEffect(() => {
-    const thumb = thumbRef.current;
-    if (!thumb) return;
-    return observeThumbnail(thumb, setIntersecting);
-  }, []);
-
-  useEffect(() => {
-    const button = thumbRef.current?.closest("button");
-    if (!button || !animated) return;
-    // Preserve keyboard previews without leaving an animation running merely
-    // because a mouse click gave the button focus.
-    const focus = () => setFocused(button.matches(":focus-visible"));
-    const blur = () => setFocused(false);
-    if (document.activeElement === button) focus();
-    button.addEventListener("focus", focus);
-    button.addEventListener("blur", blur);
-    return () => {
-      button.removeEventListener("focus", focus);
-      button.removeEventListener("blur", blur);
-    };
-  }, [animated]);
-
-  useEffect(() => {
-    if (!visible) setHovered(false);
-  }, [visible]);
-
-  useEffect(() => {
-    if (!animated || !visible || stillFailed) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext?.("2d") ?? null;
-    if (!canvas || !ctx) {
-      setFailedSticker(sticker.id);
-      return;
-    }
-    let cancelled = false;
-    let raf = 0;
-    const img = new Image();
-    const releaseImage = () => {
-      img.onload = null;
-      img.onerror = null;
-      img.removeAttribute?.("src");
-    };
-    const paint = (): boolean => {
-      const dpr = window.devicePixelRatio || 1;
-      const size = Math.min(512, Math.max(72, Math.round((canvas.clientWidth || 72) * dpr)));
-      canvas.width = size;
-      canvas.height = size;
-      const nw = img.naturalWidth || size;
-      const nh = img.naturalHeight || size;
-      const scale = Math.min(size / nw, size / nh);
-      const w = nw * scale;
-      const h = nh * scale;
-      try {
-        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-        return canvasHasInk(ctx, size);
-      } catch {
-        return false;
-      }
-    };
-    const finish = () => {
-      if (cancelled) return;
-      if (paint()) {
-        releaseImage();
-        return;
-      }
-      raf = window.requestAnimationFrame(() => {
-        if (cancelled) return;
-        if (!paint()) setFailedSticker(sticker.id);
-        releaseImage();
-      });
-    };
-    img.onload = () => {
-      if (cancelled) return;
-      if (typeof img.decode === "function") img.decode().then(finish, finish);
-      else finish();
-    };
-    img.onerror = () => {
-      if (!cancelled) setFailedSticker(sticker.id);
-      releaseImage();
-    };
-    img.src = stickerImageUrl(sticker.id);
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(raf);
-      releaseImage();
-      canvas.width = 0;
-      canvas.height = 0;
-    };
-  }, [animated, visible, stillFailed, sticker.id, resolution]);
-
-  return (
-    <span
-      ref={thumbRef}
-      className="sticker-thumb"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      {visible && animated && !stillFailed && (
-        <canvas ref={canvasRef} aria-hidden="true" className={live ? "sticker-thumb-still-hidden" : undefined} />
-      )}
-      {visible && (!animated || live || stillFailed) && (
-        <img src={stickerImageUrl(sticker.id)} alt="" loading="lazy" decoding="async" draggable={false} />
-      )}
-    </span>
-  );
 }
 
 /**
@@ -240,6 +74,16 @@ function fetchPacks(): Promise<StickerPack[]> {
   return packsLoading;
 }
 
+/** Packs made in the Stickers activity that the user put in their bar (same caching as above). */
+let barCache: StickerCollection[] | null = null;
+
+function fetchBar(): Promise<StickerCollection[]> {
+  return api
+    .listStickerCollections(true)
+    .then((list) => (barCache = list))
+    .catch(() => barCache ?? []);
+}
+
 /** Warm metadata after login; media is loaded by thumbnails when they enter view. */
 export function preloadStickers(): void {
   void fetchPacks().catch(() => undefined);
@@ -250,12 +94,15 @@ export function preloadStickers(): void {
 export function resetStickerPacksCache(): void {
   packsCache = null;
   packsLoading = null;
+  barCache = null;
 }
 
 export const ALL_TAB_ID = "__all__";
 export const FAV_TAB_ID = "__fav__";
 export const MINE_TAB_ID = "__mine__";
 export const BASE_TAB_ID = "__base__";
+/** Tabs of the created packs in the bar are "col:<id>". */
+const COLLECTION_TAB_PREFIX = "col:";
 /** Stickers rendered per step in the "Todos" view; more are appended while scrolling. */
 export const ALL_PAGE_SIZE = 120;
 
@@ -292,6 +139,7 @@ export function StickerPicker({
   const thumbnailsActive = useWindowsUiVisible();
   const gridSize = useStickerGridSize(layout);
   const [packs, setPacks] = useState<StickerPack[] | null>(() => packsCache);
+  const [bar, setBar] = useState<StickerCollection[]>(() => barCache ?? []);
   // Always open on Favoritos: it is the quickest way to react with the usual stickers.
   const [activeId, setActiveId] = useState<string | null>(FAV_TAB_ID);
   const [basePackId, setBasePackId] = useState<string>(ALL_TAB_ID);
@@ -309,7 +157,6 @@ export function StickerPicker({
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(ALL_PAGE_SIZE);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const pressTimer = useRef<number | undefined>(undefined);
 
   const load = useCallback(async () => {
     setError(null);
@@ -320,7 +167,8 @@ export function StickerPicker({
         current === ALL_TAB_ID ||
         current === FAV_TAB_ID ||
         current === MINE_TAB_ID ||
-        current === BASE_TAB_ID
+        current === BASE_TAB_ID ||
+        current?.startsWith(COLLECTION_TAB_PREFIX)
           ? current
           : BASE_TAB_ID,
       );
@@ -337,6 +185,14 @@ export function StickerPicker({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchBar().then((list) => alive && setBar(list));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     void refreshStickerFavorites();
@@ -448,6 +304,9 @@ export function StickerPicker({
   const favSet = useMemo(() => new Set(favorites), [favorites]);
   const showMine = activeId === MINE_TAB_ID;
   const showBase = activeId === BASE_TAB_ID;
+  const shownCollection = activeId?.startsWith(COLLECTION_TAB_PREFIX)
+    ? (bar.find((c) => COLLECTION_TAB_PREFIX + c.id === activeId) ?? null)
+    : null;
   const basePacks = packs ?? [];
   const selectedBasePack = useMemo(() => {
     if (basePacks.length === 1) return basePacks[0]!;
@@ -485,11 +344,11 @@ export function StickerPicker({
   const favStickers = useMemo(() => {
     const byId = new Map<string, { sticker: StickerInfo; packName: string }>();
     for (const f of favInfos.values()) byId.set(f.id, { sticker: f, packName: f.packName });
-    for (const p of packs ?? [])
+    for (const p of [...(packs ?? []), ...bar])
       for (const sticker of p.stickers)
         byId.set(sticker.id, { sticker, packName: p.name });
     return favorites.flatMap((id) => byId.get(id) ?? []);
-  }, [packs, favorites, favInfos]);
+  }, [packs, bar, favorites, favInfos]);
   useEffect(() => {
     if (showMine) void loadMine();
   }, [showMine, loadMine]);
@@ -509,7 +368,13 @@ export function StickerPicker({
   };
 
   const handleDeleteMine = async () => {
-    if (!selectedMine || !window.confirm(`¿Borrar el sticker "${selectedMine.name ?? "Sticker"}" para todos?`)) return;
+    if (
+      !selectedMine ||
+      !window.confirm(
+        `¿Borrar «${selectedMine.name ?? "Sticker"}»? Se quitará de la galería y de los packs; quien lo tenga en favoritos lo conservará.`,
+      )
+    )
+      return;
     try {
       await api.deleteSticker(selectedMine.id);
       invalidateStickerSound(selectedMine.id);
@@ -556,58 +421,18 @@ export function StickerPicker({
     title: string | undefined,
     editable: boolean,
   ) => (
-    <div
+    <StickerCell
       key={s.id}
-      className="sticker-item"
-      onContextMenu={(e) => {
-        e.preventDefault();
-        void toggleFavorite(s.id, !favSet.has(s.id));
-      }}
-      onPointerDown={(e) => {
-        if (e.pointerType !== "touch") return;
-        window.clearTimeout(pressTimer.current);
-        pressTimer.current = window.setTimeout(
-          () => void toggleFavorite(s.id, !favSet.has(s.id)),
-          600,
-        );
-      }}
-      onPointerUp={() => window.clearTimeout(pressTimer.current)}
-      onPointerLeave={() => window.clearTimeout(pressTimer.current)}
-      onPointerCancel={() => window.clearTimeout(pressTimer.current)}
-    >
-      <button
-        type="button"
-        className="sticker-cell"
-        aria-label="Sticker"
-        title={title}
-        aria-pressed={editable && editSounds ? selectedId === s.id : undefined}
-        disabled={disabled && !(editable && editSounds)}
-        onClick={() =>
-          editable && editSounds ? setSelectedId(s.id) : onPick(s)
-        }
-      >
-        <StickerThumb sticker={s} resolution={GRID_RESOLUTION[gridSize]} active={thumbnailsActive} />
-        {s.hasSound && (
-          <Volume2
-            size={12}
-            className="sticker-sound-badge"
-            aria-label="Con sonido"
-          />
-        )}
-      </button>
-      <button
-        type="button"
-        className={`sticker-fav ${favSet.has(s.id) ? "on" : ""}`}
-        aria-label={
-          favSet.has(s.id) ? "Quitar de favoritos" : "Añadir a favoritos"
-        }
-        aria-pressed={favSet.has(s.id)}
-        title={favSet.has(s.id) ? "Quitar de favoritos" : "Añadir a favoritos"}
-        onClick={() => void toggleFavorite(s.id, !favSet.has(s.id))}
-      >
-        <Star size={12} fill={favSet.has(s.id) ? "currentColor" : "none"} />
-      </button>
-    </div>
+      sticker={s}
+      title={title}
+      favorite={favSet.has(s.id)}
+      onToggleFavorite={(value) => void toggleFavorite(s.id, value)}
+      pressed={editable && editSounds ? selectedId === s.id : undefined}
+      disabled={disabled && !(editable && editSounds)}
+      onActivate={() => (editable && editSounds ? setSelectedId(s.id) : onPick(s))}
+      resolution={GRID_RESOLUTION[gridSize]}
+      active={thumbnailsActive}
+    />
   );
 
   return (
@@ -682,6 +507,28 @@ export function StickerPicker({
           <Layers size={15} />
           <span>Stikers base</span>
         </button>
+        {bar.map((c) => {
+          const cover = c.stickers.find((st) => st.id === c.coverId) ?? c.stickers[0];
+          const id = COLLECTION_TAB_PREFIX + c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              role="tab"
+              aria-selected={activeId === id}
+              aria-label={`Pack ${c.name}`}
+              title={`${c.name} (${c.stickers.length})`}
+              className={`sticker-tab sticker-tab-cover ${activeId === id ? "active" : ""}`}
+              onClick={() => {
+                setActiveId(id);
+                setEditSounds(false);
+                setSelectedId(null);
+              }}
+            >
+              {cover ? <StickerThumb sticker={cover} active={thumbnailsActive} /> : <Layers size={15} />}
+            </button>
+          );
+        })}
         <button
           type="button"
           className="sticker-tab sticker-import"
@@ -801,7 +648,7 @@ export function StickerPicker({
             ) : mine.length === 0 ? (
               <p className="sticker-empty">
                 Aún no has creado stickers. Pulsa «Crear sticker» para hacer uno con tu imagen y, si quieres, un sonido.
-                Los demás solo lo ven cuando lo envías, y pueden guardarlo en sus favoritos.
+                Todos lo verán en la galería de «Creación de stickers» y podrán guardarlo en sus favoritos.
               </p>
             ) : (
               <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-mine">
@@ -843,6 +690,20 @@ export function StickerPicker({
             {editSounds && !selectedMine && (mine?.length ?? 0) > 0 && <small className="sticker-notice">Elige un sticker para editarlo</small>}
           </>
         )
+      ) : shownCollection ? (
+        <>
+          <div className="sticker-pack-header">
+            <span className="sticker-pack-name">{shownCollection.name}</span>
+            {shownCollection.username && <small>{shownCollection.username}</small>}
+          </div>
+          {shownCollection.stickers.length === 0 ? (
+            <p className="sticker-empty">Este pack se ha quedado vacío.</p>
+          ) : (
+            <div className="sticker-grid" ref={setStripEl} data-testid="sticker-grid-collection">
+              {shownCollection.stickers.map((st) => renderCell(st, st.name ?? shownCollection.name, false))}
+            </div>
+          )}
+        </>
       ) : showFav ? (
         favStickers.length === 0 ? (
           <p className="sticker-empty">

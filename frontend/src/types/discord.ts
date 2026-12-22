@@ -240,6 +240,36 @@ export interface StickerPack {
   stickers: StickerInfo[];
 }
 
+/** A pack made in the Stickers activity: it groups existing stickers (anyone's). */
+export interface StickerCollection {
+  id: string;
+  name: string;
+  userId: number | null;
+  username: string | null;
+  /** The chosen cover, else the first sticker; null when empty. */
+  coverId: string | null;
+  createdAt: number;
+  /** Whether it is in the current user's sticker bar. */
+  inBar: boolean;
+  stickers: StickerInfo[];
+}
+
+/** A video stretch converted by the server: animated WebP and its Ogg/Opus sound, in base64. */
+export interface VideoStickerClip {
+  image: string;
+  sound: string | null;
+  durationMs: number;
+  width: number;
+  height: number;
+}
+
+/** One author's stickers in the public gallery. */
+export interface StickerGalleryAuthor {
+  userId: number;
+  username: string;
+  stickers: StickerInfo[];
+}
+
 /** A sticker reaction broadcast by the server to everybody in the sender's voice channel. */
 export interface StickerReaction {
   reactionId: string;

@@ -17,6 +17,7 @@ import {
 } from './utils/audioSettings.js';
 import { nativeBridge } from './utils/nativeBridge.js';
 import { WhiteboardView } from './whiteboard/WhiteboardView.js';
+import { StickerStudio } from './components/StickerStudio.js';
 import { EmptyState } from './components/ui/EmptyState.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
@@ -394,6 +395,8 @@ export function App() {
               send={store.sendWhiteboard}
             />
           )}
+
+          {store.activeView === 'stickers' && <StickerStudio user={store.user} />}
 
           {store.activeView === 'voice' && !activeVoiceChannel && (
             <div className="stage-empty">

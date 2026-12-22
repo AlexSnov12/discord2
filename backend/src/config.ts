@@ -56,6 +56,20 @@ export interface AppConfig {
   /** Personal (user-made) stickers: max per user and minimum time between creations. */
   stickerPersonalMax: number;
   stickerPersonalCooldownMs: number;
+  stickerCollectionsMax: number;
+  stickerCollectionSizeMax: number;
+  /** ffmpeg / ffprobe for stickers made from a video (missing → the option is hidden). */
+  ffmpegPath: string;
+  ffprobePath: string;
+  stickerVideoMaxSec: number;
+  stickerVideoMaxUploadBytes: number;
+  stickerVideoMaxDownloadBytes: number;
+  /** Whole job (download + conversion) deadline. */
+  stickerVideoTimeoutMs: number;
+  /** `nice` level for ffmpeg and the clip download; 0 runs them at normal priority. */
+  stickerVideoNice: number;
+  /** Jobs waiting behind the one running; more are refused (one conversion at a time). */
+  stickerVideoMaxQueue: number;
   /** Whiteboard ("Pizarrón") limits (WHITEBOARD_* env vars). */
   whiteboardMaxImageBytes: number;
   whiteboardMaxImages: number;
@@ -195,6 +209,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const stickerReactionCooldownMs = parseIntInRange('STICKER_REACTION_COOLDOWN_MS', env.STICKER_REACTION_COOLDOWN_MS, 5000, 0, 600_000, errors);
   const stickerPersonalMax = parseIntInRange('STICKER_PERSONAL_MAX', env.STICKER_PERSONAL_MAX, 100, 1, 1000, errors);
   const stickerPersonalCooldownMs = parseIntInRange('STICKER_PERSONAL_COOLDOWN_MS', env.STICKER_PERSONAL_COOLDOWN_MS, 3000, 0, 600_000, errors);
+  const stickerCollectionsMax = parseIntInRange('STICKER_COLLECTIONS_MAX', env.STICKER_COLLECTIONS_MAX, 20, 1, 500, errors);
+  const stickerCollectionSizeMax = parseIntInRange('STICKER_COLLECTION_SIZE_MAX', env.STICKER_COLLECTION_SIZE_MAX, 60, 1, 500, errors);
+  const stickerVideoMaxSec = parseIntInRange('STICKER_VIDEO_MAX_SEC', env.STICKER_VIDEO_MAX_SEC, 10, 1, 30, errors);
+  const stickerVideoMaxUploadBytes = parseIntInRange('STICKER_VIDEO_MAX_UPLOAD_BYTES', env.STICKER_VIDEO_MAX_UPLOAD_BYTES, 25 * 1024 * 1024, 64 * 1024, 200 * 1024 * 1024, errors);
+  const stickerVideoMaxDownloadBytes = parseIntInRange('STICKER_VIDEO_MAX_DOWNLOAD_BYTES', env.STICKER_VIDEO_MAX_DOWNLOAD_BYTES, 30 * 1024 * 1024, 64 * 1024, 200 * 1024 * 1024, errors);
+  const stickerVideoTimeoutMs = parseIntInRange('STICKER_VIDEO_TIMEOUT_MS', env.STICKER_VIDEO_TIMEOUT_MS, 90_000, 5_000, 600_000, errors);
+  const stickerVideoNice = parseIntInRange('STICKER_VIDEO_NICE', env.STICKER_VIDEO_NICE, 15, 0, 19, errors);
+  const stickerVideoMaxQueue = parseIntInRange('STICKER_VIDEO_MAX_QUEUE', env.STICKER_VIDEO_MAX_QUEUE, 3, 0, 50, errors);
   const whiteboardMaxImageBytes = parseIntInRange('WHITEBOARD_MAX_IMAGE_BYTES', env.WHITEBOARD_MAX_IMAGE_BYTES, 5 * 1024 * 1024, 1024, 50 * 1024 * 1024, errors);
   const whiteboardMaxImages = parseIntInRange('WHITEBOARD_MAX_IMAGES', env.WHITEBOARD_MAX_IMAGES, 200, 1, 10_000, errors);
   const ytDlpMaxConcurrent = parseIntInRange('YTDLP_MAX_CONCURRENT', env.YTDLP_MAX_CONCURRENT, 3, 1, 16, errors);
@@ -277,6 +299,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     stickerReactionCooldownMs,
     stickerPersonalMax,
     stickerPersonalCooldownMs,
+    stickerCollectionsMax,
+    stickerCollectionSizeMax,
+    ffmpegPath: nonEmpty(env.FFMPEG_PATH) ?? 'ffmpeg',
+    ffprobePath: nonEmpty(env.FFPROBE_PATH) ?? 'ffprobe',
+    stickerVideoMaxSec,
+    stickerVideoMaxUploadBytes,
+    stickerVideoMaxDownloadBytes,
+    stickerVideoTimeoutMs,
+    stickerVideoNice,
+    stickerVideoMaxQueue,
     whiteboardMaxImageBytes,
     whiteboardMaxImages,
     whiteboardMaxElements,

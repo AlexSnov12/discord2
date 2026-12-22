@@ -3920,6 +3920,12 @@ button.chat-image-wrap {
   object-fit: contain;
 }
 
+/* Pack de la barra: su portada como icono de la pestaña. */
+.sticker-tab-cover {
+  position: relative;
+  overflow: hidden;
+}
+
 .sticker-tab:hover,
 .sticker-tab.active {
   background: var(--mx-cinta-alta);
@@ -4611,6 +4617,7 @@ button.chat-image-wrap {
   flex: 0 0 auto;
   width: 160px;
   height: 160px;
+  object-fit: contain; /* animated stickers from a video are not square */
   border-radius: var(--mx-radius);
   background: repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
@@ -4634,6 +4641,424 @@ button.chat-image-wrap {
 
 .sticker-creator audio {
   width: 100%;
+}
+
+/* --- Actividad «Creación de stickers» --- */
+.sticker-studio-body {
+  container: sticker-studio / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem;
+  background: var(--mx-hormigon);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.studio-card {
+  background: var(--mx-cinta);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+  padding: 0.85rem 1rem;
+  min-width: 0;
+}
+
+.studio-heading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font: 400 var(--mx-text-md) / 1.1 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.studio-heading small {
+  font: 400 var(--mx-text-xs) var(--mx-font-ui);
+  text-transform: none;
+  color: var(--mx-polvo);
+}
+
+.studio-section-label {
+  margin: 0.25rem 0 0;
+  font: 400 var(--mx-text-sm) / 1.1 var(--mx-font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mx-cartel);
+}
+
+.studio-hint {
+  margin: 0;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-polvo);
+}
+
+.studio-row,
+.studio-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.studio-toolbar {
+  justify-content: space-between;
+}
+
+.studio-toolbar input[type='search'] {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.studio-row-end {
+  justify-content: flex-end;
+}
+
+/* Crear: cuatro pasos visibles, de izquierda a derecha y en una columna si no caben. */
+.studio-create {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.studio-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.studio-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.studio-step audio {
+  width: 100%;
+}
+
+.studio-step-num {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  font: 500 var(--mx-text-xs) var(--mx-font-mono);
+  color: var(--mx-sobre-acido);
+  background: var(--mx-acido);
+}
+
+.studio-dropzone {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  min-height: 9rem;
+  padding: 1rem;
+  text-align: center;
+  color: var(--mx-cartel);
+  background: var(--mx-asfalto);
+  border: 2px dashed var(--mx-linea-fuerte);
+  cursor: pointer;
+  transition: border-color var(--mx-fast);
+}
+
+.studio-dropzone small {
+  color: var(--mx-polvo);
+}
+
+.studio-dropzone:hover,
+.studio-dropzone.is-over,
+.studio-dropzone:focus-within {
+  border-color: var(--mx-acido);
+  color: var(--mx-tiza);
+}
+
+.studio-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  max-width: 36rem;
+}
+
+.studio-done-thumb,
+.studio-pack-cover,
+.studio-chosen-thumb {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--mx-polvo);
+  background: var(--mx-asfalto);
+  border: 1px solid var(--mx-linea);
+}
+
+.studio-done-thumb img,
+.studio-done-thumb canvas,
+.studio-pack-cover img,
+.studio-pack-cover canvas,
+.studio-chosen-thumb img,
+.studio-chosen-thumb canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.studio-done-thumb {
+  width: 7rem;
+  height: 7rem;
+}
+
+.studio-done-text {
+  flex: 1 1 14rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+/* Sticker desde un vídeo o un enlace: el paso 1 ocupa toda la fila. */
+.studio-step-wide {
+  grid-column: 1 / -1;
+}
+
+.studio-video {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.studio-dropzone-sm {
+  min-height: 6rem;
+}
+
+.studio-grow {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.studio-video-preview {
+  width: 100%;
+  max-width: 32rem;
+  aspect-ratio: 16 / 9;
+  background: var(--mx-tinta);
+  border: 1px solid var(--mx-linea-fuerte);
+}
+
+.studio-clip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-cartel);
+}
+
+.studio-clip label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.studio-clip input[type='number'] {
+  width: 5.5rem;
+}
+
+.studio-clip input[type='range'] {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+/* Galería y rejillas de stickers. */
+.studio-gallery,
+.studio-packs {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr));
+  gap: 0.35rem;
+}
+
+.studio-grid .sticker-cell[aria-pressed='true'] {
+  background: var(--mx-acido-suave);
+  border-color: var(--mx-acido);
+}
+
+.studio-author {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.studio-author-name {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--mx-linea);
+  font: 600 var(--mx-text-sm) var(--mx-font-ui);
+}
+
+.studio-selection {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.studio-selection-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.studio-selection-text small,
+.studio-pack-text small {
+  color: var(--mx-polvo);
+  font-size: var(--mx-text-xs);
+}
+
+.studio-selection input {
+  flex: 0 1 12rem;
+  min-width: 0;
+}
+
+.studio-selection audio {
+  height: var(--mx-control-h-sm);
+  max-width: 14rem;
+}
+
+/* Packs. */
+.studio-pack-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.studio-pack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.studio-pack-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.studio-pack-cover {
+  width: 3.5rem;
+  height: 3.5rem;
+}
+
+.studio-pack-text {
+  flex: 1 1 10rem;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.studio-pack-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Editor de packs: elegidos a la izquierda, de dónde elegir a la derecha. */
+.studio-editor {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(0, 1.6fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.studio-editor-main,
+.studio-editor-source {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.studio-chosen {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 9.5rem));
+  gap: 0.5rem;
+}
+
+.studio-chosen-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--mx-linea);
+}
+
+.studio-chosen-item.is-cover {
+  border-color: var(--mx-acido);
+}
+
+.studio-chosen-thumb {
+  aspect-ratio: 1;
+  width: 100%;
+}
+
+.studio-cover-tag {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  padding: 0 0.3rem;
+  font: 500 var(--mx-text-xs) var(--mx-font-mono);
+  color: var(--mx-sobre-acido);
+  background: var(--mx-acido);
+}
+
+.studio-chosen-actions {
+  display: flex;
+  justify-content: space-between;
+}
+
+/* Según el ancho de la vista (con miembros abiertos es estrecha aunque la ventana no lo sea). */
+@container sticker-studio (max-width: 760px) {
+  .studio-editor {
+    grid-template-columns: 1fr;
+  }
+}
+
+.studio-toolbar .btn-group {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+@media (max-width: 480px) {
+  .sticker-studio-body {
+    padding: 0.75rem;
+  }
+
+  .studio-grid {
+    grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+  }
 }
 
 /* --- Message context menu, reactions, replies, pins --- */

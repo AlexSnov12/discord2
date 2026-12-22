@@ -54,6 +54,7 @@ import { EmptyState } from './ui/EmptyState.js';
 import { SaveQueueButton } from './QueueSaveControls.js';
 import { QueueList } from './QueueList.js';
 import { StickerPicker } from './StickerPicker.js';
+import { MediaSearchResults } from './MediaSearchResults.js';
 import { StreamReactionButton } from './StreamReactions.js';
 import { useCooldownSeconds } from './StickerReactionLayer.js';
 import { SpotifyImportCard } from './SpotifyImportCard.js';
@@ -935,47 +936,16 @@ export function PlaylistPanel({
         )}
 
         {searchResults.length > 0 && (
-          <div className="search-results-panel">
-            <div className="search-results-header">
-              <span>Resultados de YouTube ({searchResults.length})</span>
-              <button
-                type="button"
-                className="icon-btn-sm"
-                onClick={() => setSearchResults([])}
-                title="Cerrar resultados"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div className="search-results-list">
-              {searchResults.map((item) => (
-                <div key={item.id} className="search-result-row">
-                  {item.thumbnail && (
-                    <img src={item.thumbnail} alt="" className="search-thumb" loading="lazy" />
-                  )}
-                  <div className="search-meta">
-                    <div className="search-title">{item.title}</div>
-                    <div className="search-sub">
-                      {item.channel}
-                      {item.durationSec !== null ? ` · ${formatTimeSec(item.durationSec)}` : ''}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-primary btn-sm"
-                    onClick={() => {
-                      onAdd(item.url, item.title);
-                      setSearchResults([]);
-                      setUrlInput('');
-                    }}
-                  >
-                    <Plus size={14} />
-                    Añadir
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
+          <MediaSearchResults
+            results={searchResults}
+            actionLabel="Añadir"
+            onClose={() => setSearchResults([])}
+            onChoose={(item) => {
+              onAdd(item.url, item.title);
+              setSearchResults([]);
+              setUrlInput('');
+            }}
+          />
         )}
       </div>
 
