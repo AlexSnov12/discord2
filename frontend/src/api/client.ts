@@ -160,6 +160,9 @@ export interface ChatFileMeta {
   /** Set by the server for files the browser may play inline. */
   kind?: 'video';
   mimeType?: string;
+  /** Display size of a video (rotation applied), when the server could read it. */
+  width?: number;
+  height?: number;
 }
 
 export const stickerImageUrl = (id: string) => `/api/stickers/${id}/image`;

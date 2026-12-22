@@ -4414,18 +4414,27 @@ button.chat-image-wrap {
   gap: 0.5rem;
 }
 
+/* The box is sized before the video loads (--video-ratio, from the server or measured before):
+   as wide as fits under the caps, so the height never changes when the first frame arrives. */
 .chat-video-wrap {
   margin-top: 0.35rem;
   display: inline-flex;
   flex-direction: column;
   gap: 0.25rem;
-  max-width: min(calc(480px * var(--chat-scale, 1)), 100%);
+  width: min(
+    calc(480px * var(--chat-scale, 1)),
+    100%,
+    calc(360px * var(--chat-scale, 1) * var(--video-ratio, 1.7778))
+  );
 }
 
 .chat-video {
   display: block;
+  box-sizing: border-box;
   width: 100%;
-  max-height: calc(360px * var(--chat-scale, 1));
+  height: auto;
+  aspect-ratio: var(--video-ratio, 16 / 9);
+  object-fit: contain;
   border-radius: 0;
   border: var(--mx-border);
   background: #000;

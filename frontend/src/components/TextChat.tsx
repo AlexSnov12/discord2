@@ -121,6 +121,8 @@ const TYPING_PING_MS = 3000;
 const MAX_COMPOSER_PX = 200;
 /** After restoring a reading position, content loading above it (images) does not move it for this long. */
 const RESTORE_HOLD_MS = 2000;
+/** …and for up to this long while attachments in the feed have not got their size yet. */
+const RESTORE_HOLD_MAX_MS = 15_000;
 
 const IMAGE_TYPE = /^image\/(png|jpe?g|webp|gif)$/;
 let stagedKey = 0;
@@ -570,7 +572,7 @@ export function TextChat({
   /** Reading position (first visible message) while not at the bottom, kept on every scroll. */
   const spotRef = useRef<{ channelId: number; anchorId: number; offset: number } | null>(null);
   /** Just restored a reading position: images above it may still be loading, keep it in place. */
-  const holdSpotRef = useRef<{ anchorId: number; offset: number; until: number } | null>(null);
+  const holdSpotRef = useRef<{ anchorId: number; offset: number; until: number; max: number } | null>(null);
   /** Channel just left (switch or unmount): a pending "mark as read" is sent right away. */
   const leftChannelRef = useRef<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -799,7 +801,7 @@ export function TextChat({
         atBottomRef.current = dist < NEAR_BOTTOM_PX;
         setAtBottom(atBottomRef.current);
         spotRef.current = { channelId, ...spot };
-        holdSpotRef.current = { ...spot, until: Date.now() + RESTORE_HOLD_MS };
+        holdSpotRef.current = { ...spot, until: Date.now() + RESTORE_HOLD_MS, max: Date.now() + RESTORE_HOLD_MAX_MS };
         const marker = Math.max(lastReadId ?? 0, getChatLeftAtBottom(channelId) ?? 0);
         if (marker > 0 && messages.some((m) => m.id > marker && m.userId !== currentUserId)) {
           setDivider({ channelId, afterId: marker });
@@ -854,7 +856,10 @@ export function TextChat({
     if (!feed) return;
     const stick = () => {
       const hold = holdSpotRef.current;
-      if (hold && Date.now() < hold.until && !atBottomRef.current) {
+      const now = Date.now();
+      const holding =
+        !!hold && (now < hold.until || (now < hold.max && feed.querySelector('[data-media-pending]') !== null));
+      if (hold && holding && !atBottomRef.current) {
         const row = feed.querySelector<HTMLElement>(`[data-message-id="${hold.anchorId}"]`);
         if (row) feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - hold.offset;
         return;
