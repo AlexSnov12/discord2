@@ -74,6 +74,7 @@ const {
   saveDesktopState,
 } = require('./persistence');
 const {
+  checkJoinRoomUrl,
   classifyNavigation,
   isPermissionAllowed,
   isSafeExternalUrl,
@@ -647,6 +648,12 @@ function buildTray() {
 function setupIpc() {
   ipcMain.handle(IPC.nativeRequest, async (event, request) => {
     if (!isTrustedSender(event)) throw new Error('Origen no autorizado para el cliente nativo');
+    if (request && request.method === 'join_room') {
+      const url = request.params && request.params.url;
+      const check = checkJoinRoomUrl(url, serverOrigin);
+      if (!check.ok) throw new Error('URL de LiveKit no válida para el motor nativo');
+      if (!check.sameHost) console.warn(`[desktop] join_room to LiveKit at ${check.host}, not on the server's host`);
+    }
     return forwarder.request(request);
   });
   ipcMain.handle(IPC.captureThumbnails, async (event) => {
