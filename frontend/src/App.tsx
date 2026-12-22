@@ -22,7 +22,8 @@ import { EmptyState } from './components/ui/EmptyState.js';
 import { PanelErrorBoundary } from './components/ui/PanelErrorBoundary.js';
 import { brandName, brandNameSize, useBrand } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
-import type { ChatMessage, TypingUser, User } from './types/discord.js';
+import type { ChatMessage, PresenceUser, User } from './types/discord.js';
+import { useStableBy } from './state/externalStore.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 
 // Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
@@ -48,7 +49,24 @@ const ProfileSettingsModal = deferPanel<ComponentProps<typeof import('./componen
 
 // Fallbacks with a stable identity: a new `[]` on every render would defeat the panels' memo.
 const NO_MESSAGES: ChatMessage[] = [];
-const NO_TYPING: TypingUser[] = [];
+
+/*
+ * Presence arrives as a whole new list on every change (someone joins a call, starts listening…).
+ * Each panel gets a list that keeps its identity until the fields *that panel shows* change, so
+ * the memo skips the repaint. If a panel starts using another presence field, add it to its key.
+ */
+const json = (value: unknown) => JSON.stringify(value);
+/** MembersPanel: who is online, with name, avatar and role. */
+const membersKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.username, u.avatarUrl, u.role]));
+/** TextChat: names for @mentions and the online count. */
+const chatPresenceKey = (list: PresenceUser[]) => json(list.map((u) => u.username));
+/** ChannelSidebar: the chips of who is in each voice room. */
+const sidebarPresenceKey = (list: PresenceUser[]) =>
+  json(list.filter((u) => u.voiceChannelId != null).map((u) => [u.voiceChannelId, u.username, u.avatarUrl]));
+/** VoiceStage: avatars by user id for the tiles. */
+const voicePresenceKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.avatarUrl]));
+/** PlaylistPanel: «Escuchando · N». */
+const listenersKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u.username, u.avatarUrl]));
 
 export function App() {
   const store = useRoomStore();
@@ -185,7 +203,14 @@ export function App() {
   const ringAll = useCallback(() => {
     if (activeVoiceId !== null) ringAllInVoice(activeVoiceId);
   }, [activeVoiceId, ringAllInVoice]);
-  const playlistListeners = useMemo(() => store.onlineUsers.filter((u) => u.playlistListening), [store.onlineUsers]);
+  const playlistListeners = useStableBy(
+    useMemo(() => store.onlineUsers.filter((u) => u.playlistListening), [store.onlineUsers]),
+    listenersKey,
+  );
+  const membersPresence = useStableBy(store.onlineUsers, membersKey);
+  const chatPresence = useStableBy(store.onlineUsers, chatPresenceKey);
+  const sidebarPresence = useStableBy(store.onlineUsers, sidebarPresenceKey);
+  const voicePresence = useStableBy(store.onlineUsers, voicePresenceKey);
   const cooldownUntil = store.stickerCooldownUntil;
   const reactionsFor = useCallback(
     (streamId: string) => ({
@@ -281,7 +306,7 @@ export function App() {
           activeVoiceChannelId={store.activeVoiceChannelId}
           activeView={store.activeView}
           wsStatus={store.wsStatus}
-          onlineUsers={store.onlineUsers}
+          onlineUsers={sidebarPresence}
           playlistPlaying={store.playlist.isPlaying}
           playlistCount={store.playlist.queue.length}
           nekoEnabled={store.nekoEnabled}
@@ -379,7 +404,7 @@ export function App() {
               <TextChat
                 channel={activeTextChannel}
                 messages={activeMessages}
-                onlineUsers={store.onlineUsers}
+                onlineUsers={chatPresence}
                 wsConnected={store.wsStatus === 'connected'}
                 currentUser={store.user}
                 onSendMessage={store.sendChatMessage}
@@ -398,7 +423,7 @@ export function App() {
                 hasMoreHistory={store.historyByChannel[activeTextChannel?.id ?? -1]?.hasMore ?? false}
                 onLoadOlder={loadOlderActive}
                 onHistoryFollowingLatest={store.setHistoryFollowingLatest}
-                typingUsers={store.typingByChannel[activeTextChannel?.id ?? -1] ?? NO_TYPING}
+                typingStore={store.typingStore}
                 onTyping={typingActive}
               />
             </PanelErrorBoundary>
@@ -484,7 +509,7 @@ export function App() {
               onExpand={expandVoice}
               onLeave={store.leaveVoiceChannel}
               onRingAll={ringAll}
-              onlineUsers={store.onlineUsers}
+              onlineUsers={voicePresence}
               stickers={voiceStickers}
             />
           )}
@@ -494,7 +519,7 @@ export function App() {
       {/* Third column of the shell, beside every view (hidden on narrow screens). The chat
           header has its own show/hide button, so the slim rail is only for the other views. */}
       <MembersPanel
-        onlineUsers={store.onlineUsers}
+        onlineUsers={membersPresence}
         showRail={!(store.activeView === 'chat' && !shownTextChannelGated)}
       />
 

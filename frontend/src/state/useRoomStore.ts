@@ -27,8 +27,12 @@ import { setBrand } from '../utils/brand.js';
 import { setMentionWords } from '../utils/mentionWords.js';
 import { mentionsUser } from '../utils/chatMarkdown.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
+import { createExternalStore, type ExternalStore } from './externalStore.js';
 import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
 export type { ChannelHistory } from './chatHistoryCache.js';
+
+/** Who is writing, per text channel; entries expire at `until`. */
+export type TypingByChannel = Record<number, Array<TypingUser & { until: number }>>;
 
 export type ActiveView = 'chat' | 'voice' | 'playlist' | 'neko' | 'whiteboard' | 'jellyfin' | 'stickers';
 
@@ -272,7 +276,12 @@ export function useRoomStore() {
   const [lastReadByChannel, setLastReadByChannel] = useState<Record<number, number>>({});
   /** The first read-state request has finished (successfully or not). */
   const [readStatesLoaded, setReadStatesLoaded] = useState(false);
-  const [typingByChannel, setTypingByChannel] = useState<Record<number, Array<TypingUser & { until: number }>>>({});
+  /**
+   * «Escribiendo…» changes every few seconds: it lives outside React state so only the chat's
+   * typing line (which subscribes to it) repaints, not the whole app.
+   */
+  const [typingStore] = useState<ExternalStore<TypingByChannel>>(() => createExternalStore<TypingByChannel>({}));
+  const setTypingByChannel = typingStore.set;
   const messagesRef = useRef(messagesByChannel);
   messagesRef.current = messagesByChannel;
   const lastReadRef = useRef(lastReadByChannel);
@@ -281,6 +290,8 @@ export function useRoomStore() {
   const loadingLatestRef = useRef<Map<number, Promise<void>>>(new Map());
   const pinRequestsRef = useRef<Map<number, object>>(new Map());
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([]);
+  const onlineUsersRef = useRef(onlineUsers);
+  onlineUsersRef.current = onlineUsers;
   const [playlist, setPlaylist] = useState<PlaylistState>(INITIAL_PLAYLIST);
   const [playlistJoined, setPlaylistJoined] = useState(false);
   const [jellyfin, setJellyfin] = useState<JellyfinState>(INITIAL_JELLYFIN);
@@ -521,6 +532,7 @@ export function useRoomStore() {
       setActiveChannelId(null);
       setActiveVoiceChannelId(null);
       setChatHistory(emptyChatHistoryCache());
+      onlineUsersRef.current = [];
       setOnlineUsers([]);
       setPlaylist(INITIAL_PLAYLIST);
       setPlaylistJoined(false);
@@ -803,7 +815,13 @@ export function useRoomStore() {
               : Array.isArray(data.onlineUsers)
                 ? data.onlineUsers
                 : [];
-            setOnlineUsers(normalizePresenceList(list));
+            const next = normalizePresenceList(list);
+            // The server rebroadcasts presence on many events: an identical list keeps the old one
+            // (and repaints nothing).
+            if (JSON.stringify(onlineUsersRef.current) !== JSON.stringify(next)) {
+              onlineUsersRef.current = next;
+              setOnlineUsers(next);
+            }
           } else if (type === 'playlist:state') {
             setPlaylist(normalizePlaylistState(data));
             setPlaylistError(null);
@@ -986,22 +1004,32 @@ export function useRoomStore() {
 
   // "Escribiendo…" entries expire on their own: wake up at the next expiry and drop them.
   useEffect(() => {
-    const all = Object.values(typingByChannel).flat();
-    if (all.length === 0) return;
-    const next = Math.min(...all.map((t) => t.until));
-    const timer = window.setTimeout(() => {
-      const now = Date.now();
-      setTypingByChannel((prev) => {
-        const out: typeof prev = {};
-        for (const [id, list] of Object.entries(prev)) {
-          const alive = list.filter((t) => t.until > now);
-          if (alive.length > 0) out[Number(id)] = alive;
-        }
-        return out;
-      });
-    }, Math.max(50, next - Date.now() + 20));
-    return () => window.clearTimeout(timer);
-  }, [typingByChannel]);
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      const all = Object.values(typingStore.get()).flat();
+      if (all.length === 0) return;
+      const next = Math.min(...all.map((t) => t.until));
+      timer = window.setTimeout(() => {
+        const now = Date.now();
+        typingStore.set((prev) => {
+          const out: typeof prev = {};
+          for (const [id, list] of Object.entries(prev)) {
+            const alive = list.filter((t) => t.until > now);
+            if (alive.length > 0) out[Number(id)] = alive;
+          }
+          return out;
+        });
+      }, Math.max(50, next - Date.now() + 20));
+    };
+    const unsubscribe = typingStore.subscribe(schedule);
+    schedule();
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+    };
+  }, [typingStore]);
 
   /** Tells the others this user is writing in a channel (silently skipped while offline). */
   const sendTyping = useCallback((channelId: number) => {
@@ -1462,7 +1490,7 @@ export function useRoomStore() {
     lastReadByChannel,
     readStatesLoaded,
     markChannelRead,
-    typingByChannel,
+    typingStore,
     sendTyping,
     unreadByChannel,
     setViewingTextChannel,

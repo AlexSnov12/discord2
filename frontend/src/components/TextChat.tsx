@@ -16,6 +16,7 @@ import {
   type MutableRefObject,
 } from 'react';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
+import { useExternalStore, type ReadableStore } from '../state/externalStore.js';
 import { ArrowDown, Copy, Download, Hash, Maximize2, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
@@ -100,6 +101,11 @@ interface TextChatProps {
   onHistoryFollowingLatest?: (channelId: number, following: boolean) => void;
   /** People writing in this channel right now. */
   typingUsers?: TypingUser[];
+  /**
+   * Live «escribiendo…» per channel (takes the place of `typingUsers`): only the typing line
+   * subscribes to it, so a typing ping does not repaint the whole chat.
+   */
+  typingStore?: ReadableStore<Record<number, TypingUser[]>>;
   /** Called (throttled) while the user types in the composer. */
   onTyping?: () => void;
   /** False while the listener is deafened: sticker sounds stay silent (default true). */
@@ -167,6 +173,30 @@ function typingText(users: TypingUser[]): string {
   if (names.length === 1) return `${names[0]} está escribiendo…`;
   if (names.length <= 3) return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]} están escribiendo…`;
   return 'Varias personas están escribiendo…';
+}
+
+const NO_TYPING: TypingUser[] = [];
+
+function ChatTyping({ users }: { users: TypingUser[] }) {
+  return (
+    <div className="chat-typing" aria-live="polite">
+      {users.length > 0 && (
+        <>
+          <span className="chat-typing-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>{typingText(users)}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+function LiveChatTyping({ store, channelId }: { store: ReadableStore<Record<number, TypingUser[]>>; channelId: number | null }) {
+  const users = useExternalStore(store, (all) => (channelId === null ? NO_TYPING : all[channelId] ?? NO_TYPING));
+  return <ChatTyping users={users} />;
 }
 
 /** "@ana" being typed right before the caret, if any. */
@@ -482,7 +512,8 @@ function TextChatView({
   hasMoreHistory = false,
   onLoadOlder,
   onHistoryFollowingLatest,
-  typingUsers = [],
+  typingUsers = NO_TYPING,
+  typingStore,
   onTyping,
   soundsEnabled = true,
 }: TextChatProps) {
@@ -1576,18 +1607,11 @@ function TextChatView({
         )}
         </div>
 
-        <div className="chat-typing" aria-live="polite">
-          {typingUsers.length > 0 && (
-            <>
-              <span className="chat-typing-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span>{typingText(typingUsers)}</span>
-            </>
-          )}
-        </div>
+        {typingStore ? (
+          <LiveChatTyping store={typingStore} channelId={channel?.id ?? null} />
+        ) : (
+          <ChatTyping users={typingUsers} />
+        )}
 
         {uploadError && (
           <div className="alert-banner" role="alert">

@@ -105,8 +105,16 @@ type Panel = (typeof PANELS)[number];
  * frecuente siga en useRoomStore; lo caro son VoiceStage, PlaylistPanel y TextChat.
  */
 const BUDGET: Record<string, Record<Panel, number>> = {
-  typing: { App: 1, VoiceStage: 0, PlaylistPanel: 0, TextChat: 1, ChannelSidebar: 0, MembersPanel: 0 },
-  presence: { App: 1, VoiceStage: 1, PlaylistPanel: 1, TextChat: 1, ChannelSidebar: 1, MembersPanel: 1 },
+  // «Escribiendo» vive fuera del estado de React: solo se repinta su línea dentro del chat.
+  typing: { App: 0, VoiceStage: 0, PlaylistPanel: 0, TextChat: 0, ChannelSidebar: 0, MembersPanel: 0 },
+  // Alguien se conecta (sin entrar a voz): miembros, nombres del chat y avatares de la sala.
+  presence: { App: 1, VoiceStage: 1, PlaylistPanel: 0, TextChat: 1, ChannelSidebar: 0, MembersPanel: 1 },
+  // Entra a una sala de voz: solo cambian las fichas de la barra lateral.
+  presenceVoice: { App: 1, VoiceStage: 0, PlaylistPanel: 0, TextChat: 0, ChannelSidebar: 1, MembersPanel: 0 },
+  // Se une a la playlist: solo «Escuchando · N».
+  presenceListening: { App: 1, VoiceStage: 0, PlaylistPanel: 1, TextChat: 0, ChannelSidebar: 0, MembersPanel: 0 },
+  // El servidor repite la misma presencia: nada.
+  presenceSame: { App: 0, VoiceStage: 0, PlaylistPanel: 0, TextChat: 0, ChannelSidebar: 0, MembersPanel: 0 },
   otherChannelMessage: { App: 1, VoiceStage: 0, PlaylistPanel: 0, TextChat: 0, ChannelSidebar: 1, MembersPanel: 0 },
   // Pasa de pausa a reproducción: la barra lateral muestra «sonando».
   playlistState: { App: 1, VoiceStage: 0, PlaylistPanel: 1, TextChat: 0, ChannelSidebar: 1, MembersPanel: 0 },
@@ -170,12 +178,41 @@ describe('presupuesto de repintados ante eventos del WebSocket', () => {
     results.typing = await measure(() =>
       ws.emit({ type: 'chat:typing', channelId: 1, userId: 2, username: 'bea' }),
     );
+    // Aunque nada se repinte, la línea de «escribiendo» sí se actualiza.
+    expect(screen.getByText('bea está escribiendo…')).toBeInTheDocument();
     results.presence = await measure(() =>
       ws.emit({
         type: 'presence:state',
         users: [
           { userId: 1, username: 'alex', voiceChannelId: 3, playlistListening: true },
           { userId: 2, username: 'bea', voiceChannelId: null },
+        ],
+      }),
+    );
+    results.presenceVoice = await measure(() =>
+      ws.emit({
+        type: 'presence:state',
+        users: [
+          { userId: 1, username: 'alex', voiceChannelId: 3, playlistListening: true },
+          { userId: 2, username: 'bea', voiceChannelId: 3 },
+        ],
+      }),
+    );
+    results.presenceListening = await measure(() =>
+      ws.emit({
+        type: 'presence:state',
+        users: [
+          { userId: 1, username: 'alex', voiceChannelId: 3, playlistListening: true },
+          { userId: 2, username: 'bea', voiceChannelId: 3, playlistListening: true },
+        ],
+      }),
+    );
+    results.presenceSame = await measure(() =>
+      ws.emit({
+        type: 'presence:state',
+        users: [
+          { userId: 1, username: 'alex', voiceChannelId: 3, playlistListening: true },
+          { userId: 2, username: 'bea', voiceChannelId: 3, playlistListening: true },
         ],
       }),
     );

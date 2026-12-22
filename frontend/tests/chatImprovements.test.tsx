@@ -476,9 +476,9 @@ describe('useRoomStore read state and typing', () => {
 
     const socket = MockWebSocket.sockets[MockWebSocket.sockets.length - 1]!;
     socket.emit({ type: 'chat:typing', channelId: 1, userId: 9, username: 'beto' });
-    expect(result.current.typingByChannel[1]).toEqual([expect.objectContaining({ userId: 9, username: 'beto' })]);
+    expect(result.current.typingStore.get()[1]).toEqual([expect.objectContaining({ userId: 9, username: 'beto' })]);
     socket.emit({ type: 'chat:message', message: msg({ id: 200 }) });
-    expect(result.current.typingByChannel[1]).toEqual([]);
+    expect(result.current.typingStore.get()[1]).toEqual([]);
 
     act(() => result.current.sendTyping(1));
     expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'chat:typing', channelId: 1 }));
