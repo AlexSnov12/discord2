@@ -99,6 +99,17 @@ async function folderBytes(dir: string): Promise<number> {
   return total;
 }
 
+/**
+ * Input options for ffmpeg/ffprobe on files that come from users (uploads, downloaded clips, chat
+ * files). ffmpeg picks the demuxer from the content, so an "mp4" that really is an HLS playlist or
+ * an `ffconcat` list could make it open other local files or URLs. Only plain local files are
+ * read (`file` protocol: no http, concat, subfile, data…), and only through the demuxers of real
+ * video containers and GIF/APNG (names as ffmpeg lists them: `mov` covers mp4/m4a/3gp, `matroska`
+ * covers webm). Put them before `-i` (ffmpeg) or the file name (ffprobe).
+ */
+export const SAFE_INPUT_FORMATS = 'mov,matroska,webm,gif,apng,avi,flv,mpegts,mpeg,ogg,asf';
+export const SAFE_INPUT_ARGS: readonly string[] = ['-protocol_whitelist', 'file', '-format_whitelist', SAFE_INPUT_FORMATS];
+
 const remaining = (deadline: number) => Math.max(1, deadline - Date.now());
 const sec = (n: number) => n.toFixed(3);
 
@@ -110,7 +121,7 @@ export async function probeMedia(
 ): Promise<{ duration: number; hasVideo: boolean; hasAudio: boolean } | null> {
   const res = await runProcess(
     config.ffprobePath,
-    ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file],
+    ['-v', 'error', ...SAFE_INPUT_ARGS, '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file],
     { timeoutMs: Math.min(15_000, remaining(deadline)), nice: config.stickerVideoNice },
   );
   if (!res.ok) return null;
@@ -150,7 +161,7 @@ export async function convertClip(
     const withSound = hasAudio && i === 0;
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-      '-ss', sec(start), '-t', sec(duration), '-i', input,
+      '-ss', sec(start), '-t', sec(duration), ...SAFE_INPUT_ARGS, '-i', input,
       '-map', '0:v:0', '-an', '-sn',
       // Never upscales: a small video keeps its size.
       '-vf', `${cropFilter(crop)}fps=${step.fps},scale=w='min(${step.size},iw)':h='min(${step.size},ih)':force_original_aspect_ratio=decrease:flags=lanczos`,

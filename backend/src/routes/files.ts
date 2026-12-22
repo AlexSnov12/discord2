@@ -8,7 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
-import { runProcess } from '../stickerVideo.js';
+import { SAFE_INPUT_ARGS, runProcess } from '../stickerVideo.js';
 
 const MAX_FOLDER_DEPTH = 3;
 const MAX_SEGMENT_LENGTH = 64;
@@ -418,7 +418,7 @@ export async function probeVideoSize(ffprobePath: string, file: string): Promise
   const res = await runProcess(
     ffprobePath,
     [
-      '-v', 'error', '-select_streams', 'v:0',
+      '-v', 'error', ...SAFE_INPUT_ARGS, '-select_streams', 'v:0',
       '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation',
       '-of', 'json', file,
     ],

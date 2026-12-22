@@ -7,7 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/index.js';
 import { sniffAudio, sniffImage, webpSize } from '../src/stickerMedia.js';
-import { clipRange, createStickerVideoService, parseCrop, runProcess, VideoStickerError } from '../src/stickerVideo.js';
+import { clipRange, createStickerVideoService, parseCrop, probeMedia, runProcess, VideoStickerError } from '../src/stickerVideo.js';
+import { probeVideoSize } from '../src/routes/files.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
 import { sizedWebp } from './stickerFixtures.js';
 
@@ -120,6 +121,22 @@ describe.skipIf(!hasFfmpeg)('Conversion with the real ffmpeg', () => {
     expect(leftovers()).toEqual([]);
   }, 30_000);
 
+  it('reads a GIF but refuses a disguised ffconcat list that points at local files', async () => {
+    const gif = join(root, 'g.gif');
+    expect(spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=10:duration=1', gif]).status).toBe(0);
+    const clip = await service.fromUpload(1, readFileSync(gif), undefined, undefined);
+    expect(sniffImage(clip.image)).toMatchObject({ ext: 'webp' });
+
+    // A "video" that is really a concat list of a file next to it: without the whitelists
+    // ffprobe would happily open the other file and report its streams.
+    make('vecino.mp4', 1, false);
+    writeFileSync(join(root, 'trampa.mp4'), "ffconcat version 1.0\nfile 'vecino.mp4'\n");
+    expect(await probeMedia(config, join(root, 'trampa.mp4'), Date.now() + 10_000)).toBeNull();
+    expect(await probeVideoSize(config.ffprobePath, join(root, 'trampa.mp4'))).toBeNull();
+    expect(await probeMedia(config, gif, Date.now() + 10_000)).toMatchObject({ hasVideo: true });
+    expect(leftovers()).toEqual([]);
+  }, 30_000);
+
   it('refuses something that is not a video and still cleans up', async () => {
     await expect(service.fromUpload(1, Buffer.from('esto no es un vídeo'), undefined, undefined)).rejects.toMatchObject({ status: 400 });
     expect(leftovers()).toEqual([]);
@@ -199,7 +216,7 @@ describe('Video sticker routes (fake ffmpeg)', () => {
     expect(sniffImage(Buffer.from(body.image, 'base64'))?.ext).toBe('webp');
     expect(sniffAudio(Buffer.from(body.sound, 'base64'))?.mime).toBe('audio/ogg');
     const ffmpegCall = tools.log().split('\n').find((l) => l.startsWith('ffmpeg -hide_banner -loglevel error -nostdin'))!;
-    expect(ffmpegCall).toContain('-ss 0.500 -t 2.500');
+    expect(ffmpegCall).toContain('-ss 0.500 -t 2.500 -protocol_whitelist file -format_whitelist mov,matroska');
     expect(ffmpegCall).toContain('libwebp_anim');
     expect(ffmpegCall).toContain("fps=15,scale=w='min(512,iw)':h='min(512,ih)'");
     expect(ffmpegCall).toContain('libopus');
