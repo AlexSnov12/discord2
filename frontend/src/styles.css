@@ -1924,6 +1924,76 @@ h4 {
   z-index: -1;
 }
 
+/* Mini reproductor: con vídeo en curso, la misma sección (mismo iframe/<video>, sin remontar)
+   pasa a la esquina inferior derecha de las vistas y solo enseña .player-frame. La posición
+   (--float-right/--float-bottom) la calcula useFloatingAnchor para no tapar composer, barra de
+   llamada, dock de voz ni la barra de la playlist. Vídeo y barra forman una sola pieza. */
+.panel-stage.is-background.is-mini,
+.playlist-mini-player {
+  --playlist-mini-w: 320px;
+  position: fixed;
+  right: var(--float-right, 1rem);
+  width: var(--playlist-mini-w);
+}
+
+.panel-stage.is-background.is-mini {
+  top: auto;
+  left: auto;
+  bottom: calc(var(--float-bottom, 5rem) + var(--mx-control-h-sm));
+  height: calc(var(--playlist-mini-w) * 9 / 16);
+  opacity: 1;
+  z-index: 25;
+  background: var(--mx-asfalto);
+  border: var(--mx-border);
+  border-bottom: 0;
+  box-shadow: var(--mx-shadow);
+}
+
+.panel-stage.is-background.is-mini > :not(.playlist-body),
+.panel-stage.is-background.is-mini .playlist-body > :not(.player-column),
+.panel-stage.is-background.is-mini .player-column > :not(.player-frame) {
+  display: none;
+}
+
+.panel-stage.is-background.is-mini .playlist-body,
+.panel-stage.is-background.is-mini .player-column {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.panel-stage.is-background.is-mini .player-frame {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+  border: 0;
+}
+
+.playlist-mini-player {
+  bottom: var(--float-bottom, 1rem);
+  z-index: 26;
+  height: var(--mx-control-h-sm);
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.25rem 0 0.6rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow);
+}
+
+.playlist-mini-player-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mx-text-xs);
+  color: var(--mx-cartel);
+}
+
 .player-join {
   display: flex;
   flex-direction: column;

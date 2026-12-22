@@ -840,6 +840,11 @@ input[type='checkbox']:not(.ui-switch) {
 }
 
 @media (max-width: 720px) {
+  /* Mini reproductor de la playlist, más pequeño. */
+  .panel-stage.is-background.is-mini,
+  .playlist-mini-player {
+    --playlist-mini-w: 240px;
+  }
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -994,6 +999,11 @@ input[type='checkbox']:not(.ui-switch) {
 }
 
 @media (max-width: 480px) {
+  /* Mini reproductor de la playlist, más pequeño. */
+  .panel-stage.is-background.is-mini,
+  .playlist-mini-player {
+    --playlist-mini-w: 200px;
+  }
   .stage-actions .btn-ghost span,
   .switch-field .switch-text-long {
     display: none;
