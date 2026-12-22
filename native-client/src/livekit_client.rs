@@ -2539,6 +2539,14 @@ async fn run_room_events(
                 | RoomEvent::ParticipantMetadataChanged { .. }
                 | RoomEvent::Reconnected
         );
+        if let Some(state) = reconnect_state(&event) {
+            // The SDK retries on its own (up to 10 times); tell the UI meanwhile (N10).
+            info!(state, room = %room_name, "LiveKit connection state");
+            let _ = events_tx.send(MediaEvent::ConnectionStateChanged {
+                state: state.to_string(),
+                room: Some(room_name.clone()),
+            });
+        }
         match event {
             RoomEvent::Connected {
                 participants_with_tracks,
@@ -2672,6 +2680,16 @@ async fn run_room_events(
     for (key, task) in remote_audio.into_values() {
         task.abort();
         mixer.remove_participant(&key);
+    }
+}
+
+/// UI connection state for the SDK's reconnection events: `reconnecting` while it
+/// retries, `connected` once the session is back (audit N10).
+fn reconnect_state(event: &RoomEvent) -> Option<&'static str> {
+    match event {
+        RoomEvent::Reconnecting => Some("reconnecting"),
+        RoomEvent::Reconnected => Some("connected"),
+        _ => None,
     }
 }
 
@@ -3406,5 +3424,15 @@ mod tests {
         }));
         assert!(result.is_err());
         assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn reconnection_events_map_to_ui_connection_states() {
+        assert_eq!(reconnect_state(&RoomEvent::Reconnecting), Some("reconnecting"));
+        assert_eq!(reconnect_state(&RoomEvent::Reconnected), Some("connected"));
+        assert_eq!(
+            reconnect_state(&RoomEvent::ActiveSpeakersChanged { speakers: vec![] }),
+            None
+        );
     }
 }
