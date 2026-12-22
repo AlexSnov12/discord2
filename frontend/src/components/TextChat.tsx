@@ -16,7 +16,7 @@ import {
   type MutableRefObject,
 } from 'react';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
-import { ArrowDown, Hash, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowDown, Copy, Download, Hash, Maximize2, MoreHorizontal, Minus, Paperclip, Pin, Plus, Send, Smile, Star, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
 import { api, stickerImageUrl } from '../api/client.js';
 import { useChatScale } from '../utils/chatScale.js';
 import { feedback } from '../utils/feedback.js';
@@ -55,7 +55,7 @@ import {
   setChatScrollSpot,
   type ChatDraft,
 } from '../state/chatDrafts.js';
-import { pastedFile } from '../utils/clipboardMedia.js';
+import { canWriteImageToClipboard, copyImageToClipboard, pastedFile } from '../utils/clipboardMedia.js';
 
 interface TextChatProps {
   channel: Channel | null;
@@ -226,7 +226,7 @@ function ChatSticker({ message, soundsEnabled }: { message: ChatMessage; soundsE
       : 'Reproducir el sonido del sticker';
   return (
     <div className="chat-sticker-wrap">
-      <img src={src} alt="Sticker" className="chat-sticker" loading="lazy" onError={() => setBroken(true)} />
+      <img src={src} alt="Sticker" className="chat-sticker" loading="lazy" draggable={false} onError={() => setBroken(true)} />
       {hasSound && (
         <button
           type="button"
@@ -277,6 +277,7 @@ function ChatImageAttachment({ url }: { url: string }) {
           alt="Imagen adjunta"
           className="chat-image"
           loading="lazy"
+          draggable={false}
           onError={() => setExpired(true)}
         />
       </button>
@@ -286,7 +287,8 @@ function ChatImageAttachment({ url }: { url: string }) {
 }
 
 interface ChatRowActions {
-  openMenu: (message: ChatMessage, x: number, y: number) => void;
+  /** `image`: the picture right-clicked inside the message, for its own actions. */
+  openMenu: (message: ChatMessage, x: number, y: number, image?: string) => void;
   jumpTo: (id: number) => Promise<void>;
   edit: (id: number, text: string) => void;
   saveEdit: () => void;
@@ -369,7 +371,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
         onContextMenu={(e) => {
           if (editingText !== null) return;
           e.preventDefault();
-          actions.current?.openMenu(msg, e.clientX, e.clientY);
+          const picture = (e.target as Element).closest?.('img.chat-image');
+          actions.current?.openMenu(msg, e.clientX, e.clientY, picture?.getAttribute('src') ?? undefined);
         }}
         onTouchStart={(e) => {
           const t = e.touches[0];
@@ -495,7 +498,11 @@ export function TextChat({
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ChatMessage | null>(null);
-  const [menu, setMenu] = useState<{ msg: ChatMessage; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ msg: ChatMessage; x: number; y: number; image?: string } | null>(null);
+  /** Picture opened in the viewer from its context menu. */
+  const [viewerSrc, setViewerSrc] = useState<string | null>(null);
+  /** A drag that started inside the page (a chat picture, text…): never an attachment. */
+  const internalDragRef = useRef(false);
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
   const [showPins, setShowPins] = useState(false);
   const longPress = useRef<number | undefined>(undefined);
@@ -937,6 +944,26 @@ export function TextChat({
     if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, MAX_COMPOSER_PX)}px`;
   }, [draft, channelId]);
 
+  // Any drag that starts in the page is internal; one from the desktop never fires dragstart here.
+  useEffect(() => {
+    const start = (e: Event) => {
+      if (!e.defaultPrevented) internalDragRef.current = true;
+    };
+    const end = () => {
+      internalDragRef.current = false;
+    };
+    document.addEventListener('dragstart', start);
+    document.addEventListener('dragend', end);
+    document.addEventListener('drop', end);
+    document.addEventListener('pointerdown', end, true);
+    return () => {
+      document.removeEventListener('dragstart', start);
+      document.removeEventListener('dragend', end);
+      document.removeEventListener('drop', end);
+      document.removeEventListener('pointerdown', end, true);
+    };
+  }, []);
+
   if (!channel) {
     return (
       <div className="stage-empty">
@@ -982,7 +1009,10 @@ export function TextChat({
   };
 
   const canAttach = wsConnected && !uploading;
-  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+  // Files from outside the page only: pictures, videos or stickers dragged from this same chat
+  // would be sent again to it.
+  const hasFiles = (e: DragEvent) =>
+    !internalDragRef.current && Array.from(e.dataTransfer?.types ?? []).includes('Files');
 
   const handleDragEnter = (e: DragEvent) => {
     if (!hasFiles(e)) return;
@@ -1262,16 +1292,49 @@ export function TextChat({
 
   const canCopy = typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function';
 
-  const openMenu = (msg: ChatMessage, x: number, y: number) => setMenu({ msg, x, y });
+  const openMenu = (msg: ChatMessage, x: number, y: number, image?: string) => setMenu({ msg, x, y, image });
   const closeMenu = () => setMenu(null);
 
-  const menuActions = (msg: ChatMessage): MenuAction[] => {
+  const menuActions = (msg: ChatMessage, image?: string): MenuAction[] => {
     const actions: MenuAction[] = [];
     const isAuthor = currentUserId !== undefined && msg.userId === currentUserId;
     const run = (fn: () => void) => () => {
       closeMenu();
       fn();
     };
+    if (image) {
+      if (canWriteImageToClipboard()) {
+        actions.push({
+          id: 'copy-image',
+          label: 'Copiar imagen',
+          icon: <Copy size={16} />,
+          onSelect: run(() => {
+            copyImageToClipboard(image).then(
+              () => feedback('copy'),
+              () => {
+                setUploadError('No se pudo copiar la imagen.');
+                feedback('error');
+              },
+            );
+          }),
+        });
+      }
+      actions.push({ id: 'view-image', label: 'Abrir en el visor', icon: <Maximize2 size={16} />, onSelect: run(() => setViewerSrc(image)) });
+      actions.push({
+        id: 'download-image',
+        label: 'Descargar imagen',
+        icon: <Download size={16} />,
+        onSelect: run(() => {
+          const a = document.createElement('a');
+          a.href = image;
+          a.download = '';
+          a.rel = 'noopener';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }),
+      });
+    }
     actions.push({ id: 'reply', label: 'Responder', icon: MENU_ICONS.reply, onSelect: run(() => {
         setReplyTo(msg);
         focusLater(draftRef);
@@ -1448,6 +1511,12 @@ export function TextChat({
           aria-label={`Mensajes de #${channel.name}`}
           onWheel={handleWheel}
           onScroll={handleScroll}
+          onDragStart={(e) => {
+            // Media in the chat (pictures, videos, stickers and their links) is not draggable.
+            if ((e.target as Element).closest?.('img, video, .chat-video-wrap, .chat-file-card, .chat-sticker-wrap, .chat-image-wrap')) {
+              e.preventDefault();
+            }
+          }}
           ref={feedRef}
         >
           {loadingOlder && (
@@ -1659,7 +1728,7 @@ export function TextChat({
         <MessageMenu
           x={menu.x}
           y={menu.y}
-          actions={menuActions(menu.msg)}
+          actions={menuActions(menu.msg, menu.image)}
           user={currentUser}
           onReactEmoji={(emoji) => {
             onReact?.(menu.msg.id, { emoji });
@@ -1672,6 +1741,8 @@ export function TextChat({
           onClose={closeMenu}
         />
       )}
+
+      {viewerSrc && <ImageLightbox src={viewerSrc} alt="Imagen adjunta" onClose={() => setViewerSrc(null)} />}
 
       {pendingDelete && (
         <div className="confirm-overlay" role="presentation" onClick={() => setPendingDelete(null)}>
