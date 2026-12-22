@@ -14,6 +14,7 @@ import type {
   StickerPack,
   StickerInfo,
   FavoriteSticker,
+  PresenceUser,
   User,
 } from '../types/discord.js';
 import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
@@ -214,6 +215,19 @@ export const api = {
 
   async logout(): Promise<void> {
     await requestJson<unknown>('/api/auth/logout', { method: 'POST' });
+  },
+
+  /** Every registered user (public fields), for the members panel: online or not. */
+  async listUsers(): Promise<PresenceUser[]> {
+    const data = await requestJson<{ users?: Array<Record<string, unknown>> }>('/api/users');
+    return (Array.isArray(data.users) ? data.users : [])
+      .map((u): PresenceUser => ({
+        userId: Number(u.id),
+        username: String(u.username ?? ''),
+        avatarUrl: typeof u.avatarUrl === 'string' && u.avatarUrl ? u.avatarUrl : null,
+        ...(u.role === 'admin' || u.role === 'member' ? { role: u.role } : {}),
+      }))
+      .filter((u) => Number.isInteger(u.userId) && u.userId > 0 && u.username !== '');
   },
 
   async me(): Promise<User | null> {
@@ -499,6 +513,12 @@ export const api = {
       ids: Array.isArray(data.ids) ? data.ids : [],
       stickers: Array.isArray(data.stickers) ? data.stickers : [],
     };
+  },
+
+  /** One sticker's details (whether it has a sound), for any sticker that appears in a chat. */
+  async getStickerInfo(id: string): Promise<StickerInfo | null> {
+    const data = await requestJson<{ sticker?: StickerInfo }>(`/api/stickers/${encodeURIComponent(id)}`);
+    return data.sticker ?? null;
   },
 
   /** The current user's own (personal) stickers. */

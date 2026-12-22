@@ -413,7 +413,8 @@ h4 {
 /* Main App Shell */
 .app-shell {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  /* sidebar · view · members panel (or its slim rail; 0 wide when neither shows) */
+  grid-template-columns: 268px minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -909,11 +910,55 @@ h4 {
 
 .members-drawer {
   width: 232px;
+  min-height: 0;
   flex-shrink: 0;
   border-left: var(--mx-border);
   background: var(--mx-persiana);
   padding: 0.85rem 0.65rem;
   overflow-y: auto;
+}
+
+.members-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-space-2);
+}
+
+.members-offline-label {
+  margin-top: var(--mx-space-4);
+}
+
+/* Offline people: same row, dimmed (name in the muted text colour, avatar faded). */
+.member-item.offline .member-name {
+  color: var(--mx-polvo);
+}
+
+.member-item.offline .avatar-button,
+.member-item.offline > .avatar-circle,
+.member-item.offline .role-tag {
+  opacity: 0.5;
+}
+
+/* The panel hidden outside the chat: a slim strip at the right edge to bring it back. */
+.members-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--mx-space-1);
+  width: 36px;
+  padding: var(--mx-space-3) 0;
+  color: var(--mx-cartel);
+  font: 500 var(--mx-text-xs) / 1 var(--mx-font-ui);
+  background: var(--mx-persiana);
+  border: 0;
+  border-left: var(--mx-border);
+  cursor: pointer;
+}
+
+.members-rail:hover {
+  color: var(--mx-tiza);
+  background: var(--mx-cinta);
 }
 
 .members-list {
@@ -2929,7 +2974,8 @@ body.is-queue-dragging * {
     grid-template-columns: 210px 1fr;
   }
 
-  .members-drawer {
+  .members-drawer,
+  .members-rail {
     display: none;
   }
 
@@ -3394,8 +3440,13 @@ body.is-queue-dragging * {
   color: var(--text-muted);
 }
 
+/* The cap lives on the frame, not the picture: a percentage max-width on the image is cyclic
+   inside this shrink-to-fit button, so the frame used to take the photo's natural width and
+   leave an empty strip (with border and shadow) to the right of it. */
 .chat-image-wrap {
   display: inline-block;
+  vertical-align: top;
+  max-width: min(420px, 100%);
   margin-top: 0.35rem;
   border-radius: 0;
   overflow: hidden;
@@ -3405,9 +3456,10 @@ body.is-queue-dragging * {
 
 .chat-image {
   display: block;
-  max-width: min(420px, 100%);
+  width: auto;
+  height: auto;
+  max-width: 100%;
   max-height: 320px;
-  object-fit: contain;
   background: var(--mx-asfalto);
 }
 
@@ -4235,8 +4287,11 @@ button.chat-image-wrap {
 }
 
 
-.chat-layout .chat-image {
+.chat-layout .chat-image-wrap {
   max-width: min(calc(420px * var(--chat-scale)), 100%);
+}
+
+.chat-layout .chat-image {
   max-height: calc(320px * var(--chat-scale));
 }
 
@@ -4469,6 +4524,35 @@ button.chat-image-wrap {
   .chat-sticker-fav {
     opacity: 0.75;
   }
+}
+
+/* Sticker with a sound: a small muted speaker to press (it shows a live speaker while sounding). */
+.chat-sticker-sound {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 3px;
+  display: grid;
+  place-items: center;
+  color: var(--mx-cartel);
+  background: var(--mx-cinta-alta);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.chat-sticker-sound:hover:not(:disabled) {
+  color: var(--mx-tiza);
+}
+
+.chat-sticker-sound.on {
+  color: var(--mx-acido);
+  cursor: default;
+}
+
+.chat-sticker-sound:disabled:not(.on) {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .sticker-creator {

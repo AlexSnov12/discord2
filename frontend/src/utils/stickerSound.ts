@@ -1,4 +1,4 @@
-import { stickerSoundUrl } from '../api/client.js';
+import { api, stickerSoundUrl } from '../api/client.js';
 import { gainToSlider, sliderToGain } from './volumeCurve.js';
 
 /** Fixed base level of sticker sounds, well below voices (which play at 1.0). */
@@ -62,7 +62,17 @@ let ctx: AudioContext | null = null;
 const buffers = new Map<string, { buffer: AudioBuffer; bytes: number }>();
 const pendingBuffers = new Map<string, Promise<AudioBuffer | null>>();
 let cachedAudioBytes = 0;
-const playing = new Map<number, { source: AudioBufferSourceNode; gain: GainNode }>();
+interface Playing {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  /** Cuts the sound short (a newer one from the same sender) and reports it as ended. */
+  cut: () => void;
+}
+const playing = new Map<number, Playing>();
+/** stickerId → whether it has a sound (asked once per sticker; edits invalidate it). */
+const soundInfo = new Map<string, Promise<boolean>>();
+const MAX_SOUND_INFO = 500;
+let gestureUnlockArmed = false;
 
 /** Editing/removing a sound invalidates its cache without interrupting a reaction already playing. */
 export function invalidateStickerSound(stickerId: string): void {
@@ -72,6 +82,45 @@ export function invalidateStickerSound(stickerId: string): void {
     buffers.delete(stickerId);
   }
   pendingBuffers.delete(stickerId);
+  soundInfo.delete(stickerId);
+}
+
+/**
+ * Whether a sticker has a sound, without downloading it (`GET /api/stickers/:id`). Answers are
+ * kept for the session; a failed request is not, so a later render asks again.
+ */
+export function stickerHasSound(stickerId: string): Promise<boolean> {
+  let known = soundInfo.get(stickerId);
+  if (!known) {
+    known = api
+      .getStickerInfo(stickerId)
+      .then((info) => info?.hasSound === true)
+      .catch(() => {
+        soundInfo.delete(stickerId);
+        return false;
+      });
+    soundInfo.set(stickerId, known);
+    if (soundInfo.size > MAX_SOUND_INFO) soundInfo.delete(soundInfo.keys().next().value as string);
+  }
+  return known;
+}
+
+/**
+ * A context created before the page got any user gesture starts suspended, and `resume()` called
+ * from a WebSocket event (a sticker arriving) is refused until one happens. Resume it on the
+ * first click or key press so later stickers are heard.
+ */
+function resumeOnFirstGesture(context: AudioContext): void {
+  if (gestureUnlockArmed || typeof window === 'undefined') return;
+  gestureUnlockArmed = true;
+  const unlock = () => {
+    void context.resume().catch(() => undefined);
+    window.removeEventListener('pointerdown', unlock, true);
+    window.removeEventListener('keydown', unlock, true);
+    gestureUnlockArmed = false;
+  };
+  window.addEventListener('pointerdown', unlock, true);
+  window.addEventListener('keydown', unlock, true);
 }
 
 function getContext(): AudioContext | null {
@@ -80,7 +129,10 @@ function getContext(): AudioContext | null {
     window.AudioContext ?? (window as unknown as { webkitAudioContext?: AudioCtor }).webkitAudioContext;
   if (!Ctor) return null;
   ctx ??= new Ctor();
-  if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => undefined);
+    resumeOnFirstGesture(ctx);
+  }
   return ctx;
 }
 
@@ -121,40 +173,77 @@ function loadBuffer(context: AudioContext, stickerId: string): Promise<AudioBuff
   return request;
 }
 
+export interface PlayStickerSoundOptions {
+  /** Plays the sound this many times in a row (default once). */
+  times?: number;
+  /** Called once when the last repetition ends or the sound is cut by a newer one. */
+  onEnded?: () => void;
+}
+
+const soundsAllowed = (p: StickerSoundPrefs) => !p.muted && p.volume > 0;
+
 /**
  * Plays a sticker's sound in the background through Web Audio, at a fixed low level
  * (base gain × the user's own volume). One sound per sender at a time (a new one cuts the
- * previous), and nothing plays while the user has them muted. Never throws.
+ * previous), and nothing plays while the user has them muted. Resolves with whether it
+ * started; `onEnded` is only called for a sound that started. Never throws.
  */
-export async function playStickerSound(stickerId: string, senderId: number): Promise<boolean> {
-  const current = getStickerSoundPrefs();
-  if (current.muted || current.volume <= 0) return false;
+export async function playStickerSound(
+  stickerId: string,
+  senderId: number,
+  options: PlayStickerSoundOptions = {},
+): Promise<boolean> {
+  if (!soundsAllowed(getStickerSoundPrefs())) return false;
   const context = getContext();
   if (!context) return false;
   const buffer = await loadBuffer(context, stickerId);
   // Preferences may have changed while the sound was loading.
   const latest = getStickerSoundPrefs();
-  if (!buffer || latest.muted || latest.volume <= 0) return false;
+  if (!buffer || !soundsAllowed(latest)) return false;
 
-  try {
-    playing.get(senderId)?.source.stop();
-  } catch {
-    /* already ended */
-  }
-  const source = context.createBufferSource();
+  playing.get(senderId)?.cut();
   const gain = context.createGain();
   gain.gain.value = STICKER_SOUND_BASE_GAIN * sliderToGain(latest.volume);
-  source.buffer = buffer;
-  source.connect(gain);
   gain.connect(context.destination);
-  const entry = { source, gain };
-  playing.set(senderId, entry);
-  source.onended = () => {
+  let left = Math.max(1, Math.floor(options.times ?? 1));
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
     if (playing.get(senderId) === entry) playing.delete(senderId);
-    source.disconnect();
-    gain.disconnect();
+    options.onEnded?.();
   };
-  source.start();
+  const startOne = (): AudioBufferSourceNode => {
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(gain);
+    source.onended = () => {
+      source.disconnect();
+      // Muting midway stops the repetitions; the current one is never cut.
+      if (!done && --left > 0 && soundsAllowed(getStickerSoundPrefs())) {
+        entry.source = startOne();
+        return;
+      }
+      gain.disconnect();
+      finish();
+    };
+    source.start();
+    return source;
+  };
+  const entry: Playing = {
+    source: null as unknown as AudioBufferSourceNode,
+    gain,
+    cut: () => {
+      try {
+        entry.source.stop();
+      } catch {
+        /* already ended */
+      }
+      finish();
+    },
+  };
+  playing.set(senderId, entry);
+  entry.source = startOne();
   return true;
 }
 
@@ -166,4 +255,5 @@ export function resetStickerSoundForTests(): void {
   pendingBuffers.clear();
   cachedAudioBytes = 0;
   playing.clear();
+  soundInfo.clear();
 }
