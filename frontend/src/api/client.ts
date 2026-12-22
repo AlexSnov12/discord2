@@ -117,7 +117,44 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return response.statusText || `Request failed with status ${response.status}`;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+/** Plazo normal de una petición: con la VPN reconectando, un fetch podría quedarse colgado. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** Plazo de lo que hace trabajar al servidor (yt-dlp, Spotify, convertir un vídeo). */
+export const SLOW_REQUEST_TIMEOUT_MS = 120_000;
+
+interface RequestOptions {
+  /** Milisegundos hasta abortar; `null` sin plazo. Por defecto REQUEST_TIMEOUT_MS, y sin plazo si se sube un archivo. */
+  timeoutMs?: number | null;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit, options: RequestOptions = {}): Promise<T> {
+  // Una subida (Blob, File) tarda lo que tarde la conexión de quien sube: no se le pone plazo.
+  const uploading = init?.body !== undefined && init.body !== null && typeof init.body !== 'string';
+  const timeoutMs = options.timeoutMs !== undefined ? options.timeoutMs : uploading ? null : REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = timeoutMs === null ? undefined : setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const outer = init?.signal;
+  const forward = () => controller.abort();
+  if (outer) {
+    if (outer.aborted) controller.abort();
+    else outer.addEventListener('abort', forward, { once: true });
+  }
+  try {
+    return await sendRequest<T>(path, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) throw new ApiError('El servidor tardó demasiado en responder. Inténtalo de nuevo.', 408);
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    outer?.removeEventListener('abort', forward);
+  }
+}
+
+async function sendRequest<T>(path: string, init: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.headers) {
     new Headers(init.headers).forEach((value, key) => {
@@ -371,12 +408,16 @@ export const api = {
   async searchMedia(query: string): Promise<MediaSearchResult[]> {
     const data = await requestJson<{ results?: MediaSearchResult[] }>(
       `/api/media/search?q=${encodeURIComponent(query)}`,
+      undefined,
+      { timeoutMs: SLOW_REQUEST_TIMEOUT_MS },
     );
     return Array.isArray(data.results) ? data.results : [];
   },
 
   async getPlaylistPreview(url: string): Promise<PlaylistPreview> {
-    return requestJson<PlaylistPreview>(`/api/media/playlist-info?url=${encodeURIComponent(url)}`);
+    return requestJson<PlaylistPreview>(`/api/media/playlist-info?url=${encodeURIComponent(url)}`, undefined, {
+      timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
+    });
   },
 
   async listSavedPlaylists(): Promise<SavedPlaylistSummary[]> {
@@ -392,19 +433,25 @@ export const api = {
     return requestJson<SavedPlaylistDetail>('/api/playlists', {
       method: 'POST',
       body: JSON.stringify({ url, ...(name ? { name } : {}) }),
-    });
+    }, { timeoutMs: SLOW_REQUEST_TIMEOUT_MS });
   },
 
   async getSpotifyPreview(url: string): Promise<SpotifyPreview> {
-    return requestJson<SpotifyPreview>(`/api/media/spotify-info?url=${encodeURIComponent(url)}`);
+    return requestJson<SpotifyPreview>(`/api/media/spotify-info?url=${encodeURIComponent(url)}`, undefined, {
+      timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
+    });
   },
 
   async saveSpotifyPlaylist(url: string): Promise<SavedPlaylistDetail> {
-    return requestJson<SavedPlaylistDetail>('/api/playlists', { method: 'POST', body: JSON.stringify({ url }) });
+    return requestJson<SavedPlaylistDetail>('/api/playlists', { method: 'POST', body: JSON.stringify({ url }) }, {
+      timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
+    });
   },
 
   async savePastedPlaylist(name: string, text: string): Promise<SavedPlaylistDetail> {
-    return requestJson<SavedPlaylistDetail>('/api/playlists/paste', { method: 'POST', body: JSON.stringify({ name, text }) });
+    return requestJson<SavedPlaylistDetail>('/api/playlists/paste', { method: 'POST', body: JSON.stringify({ name, text }) }, {
+      timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
+    });
   },
 
   /** Guarda la cola compartida actual como una lista nueva. */
@@ -436,7 +483,9 @@ export const api = {
   },
 
   async refreshSavedPlaylist(id: number): Promise<SavedPlaylistDetail> {
-    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}/refresh`, { method: 'POST' });
+    return requestJson<SavedPlaylistDetail>(`/api/playlists/${id}/refresh`, { method: 'POST' }, {
+      timeoutMs: SLOW_REQUEST_TIMEOUT_MS,
+    });
   },
 
   async deleteSavedPlaylist(id: number): Promise<void> {
@@ -661,7 +710,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, start, end }),
-    });
+    }, { timeoutMs: SLOW_REQUEST_TIMEOUT_MS });
   },
 
   async deleteStickerPack(id: string): Promise<void> {
