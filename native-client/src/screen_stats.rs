@@ -31,7 +31,7 @@ use livekit::prelude::LocalVideoTrack;
 use livekit::webrtc::stats::RtcStats;
 use tracing::{info, warn};
 
-use crate::capture::ResolutionCap;
+use crate::capture::{CaptureFpsCap, FpsCapSource, ResolutionCap};
 use crate::resolution_adapt::ResolutionAdapter;
 
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
@@ -488,6 +488,67 @@ impl EncoderFields {
     }
 }
 
+/// Lowers the capture frame rate while WebRTC is limited by CPU (audit N5, case c). For a
+/// screencast WebRTC drops frames first, so the capture went on producing 60 fps that the
+/// encoder threw away, on exactly the machine with the least CPU to spare.
+///
+/// Fed once per stats interval with the top active layer. Two intervals in a row with
+/// `limited_by=cpu` and fewer than 60 % of the expected frames encoded set the cap to
+/// `max(encoded × 1.25, 15)`. Three clean intervals raise it by half, until it is gone.
+#[derive(Debug, Clone)]
+pub struct CpuFpsGovernor {
+    target: u32,
+    cap: u32,
+    strikes: u32,
+    clean: u32,
+}
+
+const CPU_FPS_STRIKES: u32 = 2;
+const CPU_FPS_CLEAN_TO_RAISE: u32 = 3;
+const CPU_FPS_FLOOR: u32 = 15;
+
+impl CpuFpsGovernor {
+    pub fn new(target_fps: u32) -> Self {
+        Self { target: target_fps.max(1), cap: 0, strikes: 0, clean: 0 }
+    }
+
+    /// `expected_fps`: what the top layer should encode now (the capture's effective
+    /// rate). Returns the new cap when it changes (`0` = removed).
+    pub fn on_interval(&mut self, cpu_limited: bool, encoded_fps: f64, expected_fps: u32) -> Option<u32> {
+        if !cpu_limited {
+            self.strikes = 0;
+            if self.cap == 0 {
+                return None;
+            }
+            self.clean += 1;
+            if self.clean < CPU_FPS_CLEAN_TO_RAISE {
+                return None;
+            }
+            self.clean = 0;
+            let raised = self.cap.saturating_mul(3).div_ceil(2);
+            self.cap = if raised >= self.target { 0 } else { raised };
+            return Some(self.cap);
+        }
+        self.clean = 0;
+        if encoded_fps >= 0.6 * f64::from(expected_fps.max(1)) {
+            self.strikes = 0;
+            return None;
+        }
+        self.strikes += 1;
+        if self.strikes < CPU_FPS_STRIKES {
+            return None;
+        }
+        self.strikes = 0;
+        let lowered = ((encoded_fps * 1.25).ceil() as u32).max(CPU_FPS_FLOOR).min(self.target);
+        let current = if self.cap == 0 { self.target } else { self.cap };
+        if lowered >= current {
+            return None;
+        }
+        self.cap = lowered;
+        Some(lowered)
+    }
+}
+
 /// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted and, for motion
 /// shares, feeds the bandwidth estimate to the resolution adapter.
 pub async fn run_screen_share_stats(
@@ -495,6 +556,7 @@ pub async fn run_screen_share_stats(
     mut adapt: Option<(ResolutionAdapter, ResolutionCap)>,
     encoder: EncoderChoice,
     mut on_fallback: impl FnMut(crate::encoder_fallback::FallbackChange) + Send,
+    mut cpu_fps: Option<(CpuFpsGovernor, CaptureFpsCap)>,
 ) {
     let mut fallback = crate::encoder_fallback::FallbackTracker::default();
     info!(
@@ -593,6 +655,22 @@ pub async fn run_screen_share_stats(
                     "screen-share sender stats (no outbound video layer yet: nothing encoded/sent)"
                 );
             }
+            // N5 (c): the top active layer says whether CPU starves the encoder.
+            if let Some((governor, cap)) = cpu_fps.as_mut() {
+                if let Some(top) = rates.iter().filter(|l| l.active).max_by_key(|l| l.height) {
+                    let expected = cap.effective(governor.target);
+                    let cpu = top.quality_limitation == "cpu";
+                    if let Some(new_cap) = governor.on_interval(cpu, top.encoded_fps, expected) {
+                        cap.set(FpsCapSource::Cpu, new_cap);
+                        info!(
+                            fps_cap = new_cap,
+                            encoded_fps = format!("{:.1}", top.encoded_fps),
+                            limited_by = %top.quality_limitation,
+                            "Screen-share capture fps follows the CPU limit (0 = no cap)"
+                        );
+                    }
+                }
+            }
             for l in rates {
                 let enc = crate::encoder_stats::rates_for_layer(
                     &prev_snap.encoders,
@@ -669,6 +747,38 @@ pub async fn run_screen_share_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_governor_lowers_after_two_starved_intervals_and_climbs_back() {
+        let mut g = CpuFpsGovernor::new(60);
+        // CPU-limited but still encoding enough: nothing.
+        assert_eq!(g.on_interval(true, 50.0, 60), None);
+        assert_eq!(g.on_interval(true, 50.0, 60), None);
+        // Starved: 30 of 60 for two intervals → 30 × 1.25 = 38.
+        assert_eq!(g.on_interval(true, 30.0, 60), None);
+        assert_eq!(g.on_interval(true, 30.0, 60), Some(38));
+        // At the cap, encoding all of it: no further change.
+        assert_eq!(g.on_interval(true, 37.0, 38), None);
+        // Starved again at the cap → floor of 15.
+        assert_eq!(g.on_interval(true, 8.0, 38), None);
+        assert_eq!(g.on_interval(true, 8.0, 38), Some(15));
+        // Three clean intervals per step: 15 → 23 → 35 → 53 → none.
+        for expected in [Some(23), Some(35), Some(53), Some(0)] {
+            assert_eq!(g.on_interval(false, 15.0, 15), None);
+            assert_eq!(g.on_interval(false, 15.0, 15), None);
+            assert_eq!(g.on_interval(false, 15.0, 15), expected);
+        }
+        assert_eq!(g.on_interval(false, 60.0, 60), None, "no cap, nothing to raise");
+    }
+
+    #[test]
+    fn cpu_governor_needs_consecutive_strikes() {
+        let mut g = CpuFpsGovernor::new(60);
+        assert_eq!(g.on_interval(true, 20.0, 60), None);
+        assert_eq!(g.on_interval(false, 60.0, 60), None);
+        assert_eq!(g.on_interval(true, 20.0, 60), None, "the clean interval reset the count");
+        assert_eq!(g.on_interval(true, 20.0, 60), Some(25));
+    }
 
     fn layer(rid: &str, w: u32, frames: u32, bytes: u64, qp_sum: u64) -> LayerCounters {
         LayerCounters {

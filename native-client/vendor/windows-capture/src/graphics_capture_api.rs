@@ -5,7 +5,7 @@ use std::sync::{
 
 use parking_lot::Mutex;
 use windows::{
-    Foundation::{Metadata::ApiInformation, TypedEventHandler},
+    Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
     Graphics::{
         Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
@@ -25,7 +25,7 @@ use crate::{
     capture::GraphicsCaptureApiHandler,
     d3d11::{self, SendDirectX, create_direct3d_device},
     frame::Frame,
-    settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings},
+    settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings, MinUpdateInterval},
 };
 
 #[derive(thiserror::Error, Eq, PartialEq, Clone, Debug)]
@@ -131,6 +131,7 @@ impl GraphicsCaptureApi {
         cursor_capture: CursorCaptureSettings,
         draw_border: DrawBorderSettings,
         color_format: ColorFormat,
+        min_update_interval: Option<MinUpdateInterval>,
         thread_id: u32,
         result: Arc<Mutex<Option<E>>>,
     ) -> Result<Self, Error> {
@@ -161,6 +162,14 @@ impl GraphicsCaptureApi {
 
         // Create capture session
         let session = frame_pool.CreateCaptureSession(&item)?;
+
+        // Discord 2: the live minimum update interval, where Windows has it.
+        let mut min_interval = match min_update_interval {
+            Some(interval) if Self::is_min_update_interval_supported().unwrap_or(false) => {
+                Some((interval, session.clone(), 0_i64))
+            }
+            _ => None,
+        };
 
         // Only handlers that need to remove row padding allocate this buffer.
         let mut buffer = Vec::new();
@@ -216,6 +225,16 @@ impl GraphicsCaptureApi {
                 // Return early if the capture is closed
                 if halt_frame_pool.load(atomic::Ordering::Relaxed) {
                     return Ok(());
+                }
+
+                // Discord 2: apply a changed minimum update interval. A failure is
+                // not retried: the app's own frame pacer still drops the extra frames.
+                if let Some((interval, session, applied)) = min_interval.as_mut() {
+                    let wanted = interval.ticks();
+                    if wanted != *applied {
+                        *applied = wanted;
+                        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: wanted });
+                    }
                 }
 
                 // Get frame
@@ -434,6 +453,15 @@ impl GraphicsCaptureApi {
         Ok(ApiInformation::IsPropertyPresent(
             &HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"),
             &HSTRING::from("IsCursorCaptureEnabled"),
+        )? && Self::is_supported()?)
+    }
+
+    /// Discord 2: whether `GraphicsCaptureSession.MinUpdateInterval` exists.
+    #[inline]
+    pub fn is_min_update_interval_supported() -> Result<bool, Error> {
+        Ok(ApiInformation::IsPropertyPresent(
+            &HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"),
+            &HSTRING::from("MinUpdateInterval"),
         )? && Self::is_supported()?)
     }
 

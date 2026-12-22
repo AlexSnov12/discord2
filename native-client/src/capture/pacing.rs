@@ -270,6 +270,7 @@ impl Default for OutputSizeDebouncer {
 /// Admits frames at (at most) a target frame rate.
 #[derive(Debug, Clone)]
 pub struct FramePacer {
+    fps: u32,
     interval: Duration,
     slack: Duration,
     next_due: Option<Instant>,
@@ -277,14 +278,39 @@ pub struct FramePacer {
 
 impl FramePacer {
     pub fn new(fps: u32) -> Self {
-        let interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
+        let fps = fps.max(1);
+        let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
         Self {
+            fps,
             interval,
             // Compositor timing jitters by a millisecond or two; without slack a 60 Hz
             // source paced to 60 fps would lose every other frame.
             slack: interval / 4,
             next_due: None,
         }
+    }
+
+    /// Changes the target rate (the live fps cap, N5). Cheap when unchanged, so the
+    /// capture calls it before every `admit`. The schedule continues from the last
+    /// admitted frame.
+    pub fn set_fps(&mut self, fps: u32) {
+        let fps = fps.max(1);
+        if fps == self.fps {
+            return;
+        }
+        let old = self.interval;
+        let next = Self::new(fps);
+        self.fps = fps;
+        self.interval = next.interval;
+        self.slack = next.slack;
+        if let Some(due) = self.next_due.as_mut() {
+            // `due` was last admitted + old interval.
+            *due = *due - old + self.interval;
+        }
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
     }
 
     /// Returns `true` if a frame arriving at `now` should be kept.
@@ -812,6 +838,26 @@ impl DeliveryMetrics {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn pacer_follows_a_live_fps_cap() {
+        let mut pacer = FramePacer::new(60);
+        let start = Instant::now();
+        let period = Duration::from_micros(1_000_000 / 144);
+        let mut admitted = [0u32; 3];
+        for i in 0..144u32 * 3 {
+            let second = (i / 144) as usize;
+            // 60 → 30 (encoder fallback) → back to 60.
+            pacer.set_fps(if second == 1 { 30 } else { 60 });
+            if pacer.admit(start + period * i) {
+                admitted[second] += 1;
+            }
+        }
+        assert!((58..=61).contains(&admitted[0]), "{admitted:?}");
+        assert!((29..=31).contains(&admitted[1]), "{admitted:?}");
+        assert!((58..=61).contains(&admitted[2]), "{admitted:?}");
+        assert_eq!(pacer.fps(), 60);
+    }
 
     fn admitted_over(fps: u32, source_hz: f64, jitter_us: i64, seconds: u32) -> u32 {
         let mut pacer = FramePacer::new(fps);

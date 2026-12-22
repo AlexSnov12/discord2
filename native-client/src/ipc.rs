@@ -198,6 +198,7 @@ impl StartScreenShareParams {
                 .unwrap_or(d.motion),
             preview_frames: self.preview_frames.unwrap_or(d.preview_frames),
             resolution_cap: Default::default(),
+            fps_cap: Default::default(),
             rest: Default::default(),
         };
         let audio_mode = if self.include_application_audio {
@@ -743,6 +744,7 @@ mod tests {
                 motion: true,
                 preview_frames: false,
                 resolution_cap: Default::default(),
+                fps_cap: Default::default(),
                 rest: Default::default(),
             }
         );

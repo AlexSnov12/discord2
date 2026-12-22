@@ -1061,6 +1061,7 @@ impl LiveKitClient {
             local_video_track.clone(),
             config.rest.clone(),
             !config.preview_frames,
+            config.fps_cap.clone(),
         ));
         let on_fallback = encoder_fallback_handler(
             local_video_track.clone(),
@@ -1073,6 +1074,7 @@ impl LiveKitClient {
             adapt,
             encoder_choice(encoder),
             on_fallback,
+            Some((crate::screen_stats::CpuFpsGovernor::new(config.fps), config.fps_cap.clone())),
         ));
 
         // --- Optional system audio track (non-fatal) -------------------------
@@ -1741,6 +1743,7 @@ fn encoder_fallback_handler(
     use crate::encoder_fallback::{clamp_share, fallback_limit, limit_encodings, EncodingLimit, FallbackChange};
     let shared = (config.width, config.height, config.fps, config.bitrate_bps);
     let resolution_cap = config.resolution_cap.clone();
+    let fps_cap = config.fps_cap.clone();
     let mut limited = false;
     move |change| match change {
         FallbackChange::Started { implementation, software, total } => {
@@ -1757,6 +1760,8 @@ fn encoder_fallback_handler(
             if let (Some(limit), false) = (limit, limited) {
                 let (width, height, fps, bitrate) = clamp_share(shared, limit);
                 resolution_cap.set_ceiling(height);
+                // N5: capture no more frames than the limited encoder takes.
+                fps_cap.set(crate::capture::FpsCapSource::SoftwareFallback, fps);
                 let enc_limit = EncodingLimit::new(shared.1, low_layer_scale, (height, fps, bitrate));
                 let adjust: livekit::track::EncodingOverride =
                     Arc::new(move |encodings| limit_encodings(encodings, &enc_limit));
@@ -2193,6 +2198,19 @@ impl RestGate {
 }
 
 /// `h=ON q=off` style summary of the sender's simulcast layers.
+/// Fastest `max_framerate` among the active layers, `0` = no cap (no layer active, which
+/// the rest gate handles, or an active layer without a frame-rate limit).
+fn active_layers_fps(layers: &[PublishingLayer]) -> u32 {
+    let mut fastest = 0;
+    for layer in layers.iter().filter(|l| l.active) {
+        match layer.max_framerate {
+            Some(fps) => fastest = fastest.max(fps),
+            None => return 0,
+        }
+    }
+    fastest
+}
+
 fn describe_layers(layers: &[PublishingLayer]) -> String {
     layers
         .iter()
@@ -2208,7 +2226,12 @@ fn describe_layers(layers: &[PublishingLayer]) -> String {
 /// `SubscribedQualityUpdate`), logs every change as `dynacast: active layers changed`
 /// and rests the capture while nobody needs frames (T2). The SDK's own `dynacast:` lines
 /// are filtered out by the default `livekit=warn` log level, so this is what to grep.
-async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_allowed: bool) {
+async fn run_dynacast_monitor(
+    track: LocalVideoTrack,
+    rest: CaptureRest,
+    rest_allowed: bool,
+    fps_cap: crate::capture::CaptureFpsCap,
+) {
     let mut ticker = tokio::time::interval(LAYER_POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut gate = RestGate::default();
@@ -2223,6 +2246,12 @@ async fn run_dynacast_monitor(track: LocalVideoTrack, rest: CaptureRest, rest_al
             last_desc = desc;
         }
         let active: Vec<bool> = layers.iter().map(|l| l.active).collect();
+        // N5: with only the 30 fps layers active, capturing 60 fps feeds nobody.
+        let layers_fps = active_layers_fps(&layers);
+        if fps_cap.get_source(crate::capture::FpsCapSource::Layers) != layers_fps {
+            fps_cap.set(crate::capture::FpsCapSource::Layers, layers_fps);
+            debug!(fps_cap = layers_fps, "dynacast: capture fps follows the active layers");
+        }
         let now = std::time::Instant::now();
         let should_rest = gate.update(&active, now) && rest_allowed;
         if rest.set_resting(should_rest) {
@@ -3151,11 +3180,30 @@ mod tests {
     #[test]
     fn layer_summary_names_each_rid() {
         let layers = vec![
-            PublishingLayer { rid: "h".into(), quality: PublishingLayerQuality::High, active: false },
-            PublishingLayer { rid: "q".into(), quality: PublishingLayerQuality::Low, active: true },
-            PublishingLayer { rid: String::new(), quality: PublishingLayerQuality::Low, active: true },
+            PublishingLayer { rid: "h".into(), quality: PublishingLayerQuality::High, active: false, max_framerate: None },
+            PublishingLayer { rid: "q".into(), quality: PublishingLayerQuality::Low, active: true, max_framerate: None },
+            PublishingLayer { rid: String::new(), quality: PublishingLayerQuality::Low, active: true, max_framerate: None },
         ];
         assert_eq!(describe_layers(&layers), "h=off q=ON -=ON");
+    }
+
+    #[test]
+    fn capture_fps_follows_the_fastest_active_layer() {
+        let layer = |rid: &str, active: bool, fps: Option<u32>| PublishingLayer {
+            rid: rid.into(),
+            quality: PublishingLayerQuality::Low,
+            active,
+            max_framerate: fps,
+        };
+        let f = layer("f", true, Some(60));
+        let h = layer("h", true, Some(30));
+        let q = layer("q", true, Some(15));
+        assert_eq!(active_layers_fps(&[f.clone(), h.clone(), q.clone()]), 60);
+        let f_off = layer("f", false, Some(60));
+        assert_eq!(active_layers_fps(&[f_off.clone(), h.clone(), q.clone()]), 30, "only h and q watched");
+        assert_eq!(active_layers_fps(&[f_off.clone(), layer("h", false, Some(30)), q]), 15);
+        assert_eq!(active_layers_fps(&[f_off, layer("h", true, None)]), 0, "an unlimited layer is not capped");
+        assert_eq!(active_layers_fps(&[]), 0);
     }
 
     #[test]

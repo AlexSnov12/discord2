@@ -47,6 +47,8 @@ pub struct PublishingLayer {
     pub quality: PublishingLayerQuality,
     /// Whether this simulcast layer is currently being published.
     pub active: bool,
+    /// Discord 2: the layer's `max_framerate`, rounded up (`None` = not set).
+    pub max_framerate: Option<u32>,
 }
 
 /// Video quality for a publishing layer.
@@ -351,7 +353,15 @@ impl LocalVideoTrack {
             .iter()
             .map(|e| {
                 let quality = crate::options::video_quality_for_rid_or_default(&e.rid);
-                PublishingLayer { rid: e.rid.clone(), quality: quality.into(), active: e.active }
+                PublishingLayer {
+                    rid: e.rid.clone(),
+                    quality: quality.into(),
+                    active: e.active,
+                    max_framerate: e
+                        .max_framerate
+                        .filter(|f| f.is_finite() && *f > 0.0)
+                        .map(|f| f.ceil() as u32),
+                }
             })
             .collect()
     }

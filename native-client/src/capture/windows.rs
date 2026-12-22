@@ -20,15 +20,19 @@ use windows_capture::{
     frame::{Frame, GpuVideoReadback, ReadbackInfo, StagingReadback},
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
-    settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings, Settings},
+    settings::{ColorFormat, CursorCaptureSettings, DrawBorderSettings, MinUpdateInterval, Settings},
     window::Window,
 };
 
 use super::{
     pacing::{CaptureCounters, FramePacer, LatestSlot},
-    fit_target_dimensions, run_convert_thread, CaptureConfig, CaptureRest, CaptureRestMode,
-    CapturedI420Frame, FailureStreak, PendingFrame, PendingPixels, ResolutionCap,
+    fit_target_dimensions, run_convert_thread, wgc_min_update_fps, CaptureConfig, CaptureFpsCap,
+    CaptureRest, CaptureRestMode, CapturedI420Frame, FailureStreak, PendingFrame, PendingPixels,
+    ResolutionCap,
 };
+
+/// Set to `0` to leave WGC's update interval alone (only the pacer applies the fps cap).
+const WGC_MIN_INTERVAL_ENV: &str = "DISCORD2_WGC_MIN_INTERVAL";
 
 const FRAME_PENDING: u8 = 0;
 const FRAME_GPU: u8 = 1;
@@ -110,6 +114,11 @@ struct CaptureFlags {
     max_width: u32,
     max_height: u32,
     resolution_cap: ResolutionCap,
+    /// Live fps cap (N5), followed by the pacer and by `min_interval`.
+    fps_cap: CaptureFpsCap,
+    /// `GraphicsCaptureSession.MinUpdateInterval`, applied by the vendored
+    /// windows-capture where Windows has it (`None` = disabled by the environment).
+    min_interval: Option<MinUpdateInterval>,
     running: Arc<AtomicBool>,
     slot: Arc<LatestSlot<PendingFrame>>,
     counters: Arc<CaptureCounters>,
@@ -226,6 +235,13 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
 
         self.flags.counters.delivered.fetch_add(1, Relaxed);
+        // N5: follow the live fps cap. WGC otherwise delivers at the monitor's rate
+        // (144/240 Hz) and the pacer throws most frames away.
+        let fps = self.flags.fps_cap.effective(self.flags.fps);
+        self.pacer.set_fps(fps);
+        if let Some(interval) = &self.flags.min_interval {
+            interval.set_fps(wgc_min_update_fps(fps));
+        }
         // Crucially, a rejected frame never calls CopyResource or Map.
         if !self.pacer.admit(received) {
             self.flags.counters.paced_out.fetch_add(1, Relaxed);
@@ -301,30 +317,45 @@ fn start_capture(
     // enabled by Default, exactly as when scap started the session.
     let border = DrawBorderSettings::Default;
     let color = ColorFormat::Bgra8;
+    let interval = flags.min_interval.clone();
     let capture = match target {
-        Some(Target::Window(window)) => CaptureHandler::start_free_threaded(Settings::new(
+        Some(Target::Window(window)) => CaptureHandler::start_free_threaded(with_wgc_interval(Settings::new(
             Window::from_raw_hwnd(window.raw_handle.0),
             cursor,
             border,
             color,
             flags,
-        ).with_adapter_luid(adapter_luid)),
-        Some(Target::Display(display)) => CaptureHandler::start_free_threaded(Settings::new(
+        ).with_adapter_luid(adapter_luid), &interval)),
+        Some(Target::Display(display)) => CaptureHandler::start_free_threaded(with_wgc_interval(Settings::new(
             Monitor::from_raw_hmonitor(display.raw_handle.0),
             cursor,
             border,
             color,
             flags,
-        ).with_adapter_luid(adapter_luid)),
-        None => CaptureHandler::start_free_threaded(Settings::new(
+        ).with_adapter_luid(adapter_luid), &interval)),
+        None => CaptureHandler::start_free_threaded(with_wgc_interval(Settings::new(
             Monitor::primary()?,
             cursor,
             border,
             color,
             flags,
-        ).with_adapter_luid(adapter_luid)),
+        ).with_adapter_luid(adapter_luid), &interval)),
     };
     capture.map_err(|err| anyhow!("Failed to start Windows Graphics Capture: {err}"))
+}
+
+/// Lets the session follow the live minimum update interval (N5), unless disabled.
+fn with_wgc_interval<T>(
+    settings: Settings<CaptureFlags, T>,
+    interval: &Option<MinUpdateInterval>,
+) -> Settings<CaptureFlags, T>
+where
+    T: TryInto<windows_capture::WindowsCaptureGraphicsCaptureItem>,
+{
+    match interval {
+        Some(interval) => settings.with_min_update_interval(interval.clone()),
+        None => settings,
+    }
 }
 
 pub(super) fn run_capture_thread(
@@ -349,6 +380,9 @@ pub(super) fn run_capture_thread(
         max_width: if config.width == 0 { u32::MAX } else { config.width },
         max_height: if config.height == 0 { u32::MAX } else { config.height },
         resolution_cap: config.resolution_cap.clone(),
+        fps_cap: config.fps_cap.clone(),
+        min_interval: (std::env::var(WGC_MIN_INTERVAL_ENV).as_deref() != Ok("0"))
+            .then(MinUpdateInterval::default),
         running: Arc::clone(&running),
         slot: Arc::new(LatestSlot::new()),
         counters: Arc::new(CaptureCounters::default()),
