@@ -94,6 +94,9 @@ pub enum MediaEvent {
     /// = the share was lowered to the software budget (720p30, no mid layer).
     ScreenShareEncoderFallback { encoder: String, software_layers: u32, layers: u32, limited: bool },
     Error { message: String },
+    /// Full state (same as `get_status`), sent only to an IPC client that fell behind
+    /// and lost events, so it can replace whatever state it missed (audit N2).
+    StatusResync(ClientStatus),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

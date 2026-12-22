@@ -372,7 +372,10 @@ async fn handle_connection(
                         ws_tx.send(Message::Text(notification.into())).await?;
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        warn!(skipped, "IPC event subscriber lagged; dropped events");
+                        // Lost events may include connection/share/roster changes: resend the
+                        // whole state instead of leaving the UI out of date (N2).
+                        warn!(skipped, "IPC event subscriber lagged; dropped events, resending full status");
+                        ws_tx.send(Message::Text(resync_notification(&client).into())).await?;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -540,6 +543,11 @@ fn encode_error(id: Value, code: i32, message: String) -> String {
         r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Serialization error"}}"#
             .to_string()
     })
+}
+
+/// `status_resync` notification carrying the current [`LiveKitClient::status`].
+fn resync_notification(client: &LiveKitClient) -> String {
+    serialize_event(&MediaEvent::StatusResync(client.status()))
 }
 
 fn serialize_event(event: &MediaEvent) -> String {
@@ -717,6 +725,22 @@ mod tests {
                 "software_layers": 1, "layers": 3, "limited": true
             } })
         );
+    }
+
+    #[test]
+    fn lagged_client_gets_the_full_status_as_a_resync_event() {
+        let client = client();
+        client.set_deafened(true);
+        let v: Value = serde_json::from_str(&resync_notification(&client)).unwrap();
+        assert_eq!(v["method"], "media_event");
+        assert_eq!(v["params"]["event"], "status_resync");
+        assert_eq!(
+            v["params"]["data"],
+            serde_json::to_value(client.status()).unwrap(),
+            "data is exactly what get_status returns"
+        );
+        assert_eq!(v["params"]["data"]["deafened"], true);
+        assert_eq!(v["params"]["data"]["connected"], false);
     }
 
     #[tokio::test]
