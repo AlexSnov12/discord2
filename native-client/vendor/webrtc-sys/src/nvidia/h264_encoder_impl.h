@@ -81,7 +81,7 @@ class NvidiaH264EncoderImpl : public VideoEncoder {
       ID3D11Device* device = nullptr
 #endif
   );
-  void CloseSession();
+  bool CloseSession();
 #ifdef _WIN32
   bool FallbackToCuda(const std::shared_ptr<livekit_ffi::DxgiFrame>& failed_surface);
   bool dxgi_disabled_ = false;

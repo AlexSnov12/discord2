@@ -104,7 +104,9 @@ class NvEncoder {
    *  clean up any allocated resources. The application must call EndEncode()
    *  function to get any queued encoded frames before calling DestroyEncoder().
    */
-  virtual void DestroyEncoder();
+  // Returns false if the driver still owns the session. Keep the encoder
+  // alive to retry cleanup before creating a replacement.
+  virtual bool DestroyEncoder();
 
   /**
    *  @brief  This function is used to reconfigure an existing encoder session.
@@ -444,7 +446,7 @@ class NvEncoder {
   /**
    *  @brief This is a private function which is used to destroy HW encoder.
    */
-  void DestroyHWEncoder();
+  bool DestroyHWEncoder();
 
   /**
    *  @brief This function is used to flush the encoder queue.
@@ -478,6 +480,10 @@ class NvEncoder {
   std::vector<NV_ENC_INPUT_PTR> m_vMappedInputBuffers;
   std::vector<NV_ENC_INPUT_PTR> m_vMappedRefBuffers;
   std::vector<void*> m_vpCompletionEvent;
+  void* m_eosCompletionEvent = nullptr;
+  bool m_eosSubmitted = false;
+  bool m_drainAttempted = false;
+  NV_ENC_OUTPUT_PTR m_lockedBitstream = nullptr;
 
   int32_t m_iToSend = 0;
   int32_t m_iGot = 0;

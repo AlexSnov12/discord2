@@ -47,11 +47,12 @@ NvencD3D11::~NvencD3D11() {
   DestroyEncoder();
 }
 
-void NvencD3D11::DestroyEncoder() {
-  NvEncoder::DestroyEncoder();
+bool NvencD3D11::DestroyEncoder() {
+  if (!NvEncoder::DestroyEncoder()) return false;
   // Also retain the COM references if the driver rejected unregistering an
   // in-flight slot. The session has been destroyed before releasing textures.
   textures_.clear();
+  return true;
 }
 
 void NvencD3D11::AllocateInputBuffers(int32_t count) {

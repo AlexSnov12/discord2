@@ -47,6 +47,7 @@ class NvEncoderCuda : public NvEncoder {
                 bool bOPInVideoMemory = false,
                 bool bUseIVFContainer = true);
   virtual ~NvEncoderCuda();
+  bool DestroyEncoder() override;
 
   /**
    *  @brief This is a static function to copy input data from host memory to

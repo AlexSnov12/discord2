@@ -189,7 +189,7 @@ int32_t NvidiaH265EncoderImpl::RegisterEncodeCompleteCallback(
 
 int32_t NvidiaH265EncoderImpl::Release() {
   if (encoder_) {
-    encoder_->DestroyEncoder();
+    if (!encoder_->DestroyEncoder()) return WEBRTC_VIDEO_CODEC_ERROR;
     encoder_ = nullptr;
   }
   if (cu_scaled_array_) {
