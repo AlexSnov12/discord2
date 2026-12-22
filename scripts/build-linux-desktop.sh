@@ -6,9 +6,10 @@
 #
 # Base: Ubuntu 22.04 (glibc 2.35, libstdc++ GLIBCXX_3.4.30, PipeWire 0.3.48), so the engine starts
 # on Ubuntu/Mint/Pop!_OS 22.04, Debian 12, Fedora 36+ and later. Older bases do not fit: Debian 11
-# ships PipeWire 0.3.19 and Ubuntu 20.04 none, too old for the pipewire 0.8 crate. PipeWire is
-# linked dynamically (stable ABI) and the portal is plain D-Bus, so the user's newer versions are
-# used at run time. The build fails if the engine asks for more than ENGINE_MAX_GLIBC /
+# ships PipeWire 0.3.19 and Ubuntu 20.04 none, and the engine needs libpipewire-0.3 at run time.
+# The PipeWire/SPA headers come from 24.04 (see the Dockerfile); the library is 22.04's. PipeWire
+# is linked dynamically (stable ABI) and the portal is plain D-Bus, so the user's newer versions
+# are used at run time. The build fails if the engine asks for more than ENGINE_MAX_GLIBC /
 # ENGINE_MAX_GLIBCXX (scripts/comprobar-glibc.sh). electron-builder only produces the unpacked app (`--linux dir`);
 # scripts/package-appimage.sh wraps it with our own AppRun (sandbox detection, update hooks).
 #
@@ -46,6 +47,13 @@ find "${OUT_DIR}" -maxdepth 1 -name 'discord2-native-client-*.debug' -exec mv -f
 # The image tag follows the Dockerfile's content: changing it builds a new image instead of
 # silently reusing a stale one.
 BUILDER_DOCKERFILE="$(cat <<'DOCKERFILE'
+# PipeWire/SPA headers from Ubuntu 24.04 (PipeWire 1.0.5, signed apt packages): the pipewire 0.8
+# crate (libspa 0.8.0) does not compile against 22.04's 0.3.48 headers. SPA is header-only and its
+# pods are a stable wire format; the engine still links against 22.04's libpipewire-0.3.so, so a
+# function missing from 0.3.48 fails the link instead of the user's start-up.
+FROM ubuntu:24.04 AS pipewire-headers
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libpipewire-0.3-dev libspa-0.2-dev
+
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
@@ -57,6 +65,15 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y -qq nodejs \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=pipewire-headers /usr/include/pipewire-0.3 /opt/pipewire-headers/include/pipewire-0.3
+COPY --from=pipewire-headers /usr/include/spa-0.2 /opt/pipewire-headers/include/spa-0.2
+RUN mkdir -p /opt/pipewire-headers/pkgconfig \
+    && printf '%s\n' 'includedir=/opt/pipewire-headers/include' 'Name: libspa' 'Description: SPA headers (PipeWire 1.0.5)' \
+      'Version: 0.2' 'Cflags: -I${includedir}/spa-0.2 -D_REENTRANT' > /opt/pipewire-headers/pkgconfig/libspa-0.2.pc \
+    && printf '%s\n' 'includedir=/opt/pipewire-headers/include' 'Name: libpipewire' 'Description: PipeWire 1.0.5 headers, 22.04 library' \
+      'Version: 1.0.5' 'Libs: -lpipewire-0.3' 'Cflags: -I${includedir}/pipewire-0.3 -I${includedir}/spa-0.2 -D_REENTRANT' \
+      > /opt/pipewire-headers/pkgconfig/libpipewire-0.3.pc
+ENV PKG_CONFIG_PATH=/opt/pipewire-headers/pkgconfig
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 ENV PATH="/opt/cargo/bin:${PATH}"
 RUN curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
