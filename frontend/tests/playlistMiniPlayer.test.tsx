@@ -3,6 +3,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { PlaylistPanel } from '../src/components/PlaylistPanel.js';
 import type { PlaylistState } from '../src/types/discord.js';
+import { MINI_GEOMETRY_KEY } from '../src/utils/miniPlayerGeometry.js';
+
+// jsdom no trae PointerEvent: basta un MouseEvent con pointerId para los arrastres.
+if (typeof window.PointerEvent === 'undefined') {
+  class FakePointerEvent extends MouseEvent {
+    pointerId: number;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+    }
+  }
+  window.PointerEvent = FakePointerEvent as unknown as typeof PointerEvent;
+}
 
 function makePlaylist(url: string, title: string, extra: Partial<PlaylistState> = {}): PlaylistState {
   return {
@@ -77,6 +90,13 @@ class FakePlayer {
   }
 }
 
+const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name));
+const geom = (el: HTMLElement) => ({
+  x: px(el, '--mini-x'),
+  y: px(el, '--mini-y'),
+  w: px(el, '--mini-w'),
+  h: px(el, '--mini-h'),
+});
 const section = (container: HTMLElement) => container.querySelector('.panel-stage') as HTMLElement;
 const miniRegion = () => screen.queryByRole('region', { name: /mini reproductor/i });
 const goToChat = () => fireEvent.click(screen.getByRole('button', { name: /ir al chat/i }));
@@ -89,6 +109,7 @@ describe('Mini reproductor de la playlist', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
     ytPlayers.length = 0;
+    window.localStorage.removeItem(MINI_GEOMETRY_KEY);
     window.YT = { Player: FakePlayer as unknown as NonNullable<Window['YT']>['Player'] };
   });
 
@@ -220,9 +241,160 @@ describe('Mini reproductor de la playlist', () => {
     goToChat();
 
     const stage = section(container);
-    // bottom = 800 - 700 (borde superior del composer) + 12; right = 1200 - 1000 + 12.
-    expect(stage.style.getPropertyValue('--float-bottom')).toBe('112px');
-    expect(stage.style.getPropertyValue('--float-right')).toBe('212px');
-    expect((miniRegion() as HTMLElement).style.getPropertyValue('--float-bottom')).toBe('112px');
+    // Ancla: 12 px a la izquierda del borde de las vistas (1200 - 1000 + 12 = 212) y 12 px por
+    // encima del composer (800 - 700 + 12 = 112). Vídeo de 320×180 y barra de 32 px encima de eso.
+    expect(geom(stage)).toEqual({ x: 1200 - 212 - 320, y: 800 - 112 - 32 - 180, w: 320, h: 180 });
+    expect(geom(miniRegion() as HTMLElement)).toEqual(geom(stage));
+  });
+
+  describe('movible y redimensionable', () => {
+    beforeEach(() => {
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1200);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+    });
+
+    const saveGeom = (x: number, y: number, w: number) =>
+      window.localStorage.setItem(MINI_GEOMETRY_KEY, JSON.stringify({ x, y, w }));
+    const handle = () => screen.getByRole('slider', { name: /tamaño del mini reproductor/i });
+    const drag = (el: HTMLElement, from: [number, number], to: [number, number]) => {
+      fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: from[0], clientY: from[1] });
+      fireEvent.pointerMove(el, { pointerId: 1, clientX: to[0], clientY: to[1] });
+      fireEvent.pointerUp(el, { pointerId: 1, clientX: to[0], clientY: to[1] });
+    };
+    const stored = () => JSON.parse(window.localStorage.getItem(MINI_GEOMETRY_KEY) ?? 'null');
+
+    it('arrastrar por la barra lo mueve, lo guarda y nunca se sale de la ventana', () => {
+      saveGeom(500, 300, 320);
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      const stage = section(container);
+      const bar = miniRegion() as HTMLElement;
+      expect(geom(stage)).toMatchObject({ x: 500, y: 300 });
+
+      drag(bar, [600, 500], [500, 450]);
+      expect(geom(stage)).toMatchObject({ x: 400, y: 250, w: 320 });
+      expect(geom(bar)).toMatchObject({ x: 400, y: 250 });
+      expect(stored()).toEqual({ x: 400, y: 250, w: 320 });
+
+      // Muy lejos: se queda pegado al borde (8 px), con la barra dentro.
+      drag(bar, [500, 450], [9000, 9000]);
+      expect(geom(stage)).toMatchObject({ x: 1200 - 8 - 320, y: 800 - 8 - 32 - 180 });
+      drag(bar, [100, 100], [-9000, -9000]);
+      expect(geom(stage)).toMatchObject({ x: 8, y: 8 });
+    });
+
+    it('los botones de la barra no empiezan un arrastre', () => {
+      saveGeom(500, 300, 320);
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      drag(screen.getByRole('button', { name: /ocultar vídeo/i }), [600, 500], [100, 100]);
+      expect(stored()).toEqual({ x: 500, y: 300, w: 320 });
+      expect(section(container)).toBeTruthy();
+    });
+
+    it('si la ventana se achica, se recoloca dentro', () => {
+      saveGeom(872, 580, 320);
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(geom(section(container))).toMatchObject({ x: 800 - 8 - 320, y: 600 - 8 - 32 - 180 });
+    });
+
+    it('el tirador redimensiona en 16:9 con mínimo y máximo, y con teclado', () => {
+      saveGeom(500, 300, 320);
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      const stage = section(container);
+
+      // Hacia arriba a la izquierda agranda; la esquina inferior derecha del vídeo no se mueve.
+      drag(handle(), [500, 300], [400, 300]);
+      let g = geom(stage);
+      expect(g.w).toBe(420);
+      expect(g.h).toBe(Math.round((420 * 9) / 16));
+      expect(g.x + g.w).toBe(820);
+      expect(stored().w).toBe(420);
+
+      // Máximo: 60 % del ancho de la ventana (1200 × 0,6).
+      drag(handle(), [400, 300], [-9000, -9000]);
+      g = geom(stage);
+      expect(g.w).toBe(720);
+      expect(g.h).toBe(405);
+
+      // Mínimo: 200 px.
+      drag(handle(), [100, 100], [9000, 9000]);
+      g = geom(stage);
+      expect(g.w).toBe(200);
+      expect(g.h).toBe(Math.round((200 * 9) / 16));
+
+      fireEvent.keyDown(handle(), { key: 'ArrowUp' });
+      expect(geom(stage).w).toBe(220);
+      fireEvent.keyDown(handle(), { key: '-' });
+      expect(geom(stage).w).toBe(200);
+      fireEvent.keyDown(handle(), { key: 'End' });
+      expect(geom(stage).w).toBe(720);
+      expect(handle()).toHaveAttribute('aria-valuenow', '720');
+      expect(stored().w).toBe(720);
+    });
+
+    it('usa la proporción real del <video> si la conoce', () => {
+      saveGeom(500, 100, 300);
+      const { container } = render(<Harness playlist={mp4Playlist} />);
+      join();
+      const video = container.querySelector('video') as HTMLVideoElement;
+      Object.defineProperty(video, 'videoWidth', { configurable: true, value: 400 });
+      Object.defineProperty(video, 'videoHeight', { configurable: true, value: 300 });
+      fireEvent.loadedMetadata(video);
+      goToChat();
+      expect(geom(section(container))).toMatchObject({ w: 300, h: 225 });
+    });
+
+    it('recupera posición y tamaño al volver a mostrarse y tras recargar', () => {
+      const first = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      drag(miniRegion() as HTMLElement, [600, 500], [600, 500]);
+      fireEvent.keyDown(handle(), { key: 'ArrowUp' });
+      const before = geom(section(first.container));
+
+      fireEvent.click(screen.getByRole('button', { name: /volver a la playlist/i }));
+      goToChat();
+      expect(geom(section(first.container))).toEqual(before);
+      first.unmount();
+
+      // Otra sesión de la app: lo lee de localStorage.
+      const second = render(<Harness playlist={mp4Playlist} />);
+      join();
+      goToChat();
+      expect(geom(section(second.container))).toEqual(before);
+    });
+
+    it('mover y redimensionar no recrea el iframe de YouTube', async () => {
+      saveGeom(500, 300, 320);
+      const { container } = render(<Harness playlist={ytPlaylist} />);
+      join();
+      await waitFor(() => expect(ytPlayers).toHaveLength(1));
+      const iframe = ytPlayers[0]!.iframe;
+      goToChat();
+
+      drag(miniRegion() as HTMLElement, [600, 500], [300, 200]);
+      drag(handle(), [300, 200], [250, 150]);
+      fireEvent.keyDown(handle(), { key: 'ArrowDown' });
+
+      expect(container.querySelector('iframe')).toBe(iframe);
+      expect(ytPlayers).toHaveLength(1);
+      expect(ytPlayers[0]!.destroy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: /volver a la playlist/i }));
+      expect(container.querySelector('iframe')).toBe(iframe);
+      expect(section(container)).not.toHaveClass('is-mini');
+    });
   });
 });
