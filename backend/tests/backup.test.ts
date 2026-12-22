@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDatabase, type DB } from '../src/db.js';
@@ -116,8 +116,34 @@ describe('runBackup', () => {
   it('leaves chat files out above the size limit', async () => {
     const result = await runBackup(db, opts({ chatFilesMaxBytes: 4 }));
     expect(result.chatFilesSkipped).toBe(true);
+    expect(result.chatFilesLeftOut).toEqual({ count: 1, bytes: 9 });
     expect(existsSync(join(result.path, 'files', 'general'))).toBe(false);
     expect(existsSync(join(result.path, 'files', 'stickers', 'pack1', 'a.webp'))).toBe(true);
+  });
+
+  it('leaves out only the chat files that do not fit, newest kept first', async () => {
+    const add = (id: string, name: string, body: string, mtime: number) => {
+      const p = join(filesDir, 'general', name);
+      writeFileSync(p, body);
+      utimesSync(p, mtime, mtime);
+      db.prepare(
+        "INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, 'general', ?, 'x', 1, 0)",
+      ).run(id, name, `general/${name}`, body.length);
+    };
+    const t = Date.now() / 1000;
+    add('big', 'grande.mkv', 'x'.repeat(100), t - 10); // one huge upload
+    add('old', 'vieja.png', 'y'.repeat(30), t - 1000);
+    add('new', 'nueva.png', 'z'.repeat(30), t);
+    // Limit 70: nueva (30) + doc (9, seeded now) fit; grande (100) does not; vieja (30) still fits.
+    const result = await runBackup(db, opts({ chatFilesMaxBytes: 70 }));
+    const saved = (name: string) => existsSync(join(result.path, 'files', 'general', name));
+    expect(saved('nueva.png')).toBe(true);
+    expect(saved('x-doc.pdf')).toBe(true);
+    expect(saved('vieja.png')).toBe(true);
+    expect(saved('grande.mkv')).toBe(false);
+    expect(result.chatFilesLeftOut).toEqual({ count: 1, bytes: 100 });
+    const manifest = JSON.parse(readFileSync(join(result.path, 'manifest.json'), 'utf8'));
+    expect(manifest.files.chatFilesSkipped).toMatchObject({ count: 1, bytes: 100, limitBytes: 70 });
   });
 
   it('rotates old snapshots', async () => {

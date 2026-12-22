@@ -62,7 +62,10 @@ export interface BackupResult {
   path: string;
   dbBytes: number;
   files: { count: number; linked: number; copiedBytes: number };
+  /** True when some chat files were left out to stay under `chatFilesMaxBytes`. */
   chatFilesSkipped: boolean;
+  /** Chat files left out (count and size); zero when all fit. */
+  chatFilesLeftOut: { count: number; bytes: number };
   removed: string[];
 }
 
@@ -213,16 +216,24 @@ export async function runBackup(db: DB, opts: BackupOptions): Promise<BackupResu
 
   // What to copy from FILES_DIR.
   let files: FileEntry[] = [];
-  let chatFilesSkipped = false;
-  let chatBytes = 0;
+  const leftOut = { count: 0, bytes: 0 };
   if (opts.filesDir && existsSync(opts.filesDir)) {
     const root = realpathSync(opts.filesDir);
     walkFiles(root, STICKERS_DIR, files);
     walkFiles(root, WHITEBOARD_DIR, files);
-    const chat = chatFiles(db, root);
-    chatBytes = chat.reduce((n, f) => n + f.size, 0);
-    if (chatBytes > opts.chatFilesMaxBytes) chatFilesSkipped = true;
-    else files = files.concat(chat);
+    // Newest first, while they fit under the limit: one huge upload is left out on its own
+    // instead of taking every other chat file out of the backup with it.
+    const chat = chatFiles(db, root).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    let chatBytes = 0;
+    for (const f of chat) {
+      if (chatBytes + f.size <= opts.chatFilesMaxBytes) {
+        chatBytes += f.size;
+        files.push(f);
+      } else {
+        leftOut.count++;
+        leftOut.bytes += f.size;
+      }
+    }
     const seen = new Set<string>();
     files = files.filter((f) => (seen.has(f.rel) ? false : (seen.add(f.rel), true)));
   }
@@ -300,8 +311,8 @@ export async function runBackup(db: DB, opts: BackupOptions): Promise<BackupResu
         dir: BACKUP_FILES_DIR,
         count: files.length,
         bytes: files.reduce((n, f) => n + f.size, 0),
-        included: [STICKERS_DIR, WHITEBOARD_DIR, ...(chatFilesSkipped ? [] : ['chat files (chat_files)'])],
-        chatFilesSkipped: chatFilesSkipped ? { bytes: chatBytes, limitBytes: opts.chatFilesMaxBytes } : null,
+        included: [STICKERS_DIR, WHITEBOARD_DIR, 'chat files (chat_files)'],
+        chatFilesSkipped: leftOut.count > 0 ? { ...leftOut, limitBytes: opts.chatFilesMaxBytes } : null,
       },
     };
     writeFileSync(join(work, BACKUP_MANIFEST), JSON.stringify(manifest, null, 2) + '\n');
@@ -320,7 +331,8 @@ export async function runBackup(db: DB, opts: BackupOptions): Promise<BackupResu
       path: finalPath,
       dbBytes: manifest.database.bytes,
       files: { count: files.length, linked, copiedBytes },
-      chatFilesSkipped,
+      chatFilesSkipped: leftOut.count > 0,
+      chatFilesLeftOut: leftOut,
       removed,
     };
   } catch (err) {
@@ -382,8 +394,8 @@ export class BackupScheduler {
       );
       if (result.chatFilesSkipped) {
         this.log.warn(
-          { backup: result.name, limitBytes: this.config.chatFilesMaxBytes },
-          'backup: chat files left out because they exceed BACKUP_CHAT_FILES_MAX_MB',
+          { backup: result.name, leftOut: result.chatFilesLeftOut, limitBytes: this.config.chatFilesMaxBytes },
+          'backup: some chat files (the oldest or largest) left out to stay under BACKUP_CHAT_FILES_MAX_MB',
         );
       }
       return result;
