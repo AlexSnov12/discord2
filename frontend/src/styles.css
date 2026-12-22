@@ -1950,6 +1950,30 @@ h4 {
   box-sizing: content-box;
 }
 
+/* Sobre otra pantalla completa, vídeo y barra pasan a la top layer como popover="manual"
+   (useTopLayerWhileFullscreen). Se anulan los estilos del popover del navegador (inset,
+   margin, padding, fondo, color, overflow) para que se vea exactamente igual. */
+.panel-stage.is-background.is-mini[popover],
+.playlist-mini-player[popover] {
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  color: var(--mx-tiza);
+}
+
+.panel-stage.is-background.is-mini[popover] {
+  padding: 0;
+  background: var(--mx-asfalto);
+  overflow: hidden;
+}
+
+.playlist-mini-player[popover] {
+  padding: 0 0.25rem 0 0.4rem;
+  background: var(--mx-persiana);
+  /* El tirador de tamaño sobresale por encima de la barra. */
+  overflow: visible;
+}
+
 .panel-stage.is-background.is-mini > :not(.playlist-body),
 .panel-stage.is-background.is-mini .playlist-body > :not(.player-column),
 .panel-stage.is-background.is-mini .player-column > :not(.player-frame) {
