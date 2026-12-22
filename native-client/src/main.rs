@@ -22,6 +22,7 @@ mod ipc;
 mod ipc_auth;
 mod livekit_client;
 mod mixer;
+mod resampler;
 mod resolution_adapt;
 mod screen_stats;
 mod system_audio;
