@@ -13,8 +13,10 @@ android {
     defaultConfig {
         applicationId "com.yoylosx.discord2"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        // scripts/publicar-android.sh pasa la versión del proyecto (-Pd2VersionName=2.11.0 -Pd2VersionCode=21100).
+        // El código sale de la versión (mayor·10000 + menor·100 + parche): el actualizador lo deduce igual.
+        versionCode((project.findProperty('d2VersionCode') ?: '100') as int)
+        versionName((project.findProperty('d2VersionName') ?: '0.1.0') as String)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,8 +24,30 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    buildFeatures {
+        buildConfig = true
+    }
+    // Firma de publicación: solo desde el entorno (scripts/publicar-android.sh), nunca en el repo.
+    def releaseKeystore = System.getenv('DISCORD2_ANDROID_KEYSTORE')
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('DISCORD2_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('DISCORD2_ANDROID_KEY_ALIAS') ?: 'discord2'
+                keyPassword System.getenv('DISCORD2_ANDROID_KEY_PASSWORD') ?: System.getenv('DISCORD2_ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+    }
     buildTypes {
+        debug {
+            // Clave Ed25519 extra para probar el actualizador con feeds firmados por una clave de pruebas
+            // (-Pd2TestUpdateKey=<SPKI base64>). Las compilaciones de publicación nunca la llevan.
+            buildConfigField "String", "TEST_UPDATE_KEY", "\"${project.findProperty('d2TestUpdateKey') ?: ''}\""
+        }
         release {
+            buildConfigField "String", "TEST_UPDATE_KEY", '""'
+            if (releaseKeystore) signingConfig signingConfigs.release
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

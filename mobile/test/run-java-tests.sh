@@ -8,7 +8,7 @@ bin="${JAVA_HOME:+$JAVA_HOME/bin/}"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 # Solo las clases que no dependen de android.*
-pure=("$src/ServerCheck.java" "$src/push/NtfyClient.java")
+pure=("$src/ServerCheck.java" "$src/push/NtfyClient.java" "$src/update/Ed25519.java" "$src/update/UpdateFeed.java")
 mapfile -t tests < <(cd "$here/java" && find . -name '*Test.java' | sort)
 "${bin}javac" -Xlint:deprecation -d "$out" "${pure[@]}" "${tests[@]/#./$here/java}"
 for t in "${tests[@]}"; do

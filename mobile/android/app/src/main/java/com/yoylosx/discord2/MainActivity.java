@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         // Con la app delante no hacen falta avisos: el chat ya lo muestra.
         PushNotifications.appInForeground = true;
+        Updater.onResume(this);
     }
 
     @Override
