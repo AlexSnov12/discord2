@@ -2,6 +2,7 @@ import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import { isOverlayPage } from './overlay/protocol.js';
 import { deferPanel } from './components/ui/deferPanel.js';
+import { installKeyboardWatcher } from './utils/keyboardOpen.js';
 // Mixtape: fuentes empaquetadas (funciona sin conexión en la app de escritorio) y estilos.
 import '@fontsource/anton/400.css';
 import '@fontsource-variable/archivo/index.css';
@@ -27,6 +28,7 @@ if (isOverlayPage()) {
     </StrictMode>,
   );
 } else {
+  installKeyboardWatcher();
   const App = deferPanel(() => import('./AppEntry.js'), 'la aplicación');
   root.render(
     <StrictMode>

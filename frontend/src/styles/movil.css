@@ -91,6 +91,12 @@
     padding-bottom: calc(0.3rem + env(safe-area-inset-bottom, 0px));
   }
 
+  /* Con el teclado abierto (`html.keyboard-open`, utils/keyboardOpen.ts) la franja se oculta y deja
+     ese sitio a los mensajes; vuelve al cerrarlo. */
+  .keyboard-open .stage-body > :is(.playlist-mini-bar, .voice-dock) {
+    display: none;
+  }
+
   /* Barra de la playlist: una sola línea. Título, silenciar y botones de icono; el volumen fino
      se ajusta dentro de la playlist (o con los botones del móvil). */
   .playlist-mini-bar {
