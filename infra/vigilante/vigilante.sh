@@ -15,6 +15,12 @@
 # (y una vez al arrancar), arranca o reinicia los contenedores del proyecto que usan su red y
 # arrancaron antes que el gluetun actual. Un contenedor que se pare a mano se queda parado
 # hasta el siguiente reinicio de gluetun.
+#
+# Además, cada minuto compara la IP pública de la VPN (la que gluetun escribe en /tmp/gluetun/ip)
+# con la que LiveKit anuncia a los clientes. gluetun puede reconectar a otro servidor de AirVPN sin
+# reiniciarse (corte de red, fallo de su comprobación) y cambiar de IP; LiveKit solo la detecta al
+# arrancar, así que seguiría anunciando la vieja y las llamadas no conectarían («could not establish
+# pc connection»). Si cambia, reinicia solo LiveKit.
 set -u
 
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [vigilante] $*"; }
@@ -76,8 +82,65 @@ revive_with_retries() {
   done
 }
 
+service_id() {
+  docker ps -q --no-trunc \
+    --filter "label=com.docker.compose.project=${PROJECT}" \
+    --filter "label=com.docker.compose.service=$1" | head -n 1
+}
+
+# IP pública actual de la VPN, o vacío si gluetun no está sano o aún no la sabe.
+vpn_ip() {
+  gid="$(gluetun_id)"
+  [ -n "${gid}" ] || return 0
+  health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${gid}" 2>/dev/null)"
+  [ "${health}" = "healthy" ] || return 0
+  docker exec "${gid}" cat /tmp/gluetun/ip 2>/dev/null | tr -d ' \r\n' | grep -E '^[0-9a-fA-F.:]+$' || true
+}
+
+# IP que anunció LiveKit al arrancar (línea «starting LiveKit server» de su log), o vacío.
+livekit_ip() {
+  docker logs "$1" 2>&1 | grep 'starting LiveKit server' | tail -n 1 |
+    sed -n 's/.*"nodeIP": "\([^"]*\)".*/\1/p'
+}
+
+# Cada minuto: si la IP de la VPN ya no es la que anuncia LiveKit, lo reinicia.
+watch_vpn_ip() {
+  announced=""
+  announced_for=""
+  last_restart=0
+  while true; do
+    sleep 60
+    lk="$(service_id livekit)"
+    [ -n "${lk}" ] || continue
+    current="$(vpn_ip)"
+    [ -n "${current}" ] || continue
+    # Al arrancar LiveKit (o al cambiar de contenedor) se lee lo que anunció; si su log ya rotó,
+    # se da por buena la IP actual.
+    if [ "${announced_for}" != "${lk}:$(docker inspect -f '{{.State.StartedAt}}' "${lk}" 2>/dev/null)" ]; then
+      announced_for="${lk}:$(docker inspect -f '{{.State.StartedAt}}' "${lk}" 2>/dev/null)"
+      announced="$(livekit_ip "${lk}")"
+      [ -n "${announced}" ] || announced="${current}"
+    fi
+    [ "${current}" = "${announced}" ] && continue
+    # Como mucho un reinicio cada 10 min, por si LiveKit sigue anunciando otra IP tras reiniciarlo.
+    now="$(date +%s)"
+    if [ $((now - last_restart)) -lt 600 ]; then
+      continue
+    fi
+    last_restart="${now}"
+    log "la IP de la VPN cambió (${announced} -> ${current}): reiniciando LiveKit para que anuncie la nueva"
+    if docker restart "${lk}" >/dev/null 2>&1; then
+      announced=""
+      announced_for=""
+    else
+      log "no se pudo reiniciar LiveKit; ejecuta scripts/iniciar.sh"
+    fi
+  done
+}
+
 log "vigilando gluetun del proyecto ${PROJECT}"
 revive_with_retries &
+watch_vpn_ip &
 
 while true; do
   docker events \
