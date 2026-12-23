@@ -22,7 +22,7 @@ import type {
 } from '../types/discord.js';
 import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
 import type { CropRect } from '../utils/stickerImage.js';
-import { androidClientHeaders, clearAndroidPush, registerAndroidPush } from '../utils/androidShell.js';
+import { androidClientHeaders, clearAndroidPush, registerAndroidPush, unregisterAndroidPush } from '../utils/androidShell.js';
 
 export class ApiError extends Error {
   status: number;
@@ -263,6 +263,7 @@ export const api = {
   },
 
   async logout(): Promise<void> {
+    await unregisterAndroidPush();
     try {
       await requestJson<unknown>('/api/auth/logout', { method: 'POST' });
     } catch (err) {

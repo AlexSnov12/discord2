@@ -7,7 +7,7 @@ import {
   isAndroidShell,
   useAndroidCallService,
   registerAndroidPush,
-  reportAndroidVisibility,
+  unregisterAndroidPush,
   clearAndroidPush,
 } from '../src/utils/androidShell.js';
 
@@ -203,7 +203,7 @@ describe('avisos push (Android)', () => {
   it('no hace nada fuera de Android', async () => {
     const fetchImpl = vi.fn();
     expect(await registerAndroidPush(fetchImpl as unknown as typeof fetch)).toBe(false);
-    reportAndroidVisibility(false, fetchImpl as unknown as typeof fetch);
+    await unregisterAndroidPush(fetchImpl as unknown as typeof fetch);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -236,12 +236,13 @@ describe('avisos push (Android)', () => {
     expect(push.requestBatteryExemption).toHaveBeenCalledTimes(1);
   });
 
-  it('avisa al backend de la visibilidad y deja de escuchar al cerrar sesión', async () => {
+  it('al cerrar sesión borra el tópico en el backend y deja de escuchar', async () => {
     installFakeShell();
     const push = installPush();
     const fetchImpl = vi.fn(async () => json({ ok: true }));
-    reportAndroidVisibility(false, fetchImpl as unknown as typeof fetch);
-    expect(fetchImpl).toHaveBeenCalledWith('/api/push/visibility', expect.objectContaining({ method: 'PUT', body: '{"visible":false}' }));
+    await unregisterAndroidPush(fetchImpl as unknown as typeof fetch);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/push/devices/current', expect.objectContaining({ method: 'DELETE', credentials: 'include' }));
+    await unregisterAndroidPush((async () => { throw new Error('sin red'); }) as unknown as typeof fetch);
     clearAndroidPush();
     await flush();
     expect(push.clear).toHaveBeenCalled();

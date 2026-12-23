@@ -220,39 +220,35 @@ export async function registerAndroidPush(fetchImpl: typeof fetch = fetch): Prom
   }
 }
 
-/** Al cerrar sesión: el tópico deja de servir (el backend lo borra con la sesión), así que se deja de escuchar. */
+/**
+ * Antes de cerrar sesión: borra el tópico de este móvil en el backend (la sesión se lo llevaría igual, pero así no
+ * depende de ello). No lanza.
+ */
+export async function unregisterAndroidPush(fetchImpl: typeof fetch = fetch): Promise<void> {
+  if (!capacitor()?.Plugins?.Push) return;
+  try {
+    await fetchImpl('/api/push/devices/current', { method: 'DELETE', credentials: 'include' });
+  } catch {
+    // sin red: la sesión, al cerrarse, borra el tópico igualmente
+  }
+}
+
+/** Al cerrar sesión: el tópico deja de servir, así que se deja de escuchar. */
 export function clearAndroidPush(): void {
   const push = capacitor()?.Plugins?.Push;
   if (push) safeCall(() => push.clear());
 }
 
 /**
- * Con la app en segundo plano el WebView puede seguir conectado (sobre todo con una llamada en curso) y el backend
- * creería que el usuario está mirando: se le avisa de cada cambio de visibilidad para que mande los avisos.
- */
-export function reportAndroidVisibility(visible: boolean, fetchImpl: typeof fetch = fetch): void {
-  if (!capacitor()?.Plugins?.Push) return;
-  safeCall(() =>
-    fetchImpl('/api/push/visibility', {
-      method: 'PUT',
-      credentials: 'include',
-      keepalive: true,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ visible }),
-    }),
-  );
-}
-
-/**
- * Una vez al arrancar: registra los avisos si ya hay sesión (si no, lo hace `api.login`) y sigue la visibilidad.
- * Al volver al frente se registra otra vez: renueva el tópico si la sesión cambió y reabre el servicio si murió.
+ * Una vez al arrancar: registra los avisos si ya hay sesión (si no, lo hace `api.login`). Al volver al frente se
+ * registra otra vez: renueva el tópico si la sesión cambió y reabre el servicio si murió. Si la app está delante o
+ * no (y por tanto si hacen falta avisos) lo dice la web al servidor por el WebSocket, como el navegador y el
+ * escritorio (`client:visibility` en useRoomStore).
  */
 export function installAndroidPush(doc: Document = document): void {
   if (!capacitor()?.Plugins?.Push) return;
   void registerAndroidPush();
   doc.addEventListener('visibilitychange', () => {
-    const visible = doc.visibilityState === 'visible';
-    reportAndroidVisibility(visible);
-    if (visible) void registerAndroidPush();
+    if (doc.visibilityState === 'visible') void registerAndroidPush();
   });
 }

@@ -186,6 +186,7 @@ export type ClientWsMessage =
   | { type: 'voice:join'; channelId: number }
   | { type: 'voice:leave' }
   | { type: 'voice:ring-all'; channelId: number }
+  | { type: 'client:visibility'; visible: boolean }
   | { type: 'sticker:react'; stickerId: string; streamId?: string }
   | { type: 'playlist:add'; url: string; title?: string }
   | { type: 'playlist:addMany'; items: Array<{ url: string; title?: string }>; play?: boolean }
