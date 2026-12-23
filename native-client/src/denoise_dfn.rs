@@ -20,8 +20,10 @@
 //! Latency: DeepFilterNet3 adds 40 ms of algorithmic delay (20 ms window, 10 ms hop,
 //! 2 frames of look-ahead) versus ~10 ms for RNNoise.
 //!
-//! Tunables (environment): `DISCORD2_DFN_ATTEN_DB` (attenuation limit in dB, default
-//! [`DEFAULT_ATTEN_LIM_DB`]; `100` = unlimited).
+//! Attenuation limit: «Intensidad» in the settings ([`InputControls::ai_attenuation_db`],
+//! applied live). `DISCORD2_DFN_ATTEN_DB` overrides it for tests (`100` = unlimited).
+//!
+//! [`InputControls::ai_attenuation_db`]: super::InputControls::ai_attenuation_db
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -35,10 +37,9 @@ use super::CaptureTail;
 
 /// Samples per frame (10 ms at 48 kHz): DeepFilterNet3's hop size.
 pub const DFN_FRAME: usize = 480;
-/// Default attenuation limit: enough to make steady noise inaudible under speech while
-/// keeping a natural room tone (unlimited suppression sounds "gated"/underwater).
-pub const DEFAULT_ATTEN_LIM_DB: f32 = 40.0;
 const ATTEN_ENV: &str = "DISCORD2_DFN_ATTEN_DB";
+/// libDF's default: frames estimated under −10 dB SNR are treated as pure noise.
+pub const DEFAULT_MIN_DB_THRESH: f32 = -10.0;
 /// Frames that may wait for the worker (also the channel capacity). More means the
 /// worker is not keeping up: frames are dropped so latency never grows.
 const MAX_BACKLOG: usize = 4;
@@ -74,13 +75,15 @@ impl DfnStats {
     }
 }
 
-/// Attenuation limit from the environment (dB), or the default.
-pub fn atten_lim_db() -> f32 {
-    std::env::var(ATTEN_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(DEFAULT_ATTEN_LIM_DB)
+/// Attenuation limit forced by `DISCORD2_DFN_ATTEN_DB` (dB), if set.
+pub fn atten_lim_override() -> Option<f32> {
+    static CACHE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        std::env::var(ATTEN_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    })
 }
 
 /// Maps DeepFilterNet's local SNR estimate (dB, about −15..35) to a 0..1 speech
@@ -104,7 +107,15 @@ pub struct DeepFilter {
 
 impl DeepFilter {
     pub fn new(atten_lim_db: f32) -> anyhow::Result<Self> {
-        let rp = df::tract::RuntimeParams::default_with_ch(1).with_atten_lim(atten_lim_db);
+        Self::with_min_snr(atten_lim_db, DEFAULT_MIN_DB_THRESH)
+    }
+
+    /// `min_db_thresh`: local SNR (dB) under which libDF treats a whole frame as noise and
+    /// lowers it to the attenuation limit.
+    pub fn with_min_snr(atten_lim_db: f32, min_db_thresh: f32) -> anyhow::Result<Self> {
+        let rp = df::tract::RuntimeParams::default_with_ch(1)
+            .with_atten_lim(atten_lim_db)
+            .with_thresholds(min_db_thresh, 30.0, 20.0);
         let df = df::tract::DfTract::new(df::tract::DfParams::default(), &rp)?;
         anyhow::ensure!(
             df.hop_size == DFN_FRAME && df.sr == 48_000,
@@ -117,6 +128,11 @@ impl DeepFilter {
             input: ndarray::Array2::zeros((1, DFN_FRAME)),
             output: ndarray::Array2::zeros((1, DFN_FRAME)),
         })
+    }
+
+    /// Changes the attenuation limit (dB, ≥ 100 = none) without resetting the network.
+    pub fn set_atten_lim(&mut self, db: f32) {
+        self.df.set_atten_lim(db);
     }
 
     /// Enhances one frame in place; returns the local SNR estimate (dB).
@@ -228,12 +244,11 @@ fn run_worker(
     stats: Arc<DfnStats>,
 ) {
     let mut model: Option<DeepFilter> = None;
-    let load = |model: &mut Option<DeepFilter>| {
+    let load = |model: &mut Option<DeepFilter>, lim: f32| {
         if model.is_some() || failed.load(Ordering::Relaxed) {
             return;
         }
         let t0 = Instant::now();
-        let lim = atten_lim_db();
         match DeepFilter::new(lim) {
             Ok(m) => {
                 let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
@@ -249,9 +264,10 @@ fn run_worker(
         }
     };
     let mut promoted = false;
+    let mut lim = f32::NAN;
     while let Ok(msg) = rx.recv() {
         match msg {
-            Msg::Warmup => load(&mut model),
+            Msg::Warmup => load(&mut model, tail.input.ai_attenuation_db()),
             Msg::Frame { mut frame, muted } => {
                 backlog.fetch_sub(1, Ordering::Relaxed);
                 if !promoted {
@@ -259,10 +275,18 @@ fn run_worker(
                     crate::gpu::register_audio_thread();
                     promoted = true;
                 }
-                load(&mut model);
+                load(&mut model, tail.input.ai_attenuation_db());
                 let mut vad = None;
                 if !muted {
                     if let Some(m) = model.as_mut() {
+                        let want = tail.input.ai_attenuation_db();
+                        if want != lim {
+                            if lim.is_finite() {
+                                info!(atten_lim_db = want, "DeepFilterNet3 attenuation limit changed");
+                            }
+                            m.set_atten_lim(want);
+                            lim = want;
+                        }
                         let t0 = Instant::now();
                         match m.process(&mut frame) {
                             Ok(lsnr) => {
