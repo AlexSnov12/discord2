@@ -236,7 +236,7 @@ Puntos de corte (en `mixtape.css`; amplía estos, no inventes otros):
 - **Usa estas utilidades:** `.mobile-only` (visible solo con el cajón), `100dvh` en lugar de `100vh`, y `min-width: 0` en los hijos flexibles con texto.
 - **Móvil (`movil.css`, ≤ 720px):**
   - *Una sola cabecera:* el botón del cajón se superpone a la cabecera de cada vista; `.mobile-topbar` no ocupa fila.
-  - *Franja inferior:* la barra de la playlist en segundo plano y la de la llamada van siempre abajo, en ese orden, en una fila de 44px cada una, con iconos sin texto (el nombre va en `aria-label`).
+  - *Franja inferior:* solo la barra de la llamada, una fila de 44px con iconos sin texto (el nombre va en `aria-label`). La barra de la playlist en segundo plano va dentro del cajón de canales, encima de la tarjeta del usuario, en dos líneas (canción; controles con volumen fino): así el pie del chat no se llena de barras.
   - *Áreas táctiles:* todo lo que se toca mide al menos `--mx-touch`. Los campos de texto usan 16px para que el navegador no haga zoom.
   - *Lo que molesta empieza cerrado:* el mini vídeo de la playlist (sigue sonando; «Mostrar vídeo» lo saca) y el panel de miembros, que es una hoja desde la derecha y no se recuerda.
   - *Textos cortos:* con `useNarrowScreen()` («Mensaje a #canal», «Busca o pega un enlace»).

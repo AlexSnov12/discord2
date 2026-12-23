@@ -79,6 +79,8 @@ export function App() {
   const playlistShown = store.activeView === 'playlist';
   // Narrow windows: the sidebar becomes a drawer. Close it whenever the user navigates.
   const [navOpen, setNavOpen] = useState(false);
+  // Móvil: la barra de la playlist en segundo plano vive en el cajón, encima de la tarjeta del usuario.
+  const [playlistDock, setPlaylistDock] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     setNavOpen(false);
   }, [store.activeView, store.activeChannelId, store.activeVoiceChannelId]);
@@ -320,6 +322,7 @@ export function App() {
           onDeleteChannel={store.deleteChannel}
           onOpenSettings={openSettings}
           onLogout={handleLogout}
+          playlistDockRef={setPlaylistDock}
         />
       </PanelErrorBoundary>
 
@@ -450,6 +453,7 @@ export function App() {
               onLeave={store.leavePlaylist}
               background={store.activeView !== 'playlist'}
               onOpen={openPlaylist}
+              dockHost={playlistDock}
               listeners={playlistListeners}
               reactions={playlistReactions}
               reactionLayer={playlistReactionLayer}

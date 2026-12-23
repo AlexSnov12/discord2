@@ -11,9 +11,9 @@ en su §6 y en `frontend/src/styles/movil.css`.
 | Pantalla | Componente | En el móvil |
 | --- | --- | --- |
 | Inicio de sesión y registro | `AuthGate` | Tarjeta centrada a todo el ancho |
-| Cajón de canales | `ChannelSidebar` | Cajón desde la izquierda (botón ☰ sobre la cabecera de cada vista). Los botones de administración (NSFW, eliminar) solo salen en la fila del canal abierto |
+| Cajón de canales | `ChannelSidebar` | Cajón desde la izquierda (botón ☰ sobre la cabecera de cada vista). Los botones de administración (NSFW, eliminar) solo salen en la fila del canal abierto. Encima de la tarjeta del usuario va la barra de la playlist en segundo plano (canción arriba; silenciar, volumen, mostrar vídeo, abrir y desconectar abajo) |
 | Miembros | `MembersPanel` | Hoja desde la derecha, abierta desde la cabecera del chat. Empieza cerrada y no se recuerda. Se cierra con el fondo, Escape o Atrás |
-| Franja inferior | `PlaylistPanel` (barra en segundo plano) y `VoiceStage` (barra compacta) | Siempre abajo: primero la playlist y después la llamada, una fila de 44px cada una |
+| Franja inferior | `VoiceStage` (barra compacta) | Solo la llamada, una fila de 44px. La barra de la playlist en segundo plano vive en el cajón (`dockHost` de `PlaylistPanel`, hueco `.sidebar-playlist-dock`) |
 | Avisos y llamada entrante | `App`, `IncomingCallBanner` | Flotan arriba, sobre la vista |
 | Configuración | `ProfileSettingsModal` y sus paneles | Diálogo a todo el ancho; las pestañas pasan a dos líneas |
 

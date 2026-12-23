@@ -148,6 +148,36 @@
     font-size: var(--mx-text-xs);
   }
 
+  /* En el cajón de canales, encima de la tarjeta del usuario (idea de Alex, 23/12): el pie del chat
+     queda solo para la llamada. Dos líneas: la canción arriba y los controles abajo, ahora con
+     sitio para el volumen fino. */
+  .sidebar-playlist-dock .playlist-mini-bar {
+    flex-wrap: wrap;
+    row-gap: 0.15rem;
+    padding: 0.5rem 0.5rem 0.35rem 0.85rem;
+    border-top: var(--mx-border);
+  }
+
+  .sidebar-playlist-dock .playlist-mini-title {
+    flex: 1 1 calc(100% - 2rem);
+  }
+
+  .sidebar-playlist-dock .playlist-mini-volume {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .sidebar-playlist-dock .playlist-mini-volume input[type='range'] {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+
+  .sidebar-playlist-dock + .user-bar {
+    border-top: 1px solid var(--mx-linea);
+  }
+
   /* Barra de la llamada: una sola línea con nombre, estado y cinco botones de icono. */
   .voice-dock {
     min-height: 0;
