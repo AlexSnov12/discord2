@@ -1,0 +1,81 @@
+# App Android: avisos y actualizaciones
+
+La app Android (`mobile/`) carga la web del servidor elegido (ver [ARQUITECTURA.md](ARQUITECTURA.md)). Aquí van
+las dos piezas que necesitan algo en el servidor: los avisos push y la auto-actualización.
+
+## Avisos push por ntfy (sin Google)
+
+Qué avisa: te mencionan (`@nombre`), te responden, alguien escribe `@todos`/`@everyone`, o «Llamar a todos» desde
+una sala de voz. No avisa al autor, ni a quien no puede ver un canal NSFW (y en esos canales el aviso no lleva el
+texto), ni a quien ya está mirando la app (tiene la web abierta y visible). Discord 2 no tiene mensajes directos.
+
+Cómo funciona:
+
+1. Al entrar (o al volver la app al frente), la web llama a `POST /api/push/devices`. El backend crea, una vez por
+   sesión, un tópico aleatorio `<NTFY_TOPIC_PREFIX><24 bytes base64url>` (tabla `push_devices`, se borra con la
+   sesión al cerrar sesión o caducar) y devuelve `{server: NTFY_PUBLIC_URL, topic}`.
+2. La web se lo pasa al plugin nativo `Push`. `PushService` (servicio en primer plano, tipo `remoteMessaging` en
+   Android 14+) mantiene abierta la suscripción `GET <server>/<topic>/json?since=<último id>` y muestra cada
+   mensaje como notificación (canales «Menciones y respuestas» y «Llamadas»). Reconecta con espera creciente y al
+   cambiar de red; `PushPollJob` cada 15 min lo reabre o sondea (`poll=1`) si Android no deja arrancarlo, y
+   `BootReceiver` lo arranca al encender el teléfono. Con la app delante no se muestran avisos.
+3. El backend publica en ntfy (`POST <NTFY_URL>/` con JSON y `Authorization: Bearer <NTFY_TOKEN>`) solo a los
+   destinatarios que no están mirando: cada cliente (navegador, escritorio y la propia app) dice por el
+   WebSocket si su pantalla está a la vista (`client:visibility`); el que no lo dice, o una pestaña oculta, una
+   ventana minimizada o en la bandeja, no cuenta. «Llamar a todos» avisa al móvil como mucho una vez cada 45 s
+   por usuario (dentro de la app sigue sonando cada vez). Al cerrar sesión la app borra su tópico
+   (`DELETE /api/push/devices/current`).
+
+El APK no lleva ningún secreto: el token de publicación solo lo tiene el backend, y el tópico (lo único que
+conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de esa sesión.
+
+### Qué configurar en el servidor ntfy
+
+- Un usuario para el backend con escritura en `d2_*` (o el prefijo elegido) y su token → `NTFY_TOKEN`.
+- Lectura anónima en `d2_*` (los móviles no tienen cuenta): `ntfy access everyone 'd2_*' read-only` y
+  `ntfy access <usuario-backend> 'd2_*' write-only`. Con `auth-default-access: deny-all` no se puede listar
+  ni leer ningún otro tópico.
+- En el `.env` de Discord 2: `NTFY_URL` (y `NTFY_PUBLIC_URL` si el móvil lo alcanza por otra dirección) y
+  `NTFY_TOKEN`; luego `scripts/rearmar.sh`. Sin `NTFY_URL` todo sigue igual y `/api/push/config` dice
+  `{enabled: false}`.
+
+En el móvil conviene quitar la optimización de batería para la app (la app lo pide una vez); en Xiaomi además
+«Inicio automático» y «Sin restricciones» en el ahorro de batería de la app.
+
+## Auto-actualización del APK
+
+Igual que la app de escritorio: la app lee `<servidor>/download/latest-android.yml` como mucho cada 6 h y, si hay
+una versión más nueva **con firma válida**, ofrece «Actualizar / Ahora no». Descarga el APK del mismo servidor,
+comprueba su sha512, y lo instala con `PackageInstaller` (la primera vez Android pide permitir «instalar apps»).
+
+- El feed tiene `version`, `path`, `sha512`, `size` y `discord2Signature`: la misma firma Ed25519 que escritorio
+  (`discord2-update-v1\n<versión>\n<sha512>\n`, claves de `desktop/src/updateKeys.js`, ver
+  [actualizaciones-firmadas.md](actualizaciones-firmadas.md)). El verificador está en Java puro
+  (`update/Ed25519.java`) porque Android solo trae Ed25519 desde la API 33.
+- El `versionCode` sale de la versión firmada: mayor·10000 + menor·100 + parche (2.11.0 → 21100). La app no se fía
+  de ningún campo sin firmar.
+- Además, Android exige que el APK nuevo venga firmado con **el mismo certificado** que el instalado.
+
+### Publicar el APK
+
+```
+scripts/publicar-android.sh [--sin-publicar]
+```
+
+Compila el APK de publicación con la versión de `desktop/package.json`, lo firma con el keystore de Android
+(variables `DISCORD2_ANDROID_KEYSTORE`, `DISCORD2_ANDROID_KEYSTORE_PASSWORD`, `DISCORD2_ANDROID_KEY_ALIAS`,
+`DISCORD2_ANDROID_KEY_PASSWORD`, o el archivo `~/.config/discord2/android-firma.env` con permisos 600), escribe
+y firma `latest-android.yml`, y copia a `$RELEASES_DIR` `Discord2-<versión>.apk`, `discord2.apk` (enlace estable
+para la primera instalación: `<servidor>/download/discord2.apk`) y el feed, en ese orden. Caddy sirve
+`/download/*.apk` y `/download/latest-android.yml`.
+
+Se ejecuta después de `scripts/lanzar-version.sh` (que sube la versión), cuando cambie `mobile/` o se quiera que el
+número de la app acompañe al del servidor. El keystore se crea una sola vez y no se pierde nunca:
+
+```
+keytool -genkeypair -v -keystore ~/.config/discord2/android-release.jks -alias discord2 \
+  -keyalg RSA -keysize 4096 -validity 36500
+```
+
+Probar el actualizador sin la clave real: las compilaciones de depuración aceptan una clave Ed25519 de pruebas
+extra con `./gradlew assembleDebug -Pd2TestUpdateKey=<SPKI base64>`; las de publicación nunca.

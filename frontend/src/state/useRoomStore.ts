@@ -853,6 +853,8 @@ export function useRoomStore() {
             if (data.playlistPatch === PLAYLIST_PATCH_VERSION) {
               socket.send(JSON.stringify({ type: 'playlist:caps', patch: PLAYLIST_PATCH_VERSION }));
             }
+            // Whether this screen is on view decides if the server sends our mentions to the phone instead.
+            socket.send(JSON.stringify({ type: 'client:visibility', visible: getAppWindowVisible() }));
             if (data.brand) setBrand(data.brand);
             if (data.mentionsEveryone) setMentionWords(data.mentionsEveryone);
             if (typeof data.nekoEnabled === 'boolean') {
@@ -1126,6 +1128,17 @@ export function useRoomStore() {
     },
     [clearUnread],
   );
+
+  // Tell the server when this tab / desktop window / phone app goes out of view (tray, minimized, background)
+  // and back: while no screen of ours is on view, mentions and calls go to the phone as push notices.
+  useEffect(() => {
+    const report = () => {
+      const socket = wsRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ type: 'client:visibility', visible: getAppWindowVisible() }));
+    };
+    return subscribeAppWindowVisibility(report);
+  }, []);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;

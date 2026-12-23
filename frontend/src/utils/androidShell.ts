@@ -10,6 +10,8 @@ import { useEffect, useRef } from 'react';
  *    `audioFocus` ({state}) y `hangup` (botón «Colgar» de la notificación).
  *  - `Shell`: `minimize()`, `getServer()`, `resetServer()`.
  *  - `App` (@capacitor/app): evento `backButton`.
+ *  - `Push`: suscripción a los avisos por ntfy. `configure({server, topic})` con lo que da `POST /api/push/devices`,
+ *    `clear()`, `status()`, `requestPermissions()` (notificaciones) y `requestBatteryExemption()`.
  */
 
 interface PluginListenerHandle {
@@ -61,9 +63,17 @@ interface AppPlugin {
   addListener(event: 'backButton', cb: (e: { canGoBack: boolean }) => void): ListenerResult;
 }
 
+interface PushPlugin {
+  configure(options: { server: string; topic: string }): Promise<{ running?: boolean }>;
+  clear(): Promise<void>;
+  status(): Promise<{ configured?: boolean; notifications?: boolean; batteryExempt?: boolean }>;
+  requestPermissions(): Promise<unknown>;
+  requestBatteryExemption(): Promise<void>;
+}
+
 interface CapacitorGlobal {
   getPlatform?: () => string;
-  Plugins?: { Call?: CallPlugin; Shell?: ShellPlugin; App?: AppPlugin };
+  Plugins?: { Call?: CallPlugin; Shell?: ShellPlugin; App?: AppPlugin; Push?: PushPlugin };
 }
 
 function capacitor(): CapacitorGlobal | null {
@@ -178,4 +188,67 @@ export function installAndroidBackButton(): void {
   if (!app) return;
   const shell = cap?.Plugins?.Shell;
   listen(() => app.addListener('backButton', () => handleAndroidBack(document, () => safeCall(() => shell?.minimize()))));
+}
+
+/** Ya se pidió una vez quitar la optimización de batería (no se insiste: es un diálogo del sistema). */
+const BATTERY_ASKED_KEY = 'd2.android.batteryAsked';
+
+/**
+ * Da de alta este móvil para los avisos (menciones, respuestas, @todos y «llamar a todos») tras entrar con una
+ * sesión: el backend devuelve el servidor ntfy y un tópico secreto propio de esta sesión, y el plugin nativo se
+ * suscribe. La primera vez pide el permiso de notificaciones y, una sola vez, la excepción de batería.
+ * Fuera de Android, sin sesión o con los avisos desactivados en el servidor no hace nada. Nunca lanza.
+ */
+export async function registerAndroidPush(fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const push = capacitor()?.Plugins?.Push;
+  if (!push) return false;
+  try {
+    const res = await fetchImpl('/api/push/devices', { method: 'POST', credentials: 'include' });
+    if (!res.ok) return false; // 401 sin sesión, 503 avisos sin configurar en el servidor
+    const data = (await res.json()) as { server?: unknown; topic?: unknown };
+    if (typeof data.server !== 'string' || typeof data.topic !== 'string') return false;
+    await push.configure({ server: data.server, topic: data.topic });
+    const status = await push.status().catch(() => ({}) as Awaited<ReturnType<PushPlugin['status']>>);
+    if (status.notifications === false) await push.requestPermissions().catch(() => undefined);
+    if (status.batteryExempt === false && !localStorage.getItem(BATTERY_ASKED_KEY)) {
+      localStorage.setItem(BATTERY_ASKED_KEY, '1');
+      await push.requestBatteryExemption().catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Antes de cerrar sesión: borra el tópico de este móvil en el backend (la sesión se lo llevaría igual, pero así no
+ * depende de ello). No lanza.
+ */
+export async function unregisterAndroidPush(fetchImpl: typeof fetch = fetch): Promise<void> {
+  if (!capacitor()?.Plugins?.Push) return;
+  try {
+    await fetchImpl('/api/push/devices/current', { method: 'DELETE', credentials: 'include' });
+  } catch {
+    // sin red: la sesión, al cerrarse, borra el tópico igualmente
+  }
+}
+
+/** Al cerrar sesión: el tópico deja de servir, así que se deja de escuchar. */
+export function clearAndroidPush(): void {
+  const push = capacitor()?.Plugins?.Push;
+  if (push) safeCall(() => push.clear());
+}
+
+/**
+ * Una vez al arrancar: registra los avisos si ya hay sesión (si no, lo hace `api.login`). Al volver al frente se
+ * registra otra vez: renueva el tópico si la sesión cambió y reabre el servicio si murió. Si la app está delante o
+ * no (y por tanto si hacen falta avisos) lo dice la web al servidor por el WebSocket, como el navegador y el
+ * escritorio (`client:visibility` en useRoomStore).
+ */
+export function installAndroidPush(doc: Document = document): void {
+  if (!capacitor()?.Plugins?.Push) return;
+  void registerAndroidPush();
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.visibilityState === 'visible') void registerAndroidPush();
+  });
 }

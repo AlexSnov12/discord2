@@ -30,6 +30,12 @@ export interface AppConfig {
   livekitPublicUrl: string | null;
   /** Whether the shared Neko browser activity is active (NEKO_ENABLED, true by default). */
   nekoEnabled: boolean;
+  /**
+   * Avisos push de la app Android por un servidor ntfy propio (sin Google/FCM). `url` vacío = desactivado.
+   * `url`: desde el backend (puede ser interno); `publicUrl`: el que usa la app; `token`: el del usuario de ntfy
+   * con permiso de escritura en `topicPrefix*` (nunca va a la app).
+   */
+  push: { url: string | null; publicUrl: string | null; token: string | null; topicPrefix: string };
   nekoPath: string;
   nekoPassword: string | null;
   nekoAdminPassword: string | null;
@@ -305,6 +311,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     livekitInternalUrl,
     livekitPublicUrl,
     nekoEnabled: parseBool(env.NEKO_ENABLED, true),
+    push: {
+      url: nonEmpty(env.NTFY_URL)?.replace(/\/+$/, '') ?? null,
+      publicUrl: (nonEmpty(env.NTFY_PUBLIC_URL) ?? nonEmpty(env.NTFY_URL))?.replace(/\/+$/, '') ?? null,
+      token: nonEmpty(env.NTFY_TOKEN) ?? null,
+      topicPrefix: nonEmpty(env.NTFY_TOPIC_PREFIX) ?? 'd2_',
+    },
     nekoPath,
     nekoPassword: nonEmpty(env.NEKO_PASSWORD),
     nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),

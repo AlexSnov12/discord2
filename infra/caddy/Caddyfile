@@ -20,7 +20,7 @@
 	# /neko/: proxy con Neko activo, 404 sin proxy con Neko apagado (NEKO_ENABLED); ver neko-*.caddy.
 	import neko.caddy
 
-	@allowed_downloads path /download/*.AppImage /download/*.exe /download/*.blockmap /download/latest.yml /download/latest-linux.yml
+	@allowed_downloads path /download/*.AppImage /download/*.exe /download/*.blockmap /download/latest.yml /download/latest-linux.yml /download/*.apk /download/latest-android.yml
 	handle @allowed_downloads {
 		uri strip_prefix /download
 		root * /srv/releases

@@ -206,6 +206,12 @@ services:
       - WHITEBOARD_MAX_IMAGE_BYTES=${WHITEBOARD_MAX_IMAGE_BYTES:-5242880}
       - WHITEBOARD_MAX_IMAGES=${WHITEBOARD_MAX_IMAGES:-200}
       - WHITEBOARD_MAX_ELEMENTS=${WHITEBOARD_MAX_ELEMENTS:-5000}
+      # Avisos de la app Android por un ntfy propio (backend/src/push.ts). Vacío NTFY_URL = sin avisos.
+      # NTFY_URL: donde publica el backend; NTFY_PUBLIC_URL: donde se suscribe el móvil (por defecto la misma).
+      - NTFY_URL=${NTFY_URL:-}
+      - NTFY_PUBLIC_URL=${NTFY_PUBLIC_URL:-}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - NTFY_TOPIC_PREFIX=${NTFY_TOPIC_PREFIX:-d2_}
       # Actividad «Cine (Jellyfin)». Vacío JELLYFIN_URL = desactivada. La clave solo la usa el backend.
       - JELLYFIN_URL=${JELLYFIN_URL:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}

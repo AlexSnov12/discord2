@@ -25,6 +25,8 @@ import { BackupScheduler } from './backup.js';
 import { resolveFilesDir } from './routes/files.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 import { RingTone } from './ringTone.js';
+import { PushNotifier } from './push.js';
+import { registerPushRoutes } from './routes/push.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -84,8 +86,10 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   });
   const whiteboard = new Whiteboard(db, config);
   registerWhiteboardRoutes(app, db, config, whiteboard);
+  const push = new PushNotifier(db, config, app.log);
+  registerPushRoutes(app, db, config, push);
 
-  hub = attachWebSocketHub(app, db, config, whiteboard, ring);
+  hub = attachWebSocketHub(app, db, config, whiteboard, ring, push);
   // Production fetches the ring song at start, so the first call already plays it.
   if (config.isProduction) app.addHook('onReady', async () => void ring.ensure());
   app.decorate('hub', hub);

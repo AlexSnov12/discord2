@@ -6,6 +6,9 @@ import {
   installAndroidBackButton,
   isAndroidShell,
   useAndroidCallService,
+  registerAndroidPush,
+  unregisterAndroidPush,
+  clearAndroidPush,
 } from '../src/utils/androidShell.js';
 
 type Listener = (e: never) => void;
@@ -177,5 +180,71 @@ describe('androidClientHeaders', () => {
     const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Discord2Android/0.1.0 (Pixel 6; Android 16)');
     expect(androidClientHeaders()).toEqual({ 'X-Discord2-Client': 'android/0.1.0' });
     ua.mockRestore();
+  });
+});
+
+describe('avisos push (Android)', () => {
+  function installPush(status: Record<string, boolean> = { configured: true, notifications: true, batteryExempt: true }) {
+    const push = {
+      configure: vi.fn(async () => ({ running: true })),
+      clear: vi.fn(async () => undefined),
+      status: vi.fn(async () => status),
+      requestPermissions: vi.fn(async () => undefined),
+      requestBatteryExemption: vi.fn(async () => undefined),
+    };
+    const cap = (window as unknown as { Capacitor?: { Plugins: Record<string, unknown> } }).Capacitor;
+    if (cap) cap.Plugins.Push = push;
+    return push;
+  }
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+  afterEach(() => localStorage.clear());
+
+  it('no hace nada fuera de Android', async () => {
+    const fetchImpl = vi.fn();
+    expect(await registerAndroidPush(fetchImpl as unknown as typeof fetch)).toBe(false);
+    await unregisterAndroidPush(fetchImpl as unknown as typeof fetch);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('pide el tópico al backend y lo pasa al plugin nativo', async () => {
+    installFakeShell();
+    const push = installPush();
+    const fetchImpl = vi.fn(async () => json({ server: 'https://ntfy.ejemplo.com', topic: 'd2_abcdefghijklmnopqrstuvwx' }));
+    expect(await registerAndroidPush(fetchImpl as unknown as typeof fetch)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/push/devices', expect.objectContaining({ method: 'POST', credentials: 'include' }));
+    expect(push.configure).toHaveBeenCalledWith({ server: 'https://ntfy.ejemplo.com', topic: 'd2_abcdefghijklmnopqrstuvwx' });
+    expect(push.requestPermissions).not.toHaveBeenCalled();
+  });
+
+  it('sin sesión o con avisos apagados en el servidor no configura nada', async () => {
+    installFakeShell();
+    const push = installPush();
+    expect(await registerAndroidPush((async () => json({ error: 'x' }, 401)) as unknown as typeof fetch)).toBe(false);
+    expect(await registerAndroidPush((async () => json({ error: 'x' }, 503)) as unknown as typeof fetch)).toBe(false);
+    expect(await registerAndroidPush((async () => { throw new Error('sin red'); }) as unknown as typeof fetch)).toBe(false);
+    expect(push.configure).not.toHaveBeenCalled();
+  });
+
+  it('pide permiso de notificaciones y, solo una vez, la excepción de batería', async () => {
+    installFakeShell();
+    const push = installPush({ configured: true, notifications: false, batteryExempt: false });
+    const fetchImpl = (async () => json({ server: 'https://n.e', topic: 'd2_abcdefghijklmnopqrstuvwx' })) as unknown as typeof fetch;
+    await registerAndroidPush(fetchImpl);
+    await registerAndroidPush(fetchImpl);
+    expect(push.requestPermissions).toHaveBeenCalledTimes(2);
+    expect(push.requestBatteryExemption).toHaveBeenCalledTimes(1);
+  });
+
+  it('al cerrar sesión borra el tópico en el backend y deja de escuchar', async () => {
+    installFakeShell();
+    const push = installPush();
+    const fetchImpl = vi.fn(async () => json({ ok: true }));
+    await unregisterAndroidPush(fetchImpl as unknown as typeof fetch);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/push/devices/current', expect.objectContaining({ method: 'DELETE', credentials: 'include' }));
+    await unregisterAndroidPush((async () => { throw new Error('sin red'); }) as unknown as typeof fetch);
+    clearAndroidPush();
+    await flush();
+    expect(push.clear).toHaveBeenCalled();
   });
 });
