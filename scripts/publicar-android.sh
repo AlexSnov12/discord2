@@ -61,7 +61,9 @@ test -f "${APK}" || { echo "No se generó ${APK} (¿falta la firma?)" >&2; exit 
 
 BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n1)"
 "${BUILD_TOOLS}/apksigner" verify "${APK}" >/dev/null || { echo "El APK no está firmado correctamente" >&2; exit 1; }
-"${BUILD_TOOLS}/aapt2" dump badging "${APK}" | grep -q "versionCode='${CODE}' versionName='${VERSION}'" \
+# Se guarda la salida antes de buscar: con pipefail, `grep -q` cierra la tubería y aapt2 falla por SIGPIPE.
+BADGING="$("${BUILD_TOOLS}/aapt2" dump badging "${APK}")"
+grep -q "versionCode='${CODE}' versionName='${VERSION}'" <<<"${BADGING}" \
   || { echo "El APK no tiene versionCode ${CODE} / versionName ${VERSION}" >&2; exit 1; }
 
 mkdir -p "${OUT}"
