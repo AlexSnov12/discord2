@@ -22,7 +22,7 @@ import type {
 } from '../types/discord.js';
 import type { JellyfinItem, JellyfinPlayback, JellyfinStatus } from '../types/jellyfin.js';
 import type { CropRect } from '../utils/stickerImage.js';
-import { androidClientHeaders } from '../utils/androidShell.js';
+import { androidClientHeaders, clearAndroidPush, registerAndroidPush } from '../utils/androidShell.js';
 
 export class ApiError extends Error {
   status: number;
@@ -248,6 +248,7 @@ export const api = {
       headers: androidClientHeaders(),
       body: JSON.stringify(input),
     });
+    void registerAndroidPush();
     return normalizeUser(data);
   },
 
@@ -257,11 +258,19 @@ export const api = {
       headers: androidClientHeaders(),
       body: JSON.stringify(input),
     });
+    void registerAndroidPush();
     return normalizeUser(data);
   },
 
   async logout(): Promise<void> {
-    await requestJson<unknown>('/api/auth/logout', { method: 'POST' });
+    try {
+      await requestJson<unknown>('/api/auth/logout', { method: 'POST' });
+    } catch (err) {
+      // 401: la sesión ya no existía, así que su tópico tampoco. Sin red la sesión sigue y los avisos también.
+      if (err instanceof ApiError && err.status === 401) clearAndroidPush();
+      throw err;
+    }
+    clearAndroidPush();
   },
 
   /** Every registered user (public fields), for the members panel: online or not. */
