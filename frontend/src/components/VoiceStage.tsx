@@ -88,13 +88,14 @@ import {
 } from '../utils/voiceConfig.js';
 import { playVoiceCue } from '../utils/soundEffects.js';
 import { feedback } from '../utils/feedback.js';
-import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '../utils/audioSettings.js';
+import { DEFAULT_AUDIO_SETTINGS, browserNoiseSuppression, noiseAttenuationDb, type AudioSettings } from '../utils/audioSettings.js';
 import {
   MIC_PROCESSOR_NAMES,
   createMicProcessor,
   createTrackLevelSource,
   micNeedsProcessor,
   setMicLevelSource,
+  type MicProcessor,
 } from '../utils/micProcessor.js';
 import { VolumeSlider } from './ui/VolumeSlider.js';
 import { MixerMenu } from './MixerMenu.js';
@@ -731,20 +732,28 @@ const MemoLocalNativeBroadcastTile = memo(LocalNativeBroadcastTile);
 type MicTrack = {
   setProcessor?: (p: unknown) => Promise<void>;
   stopProcessor?: () => Promise<void>;
-  getProcessor?: () => { name?: string } | undefined;
+  getProcessor?: () => { name?: string; setCleanerOptions?: MicProcessor['setCleanerOptions'] } | undefined;
 };
 
-/** Puts the right microphone processor on the track (RNNoise + gain, gain only, or none). */
-async function syncMicProcessor(track: MicTrack | undefined, rnnoise: boolean): Promise<void> {
+/**
+ * Puts the right microphone processor on the track (AI cleaner + gain, gain only, or none);
+ * intensity and gate changes reach a running cleaner without rebuilding it.
+ */
+async function syncMicProcessor(track: MicTrack | undefined, settings: AudioSettings): Promise<void> {
   if (!track?.setProcessor) return;
+  const rnnoise = settings.rnnoiseEnabled && !settings.stereoMusicMode;
+  const cleaner = { attenuationDb: noiseAttenuationDb(settings), gate: settings.voiceGate };
   const current = track.getProcessor?.();
   if (!micNeedsProcessor(rnnoise)) {
     if (current && track.stopProcessor) await track.stopProcessor().catch(() => undefined);
     return;
   }
   const wanted = rnnoise ? MIC_PROCESSOR_NAMES.rnnoise : MIC_PROCESSOR_NAMES.gain;
-  if (current?.name === wanted) return;
-  await track.setProcessor(createMicProcessor({ rnnoise })).catch(() => undefined);
+  if (current?.name === wanted) {
+    current.setCleanerOptions?.(cleaner);
+    return;
+  }
+  await track.setProcessor(createMicProcessor({ rnnoise, cleaner })).catch(() => undefined);
 }
 
 export function VoiceStage({
@@ -1355,7 +1364,7 @@ export function VoiceStage({
           await room.localParticipant.setMicrophoneEnabled(true);
           refreshCallService();
           const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
-          await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current.rnnoiseEnabled);
+          await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current);
         } catch {
           setMicEnabled(false);
           setMicWarning('No se pudo activar el micrófono; estás conectado en modo escucha.');
@@ -1545,14 +1554,14 @@ export function VoiceStage({
           .restartTrack({
             ...(audioSettings.inputDeviceId ? { deviceId: audioSettings.inputDeviceId } : {}),
             echoCancellation: audioSettings.echoCancellation,
-            noiseSuppression: audioSettings.noiseSuppression,
+            noiseSuppression: browserNoiseSuppression(audioSettings),
             autoGainControl: audioSettings.autoGainControl,
             channelCount: audioSettings.stereoMusicMode ? 2 : 1,
             sampleRate: 48000,
           })
           .catch(() => undefined);
       }
-      await syncMicProcessor(localTrack as MicTrack | undefined, audioSettings.rnnoiseEnabled);
+      await syncMicProcessor(localTrack as MicTrack | undefined, audioSettings);
     })();
   }, [audioSettings, connState, nativeMode, micProcessorOn]);
 

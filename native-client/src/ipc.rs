@@ -122,6 +122,11 @@ struct SetAudioSettingsParams {
     #[serde(default)]
     rnnoise_enabled: Option<bool>,
     #[serde(default)]
+    ai_noise_model: Option<crate::audio::AiNoiseModel>,
+    /// «Intensidad» of the AI suppression: attenuation limit in dB (0-100).
+    #[serde(default)]
+    ai_attenuation_db: Option<u8>,
+    #[serde(default)]
     stereo_music_mode: Option<bool>,
     #[serde(default)]
     voice_filters: Option<crate::audio::VoiceFilterSettings>,
@@ -133,6 +138,8 @@ impl From<SetAudioSettingsParams> for AudioSettingsUpdate {
             input_device_id: p.input_device_id,
             output_device_id: p.output_device_id,
             rnnoise_enabled: p.rnnoise_enabled,
+            ai_noise_model: p.ai_noise_model,
+            ai_attenuation_db: p.ai_attenuation_db,
             stereo_music_mode: p.stereo_music_mode,
             voice_filters: p.voice_filters,
         }
@@ -782,11 +789,23 @@ mod tests {
     }
 
     #[test]
+    fn deserializes_ai_noise_model() {
+        let p: SetAudioSettingsParams =
+            serde_json::from_value(json!({ "rnnoise_enabled": true, "ai_noise_model": "deepfilter" })).unwrap();
+        let u: AudioSettingsUpdate = p.into();
+        assert_eq!(u.ai_noise_model, Some(crate::audio::AiNoiseModel::Deepfilter));
+        let p: SetAudioSettingsParams = serde_json::from_value(json!({ "ai_attenuation_db": 22 })).unwrap();
+        let u: AudioSettingsUpdate = p.into();
+        assert_eq!(u.ai_attenuation_db, Some(22));
+    }
+
+    #[test]
     fn deserializes_partial_audio_settings() {
         let p: SetAudioSettingsParams =
             serde_json::from_value(json!({ "rnnoise_enabled": true })).unwrap();
         let u: AudioSettingsUpdate = p.into();
         assert_eq!(u.rnnoise_enabled, Some(true));
+        assert_eq!(u.ai_noise_model, None);
         assert_eq!(u.input_device_id, None);
         assert_eq!(u.stereo_music_mode, None);
         assert_eq!(u.voice_filters, None);

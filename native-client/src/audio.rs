@@ -19,7 +19,7 @@
 //!   told through [`set_device_event_sink`] (see [`EndpointMonitor`]).
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -39,6 +39,8 @@ use crate::mixer::{AudioMixer, StreamingResampler};
 #[path = "aec.rs"]
 pub(crate) mod aec;
 use aec::{AecStats, EchoCanceller};
+#[path = "denoise_dfn.rs"]
+pub(crate) mod denoise_dfn;
 #[path = "voice_filters.rs"]
 pub(crate) mod voice_filters;
 use voice_filters::{VoiceFilterControls, VoiceFilters};
@@ -100,8 +102,15 @@ pub struct RuntimeAudioSettings {
     pub input_device_id: Option<String>,
     #[serde(default)]
     pub output_device_id: Option<String>,
+    /// "Supresión de ruido IA" on (historical name: it used to be RNNoise only).
     #[serde(default)]
     pub rnnoise_enabled: bool,
+    /// Model used when `rnnoise_enabled` is on (default RNNoise for old frontends).
+    #[serde(default)]
+    pub ai_noise_model: AiNoiseModel,
+    /// Attenuation limit of the AI suppression (dB, «Intensidad»); `None` = default.
+    #[serde(default)]
+    pub ai_attenuation_db: Option<u8>,
     /// Capture in stereo and bypass noise suppression (music/instrument mode).
     #[serde(default)]
     pub stereo_music_mode: bool,
@@ -169,7 +178,14 @@ pub struct InputControls {
     peak: AtomicU32,
     /// Voice filter settings, read by the capture callback every frame.
     filters: VoiceFilterControls,
+    /// Attenuation limit of the AI noise suppression (dB, `f32` bits), read every frame.
+    ai_attenuation_db: AtomicU32,
 }
+
+/// Default attenuation limit of the AI noise suppression («Intensidad: media»), dB. Above
+/// ~25 dB DeepFilterNet3 starts to chop the voice while typing (measured in
+/// docs/pruebas-supresion-ruido.md); the voice gate lowers the pauses further.
+pub const DEFAULT_AI_ATTENUATION_DB: f32 = 22.0; // = NOISE_INTENSITY_DB.media (frontend)
 
 /// Upper bound of the microphone input gain (+12 dB).
 pub const MAX_INPUT_GAIN: f32 = 4.0;
@@ -180,6 +196,7 @@ impl Default for InputControls {
             gain: AtomicU32::new(1.0f32.to_bits()),
             peak: AtomicU32::new(0.0f32.to_bits()),
             filters: VoiceFilterControls::default(),
+            ai_attenuation_db: AtomicU32::new(DEFAULT_AI_ATTENUATION_DB.to_bits()),
         }
     }
 }
@@ -207,6 +224,18 @@ impl InputControls {
         self.filters.get()
     }
 
+    /// Sets the AI suppression's attenuation limit (live). `None` restores the default.
+    pub fn set_ai_attenuation_db(&self, db: Option<u8>) {
+        let db = db.map_or(DEFAULT_AI_ATTENUATION_DB, |v| f32::from(v.min(100)));
+        self.ai_attenuation_db.store(db.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Attenuation limit in dB (`DISCORD2_DFN_ATTEN_DB` overrides the setting; ≥ 100 = none).
+    pub fn ai_attenuation_db(&self) -> f32 {
+        denoise_dfn::atten_lim_override()
+            .unwrap_or_else(|| f32::from_bits(self.ai_attenuation_db.load(Ordering::Relaxed)))
+    }
+
     /// Records a block peak (non-negative floats keep their order as bits).
     fn report_peak(&self, peak: f32) {
         if peak.is_finite() && peak > 0.0 {
@@ -225,6 +254,7 @@ pub struct AudioPipeline {
     config: AudioConfig,
     muted: Arc<AtomicBool>,
     rnnoise_enabled: Arc<AtomicBool>,
+    ai_model: Arc<AtomicU8>,
     running: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -236,6 +266,7 @@ struct ThreadParams {
     mixer: Arc<AudioMixer>,
     muted: Arc<AtomicBool>,
     rnnoise_enabled: Arc<AtomicBool>,
+    ai_model: Arc<AtomicU8>,
     running: Arc<AtomicBool>,
     meter: Arc<MicMeter>,
 }
@@ -260,6 +291,8 @@ pub(crate) struct MicMeter {
     noise_floor: AtomicU32,
     /// Echo canceller counters (shared with the canceller of each opened input).
     aec: Arc<AecStats>,
+    /// DeepFilterNet3 worker counters.
+    dfn: Arc<denoise_dfn::DfnStats>,
 }
 
 const RAW_CLIP_LEVEL: u16 = 32_400; // −0.1 dBFS
@@ -292,7 +325,16 @@ impl MicMeter {
     }
 
     /// Logs and resets the counters.
-    fn log_and_reset(&self, input_gain: f32, denoise: bool, agc: bool, aec: bool, filters: VoiceFilterSettings) {
+    fn log_and_reset(
+        &self,
+        input_gain: f32,
+        denoise: bool,
+        model: AiNoiseModel,
+        agc: bool,
+        aec: bool,
+        filters: VoiceFilterSettings,
+    ) {
+        let (dfn_frames, dfn_avg_us, dfn_max_us, dfn_dropped, dfn_lsnr) = self.dfn.take();
         let (echo_reduction, echo_frames) = self.aec.take_echo_reduction();
         let echo_reduction_db = echo_reduction
             .map(|d| format!("{d:.1}"))
@@ -317,7 +359,7 @@ impl MicMeter {
             }
         };
         let gain_avg = if frames > 0 { gain_sum as f64 / frames as f64 / 1000.0 } else { 0.0 };
-        let troubled = raw_clipped > 0 || soft_clipped > 0;
+        let troubled = raw_clipped > 0 || soft_clipped > 0 || dfn_dropped > 0;
         macro_rules! emit {
             ($lvl:ident) => {
                 $lvl!(
@@ -325,6 +367,12 @@ impl MicMeter {
                     raw_clipped,
                     input_gain = format!("{input_gain:.2}"),
                     denoise,
+                    ai_model = ?model,
+                    dfn_frames,
+                    dfn_avg_us = format!("{dfn_avg_us:.0}"),
+                    dfn_max_us,
+                    dfn_dropped,
+                    dfn_lsnr_db = format!("{dfn_lsnr:.1}"),
                     agc,
                     agc_gain_avg = format!("{gain_avg:.2}"),
                     agc_gain_max = format!("{:.2}", gain_max as f64 / 1000.0),
@@ -369,6 +417,7 @@ impl AudioPipeline {
         let config = effective_config(config, &settings);
         let muted = Arc::new(AtomicBool::new(false));
         let rnnoise_enabled = Arc::new(AtomicBool::new(settings.rnnoise_enabled));
+        let ai_model = Arc::new(AtomicU8::new(settings.ai_noise_model.to_u8()));
         let running = Arc::new(AtomicBool::new(true));
 
         let params = ThreadParams {
@@ -378,6 +427,7 @@ impl AudioPipeline {
             mixer,
             muted: Arc::clone(&muted),
             rnnoise_enabled: Arc::clone(&rnnoise_enabled),
+            ai_model: Arc::clone(&ai_model),
             running: Arc::clone(&running),
             meter: Arc::default(),
         };
@@ -397,6 +447,7 @@ impl AudioPipeline {
             config,
             muted,
             rnnoise_enabled,
+            ai_model,
             running,
             worker: Some(worker),
         })
@@ -423,6 +474,14 @@ impl AudioPipeline {
     pub fn set_rnnoise_enabled(&self, enabled: bool) {
         self.rnnoise_enabled.store(enabled, Ordering::Relaxed);
         info!(enabled, "Noise suppression state updated");
+    }
+
+    /// Selects the AI noise suppression model (live).
+    pub fn set_ai_noise_model(&self, model: AiNoiseModel) {
+        let prev = self.ai_model.swap(model.to_u8(), Ordering::Relaxed);
+        if prev != model.to_u8() {
+            info!(?model, "AI noise suppression model updated");
+        }
     }
 
     /// Signals the audio thread to stop and waits for it to exit cleanly.
@@ -583,6 +642,7 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
             params.meter.log_and_reset(
                 params.mixer.input_controls().gain(),
                 params.rnnoise_enabled.load(Ordering::Relaxed) && params.config.channels == 1,
+                AiNoiseModel::from_u8(params.ai_model.load(Ordering::Relaxed)),
                 agc_on && params.config.channels == 1,
                 aec_on,
                 params.mixer.input_controls().voice_filters(),
@@ -1301,6 +1361,11 @@ fn open_input_stream(
     let agc_enabled = !params.settings.stereo_music_mode && agc_allowed_by_env();
     let aec_enabled = input_aec_enabled(params);
     info!(agc_enabled, aec_enabled, "Microphone speech AGC and echo cancellation");
+    if params.settings.stereo_music_mode {
+        // Not a bug: music mode sends the microphone untouched (logs show
+        // `denoise=false agc=false aec=false`). Users who complain about noise often have it on.
+        warn!("Music mode (stereo): the microphone is sent without noise suppression, echo cancellation or AGC");
+    }
     let make_processor = || {
         let mut processor = CaptureProcessor::new(
             &params.config,
@@ -1312,7 +1377,9 @@ fn open_input_stream(
             agc_enabled,
             params.mixer.input_controls(),
         );
-        processor.meter = Some(Arc::clone(&params.meter));
+        processor.set_meter(Arc::clone(&params.meter));
+        processor.set_ai_model_handle(Arc::clone(&params.ai_model));
+        processor.enable_deepfilter(Arc::clone(&params.meter.dfn));
         // The APM also runs without AEC (env opt-out) for its noise suppression.
         let speech = !params.settings.stereo_music_mode
             && aec::aec_supported(params.config.sample_rate, params.config.channels);
@@ -1321,8 +1388,14 @@ fn open_input_stream(
                 Arc::clone(&params.mixer),
                 Arc::clone(&params.meter.aec),
                 aec_enabled,
-                params.mixer.input_controls().voice_filters().noise_suppression
-                    && !params.rnnoise_enabled.load(Ordering::Relaxed),
+                denoise_plan(
+                    params.mixer.input_controls().voice_filters().noise_suppression,
+                    params.rnnoise_enabled.load(Ordering::Relaxed),
+                    AiNoiseModel::from_u8(params.ai_model.load(Ordering::Relaxed)),
+                    true,
+                    denoise_override(),
+                )
+                .webrtc_ns,
             )
         });
         processor
@@ -1465,6 +1538,8 @@ const AGC_SILENCE_DECAY_COEFF: f32 = 0.004;
 const AGC_SPEECH_SNR: f32 = 3.16;
 /// The boost never lifts the background above this level (same as the gate, −55 dBFS).
 const AGC_MAX_BOOSTED_NOISE_RMS: f32 = AGC_NOISE_GATE_RMS;
+/// Below this denoiser speech probability a frame counts as noise for the AGC.
+const AGC_VAD_MIN: f32 = 0.3;
 /// Background estimate: minimum frame RMS over the last 15 × 10 frames (≈ 1.5 s),
 /// short enough to follow a fan turning on, long enough to span pauses between words.
 const AGC_FLOOR_BLOCK_FRAMES: u32 = 10;
@@ -1545,6 +1620,13 @@ impl SpeechAgc {
 
     /// Processes one frame in place.
     pub(crate) fn process(&mut self, frame: &mut [i16]) {
+        self.process_with_vad(frame, None);
+    }
+
+    /// Like [`SpeechAgc::process`], with the denoiser's speech probability: a frame the
+    /// denoiser calls noise is never boosted (otherwise the AGC raised the suppressor's
+    /// residue between syllables by up to +15 dB: "breathing" background, musical noise).
+    pub(crate) fn process_with_vad(&mut self, frame: &mut [i16], vad: Option<f32>) {
         if frame.is_empty() {
             return;
         }
@@ -1562,7 +1644,10 @@ impl SpeechAgc {
         let floor = self.update_noise_floor(rms);
         // Highest gain that keeps the background under the gate.
         let max_gain = (AGC_MAX_BOOSTED_NOISE_RMS / floor.max(1e-6)).clamp(1.0, AGC_MAX_GAIN);
-        let speech = rms.is_finite() && rms >= AGC_NOISE_GATE_RMS && rms >= floor * AGC_SPEECH_SNR;
+        let speech = rms.is_finite()
+            && rms >= AGC_NOISE_GATE_RMS
+            && rms >= floor * AGC_SPEECH_SNR
+            && vad.map_or(true, |p| p >= AGC_VAD_MIN);
 
         let prev = if self.gain.is_finite() { self.gain } else { 1.0 };
         let mut next = if !speech {
@@ -1631,11 +1716,23 @@ pub(crate) fn soft_limit(x: f32) -> f32 {
     y.copysign(x)
 }
 
+/// Linear gain of an attenuation limit in dB (`≥ 100` = no limit).
+pub(crate) fn atten_limit_gain(db: f32) -> f32 {
+    if !db.is_finite() || db >= 100.0 {
+        0.0
+    } else {
+        10f32.powf(-db.max(0.0) / 20.0)
+    }
+}
+
 /// `nnnoiseless` wrapper that regroups arbitrary chunks into 480-sample frames.
 struct Denoiser {
     state: Box<DenoiseState<'static>>,
     pending: Vec<f32>,
     frame_out: Vec<f32>,
+    /// Previous input frame: RNNoise's output lags its input by exactly one frame, so this
+    /// is the original aligned with the output, mixed back for the attenuation limit.
+    previous: Vec<f32>,
 }
 
 impl Denoiser {
@@ -1644,24 +1741,26 @@ impl Denoiser {
             state: DenoiseState::new(),
             pending: Vec::with_capacity(RNNOISE_FRAME_SIZE),
             frame_out: vec![0.0; RNNOISE_FRAME_SIZE],
+            previous: vec![0.0; RNNOISE_FRAME_SIZE],
         }
     }
 
     /// Denoises `input` (48 kHz mono), appending complete frames to `out`.
     /// Leftover samples (< 480) stay pending until the next call. Returns RNNoise's voice
-    /// probability of the last complete frame, if any.
-    fn process(&mut self, input: &[i16], out: &mut Vec<i16>) -> Option<f32> {
+    /// probability of the last complete frame, if any. `limit`: linear gain of the
+    /// attenuation limit ([`atten_limit_gain`]); nothing is lowered further than that.
+    fn process(&mut self, input: &[i16], out: &mut Vec<i16>, limit: f32) -> Option<f32> {
         let mut vad = None;
         for &s in input {
             // nnnoiseless expects f32 samples in i16 range.
             self.pending.push(s as f32);
             if self.pending.len() == RNNOISE_FRAME_SIZE {
                 vad = Some(self.state.process_frame(&mut self.frame_out, &self.pending));
-                out.extend(
-                    self.frame_out
-                        .iter()
-                        .map(|&v| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16),
-                );
+                out.extend(self.frame_out.iter().zip(&self.previous).map(|(&v, &dry)| {
+                    let v = v + limit * (dry - v);
+                    v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16
+                }));
+                std::mem::swap(&mut self.previous, &mut self.pending);
                 self.pending.clear();
             }
         }
@@ -1678,28 +1777,238 @@ impl Denoiser {
     }
 }
 
+/// Last stage of the capture chain, after noise suppression: voice filters, speech AGC,
+/// gate, meter and hand-off to LiveKit. Runs in the cpal callback, or in the
+/// DeepFilterNet worker (which owns its own copy, see [`denoise_dfn`]).
+pub(crate) struct CaptureTail {
+    agc: Option<SpeechAgc>,
+    input: Arc<InputControls>,
+    meter: Option<Arc<MicMeter>>,
+    /// High-pass, clarity and noise gate (speech mode).
+    filters: Option<VoiceFilters>,
+    pcm_tx: mpsc::Sender<Vec<i16>>,
+    dropped_frames: u64,
+}
+
+impl CaptureTail {
+    fn new(
+        agc: bool,
+        speech: bool,
+        input: Arc<InputControls>,
+        meter: Option<Arc<MicMeter>>,
+        pcm_tx: mpsc::Sender<Vec<i16>>,
+    ) -> Self {
+        Self {
+            agc: agc.then(SpeechAgc::new),
+            input,
+            meter,
+            filters: speech.then(VoiceFilters::new),
+            pcm_tx,
+            dropped_frames: 0,
+        }
+    }
+
+    /// Same configuration, fresh state (for the DeepFilterNet worker).
+    fn fresh_copy(&self) -> Self {
+        Self::new(
+            self.agc.is_some(),
+            self.filters.is_some(),
+            Arc::clone(&self.input),
+            self.meter.clone(),
+            self.pcm_tx.clone(),
+        )
+    }
+
+    /// Processes and sends one 10 ms frame. `vad`: speech probability of the denoiser.
+    pub(crate) fn emit(&mut self, mut frame: Vec<i16>, muted: bool, vad: Option<f32>) {
+        // T12: muted frames are zeros and the publication is muted: no AGC/filters.
+        if !muted {
+            let filters = self.input.voice_filters();
+            if let Some(f) = self.filters.as_mut() {
+                f.pre_agc(&mut frame, filters);
+            }
+            if let Some(agc) = self.agc.as_mut() {
+                agc.process_with_vad(&mut frame, vad);
+            }
+            if let Some(f) = self.filters.as_mut() {
+                f.post_agc(&mut frame, filters, vad);
+            }
+        }
+        if let Some(meter) = &self.meter {
+            meter.observe_sent(&frame, self.agc.as_ref());
+        }
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.pcm_tx.try_send(frame) {
+            self.dropped_frames += 1;
+            if self.dropped_frames % DROP_WARN_INTERVAL == 1 {
+                warn!(
+                    dropped = self.dropped_frames,
+                    "Audio PCM channel full; dropping 10ms frames to preserve low latency"
+                );
+            }
+        }
+    }
+}
+
+/// AI noise suppression model used when "Supresión de ruido IA" is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiNoiseModel {
+    /// nnnoiseless (RNNoise, 2018 model): ~10 ms, almost free; default for old frontends.
+    #[default]
+    Rnnoise,
+    /// DeepFilterNet3: much better on non-stationary noise; 40 ms, ~1-3 ms CPU per frame.
+    Deepfilter,
+}
+
+impl AiNoiseModel {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Rnnoise => 0,
+            Self::Deepfilter => 1,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        if v == 1 {
+            Self::Deepfilter
+        } else {
+            Self::Rnnoise
+        }
+    }
+}
+
+/// `DISCORD2_DENOISE` override for A/B tests: `off` (no noise suppression at all),
+/// `webrtc` (standard only), `rnnoise`, `dfn`/`deepfilter`. Unset: the user's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DenoiseOverride {
+    Off,
+    Webrtc,
+    Ai(AiNoiseModel),
+}
+
+pub(crate) const DENOISE_ENV: &str = "DISCORD2_DENOISE";
+
+fn parse_denoise_override(v: &str) -> Option<DenoiseOverride> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "0" => Some(DenoiseOverride::Off),
+        "webrtc" | "standard" | "estandar" => Some(DenoiseOverride::Webrtc),
+        "rnnoise" => Some(DenoiseOverride::Ai(AiNoiseModel::Rnnoise)),
+        "dfn" | "deepfilter" | "deepfilternet" => Some(DenoiseOverride::Ai(AiNoiseModel::Deepfilter)),
+        _ => None,
+    }
+}
+
+pub(crate) fn denoise_override() -> Option<DenoiseOverride> {
+    static CACHE: std::sync::OnceLock<Option<DenoiseOverride>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let v = std::env::var(DENOISE_ENV).ok()?;
+        let parsed = parse_denoise_override(&v);
+        match parsed {
+            Some(o) => info!(?o, "Noise suppression forced by {DENOISE_ENV}"),
+            None => warn!(value = %v, "Ignoring unknown {DENOISE_ENV} value"),
+        }
+        parsed
+    })
+}
+
+/// Which suppressor runs for a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DenoisePlan {
+    /// WebRTC NS inside the APM.
+    webrtc_ns: bool,
+    /// AI model (if any).
+    ai: Option<AiNoiseModel>,
+}
+
+fn denoise_plan(
+    ns_setting: bool,
+    ai_setting: bool,
+    model: AiNoiseModel,
+    ai_capable: bool,
+    forced: Option<DenoiseOverride>,
+) -> DenoisePlan {
+    let (ns, ai) = match forced {
+        Some(DenoiseOverride::Off) => (false, None),
+        Some(DenoiseOverride::Webrtc) => (true, None),
+        Some(DenoiseOverride::Ai(m)) => (false, Some(m)),
+        None => (ns_setting, ai_setting.then_some(model)),
+    };
+    let ai = ai.filter(|_| ai_capable);
+    // WebRTC NS unless an AI model replaces it (both would over-process).
+    DenoisePlan { webrtc_ns: ns && ai.is_none(), ai }
+}
+
+/// 4th-order Butterworth low-pass (two biquads) at 48 kHz mono, used after upsampling a
+/// microphone that does not offer 48 kHz (Bluetooth HFP at 16 kHz, 8/22/32 kHz USB): the
+/// linear resampler leaves spectral images above the original Nyquist that sound metallic
+/// and that the noise suppressors mistake for noise (or speech).
+#[derive(Debug, Clone)]
+struct AntiImageFilter {
+    stages: [(f32, f32, f32, f32, f32, f32, f32); 2],
+}
+
+impl AntiImageFilter {
+    /// `None` when no filter is needed (device rate ≥ 44.1 kHz: images are inaudible).
+    fn for_rates(device_rate: u32, target_rate: u32) -> Option<Self> {
+        if device_rate >= 44_100 || device_rate >= target_rate || target_rate == 0 {
+            return None;
+        }
+        let fc = 0.42 * device_rate as f64;
+        let w = 2.0 * std::f64::consts::PI * fc / target_rate as f64;
+        let (cos, sin) = (w.cos(), w.sin());
+        // Butterworth 4th order: Q of the two sections.
+        let qs = [0.541_196_1, 1.306_563];
+        let mut stages = [(0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); 2];
+        for (st, q) in stages.iter_mut().zip(qs) {
+            let alpha = sin / (2.0 * q);
+            let a0 = 1.0 + alpha;
+            let b0 = (1.0 - cos) / 2.0 / a0;
+            let b1 = (1.0 - cos) / a0;
+            let a1 = -2.0 * cos / a0;
+            let a2 = (1.0 - alpha) / a0;
+            *st = (b0 as f32, b1 as f32, b0 as f32, a1 as f32, a2 as f32, 0.0, 0.0);
+        }
+        Some(Self { stages })
+    }
+
+    fn process(&mut self, samples: &mut [i16]) {
+        for s in samples.iter_mut() {
+            let mut x = *s as f32;
+            for (b0, b1, b2, a1, a2, z1, z2) in self.stages.iter_mut() {
+                let y = *b0 * x + *z1;
+                *z1 = *b1 * x - *a1 * y + *z2;
+                *z2 = *b2 * x - *a2 * y;
+                x = y;
+            }
+            *s = x.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
+    }
+}
+
 /// All state owned by the input callback.
 struct CaptureProcessor {
     resampler: StreamingResampler,
+    anti_image: Option<AntiImageFilter>,
     denoiser: Option<Denoiser>,
+    /// "Supresión de ruido IA" on/off, and which model.
     rnnoise_enabled: Arc<AtomicBool>,
+    ai_model: Arc<AtomicU8>,
     muted: Arc<AtomicBool>,
     frame_len: usize,
     converted: Vec<i16>,
     resampled: Vec<i16>,
     staged: Vec<i16>,
-    pcm_tx: mpsc::Sender<Vec<i16>>,
-    dropped_frames: u64,
-    agc: Option<SpeechAgc>,
+    tail: CaptureTail,
     input: Arc<InputControls>,
-    meter: Option<Arc<MicMeter>>,
     /// Echo canceller (speech mode), first stage after resampling.
     aec: Option<EchoCanceller>,
     aec_out: Vec<i16>,
-    /// High-pass, clarity and noise gate (speech mode).
-    filters: Option<VoiceFilters>,
     /// RNNoise voice probability of the latest frame (`None` while it is off).
     vad: Option<f32>,
+    /// DeepFilterNet3 worker (speech mode, spawned by [`CaptureProcessor::enable_deepfilter`]).
+    dfn: Option<denoise_dfn::DfnWorker>,
+    /// Frames currently going through the worker (for the switch log).
+    dfn_active: bool,
 }
 
 impl CaptureProcessor {
@@ -1729,23 +2038,54 @@ impl CaptureProcessor {
                 target.sample_rate,
                 target.channels,
             ),
+            anti_image: if target.channels == 1 {
+                AntiImageFilter::for_rates(device_rate, target.sample_rate)
+            } else {
+                None
+            },
             denoiser: denoise_capable.then(Denoiser::new),
             rnnoise_enabled,
+            ai_model: Arc::new(AtomicU8::new(AiNoiseModel::default().to_u8())),
             muted,
             frame_len,
             converted: Vec::with_capacity(frame_len * 4),
             resampled: Vec::with_capacity(frame_len * 4),
             staged: Vec::with_capacity(frame_len * 4),
-            pcm_tx,
-            dropped_frames: 0,
             // AGC targets speech: only for mono capture (stereo = music mode).
-            agc: (agc_enabled && target.channels == 1).then(SpeechAgc::new),
+            tail: CaptureTail::new(
+                agc_enabled && target.channels == 1,
+                denoise_capable,
+                Arc::clone(&input),
+                None,
+                pcm_tx,
+            ),
             input,
-            meter: None,
             aec: None,
             aec_out: Vec::with_capacity(frame_len * 4),
-            filters: denoise_capable.then(VoiceFilters::new),
             vad: None,
+            dfn: None,
+            dfn_active: false,
+        }
+    }
+
+    fn set_meter(&mut self, meter: Arc<MicMeter>) {
+        self.tail.meter = Some(meter);
+    }
+
+    /// Shares the pipeline's AI model selection.
+    fn set_ai_model_handle(&mut self, model: Arc<AtomicU8>) {
+        self.ai_model = model;
+    }
+
+    /// Spawns the DeepFilterNet3 worker (idle until selected). Call after `set_meter`,
+    /// outside the callback. No-op outside speech mode.
+    fn enable_deepfilter(&mut self, stats: Arc<denoise_dfn::DfnStats>) {
+        if self.denoiser.is_none() || self.dfn.is_some() {
+            return;
+        }
+        match denoise_dfn::DfnWorker::spawn(self.tail.fresh_copy(), stats) {
+            Ok(w) => self.dfn = Some(w),
+            Err(err) => warn!(error = %err, "Could not start the DeepFilterNet3 worker"),
         }
     }
 
@@ -1767,23 +2107,49 @@ impl CaptureProcessor {
         self.converted = converted;
     }
 
+    fn plan(&self) -> DenoisePlan {
+        denoise_plan(
+            self.input.voice_filters().noise_suppression,
+            self.rnnoise_enabled.load(Ordering::Relaxed),
+            AiNoiseModel::from_u8(self.ai_model.load(Ordering::Relaxed)),
+            self.denoiser.is_some(),
+            denoise_override(),
+        )
+    }
+
     fn process_i16(&mut self, data: &[i16]) {
-        if let Some(meter) = &self.meter {
+        if let Some(meter) = &self.tail.meter {
             meter.observe_raw(data);
         }
         self.resampled.clear();
         self.resampler.process(data, &mut self.resampled);
-        let filters = self.input.voice_filters();
-        let rnnoise_on = self.rnnoise_enabled.load(Ordering::Relaxed) && self.denoiser.is_some();
+        if let Some(f) = self.anti_image.as_mut() {
+            f.process(&mut self.resampled);
+        }
+        let plan = self.plan();
         if let Some(aec) = self.aec.as_mut() {
-            // WebRTC noise suppression unless RNNoise replaces it (both would over-process).
-            aec.set_noise_suppression(filters.noise_suppression && !rnnoise_on);
+            aec.set_noise_suppression(plan.webrtc_ns);
             // Runs even while muted so it stays converged; emits whole 10 ms frames.
             self.aec_out.clear();
             aec.process(&self.resampled, &mut self.aec_out);
             std::mem::swap(&mut self.resampled, &mut self.aec_out);
         }
         apply_input_gain(&mut self.resampled, &self.input);
+
+        // DeepFilterNet3 when selected and loaded; RNNoise meanwhile (and as fallback).
+        let want_dfn = plan.ai == Some(AiNoiseModel::Deepfilter);
+        let use_dfn = match self.dfn.as_mut() {
+            Some(w) if want_dfn && !w.has_failed() => {
+                w.warmup();
+                w.is_ready()
+            }
+            _ => false,
+        };
+        if use_dfn != self.dfn_active {
+            self.dfn_active = use_dfn;
+            info!(deepfilter = use_dfn, "Microphone AI noise suppression model switched");
+        }
+        let rnnoise_on = plan.ai.is_some() && !use_dfn;
 
         let muted = self.muted.load(Ordering::Relaxed);
         if muted {
@@ -1796,7 +2162,8 @@ impl CaptureProcessor {
         } else {
             match self.denoiser.as_mut() {
                 Some(d) if rnnoise_on => {
-                    if let Some(v) = d.process(&self.resampled, &mut self.staged) {
+                    let limit = atten_limit_gain(self.input.ai_attenuation_db());
+                    if let Some(v) = d.process(&self.resampled, &mut self.staged, limit) {
                         self.vad = Some(v);
                     }
                 }
@@ -1810,31 +2177,15 @@ impl CaptureProcessor {
         }
 
         while self.staged.len() >= self.frame_len {
-            let mut frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
-            // T12: muted frames are zeros and the publication is muted: no AGC/filters.
-            if !muted {
-                if let Some(f) = self.filters.as_mut() {
-                    f.pre_agc(&mut frame, filters);
-                }
-                if let Some(agc) = self.agc.as_mut() {
-                    agc.process(&mut frame);
-                }
-                if let Some(f) = self.filters.as_mut() {
-                    f.post_agc(&mut frame, filters, self.vad);
+            let frame: Vec<i16> = self.staged.drain(..self.frame_len).collect();
+            if use_dfn {
+                if let Some(w) = self.dfn.as_mut() {
+                    // Dropped when the worker is behind (counted in its stats).
+                    w.submit(frame, muted);
+                    continue;
                 }
             }
-            if let Some(meter) = &self.meter {
-                meter.observe_sent(&frame, self.agc.as_ref());
-            }
-            if let Err(mpsc::error::TrySendError::Full(_)) = self.pcm_tx.try_send(frame) {
-                self.dropped_frames += 1;
-                if self.dropped_frames % DROP_WARN_INTERVAL == 1 {
-                    warn!(
-                        dropped = self.dropped_frames,
-                        "Audio PCM channel full; dropping 10ms frames to preserve low latency"
-                    );
-                }
-            }
+            self.tail.emit(frame, muted, self.vad);
         }
     }
 }
@@ -2268,7 +2619,7 @@ mod tests {
                 true,
                 Arc::new(InputControls::default()),
             );
-        assert!(p.agc.is_some());
+        assert!(p.tail.agc.is_some());
         for n in 0..201 {
             p.process_i16(&speech_frame(0.02, n));
         }
@@ -2291,7 +2642,7 @@ mod tests {
             true,
             Arc::new(InputControls::default()),
         );
-        assert!(p.agc.is_none(), "music mode must bypass AGC");
+        assert!(p.tail.agc.is_none(), "music mode must bypass AGC");
     }
 
     #[test]
@@ -2370,12 +2721,49 @@ mod tests {
     fn denoiser_regroups_into_480_sample_frames() {
         let mut d = Denoiser::new();
         let mut out = Vec::new();
-        d.process(&[100; 1000], &mut out);
+        d.process(&[100; 1000], &mut out, 0.0);
         assert_eq!(out.len(), 960);
         assert_eq!(d.pending.len(), 40);
         d.flush_raw(&mut out);
         assert_eq!(out.len(), 1000);
         assert!(d.pending.is_empty());
+    }
+
+    #[test]
+    fn rnnoise_attenuation_limit_mixes_back_the_aligned_original() {
+        let mut seed = 5u32;
+        let input: Vec<i16> = (0..50).flat_map(|_| noise_frame(0.05, &mut seed)).collect();
+        let run = |db: f32| {
+            let mut d = Denoiser::new();
+            let mut out = Vec::new();
+            d.process(&input, &mut out, atten_limit_gain(db));
+            out
+        };
+        let bare = run(100.0);
+        // 0 dB: the original, one frame (RNNoise's delay) late.
+        let none = run(0.0);
+        assert_eq!(&none[480..], &input[..input.len() - 480]);
+        // 12 dB: RNNoise + 25 % of the difference to the original.
+        let g = atten_limit_gain(12.0);
+        assert!((g - 0.251).abs() < 0.001);
+        let mixed = run(12.0);
+        for i in (480..input.len()).step_by(37) {
+            let want = bare[i] as f32 + g * (input[i - 480] as f32 - bare[i] as f32);
+            assert!((mixed[i] as f32 - want).abs() <= 1.5, "sample {i}: {} vs {want}", mixed[i]);
+        }
+        assert_eq!(atten_limit_gain(100.0), 0.0);
+    }
+
+    #[test]
+    fn ai_attenuation_setting_is_live_and_defaults() {
+        let c = InputControls::default();
+        assert_eq!(c.ai_attenuation_db(), DEFAULT_AI_ATTENUATION_DB);
+        c.set_ai_attenuation_db(Some(12));
+        assert_eq!(c.ai_attenuation_db(), 12.0);
+        c.set_ai_attenuation_db(Some(250));
+        assert_eq!(c.ai_attenuation_db(), 100.0);
+        c.set_ai_attenuation_db(None);
+        assert_eq!(c.ai_attenuation_db(), DEFAULT_AI_ATTENUATION_DB);
     }
 
     #[test]
@@ -2791,5 +3179,382 @@ mod tests {
         assert!(s.rnnoise_enabled);
         assert!(s.input_device_id.is_none());
         assert!(!s.stereo_music_mode);
+    }
+
+    #[test]
+    fn denoise_plan_picks_one_suppressor() {
+        use AiNoiseModel::*;
+        // Standard only.
+        assert_eq!(denoise_plan(true, false, Deepfilter, true, None), DenoisePlan { webrtc_ns: true, ai: None });
+        // AI replaces WebRTC NS.
+        assert_eq!(denoise_plan(true, true, Deepfilter, true, None), DenoisePlan { webrtc_ns: false, ai: Some(Deepfilter) });
+        assert_eq!(denoise_plan(false, true, Rnnoise, true, None), DenoisePlan { webrtc_ns: false, ai: Some(Rnnoise) });
+        // Music mode (not capable): back to the standard setting.
+        assert_eq!(denoise_plan(true, true, Deepfilter, false, None), DenoisePlan { webrtc_ns: true, ai: None });
+        // Environment override wins.
+        assert_eq!(
+            denoise_plan(true, true, Deepfilter, true, Some(DenoiseOverride::Off)),
+            DenoisePlan { webrtc_ns: false, ai: None }
+        );
+        assert_eq!(
+            denoise_plan(false, false, Rnnoise, true, Some(DenoiseOverride::Ai(Deepfilter))),
+            DenoisePlan { webrtc_ns: false, ai: Some(Deepfilter) }
+        );
+        assert_eq!(
+            denoise_plan(false, true, Rnnoise, true, Some(DenoiseOverride::Webrtc)),
+            DenoisePlan { webrtc_ns: true, ai: None }
+        );
+    }
+
+    #[test]
+    fn parses_denoise_override() {
+        assert_eq!(parse_denoise_override("DFN"), Some(DenoiseOverride::Ai(AiNoiseModel::Deepfilter)));
+        assert_eq!(parse_denoise_override(" rnnoise "), Some(DenoiseOverride::Ai(AiNoiseModel::Rnnoise)));
+        assert_eq!(parse_denoise_override("off"), Some(DenoiseOverride::Off));
+        assert_eq!(parse_denoise_override("webrtc"), Some(DenoiseOverride::Webrtc));
+        assert_eq!(parse_denoise_override("krisp"), None);
+    }
+
+    #[test]
+    fn ai_noise_model_serde_and_default() {
+        let s: RuntimeAudioSettings =
+            serde_json::from_str(r#"{"rnnoise_enabled":true,"ai_noise_model":"deepfilter"}"#).unwrap();
+        assert_eq!(s.ai_noise_model, AiNoiseModel::Deepfilter);
+        let s: RuntimeAudioSettings = serde_json::from_str(r#"{"rnnoise_enabled":true}"#).unwrap();
+        assert_eq!(s.ai_noise_model, AiNoiseModel::Rnnoise, "old frontends keep RNNoise");
+        assert_eq!(AiNoiseModel::from_u8(AiNoiseModel::Deepfilter.to_u8()), AiNoiseModel::Deepfilter);
+    }
+
+    #[test]
+    fn agc_does_not_boost_what_the_denoiser_calls_noise() {
+        let mut with_vad = SpeechAgc::new();
+        let mut without = SpeechAgc::new();
+        for n in 0..200 {
+            let mut a = speech_frame(0.02, n);
+            let mut b = a.clone();
+            with_vad.process_with_vad(&mut a, Some(0.05));
+            without.process(&mut b);
+        }
+        assert!(without.gain() > 2.0, "quiet speech is boosted: {}", without.gain());
+        assert!((with_vad.gain() - 1.0).abs() < 1e-3, "residue not boosted: {}", with_vad.gain());
+        // A confident VAD behaves like no VAD.
+        let mut confident = SpeechAgc::new();
+        for n in 0..200 {
+            confident.process_with_vad(&mut speech_frame(0.02, n), Some(0.9));
+        }
+        assert!((confident.gain() - without.gain()).abs() < 1e-3);
+    }
+
+    fn tone_rms_after_upsampling(freq: f32, device_rate: u32) -> f32 {
+        let (mut p, _, _, mut rx) = processor(AudioConfig::default(), device_rate, 1, false);
+        let chunk = (device_rate / 100) as usize;
+        for c in 0..60 {
+            let block: Vec<i16> = (0..chunk)
+                .map(|i| {
+                    let t = (c * chunk + i) as f32 / device_rate as f32;
+                    (0.5 * (2.0 * std::f32::consts::PI * freq * t).sin() * 32767.0) as i16
+                })
+                .collect();
+            p.process_i16(&block);
+        }
+        let frames = drain(&mut rx);
+        let tail: Vec<i16> = frames[20..].concat();
+        rms(&tail)
+    }
+
+    /// Energy of `frame` around `freq` (Goertzel), normalised.
+    fn band_power(samples: &[i16], freq: f32) -> f32 {
+        let k = 2.0 * (2.0 * std::f32::consts::PI * freq / 48_000.0).cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for &x in samples {
+            let s0 = x as f32 / 32768.0 + k * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - k * s1 * s2) / samples.len() as f32
+    }
+
+    #[test]
+    fn upsampled_bluetooth_mic_has_no_spectral_images() {
+        assert!(AntiImageFilter::for_rates(48_000, 48_000).is_none());
+        assert!(AntiImageFilter::for_rates(44_100, 48_000).is_none());
+        assert!(AntiImageFilter::for_rates(16_000, 48_000).is_some());
+        // Speech band passes (≈ unity).
+        let pass = tone_rms_after_upsampling(1_000.0, 16_000);
+        assert!(pass > 0.30 && pass < 0.40, "1 kHz rms {pass}");
+        // A 5 kHz tone at 16 kHz images to 11 kHz (16k − 5k) with linear interpolation.
+        let (mut p, _, _, mut rx) = processor(AudioConfig::default(), 16_000, 1, false);
+        for c in 0..60 {
+            let block: Vec<i16> = (0..160)
+                .map(|i| {
+                    let t = (c * 160 + i) as f32 / 16_000.0;
+                    (0.5 * (2.0 * std::f32::consts::PI * 5_000.0 * t).sin() * 32767.0) as i16
+                })
+                .collect();
+            p.process_i16(&block);
+        }
+        let out: Vec<i16> = drain(&mut rx)[20..].concat();
+        let image = band_power(&out, 11_000.0);
+        let tone = band_power(&out, 5_000.0);
+        assert!(image < tone * 0.01, "image {image} vs tone {tone} (≥ 20 dB down)");
+    }
+
+    #[test]
+    fn deepfilter_suppresses_steady_noise() {
+        let mut df = denoise_dfn::DeepFilter::new(100.0).expect("model loads");
+        let mut seed = 7u32;
+        let mut out_tail = Vec::new();
+        let mut in_tail = Vec::new();
+        for n in 0..150 {
+            let mut f = noise_frame(0.03, &mut seed);
+            if n >= 100 {
+                in_tail.extend_from_slice(&f);
+            }
+            let lsnr = df.process(&mut f).unwrap();
+            assert!(lsnr.is_finite());
+            if n >= 100 {
+                out_tail.extend_from_slice(&f);
+            }
+        }
+        let (rin, rout) = (rms(&in_tail), rms(&out_tail));
+        assert!(rout < rin * 0.1, "noise {rin} → {rout} (≥ 20 dB)");
+        assert_eq!(denoise_dfn::lsnr_to_vad(-15.0), 0.0);
+        assert_eq!(denoise_dfn::lsnr_to_vad(35.0), 1.0);
+    }
+
+    #[test]
+    fn capture_switches_to_deepfilter_worker_and_keeps_frames() {
+        let (mut p, _m, rn, mut rx) = processor(AudioConfig::default(), 48_000, 1, true);
+        let model = Arc::new(AtomicU8::new(AiNoiseModel::Deepfilter.to_u8()));
+        p.set_ai_model_handle(Arc::clone(&model));
+        let stats = Arc::new(denoise_dfn::DfnStats::default());
+        p.enable_deepfilter(Arc::clone(&stats));
+        assert!(rn.load(Ordering::Relaxed));
+        let mut seed = 3u32;
+        let mut total = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        // Feed in real time-ish until the worker took over and produced frames.
+        while stats.frames.load(Ordering::Relaxed) < 20 && Instant::now() < deadline {
+            p.process_i16(&noise_frame(0.02, &mut seed));
+            total += drain(&mut rx).len();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(p.dfn_active, "worker in use");
+        assert!(stats.frames.load(Ordering::Relaxed) >= 20);
+        // Back to RNNoise: inline again.
+        model.store(AiNoiseModel::Rnnoise.to_u8(), Ordering::Relaxed);
+        p.process_i16(&noise_frame(0.02, &mut seed));
+        assert!(!p.dfn_active);
+        std::thread::sleep(Duration::from_millis(200));
+        total += drain(&mut rx).len();
+        assert!(total > 20, "frames reached LiveKit: {total}");
+    }
+
+    /// Cost of DeepFilterNet3 per 10 ms frame. Run in release:
+    /// `cargo test --release -- --ignored deepfilter_cost_per_frame --nocapture`.
+    #[test]
+    #[ignore]
+    fn deepfilter_cost_per_frame() {
+        let t0 = Instant::now();
+        let mut df = denoise_dfn::DeepFilter::new(DEFAULT_AI_ATTENUATION_DB).unwrap();
+        let load = t0.elapsed();
+        let mut rn = Denoiser::new();
+        let mut seed = 11u32;
+        let frames: Vec<Vec<i16>> = (0..1000).map(|_| noise_frame(0.03, &mut seed)).collect();
+        let mut out = Vec::new();
+        let t = Instant::now();
+        for f in &frames {
+            out.clear();
+            rn.process(f, &mut out, 0.0);
+        }
+        let rn_us = t.elapsed().as_secs_f64() * 1e6 / frames.len() as f64;
+        let mut times = Vec::with_capacity(frames.len());
+        for f in &frames {
+            let mut f = f.clone();
+            let t = Instant::now();
+            df.process(&mut f).unwrap();
+            times.push(t.elapsed().as_secs_f64() * 1e6);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let avg = times.iter().sum::<f64>() / times.len() as f64;
+        println!(
+            "DFN3 load {:.0} ms | per 10 ms frame: avg {:.0} µs, p50 {:.0}, p99 {:.0}, max {:.0} ({:.1} % of one core) | RNNoise avg {:.0} µs",
+            load.as_secs_f64() * 1e3,
+            avg,
+            times[times.len() / 2],
+            times[times.len() * 99 / 100],
+            times[times.len() - 1],
+            avg / 100.0,
+            rn_us
+        );
+    }
+
+    /// Algorithmic delay of each suppressor, from the cross-correlation of a voiced
+    /// (harmonic, syllable-modulated) test signal with the output.
+    #[test]
+    #[ignore]
+    fn denoiser_delay() {
+        let n = 48_000 * 2;
+        let signal: Vec<i16> = (0..n)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                let env = (0.5 - 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).cos()).powi(2);
+                let f0 = 140.0 + 20.0 * (2.0 * std::f32::consts::PI * 1.3 * t).sin();
+                let v: f32 = (1..12).map(|h| (2.0 * std::f32::consts::PI * f0 * h as f32 * t).sin() / h as f32).sum();
+                (0.25 * env * v * 32767.0).clamp(-32767.0, 32767.0) as i16
+            })
+            .collect();
+        let delay_of = |out: &[i16]| -> (usize, f64) {
+            let mut best = (0usize, f64::MIN);
+            for lag in 0..4_000 {
+                let c: f64 = (24_000..n - 4_000).map(|i| signal[i] as f64 * out[i + lag] as f64).sum();
+                if c > best.1 {
+                    best = (lag, c);
+                }
+            }
+            best
+        };
+        let mut df = denoise_dfn::DeepFilter::new(100.0).unwrap();
+        let mut out_df = Vec::with_capacity(n);
+        for chunk in signal.chunks(480) {
+            let mut f = chunk.to_vec();
+            df.process(&mut f).unwrap();
+            out_df.extend(f);
+        }
+        let mut rn = Denoiser::new();
+        let mut out_rn = Vec::with_capacity(n);
+        rn.process(&signal, &mut out_rn, 0.0);
+        let (d_df, _) = delay_of(&out_df);
+        let (d_rn, _) = delay_of(&out_rn);
+        println!(
+            "delay: DeepFilterNet3 {} samples ({:.1} ms), RNNoise {} samples ({:.1} ms)",
+            d_df, d_df as f64 / 48.0, d_rn, d_rn as f64 / 48.0
+        );
+    }
+
+    /// Offline A/B with recordings: processes `DISCORD2_DENOISE_WAV` (16-bit PCM WAV,
+    /// mono, 48 kHz: `ffmpeg -i in.ogg -ac 1 -ar 48000 -c:a pcm_s16le in.wav`) through
+    /// each suppressor and writes `<input>.<engine>.wav` next to it.
+    #[test]
+    #[ignore]
+    fn compare_wav_engines() {
+        let Ok(path) = std::env::var("DISCORD2_DENOISE_WAV") else {
+            println!("set DISCORD2_DENOISE_WAV=/path/to/file.wav");
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("read wav");
+        let samples = wav::read_mono16_48k(&bytes).expect("16-bit mono 48 kHz WAV");
+        let frames: Vec<Vec<i16>> = samples.chunks_exact(480).map(|c| c.to_vec()).collect();
+        let run = |name: &str, f: &mut dyn FnMut(&mut Vec<i16>)| {
+            let t = Instant::now();
+            let mut out = Vec::with_capacity(samples.len());
+            for fr in &frames {
+                let mut fr = fr.clone();
+                f(&mut fr);
+                out.extend(fr);
+            }
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let dst = format!("{path}.{name}.wav");
+            std::fs::write(&dst, wav::write_mono16_48k(&out)).unwrap();
+            println!("{name}: {:.1} µs/frame → {dst}", ms * 1e3 / frames.len() as f64);
+        };
+        // DISCORD2_DENOISE_VARIANTS="rnnoise;dfn:22:gate;webrtc": engine, optional attenuation
+        // limit (dB, default none for the bare engines) and `gate` to add the voice filters
+        // of the call (high-pass + gate, keyed on the engine's speech probability).
+        let variants = std::env::var("DISCORD2_DENOISE_VARIANTS")
+            .unwrap_or_else(|_| "rnnoise;webrtc;dfn:40;dfn:100".into());
+        for v in variants.split(';').filter(|v| !v.is_empty()) {
+            let mut parts = v.split(':');
+            let engine = parts.next().unwrap();
+            let lim: f32 = parts.next().map_or(100.0, |l| l.parse().unwrap());
+            let gate = parts.next() == Some("gate");
+            let mut filters = gate.then(VoiceFilters::new);
+            let settings = VoiceFilterSettings { noise_suppression: false, high_pass: true, gate: true, clarity: false };
+            let mut post = |f: &mut Vec<i16>, vad: Option<f32>| {
+                if let Some(vf) = filters.as_mut() {
+                    vf.pre_agc(f, settings);
+                    vf.post_agc(f, settings, vad);
+                }
+            };
+            let name = v.replace(':', "-");
+            let mut buf = Vec::new();
+            match engine {
+                "rnnoise" => {
+                    let mut rn = Denoiser::new();
+                    let limit = atten_limit_gain(lim);
+                    run(&name, &mut |f| {
+                        buf.clear();
+                        let vad = rn.process(f, &mut buf, limit);
+                        f.copy_from_slice(&buf);
+                        post(f, vad);
+                    });
+                }
+                "webrtc" => {
+                    let mixer = AudioMixer::new(48_000, 2);
+                    let mut apm = EchoCanceller::with_stages(mixer, Arc::default(), false, true);
+                    run(&name, &mut |f| {
+                        buf.clear();
+                        apm.process(f, &mut buf);
+                        f.copy_from_slice(&buf);
+                        post(f, None);
+                    });
+                }
+                "dfn" => {
+                    let mut df = denoise_dfn::DeepFilter::new(lim).unwrap();
+                    run(&name, &mut |f| {
+                        let lsnr = df.process(f).unwrap();
+                        post(f, Some(denoise_dfn::lsnr_to_vad(lsnr)));
+                    });
+                }
+                other => panic!("unknown engine {other}"),
+            }
+        }
+    }
+
+    /// Minimal 16-bit PCM WAV reader/writer for the offline comparison.
+    mod wav {
+        pub fn read_mono16_48k(b: &[u8]) -> Option<Vec<i16>> {
+            if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+                return None;
+            }
+            let mut i = 12;
+            let mut fmt_ok = false;
+            while i + 8 <= b.len() {
+                let id = &b[i..i + 4];
+                let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().ok()?) as usize;
+                let body = b.get(i + 8..(i + 8 + len).min(b.len()))?;
+                if id == b"fmt " {
+                    let ch = u16::from_le_bytes(body[2..4].try_into().ok()?);
+                    let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                    let bits = u16::from_le_bytes(body[14..16].try_into().ok()?);
+                    fmt_ok = ch == 1 && rate == 48_000 && bits == 16;
+                } else if id == b"data" && fmt_ok {
+                    return Some(body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect());
+                }
+                i += 8 + len + (len & 1);
+            }
+            None
+        }
+
+        pub fn write_mono16_48k(s: &[i16]) -> Vec<u8> {
+            let data = (s.len() * 2) as u32;
+            let mut v = Vec::with_capacity(44 + data as usize);
+            v.extend_from_slice(b"RIFF");
+            v.extend_from_slice(&(36 + data).to_le_bytes());
+            v.extend_from_slice(b"WAVEfmt ");
+            v.extend_from_slice(&16u32.to_le_bytes());
+            v.extend_from_slice(&1u16.to_le_bytes());
+            v.extend_from_slice(&1u16.to_le_bytes());
+            v.extend_from_slice(&48_000u32.to_le_bytes());
+            v.extend_from_slice(&96_000u32.to_le_bytes());
+            v.extend_from_slice(&2u16.to_le_bytes());
+            v.extend_from_slice(&16u16.to_le_bytes());
+            v.extend_from_slice(b"data");
+            v.extend_from_slice(&data.to_le_bytes());
+            for x in s {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+            v
+        }
     }
 }

@@ -1,6 +1,8 @@
 import type { AudioProcessorOptions, Track, TrackProcessor } from 'livekit-client';
 import { getListeningPrefs, subscribeListeningPrefs } from './listeningPrefs.js';
+import { NOISE_INTENSITY_DB, VOICE_CLEANER_WORKLET, type VoiceCleanerOptions } from './voiceCleaner.js';
 import { sliderToGain } from './volumeCurve.js';
+import workletUrl from './voiceCleanerWorklet.ts?worker&url';
 
 let cachedWasmPromise: Promise<ArrayBuffer> | null = null;
 
@@ -16,28 +18,40 @@ export function micNeedsProcessor(rnnoise: boolean, gain = micInputGain()): bool
   return rnnoise || Math.abs(gain - 1) > 1e-4;
 }
 
+/** A processor whose AI cleaner options can change without rebuilding it. */
+export type MicProcessor = TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> & {
+  setCleanerOptions(options: VoiceCleanerOptions): void;
+};
+
 /**
  * LiveKit TrackProcessor for the microphone (LiveKit allows one per track):
  *
- *   mic → [RNNoise WebAssembly worklet, optional] → GainNode (input gain) → published track
+ *   mic → [voice cleaner worklet: RNNoise + attenuation limit + voice gate, optional]
+ *       → GainNode (input gain) → published track
  *
- * RNNoise filters background noise (fans, keyboards, hum) locally. The gain follows the
- * "Ganancia de entrada" slider live, without restarting the processor. Never applied to the
- * shared screen audio.
+ * The cleaner (`voiceCleaner.ts`) filters background noise locally; its intensity and gate
+ * change live with `setCleanerOptions`. The gain follows the "Ganancia de entrada" slider
+ * live, without restarting the processor. Never applied to the shared screen audio.
  */
 export function createMicProcessor(
-  options: { rnnoise: boolean } = { rnnoise: true },
-): TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> {
+  options: { rnnoise: boolean; cleaner?: VoiceCleanerOptions } = { rnnoise: true },
+): MicProcessor {
+  let cleanerOptions: VoiceCleanerOptions = options.cleaner ?? { attenuationDb: NOISE_INTENSITY_DB.media, gate: true };
   let ctx: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
-  let workletNode: (AudioNode & { destroy?: () => void }) | null = null;
+  let workletNode: AudioWorkletNode | null = null;
   let gainNode: GainNode | null = null;
   let destination: MediaStreamAudioDestinationNode | null = null;
   let unsubscribe: (() => void) | null = null;
 
-  const processor: TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> = {
+  const processor: MicProcessor = {
     name: options.rnnoise ? MIC_PROCESSOR_NAMES.rnnoise : MIC_PROCESSOR_NAMES.gain,
     processedTrack: undefined,
+
+    setCleanerOptions(next: VoiceCleanerOptions) {
+      cleanerOptions = { ...next };
+      workletNode?.port.postMessage(cleanerOptions);
+    },
 
     async init(opts: AudioProcessorOptions) {
       await processor.destroy();
@@ -53,16 +67,24 @@ export function createMicProcessor(
       destination = audioCtx.createMediaStreamDestination();
 
       if (options.rnnoise) {
-        const { loadRnnoise, RnnoiseWorkletNode } = await import('@sapphi-red/web-noise-suppressor');
+        const { loadRnnoise } = await import('@sapphi-red/web-noise-suppressor');
         if (!cachedWasmPromise) {
+          // Picks the SIMD build when the browser supports it.
           cachedWasmPromise = loadRnnoise({
             url: '/rnnoise/rnnoise.wasm',
             simdUrl: '/rnnoise/rnnoise_simd.wasm',
           });
         }
         const wasmBinary = await cachedWasmPromise;
-        await audioCtx.audioWorklet.addModule('/rnnoise/workletProcessor.js');
-        workletNode = new RnnoiseWorkletNode(audioCtx, { maxChannels: 1, wasmBinary });
+        await audioCtx.audioWorklet.addModule(workletUrl);
+        workletNode = new AudioWorkletNode(audioCtx, VOICE_CLEANER_WORKLET, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+          channelCountMode: 'explicit',
+          outputChannelCount: [1],
+          processorOptions: { wasmBinary, options: cleanerOptions },
+        });
         source.connect(workletNode);
         workletNode.connect(gainNode);
       } else {
@@ -96,7 +118,7 @@ export function createMicProcessor(
         }
       }
       try {
-        workletNode?.destroy?.();
+        workletNode?.port.postMessage('destroy');
       } catch {
         // ignore
       }

@@ -35,4 +35,23 @@ describe('voice filters settings', () => {
     expect(s.voiceGate).toBe(true);
     expect(s.voiceClarity).toBe(false);
   });
+
+  it('AI noise model: DeepFilterNet3 by default, RNNoise kept when chosen', () => {
+    expect(DEFAULT_AUDIO_SETTINGS.aiNoiseModel).toBe('deepfilter');
+    expect(toNativeAudioSettings({ ...DEFAULT_AUDIO_SETTINGS, rnnoiseEnabled: true }).ai_noise_model).toBe(
+      'deepfilter',
+    );
+    expect(
+      toNativeAudioSettings({ ...DEFAULT_AUDIO_SETTINGS, rnnoiseEnabled: true, aiNoiseModel: 'rnnoise' }),
+    ).toMatchObject({ rnnoise_enabled: true, ai_noise_model: 'rnnoise' });
+  });
+
+  it('saved AI model is validated; settings from before it existed get DeepFilterNet3', () => {
+    window.localStorage.setItem('discord2.audioSettings', JSON.stringify({ rnnoiseEnabled: true }));
+    expect(loadAudioSettings().aiNoiseModel).toBe('deepfilter');
+    window.localStorage.setItem('discord2.audioSettings', JSON.stringify({ aiNoiseModel: 'rnnoise' }));
+    expect(loadAudioSettings().aiNoiseModel).toBe('rnnoise');
+    window.localStorage.setItem('discord2.audioSettings', JSON.stringify({ aiNoiseModel: 'krisp' }));
+    expect(loadAudioSettings().aiNoiseModel).toBe('deepfilter');
+  });
 });

@@ -7,7 +7,7 @@ import {
   type TrackPublishOptions,
   type VideoPreset,
 } from 'livekit-client';
-import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from './audioSettings.js';
+import { DEFAULT_AUDIO_SETTINGS, browserNoiseSuppression, type AudioSettings } from './audioSettings.js';
 
 export type ScreenShareQuality = '720p30' | '720p60' | '1080p30' | '1080p60' | '1080p60hq';
 
@@ -80,7 +80,7 @@ export function createVoiceRoomOptions(
     audioCaptureDefaults: {
       ...(audioSettings.inputDeviceId ? { deviceId: audioSettings.inputDeviceId } : {}),
       echoCancellation: audioSettings.echoCancellation,
-      noiseSuppression: audioSettings.noiseSuppression,
+      noiseSuppression: browserNoiseSuppression(audioSettings),
       autoGainControl: audioSettings.autoGainControl,
       channelCount: audioSettings.stereoMusicMode ? 2 : 1,
       sampleRate: 48000,
