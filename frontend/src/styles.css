@@ -689,6 +689,11 @@ h4 {
   flex-shrink: 0;
 }
 
+/* Hueco del cajón para la barra de la playlist (solo el móvil lo llena; styles/movil.css). */
+.sidebar-playlist-dock:empty {
+  display: none;
+}
+
 .user-identity {
   display: flex;
   flex: 1;

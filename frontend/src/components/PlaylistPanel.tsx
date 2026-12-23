@@ -99,6 +99,13 @@ interface PlaylistPanelProps {
   background?: boolean;
   /** Pide volver a la vista Playlist (botón de la barra en segundo plano). */
   onOpen?: () => void;
+  /**
+   * Móvil: hueco del cajón de canales (encima de la tarjeta del usuario) donde va la barra en segundo
+   * plano en vez de la franja inferior del chat. En pantallas anchas se ignora.
+   */
+  dockHost?: HTMLElement | null;
+  /** Se pulsó «Mostrar vídeo» en la barra en segundo plano (App cierra el cajón para que se vea). */
+  onShowVideo?: () => void;
   /** Quién está unido ahora a la reproducción (presencia `playlistListening`). */
   listeners?: PresenceUser[];
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
@@ -186,6 +193,8 @@ export function PlaylistPanel({
   onLeave,
   background = false,
   onOpen,
+  dockHost = null,
+  onShowVideo,
   listeners,
   reactionLayer,
   reactions,
@@ -800,6 +809,89 @@ export function PlaylistPanel({
     </div>
   );
 
+  const backgroundBar = (
+    <div className="playlist-mini-bar" role="region" aria-label="Reproducción compartida en segundo plano">
+      <ListMusic size={16} className="accent-icon" />
+      <span className="playlist-mini-title" title={currentItem?.title ?? undefined}>
+        {currentItem ? currentItem.title : 'Nada en reproducción'}
+      </span>
+
+      {autoplayBlocked && (
+        <span className="playlist-mini-warn" role="status">
+          Audio bloqueado por el navegador
+          <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
+            Reactivar audio
+          </button>
+        </span>
+      )}
+      {relayError && (
+        <span className="playlist-mini-warn" role="alert">
+          Falló el relay de audio
+          <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
+            Reintentar
+          </button>
+        </span>
+      )}
+
+      <div className="playlist-mini-volume">
+        <button
+          type="button"
+          className={`icon-btn-sm ${muted || volume === 0 ? 'is-off' : ''}`}
+          aria-label={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
+          title={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
+          onClick={() => setMuted((m) => !m)}
+        >
+          {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+        </button>
+        <VolumeSlider
+          label="Volumen de la playlist"
+          value={muted ? 0 : volume}
+          onChange={(next) => {
+            setVolume(next);
+            if (next > 0 && muted) setMuted(false);
+          }}
+        />
+      </div>
+
+      {/* En el móvil los textos se ocultan (styles/movil.css): el nombre accesible va en aria-label. */}
+      {showsVideo && miniHidden && (
+        <button
+          type="button"
+          className="btn-ghost btn-xs"
+          aria-label="Mostrar vídeo"
+          title="Mostrar vídeo"
+          onClick={() => {
+            setMiniHidden(false);
+            onShowVideo?.();
+          }}
+        >
+          <Eye size={13} />
+          <span className="playlist-mini-label">Mostrar vídeo</span>
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn-ghost btn-xs"
+        aria-label="Abrir playlist"
+        title="Abrir playlist"
+        onClick={() => onOpen?.()}
+      >
+        <ExternalLink size={13} />
+        <span className="playlist-mini-label">Abrir playlist</span>
+      </button>
+      <button
+        type="button"
+        className="btn-ghost btn-xs playlist-mini-leave"
+        aria-label="Desconectar de la playlist"
+        title="Desconectar de la playlist"
+        onClick={onLeave}
+      >
+        <LogOut size={13} />
+        <span className="playlist-mini-label">Desconectar de la playlist</span>
+      </button>
+    </div>
+  );
+
   return (
     <>
     <section
@@ -1291,86 +1383,9 @@ export function PlaylistPanel({
         pantalla completa se montan DENTRO de ese elemento: Blink deja inert todo lo demás. */}
     {miniActive && (miniPortalHost ? createPortal(miniBarNode, miniPortalHost) : miniBarNode)}
 
-    {/* Barra en segundo plano: hermana de la sección (fuera del contenedor oculto). */}
-    {background && joined && (
-      <div className="playlist-mini-bar" role="region" aria-label="Reproducción compartida en segundo plano">
-        <ListMusic size={16} className="accent-icon" />
-        <span className="playlist-mini-title" title={currentItem?.title ?? undefined}>
-          {currentItem ? currentItem.title : 'Nada en reproducción'}
-        </span>
-
-        {autoplayBlocked && (
-          <span className="playlist-mini-warn" role="status">
-            Audio bloqueado por el navegador
-            <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
-              Reactivar audio
-            </button>
-          </span>
-        )}
-        {relayError && (
-          <span className="playlist-mini-warn" role="alert">
-            Falló el relay de audio
-            <button type="button" className="btn-ghost btn-xs" onClick={handleReactivate}>
-              Reintentar
-            </button>
-          </span>
-        )}
-
-        <div className="playlist-mini-volume">
-          <button
-            type="button"
-            className={`icon-btn-sm ${muted || volume === 0 ? 'is-off' : ''}`}
-            aria-label={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
-            title={muted ? 'Activar sonido de la playlist' : 'Silenciar playlist'}
-            onClick={() => setMuted((m) => !m)}
-          >
-            {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
-          <VolumeSlider
-            label="Volumen de la playlist"
-            value={muted ? 0 : volume}
-            onChange={(next) => {
-              setVolume(next);
-              if (next > 0 && muted) setMuted(false);
-            }}
-          />
-        </div>
-
-        {/* En el móvil los textos se ocultan (styles/movil.css): el nombre accesible va en aria-label. */}
-        {showsVideo && miniHidden && (
-          <button
-            type="button"
-            className="btn-ghost btn-xs"
-            aria-label="Mostrar vídeo"
-            title="Mostrar vídeo"
-            onClick={() => setMiniHidden(false)}
-          >
-            <Eye size={13} />
-            <span className="playlist-mini-label">Mostrar vídeo</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn-ghost btn-xs"
-          aria-label="Abrir playlist"
-          title="Abrir playlist"
-          onClick={() => onOpen?.()}
-        >
-          <ExternalLink size={13} />
-          <span className="playlist-mini-label">Abrir playlist</span>
-        </button>
-        <button
-          type="button"
-          className="btn-ghost btn-xs playlist-mini-leave"
-          aria-label="Desconectar de la playlist"
-          title="Desconectar de la playlist"
-          onClick={onLeave}
-        >
-          <LogOut size={13} />
-          <span className="playlist-mini-label">Desconectar de la playlist</span>
-        </button>
-      </div>
-    )}
+    {/* Barra en segundo plano: hermana de la sección (fuera del contenedor oculto). En el móvil va
+        dentro del cajón de canales, encima de la tarjeta del usuario, y deja libre el pie del chat. */}
+    {background && joined && (dockHost && narrow ? createPortal(backgroundBar, dockHost) : backgroundBar)}
     </>
   );
 }

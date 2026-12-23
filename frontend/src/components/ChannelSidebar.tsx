@@ -50,6 +50,11 @@ interface ChannelSidebarProps {
   onDeleteChannel: (channelId: number) => Promise<void>;
   onOpenSettings?: () => void;
   onLogout: () => void;
+  /**
+   * Hueco encima de la tarjeta del usuario donde el móvil monta la barra de la playlist en segundo
+   * plano (PlaylistPanel la lleva ahí con un portal). En pantallas anchas queda vacío y oculto.
+   */
+  playlistDockRef?: (el: HTMLDivElement | null) => void;
 }
 
 function ChannelSidebarView({
@@ -74,6 +79,7 @@ function ChannelSidebarView({
   onDeleteChannel,
   onOpenSettings,
   onLogout,
+  playlistDockRef,
 }: ChannelSidebarProps) {
   // En la app Android no se ofrecen Neko ni el pizarrón: necesitan ratón y teclado (docs/DISENO.md, móvil).
   const touchShell = isAndroidShell();
@@ -381,6 +387,8 @@ function ChannelSidebarView({
           </form>
         )}
       </div>
+
+      <div className="sidebar-playlist-dock" ref={playlistDockRef} />
 
       <div className="user-bar">
         <div

@@ -28,6 +28,7 @@ import { setBrand } from '../utils/brand.js';
 import { setMentionWords } from '../utils/mentionWords.js';
 import { mentionsUser } from '../utils/chatMarkdown.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
+import { SESSION_CLOSE_CODES, sessionCloseMessage } from '../utils/sessionClose.js';
 import { createExternalStore, type ExternalStore } from './externalStore.js';
 import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
 export type { ChannelHistory } from './chatHistoryCache.js';
@@ -150,8 +151,6 @@ export function normalizeStickerReaction(raw: Record<string, unknown>): StickerR
 /** How long a chat send waits for the server's confirmation before it counts as failed. */
 export const CHAT_ACK_TIMEOUT_MS = 10_000;
 
-/** WebSocket close codes that mean the session is no longer valid (expired, revoked, logged out). */
-const SESSION_CLOSE_CODES = new Set([4001, 4002]);
 
 interface PendingSend {
   resolve: () => void;
@@ -218,6 +217,8 @@ export function useRoomStore() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  /** True from the moment this client asks to sign out until the next sign-in. */
+  const signingOutRef = useRef(false);
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const channelsRef = useRef(channels);
@@ -973,11 +974,8 @@ export function useRoomStore() {
           // The server ended this session (expired, revoked or closed from another device).
           setWsStatus('unauthorized');
           setUser(null);
-          setAuthError(
-            /revoc|revok|logout|cerr/i.test(String(event.reason ?? ''))
-              ? 'Tu sesión se cerró. Inicia sesión de nuevo.'
-              : 'Tu sesión expiró. Inicia sesión de nuevo.',
-          );
+          // Our own logout closes this socket too (often before its HTTP reply): no message then.
+          setAuthError(sessionCloseMessage(event.code, String(event.reason ?? ''), signingOutRef.current));
           return;
         }
 
@@ -1055,6 +1053,7 @@ export function useRoomStore() {
 
   const login = useCallback(async (username: string, password: string) => {
     setAuthSubmitting(true);
+    signingOutRef.current = false;
     setAuthError(null);
     try {
       const loggedIn = await api.login({ username, password });
@@ -1070,6 +1069,7 @@ export function useRoomStore() {
   const register = useCallback(
     async (username: string, password: string, inviteCode: string) => {
       setAuthSubmitting(true);
+    signingOutRef.current = false;
       setAuthError(null);
       try {
         const created = await api.register({ username, password, inviteCode });
@@ -1092,10 +1092,12 @@ export function useRoomStore() {
   const logout = useCallback(async () => {
     setLogoutPending(true);
     setLogoutError(null);
+    signingOutRef.current = true;
     try {
       await api.logout();
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
+        signingOutRef.current = false;
         setLogoutError('No se pudo cerrar la sesión: el servidor no respondió. Sigues conectado; vuelve a intentarlo.');
         return;
       }

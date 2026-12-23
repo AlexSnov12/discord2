@@ -30,9 +30,11 @@ type View = 'playlist' | 'chat';
 function Harness({
   playlist,
   onEnded,
+  dockHost,
 }: {
   playlist: PlaylistState;
   onEnded?: (id: string | number) => void;
+  dockHost?: HTMLElement | null;
 }) {
   const [view, setView] = useState<View>('playlist');
   const [joined, setJoined] = useState(false);
@@ -59,6 +61,7 @@ function Harness({
           onLeave={() => setJoined(false)}
           background={view !== 'playlist'}
           onOpen={() => setView('playlist')}
+          dockHost={dockHost}
         />
       )}
     </div>
@@ -287,6 +290,46 @@ describe('Reproducción compartida de fondo', () => {
       expect(el.volume).toBeCloseTo(sliderToGain(0.4));
     });
 
+    it('en el móvil la barra va al hueco del cajón (dockHost) y no al pie de la vista', () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(max-width: 720px)',
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }));
+      const dock = document.createElement('div');
+      dock.className = 'sidebar-playlist-dock';
+      document.body.appendChild(dock);
+      try {
+        const { container } = render(<Harness playlist={mp3Playlist} dockHost={dock} />);
+        joinAndGetMedia(container, false, 'audio');
+        fireEvent.click(screen.getByRole('button', { name: /ir al chat/i }));
+
+        const bar = screen.getByRole('region', { name: /segundo plano/i });
+        expect(dock.contains(bar)).toBe(true);
+        expect(container.querySelector('.stage-body > .playlist-mini-bar')).toBeNull();
+        // Los controles siguen funcionando desde el cajón.
+        fireEvent.click(within(bar).getByRole('button', { name: /desconectar de la playlist/i }));
+        expect(dock.querySelector('.playlist-mini-bar')).toBeNull();
+      } finally {
+        dock.remove();
+      }
+    });
+
+    it('en pantalla ancha ignora dockHost y deja la barra al pie de la vista', () => {
+      const dock = document.createElement('div');
+      document.body.appendChild(dock);
+      try {
+        const { container } = render(<Harness playlist={mp3Playlist} dockHost={dock} />);
+        joinAndGetMedia(container, false, 'audio');
+        fireEvent.click(screen.getByRole('button', { name: /ir al chat/i }));
+        expect(container.querySelector('.stage-body > .playlist-mini-bar')).not.toBeNull();
+        expect(dock.childElementCount).toBe(0);
+      } finally {
+        dock.remove();
+      }
+    });
+
     it('desconectar desde la barra elimina el panel y el medio', () => {
       const { container } = render(<Harness playlist={mp3Playlist} />);
       const el = joinAndGetMedia(container, false, 'audio');
@@ -436,6 +479,7 @@ describe('Reproducción compartida de fondo', () => {
         <div>
           <div data-testid="user">{store.user ? store.user.username : 'none'}</div>
           <div data-testid="joined">{String(store.playlistJoined)}</div>
+          <div data-testid="auth-error">{store.authError ?? ''}</div>
           <button type="button" onClick={store.joinPlaylist}>
             join-playlist
           </button>
@@ -450,7 +494,7 @@ describe('Reproducción compartida de fondo', () => {
     }
 
     const sockets: Array<{
-      onclose: ((e: { code: number }) => void) | null;
+      onclose: ((e: { code: number; reason?: string }) => void) | null;
     }> = [];
 
     function setupStore() {
@@ -465,7 +509,7 @@ describe('Reproducción compartida de fondo', () => {
         readyState = 1;
         onopen: (() => void) | null = null;
         onmessage: ((e: { data: string }) => void) | null = null;
-        onclose: ((e: { code: number }) => void) | null = null;
+        onclose: ((e: { code: number; reason?: string }) => void) | null = null;
         send = vi.fn();
         close = vi.fn();
         constructor() {
@@ -493,6 +537,40 @@ describe('Reproducción compartida de fondo', () => {
 
       await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('none'));
       expect(screen.getByTestId('joined')).toHaveTextContent('false');
+    });
+
+    it('al cerrar sesión a propósito no dice «Tu sesión expiró» aunque el servidor cierre el WS antes de responder', async () => {
+      setupStore();
+      let finishLogout: () => void = () => undefined;
+      vi.spyOn(api, 'logout').mockImplementation(
+        () => new Promise<void>((resolve) => {
+          finishLogout = resolve;
+        }),
+      );
+      render(<StoreHarness />);
+      await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+      await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('alex'));
+
+      fireEvent.click(screen.getByRole('button', { name: 'logout' }));
+      act(() => {
+        sockets[sockets.length - 1]!.onclose?.({ code: 4002, reason: 'Session ended' });
+      });
+      expect(screen.getByTestId('user')).toHaveTextContent('none');
+      expect(screen.getByTestId('auth-error')).toHaveTextContent('');
+
+      await act(async () => finishLogout());
+      expect(screen.getByTestId('auth-error')).toHaveTextContent('');
+    });
+
+    it('si otro dispositivo cierra la sesión (WS 4002) dice que se cerró, no que expiró', async () => {
+      setupStore();
+      render(<StoreHarness />);
+      await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+      await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('alex'));
+      act(() => {
+        sockets[sockets.length - 1]!.onclose?.({ code: 4002, reason: 'Session ended' });
+      });
+      expect(screen.getByTestId('auth-error')).toHaveTextContent(/se cerró/);
     });
 
     it('la expiración de sesión (WS 4001) desactiva playlistJoined', async () => {
