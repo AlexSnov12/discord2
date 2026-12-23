@@ -31,11 +31,15 @@ describe('voiceConfig', () => {
     expect(opts.dynacast).toBe(true);
     expect(opts.audioCaptureDefaults).toMatchObject({
       echoCancellation: true,
-      noiseSuppression: true,
+      // The AI suppression is on by default and replaces the browser's own.
+      noiseSuppression: false,
       autoGainControl: true,
       channelCount: 1,
       sampleRate: 48000,
     });
+    expect(
+      createVoiceRoomOptions({ ...DEFAULT_AUDIO_SETTINGS, rnnoiseEnabled: false }).audioCaptureDefaults,
+    ).toMatchObject({ noiseSuppression: true });
     expect(opts.publishDefaults).toMatchObject({
       simulcast: true,
       audioPreset: AudioPresets.music,

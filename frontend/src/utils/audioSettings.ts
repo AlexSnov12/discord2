@@ -26,7 +26,9 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   inputDeviceId: '',
   outputDeviceId: '',
   noiseSuppression: true,
-  rnnoiseEnabled: false,
+  // On by default (DeepFilterNet3 in the native engine, RNNoise + voice gate in the browser and
+  // on Android): measured in docs/pruebas-supresion-ruido.md.
+  rnnoiseEnabled: true,
   aiNoiseModel: 'deepfilter',
   noiseIntensity: 'media',
   echoCancellation: true,
