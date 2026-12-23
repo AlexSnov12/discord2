@@ -1353,6 +1353,7 @@ export function VoiceStage({
 
         try {
           await room.localParticipant.setMicrophoneEnabled(true);
+          refreshCallService();
           const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
           await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current.rnnoiseEnabled);
         } catch {
@@ -1577,6 +1578,7 @@ export function VoiceStage({
     try {
       const next = !micEnabled;
       await room.localParticipant.setMicrophoneEnabled(next);
+      if (next) refreshCallService();
       playVoiceCue(next ? 'unmute' : 'mute');
       if (next && deafened) {
         setDeafened(false);
@@ -1614,7 +1616,7 @@ export function VoiceStage({
   // App Android: servicio de llamada (la voz sigue con la pantalla apagada) y foco de audio. Si una llamada de
   // teléfono u otra app se lleva el audio, se ensordece la sala; al volver se restaura como estaba.
   const focusMutedRef = useRef<{ micWasOn: boolean } | null>(null);
-  useAndroidCallService({
+  const refreshCallService = useAndroidCallService({
     channelName: channel.name,
     onHangup: onLeave,
     onFocusLost: () => {

@@ -85,6 +85,21 @@ describe('useAndroidCallService', () => {
     view.unmount();
     expect(call.stop).toHaveBeenCalledTimes(1);
   });
+
+  it('asks for the service again when the mic comes up, so it gains the microphone type', async () => {
+    const { call } = installFakeShell();
+    let refresh: () => void = () => undefined;
+    function Probe() {
+      refresh = useAndroidCallService({ channelName: 'general', onHangup: vi.fn(), onFocusLost: vi.fn(), onFocusRegained: vi.fn() });
+      return null;
+    }
+    render(<Probe />);
+    await flush();
+    expect(call.start).toHaveBeenCalledTimes(1);
+    refresh();
+    expect(call.start).toHaveBeenCalledTimes(2);
+    expect(call.start).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'En la sala · general' }));
+  });
 });
 
 describe('handleAndroidBack', () => {

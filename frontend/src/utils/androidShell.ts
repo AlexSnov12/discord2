@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 /**
  * Puente con el cascarón Android (Capacitor, `mobile/`). La web se carga desde el servidor y Capacitor le
@@ -111,16 +111,23 @@ interface CallServiceOptions {
  * Mientras el componente está montado (= se está en un canal de voz), mantiene el servicio de llamada del
  * cascarón Android. Se arranca al montar, con la app en primer plano: Android no deja iniciar un servicio de
  * micrófono desde segundo plano, y sin él la página se congela y el micro se corta al apagar la pantalla.
+ *
+ * Al montar puede que el permiso de micrófono aún no esté concedido (lo pide la WebView al activar el micro): el
+ * servicio arranca entonces solo con reproducción. Devuelve `refresh`, que hay que llamar cada vez que el micro
+ * se active bien, para que el servicio añada el tipo micrófono. Si el permiso se deniega no pasa nada: la sala
+ * sigue en modo escucha.
  */
-export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFocusRegained }: CallServiceOptions): void {
+export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFocusRegained }: CallServiceOptions): () => void {
   const handlers = useRef({ onHangup, onFocusLost, onFocusRegained });
   handlers.current = { onHangup, onFocusLost, onFocusRegained };
 
-  useEffect(() => {
+  const start = useCallback(() => {
     const call = capacitor()?.Plugins?.Call;
     if (!call) return;
     safeCall(() => call.start({ title: `En la sala · ${channelName}`, text: 'Toca para volver a la llamada' }));
   }, [channelName]);
+
+  useEffect(start, [start]);
 
   useEffect(() => {
     const call = capacitor()?.Plugins?.Call;
@@ -143,6 +150,8 @@ export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFo
       safeCall(() => call.stop());
     };
   }, []);
+
+  return start;
 }
 
 /** Capas que el botón Atrás cierra antes de salir: diálogos, visor de imágenes, menús y selectores. */
