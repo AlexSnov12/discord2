@@ -443,11 +443,11 @@ export function ProfileSettingsModal({
 
             <label className="settings-toggle-row">
               <div>
-                <strong>Supresión de ruido IA (RNNoise)</strong>
+                <strong>Supresión de ruido IA</strong>
                 <small>
                   {nativeAudio
-                    ? 'Elimina ruido de fondo fuerte con nnnoiseless en el cliente nativo'
-                    : 'Elimina ruido de fondo fuerte (teclado, ventiladores) en tu navegador'}
+                    ? 'Elimina ruido de fondo fuerte (teclado, clics, ventiladores, voces de fondo) en el cliente nativo'
+                    : 'Elimina ruido de fondo fuerte (teclado, ventiladores) en tu navegador con RNNoise'}
                 </small>
               </div>
               <input
@@ -462,12 +462,30 @@ export function ProfileSettingsModal({
             </label>
 
             {nativeAudio && (
+              <label className="field-label">
+                Modelo de IA
+                <select
+                  value={draftAudio.aiNoiseModel}
+                  disabled={!draftAudio.rnnoiseEnabled || draftAudio.stereoMusicMode}
+                  onChange={(e) =>
+                    setDraftAudio((prev) => ({
+                      ...prev,
+                      aiNoiseModel: e.target.value === 'rnnoise' ? 'rnnoise' : 'deepfilter',
+                    }))
+                  }
+                >
+                  <option value="deepfilter">DeepFilterNet3: más limpio, +30 ms de retardo</option>
+                  <option value="rnnoise">RNNoise: ligero, para equipos lentos</option>
+                </select>
+              </label>
+            )}
+            {nativeAudio && (
               <fieldset className="listening-settings" aria-label="Filtros de voz">
 
                 <label className="settings-toggle-row">
                   <div>
                     <strong>Supresión de ruido estándar (WebRTC)</strong>
-                    <small>Quita ruido constante (ventiladores, zumbidos). Si activas RNNoise, este se apaga solo</small>
+                    <small>Quita ruido constante (ventiladores, zumbidos). Si activas la supresión IA, este se apaga solo</small>
                   </div>
                   <input
                     type="checkbox"
@@ -589,7 +607,7 @@ export function ProfileSettingsModal({
             <label className="settings-toggle-row">
               <div>
                 <strong>Modo música estéreo (Opus HQ)</strong>
-                <small>Máxima fidelidad estéreo (desactívalo para priorizar voz pura)</small>
+                <small>Máxima fidelidad estéreo. Apaga la supresión de ruido, la cancelación de eco y el control de volumen del micro</small>
               </div>
               <input
                 type="checkbox"

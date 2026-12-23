@@ -164,6 +164,7 @@ pub struct AudioSettingsUpdate {
     pub input_device_id: Option<String>,
     pub output_device_id: Option<String>,
     pub rnnoise_enabled: Option<bool>,
+    pub ai_noise_model: Option<crate::audio::AiNoiseModel>,
     pub stereo_music_mode: Option<bool>,
     pub voice_filters: Option<crate::audio::VoiceFilterSettings>,
 }
@@ -179,6 +180,9 @@ impl AudioSettingsUpdate {
         }
         if let Some(v) = self.rnnoise_enabled {
             settings.rnnoise_enabled = v;
+        }
+        if let Some(v) = self.ai_noise_model {
+            settings.ai_noise_model = v;
         }
         if let Some(v) = self.stereo_music_mode {
             settings.stereo_music_mode = v;
@@ -737,6 +741,7 @@ impl LiveKitClient {
 
         if !needs_restart {
             if let Some(mic) = active.mic.as_ref() {
+                mic.pipeline.set_ai_noise_model(next.ai_noise_model);
                 mic.pipeline.set_rnnoise_enabled(next.rnnoise_enabled);
             }
             return Ok(next);
