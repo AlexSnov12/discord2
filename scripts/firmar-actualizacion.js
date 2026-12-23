@@ -34,8 +34,8 @@ const {
 } = require('../desktop/src/updateSignature');
 const { UPDATE_PUBLIC_KEYS } = require('../desktop/src/updateKeys');
 
-/** Feeds de electron-updater que se firman: Windows (NSIS) y Linux (AppImage). */
-const FEED_FILES = Object.freeze(['latest.yml', 'latest-linux.yml']);
+/** Feeds que se firman: Windows (NSIS) y Linux (AppImage) de electron-updater, y el APK (scripts/publicar-android.sh). */
+const FEED_FILES = Object.freeze(['latest.yml', 'latest-linux.yml', 'latest-android.yml']);
 
 const DEFAULT_KEY = path.join(os.homedir(), '.config', 'discord2', 'firma-actualizaciones.pem');
 const keyPath = () => process.env.DISCORD2_UPDATE_KEY || DEFAULT_KEY;

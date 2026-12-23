@@ -12,6 +12,8 @@
 # Con --sin-publicar solo hace 1, 2 y 6 (tras pasar los tests de frontend y backend): no
 # rearma el servidor ni compila el AppImage; se publica todo junto más tarde con scripts/publicar.sh.
 # No lanza el CI de Windows (es manual: gh workflow run, solo cuando se acuerde).
+# Tampoco compila el APK de Android: tras lanzar, scripts/publicar-android.sh (misma versión, feed
+# latest-android.yml firmado con la misma clave; ver docs/android.md).
 #
 # Uso:
 #   scripts/lanzar-version.sh [--rama RAMA]... [--version X.Y.Z] [--push] [--ghcr]
