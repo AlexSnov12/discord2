@@ -57,6 +57,7 @@ import {
   type ChatDraft,
 } from '../state/chatDrafts.js';
 import { canWriteImageToClipboard, copyImageToClipboard, pastedFile } from '../utils/clipboardMedia.js';
+import { useNarrowScreen } from '../utils/useNarrowScreen.js';
 
 interface TextChatProps {
   channel: Channel | null;
@@ -521,6 +522,7 @@ function TextChatView({
   const [showStickers, setShowStickers] = useState(false);
   // Composer contents (text, staged files, reply) belong to the channel on screen; the other
   // channels' drafts wait in chatDrafts until the user comes back to them.
+  const narrow = useNarrowScreen();
   const [composer, setComposer] = useState<ChatDraft>(() => (channel ? getChatDraft(channel.id) : EMPTY_DRAFT));
   const { text: draft, staged, replyTo } = composer;
   const composerRef = useRef(composer);
@@ -973,6 +975,8 @@ function TextChatView({
     const el = draftRef.current;
     if (!el) return;
     el.style.height = 'auto';
+    // Vacío, manda la altura de una línea: si el texto de ayuda no cabe en una línea, no estira la caja.
+    if (!draft) return;
     if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, MAX_COMPOSER_PX)}px`;
   }, [draft, channelId]);
 
@@ -1735,7 +1739,9 @@ function TextChatView({
             aria-label={`Mensaje para #${channel.name}`}
             placeholder={
               wsConnected
-                ? `Enviar mensaje a #${channel.name} (pega o arrastra archivos)`
+                ? narrow
+                  ? `Mensaje a #${channel.name}`
+                  : `Enviar mensaje a #${channel.name} (pega o arrastra archivos)`
                 : 'Reconectando chat en tiempo real...'
             }
             disabled={!wsConnected || uploading}

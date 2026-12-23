@@ -41,6 +41,7 @@ import {
 import { exitDocumentFullscreen, getFullscreenElement, requestElementFullscreen } from '../utils/fullscreenStage.js';
 import { useAutoHideControls } from '../utils/useAutoHideControls.js';
 import { DEFAULT_ASPECT, useMiniPlayerGeometry } from '../utils/miniPlayerGeometry.js';
+import { isNarrowScreen, useNarrowScreen } from '../utils/useNarrowScreen.js';
 import {
   fullscreenPortalHost,
   useFullscreenElement,
@@ -263,10 +264,12 @@ export function PlaylistPanel({
   const showsVideo = Boolean(joined && currentItem && !useDirectRelay && mediaInfo?.kind !== 'audio');
   // Mini reproductor: fuera de la vista playlist, el mismo panel (sin remontar el reproductor)
   // se recoloca en la esquina y solo enseña el vídeo. «Ocultar vídeo» lo devuelve fuera de
-  // pantalla sin cortar el sonido; se restablece al volver a la vista playlist.
-  const [miniHidden, setMiniHidden] = useState(false);
+  // pantalla sin cortar el sonido; se restablece al volver a la vista playlist. En el móvil empieza
+  // oculto: un vídeo flotante tapa el chat y la barra inferior ya tiene los controles («Mostrar vídeo»).
+  const narrow = useNarrowScreen();
+  const [miniHidden, setMiniHidden] = useState(isNarrowScreen);
   useEffect(() => {
-    if (!background) setMiniHidden(false);
+    if (!background) setMiniHidden(isNarrowScreen());
   }, [background]);
   const miniActive = background && showsVideo && !miniHidden;
   const miniBarRef = useRef<HTMLDivElement | null>(null);
@@ -899,7 +902,8 @@ export function PlaylistPanel({
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="Busca una canción/video en YouTube o pega una URL..."
+              placeholder={narrow ? 'Busca o pega un enlace' : 'Busca una canción/video en YouTube o pega una URL...'}
+              aria-label="Buscar en YouTube o pegar un enlace"
             />
             <button type="submit" className="btn-primary" disabled={searching}>
               {isDirectUrl(urlInput) ? <Plus size={16} /> : <Search size={16} />}
@@ -1131,7 +1135,7 @@ export function PlaylistPanel({
                 }
               >
                 {playlist.isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                {playlist.isPlaying ? 'Pausar' : 'Reproducir'}
+                <span className="transport-label">{playlist.isPlaying ? 'Pausar' : 'Reproducir'}</span>
               </button>
               <button
                 type="button"
@@ -1148,10 +1152,11 @@ export function PlaylistPanel({
                   className="btn-ghost btn-sm"
                   onClick={handleResync}
                   disabled={!currentItem}
+                  aria-label="Resincronizar"
                   title="Forzar resincronización con el servidor"
                 >
                   <RefreshCw size={14} />
-                  Resincronizar
+                  <span className="transport-label">Resincronizar</span>
                 </button>
               )}
             </div>
@@ -1331,19 +1336,38 @@ export function PlaylistPanel({
           />
         </div>
 
+        {/* En el móvil los textos se ocultan (styles/movil.css): el nombre accesible va en aria-label. */}
         {showsVideo && miniHidden && (
-          <button type="button" className="btn-ghost btn-xs" onClick={() => setMiniHidden(false)}>
+          <button
+            type="button"
+            className="btn-ghost btn-xs"
+            aria-label="Mostrar vídeo"
+            title="Mostrar vídeo"
+            onClick={() => setMiniHidden(false)}
+          >
             <Eye size={13} />
-            Mostrar vídeo
+            <span className="playlist-mini-label">Mostrar vídeo</span>
           </button>
         )}
-        <button type="button" className="btn-ghost btn-xs" onClick={() => onOpen?.()}>
+        <button
+          type="button"
+          className="btn-ghost btn-xs"
+          aria-label="Abrir playlist"
+          title="Abrir playlist"
+          onClick={() => onOpen?.()}
+        >
           <ExternalLink size={13} />
-          Abrir playlist
+          <span className="playlist-mini-label">Abrir playlist</span>
         </button>
-        <button type="button" className="btn-ghost btn-xs" onClick={onLeave}>
+        <button
+          type="button"
+          className="btn-ghost btn-xs playlist-mini-leave"
+          aria-label="Desconectar de la playlist"
+          title="Desconectar de la playlist"
+          onClick={onLeave}
+        >
           <LogOut size={13} />
-          Desconectar de la playlist
+          <span className="playlist-mini-label">Desconectar de la playlist</span>
         </button>
       </div>
     )}

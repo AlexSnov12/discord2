@@ -10,6 +10,7 @@ import '@fontsource/dm-mono/500.css';
 import './styles/tokens.css';
 import './styles.css';
 import './styles/mixtape.css';
+import './styles/movil.css';
 
 const root = createRoot(document.getElementById('root')!);
 

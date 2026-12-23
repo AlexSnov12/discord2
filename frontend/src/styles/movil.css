@@ -1,0 +1,306 @@
+/*
+ * Adaptación a móvil: app Android y navegador estrecho (≤ 720px, el punto de corte del cajón).
+ * Va después de mixtape.css y solo actúa dentro de esta consulta: el escritorio no cambia.
+ * Inventario de pantallas y qué cambia en cada una: docs/PANTALLAS.md. Reglas: docs/DISENO.md §6.
+ *
+ * Reglas comunes:
+ *  - una sola cabecera por vista (el botón del cajón entra en ella);
+ *  - una sola franja inferior: barra de la playlist y barra de la llamada, juntas y abajo del todo;
+ *  - áreas táctiles de --mx-touch (44px) en las barras;
+ *  - los textos de los botones de las barras se ocultan y queda el icono con su aria-label.
+ */
+@media (max-width: 720px) {
+  /* ---------- Cabecera única ---------- */
+
+  /* El botón del cajón se superpone a la izquierda de la cabecera de la vista, en vez de ocupar
+     una barra propia encima. El nombre del servidor ya está en el cajón. */
+  .mobile-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 40;
+    min-height: 0;
+    height: var(--mx-header-h);
+    padding: 0 0 0 0.5rem;
+    background: transparent;
+    border-bottom: 0;
+  }
+
+  .mobile-topbar .icon-btn {
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+  }
+
+  .mobile-topbar-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* No leídos de otros canales: insignia pegada a la esquina del botón del cajón. */
+  .mobile-topbar .badge-unread {
+    position: absolute;
+    top: 4px;
+    left: calc(0.5rem + var(--mx-touch) - 14px);
+    pointer-events: none;
+  }
+
+  .main-stage .stage-header {
+    padding-left: calc(var(--mx-touch) + 1rem);
+  }
+
+  /* Sin cabecera (sala de voz sin elegir): que el botón no pise el contenido. */
+  .stage-empty {
+    padding-top: var(--mx-header-h);
+  }
+
+  /* Avisos (llamada entrante, errores): flotan arriba en vez de empujar la cabecera hacia abajo. */
+  .main-stage > .toast-error,
+  .main-stage > .incoming-call-banner {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+    left: 0.5rem;
+    right: 0.5rem;
+    z-index: 950;
+    margin: 0;
+    background: var(--mx-persiana);
+    box-shadow: var(--mx-shadow);
+  }
+
+  /* ---------- Franja inferior única ---------- */
+
+  /* Las barras van siempre al final de la vista, en el mismo orden (antes, según la vista, la de
+     la playlist quedaba arriba o abajo): playlist encima, llamada debajo, como una sola pieza. */
+  .stage-body > .playlist-mini-bar {
+    order: 1;
+  }
+
+  .stage-body > .voice-dock {
+    order: 2;
+    padding-bottom: calc(0.35rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .stage-body:has(> .playlist-mini-bar) > .voice-dock {
+    border-top: 1px solid var(--mx-linea);
+  }
+
+  .stage-body > .playlist-mini-bar:last-child {
+    padding-bottom: calc(0.3rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Barra de la playlist: una sola línea. Título, silenciar y botones de icono; el volumen fino
+     se ajusta dentro de la playlist (o con los botones del móvil). */
+  .playlist-mini-bar {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+    padding: 0.3rem 0.4rem 0.3rem 0.6rem;
+  }
+
+  .playlist-mini-title {
+    min-width: 0;
+    font-size: var(--mx-text-sm);
+  }
+
+  .playlist-mini-volume input[type='range'],
+  .playlist-mini-label {
+    display: none;
+  }
+
+  .playlist-mini-bar .btn-xs,
+  .playlist-mini-bar .icon-btn-sm {
+    flex-shrink: 0;
+    justify-content: center;
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .playlist-mini-bar .playlist-mini-leave {
+    color: var(--mx-alarma-texto);
+  }
+
+  .playlist-mini-bar .btn-xs svg,
+  .playlist-mini-bar .icon-btn-sm svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* Aviso de audio bloqueado: pasa a su propia línea encima, sin romper la fila de controles. */
+  .playlist-mini-bar:has(.playlist-mini-warn) {
+    flex-wrap: wrap;
+  }
+
+  .playlist-mini-warn {
+    order: -1;
+    flex-basis: 100%;
+    justify-content: space-between;
+    font-size: var(--mx-text-xs);
+  }
+
+  /* Barra de la llamada: una sola línea con nombre, estado y cinco botones de icono. */
+  .voice-dock {
+    min-height: 0;
+    padding: 0.35rem 0.4rem 0.35rem 0.75rem;
+  }
+
+  .voice-dock-bar {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+  }
+
+  .voice-dock-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .voice-dock-info > div {
+    min-width: 0;
+  }
+
+  .voice-dock-info strong,
+  .voice-dock-info .voice-subtext {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .voice-dock-actions {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 0.2rem;
+  }
+
+  .voice-dock-actions .icon-btn,
+  .voice-dock-actions .btn-sm {
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+    padding: 0;
+    justify-content: center;
+  }
+
+  .voice-dock-label {
+    display: none;
+  }
+
+  /* ---------- Chat ---------- */
+
+  /* Composer: caja y botones alineados al centro de la misma línea, sin márgenes de escritorio. */
+  .chat-composer {
+    gap: 0.35rem;
+    padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .chat-composer > .icon-btn,
+  .chat-composer > .btn-primary {
+    flex-shrink: 0;
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+    min-height: var(--mx-touch);
+    padding: 0;
+    justify-content: center;
+  }
+
+  .chat-composer textarea {
+    min-height: var(--mx-touch);
+    padding-block: calc((var(--mx-touch) - 1.4em - 2px) / 2);
+    /* 16px: por debajo, Android amplía la página al enfocar el campo. */
+    font-size: 16px;
+  }
+
+  .chat-composer textarea::placeholder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* El mensaje con una línea de más deja de cortarse por el lado derecho. */
+  .message-feed {
+    padding-inline: 0.5rem;
+  }
+
+  /* ---------- Playlist ---------- */
+
+  /* El reproductor mide lo que su vídeo (16:9), sin el mínimo de 300px que dejaba media pantalla
+     en negro. */
+  .panel-stage:not(.is-fullscreen) .player-frame {
+    min-height: 0;
+  }
+
+  .playlist-toolbar {
+    padding-inline: 0.6rem;
+  }
+
+  .playlist-add-form input {
+    font-size: 16px;
+  }
+
+  /* Transporte: posición arriba a lo ancho; debajo, botones de icono y volumen. */
+  .transport-bar {
+    gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+  }
+
+  .transport-seek {
+    order: -1;
+    min-width: 0;
+  }
+
+  .transport-buttons {
+    gap: 0.25rem;
+  }
+
+  .transport-buttons .icon-btn,
+  .transport-buttons .btn-primary,
+  .transport-buttons .btn-sm {
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+    padding: 0;
+    justify-content: center;
+  }
+
+  .transport-label {
+    display: none;
+  }
+
+  .transport-volume {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .transport-volume input[type='range'] {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+
+  /* Cola: las acciones de la cabecera caben en la misma línea que el título. */
+  .queue-header-actions .btn-xs {
+    min-height: 36px;
+  }
+
+  /* ---------- Sala de voz a pantalla completa ---------- */
+
+  .voice-controls {
+    flex-wrap: wrap;
+    justify-content: center;
+    padding-bottom: calc(0.55rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .voice-controls .control-btn {
+    min-width: var(--mx-touch);
+    height: var(--mx-touch);
+  }
+
+  /* ---------- Diálogos ---------- */
+
+  /* Los diálogos ocupan el ancho del móvil y respetan las zonas seguras. */
+  .modal-card {
+    width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
