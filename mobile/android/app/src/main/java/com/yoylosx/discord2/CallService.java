@@ -1,5 +1,6 @@
 package com.yoylosx.discord2;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -17,6 +19,7 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 
 /**
  * Servicio en primer plano mientras hay una llamada de voz: mantiene vivo el proceso (y con él la WebView que
@@ -65,14 +68,17 @@ public class CallService extends Service {
         return running;
     }
 
-    /** Arranca (o actualiza la notificación de) el servicio. Desde primer plano: lo exige Android 14+. */
+    /**
+     * Arranca el servicio, o actualiza su notificación y sus tipos (se añade el de micrófono si ya se concedió el
+     * permiso). Desde primer plano: lo exige Android 14+.
+     */
     public static void start(Context context, String title, String text) {
         Intent intent = new Intent(context, CallService.class).setAction(ACTION_START);
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_TEXT, text);
         starting = true;
         try {
-            androidx.core.content.ContextCompat.startForegroundService(context, intent);
+            ContextCompat.startForegroundService(context, intent);
         } catch (RuntimeException e) {
             starting = false;
             throw e;
@@ -101,11 +107,14 @@ public class CallService extends Service {
         String title = intent != null && intent.getStringExtra(EXTRA_TITLE) != null ? intent.getStringExtra(EXTRA_TITLE) : "En la sala";
         String text = intent != null && intent.getStringExtra(EXTRA_TEXT) != null ? intent.getStringExtra(EXTRA_TEXT) : "Voz activa";
 
-        int types = 0;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        Notification notification = buildNotification(title, text);
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(hasMicPermission()));
+        } catch (SecurityException e) {
+            // Android 14+ niega el tipo micrófono si falta el permiso o la app no está en primer plano: se sigue
+            // solo con reproducción (la sala se oye; el micro vuelve con la siguiente orden START de la web).
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(false));
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(title, text), types);
         starting = false;
         if (!running) {
             running = true;
@@ -113,6 +122,22 @@ public class CallService extends Service {
             requestAudioFocus();
         }
         return START_NOT_STICKY;
+    }
+
+    /**
+     * Tipos del servicio en primer plano. El de micrófono exige (targetSdk 34+) el permiso RECORD_AUDIO ya
+     * concedido: pedirlo sin él lanza SecurityException y cierra la app. Por eso solo se incluye si está concedido;
+     * la web vuelve a llamar a {@code Call.start} en cuanto obtiene el micro y entonces se añade.
+     */
+    private static int foregroundTypes(boolean withMic) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0;
+        int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        if (withMic) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        return types;
+    }
+
+    private boolean hasMicPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
     private Notification buildNotification(String title, String text) {

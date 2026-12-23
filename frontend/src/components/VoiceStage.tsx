@@ -125,7 +125,7 @@ import {
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
-import { useAndroidCallService } from '../utils/androidShell.js';
+import { isAndroidShell, useAndroidCallService } from '../utils/androidShell.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -846,6 +846,8 @@ export function VoiceStage({
   // `document.visibilityState` (and adaptiveStream) never see a minimized window: without
   // this, the preview of your own native share kept its simulcast layer alive (audit 2, T14).
   const windowVisible = useAppWindowVisible();
+  // Dentro de la app Android (no cambia durante la sesión).
+  const androidApp = isAndroidShell();
   const windowsBackground = isWindowsDesktop() && (!windowVisible || compact);
   const desktopWindowVisibleRef = useRef(windowVisible);
   desktopWindowVisibleRef.current = windowVisible;
@@ -1351,6 +1353,7 @@ export function VoiceStage({
 
         try {
           await room.localParticipant.setMicrophoneEnabled(true);
+          refreshCallService();
           const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
           await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current.rnnoiseEnabled);
         } catch {
@@ -1575,6 +1578,7 @@ export function VoiceStage({
     try {
       const next = !micEnabled;
       await room.localParticipant.setMicrophoneEnabled(next);
+      if (next) refreshCallService();
       playVoiceCue(next ? 'unmute' : 'mute');
       if (next && deafened) {
         setDeafened(false);
@@ -1612,7 +1616,7 @@ export function VoiceStage({
   // App Android: servicio de llamada (la voz sigue con la pantalla apagada) y foco de audio. Si una llamada de
   // teléfono u otra app se lleva el audio, se ensordece la sala; al volver se restaura como estaba.
   const focusMutedRef = useRef<{ micWasOn: boolean } | null>(null);
-  useAndroidCallService({
+  const refreshCallService = useAndroidCallService({
     channelName: channel.name,
     onHangup: onLeave,
     onFocusLost: () => {
@@ -2170,6 +2174,7 @@ export function VoiceStage({
               type="button"
               className={`icon-btn ${!micEnabled ? 'is-off' : ''}`}
               onClick={() => void toggleMic()}
+              aria-label={micEnabled ? 'Silenciar micrófono' : 'Activar micrófono'}
               title={micEnabled ? 'Silenciar micrófono' : 'Activar micrófono'}
             >
               {micEnabled ? <Mic size={16} /> : <MicOff size={16} />}
@@ -2221,6 +2226,7 @@ export function VoiceStage({
               type="button"
               className={`icon-btn ${deafened ? 'is-off' : ''}`}
               onClick={() => void toggleDeafen()}
+              aria-label={deafened ? 'Activar audio' : 'Ensordecer'}
               title={deafened ? 'Activar audio' : 'Ensordecer'}
             >
               {deafened ? <HeadphoneOff size={16} /> : <Headphones size={16} />}
@@ -2229,15 +2235,17 @@ export function VoiceStage({
               type="button"
               className="btn-ghost btn-sm"
               onClick={onExpand}
+              aria-label="Ver sala"
               title="Volver al escenario de voz"
             >
               <Maximize2 size={15} />
-              Ver sala
+              <span className="voice-dock-label">Ver sala</span>
             </button>
             <button
               type="button"
               className="btn-danger btn-sm"
               onClick={onLeave}
+              aria-label="Colgar llamada"
               title="Colgar llamada"
             >
               <PhoneOff size={15} />
@@ -2498,6 +2506,8 @@ export function VoiceStage({
               <span>{deafened ? 'Quitar ensordecido' : 'Ensordecer'}</span>
             </button>
 
+            {/* La app Android solo recibe vídeo: enviar cámara o pantalla no está en la v1 (plan Android §1). */}
+            {!androidApp && (
             <button
               type="button"
               className={`control-btn ${cameraEnabled ? 'active' : ''}`}
@@ -2509,7 +2519,9 @@ export function VoiceStage({
               {cameraEnabled ? <Video size={18} /> : <VideoOff size={18} />}
               <span>{cameraEnabled ? 'Apagar cámara' : 'Cámara'}</span>
             </button>
+            )}
 
+            {!androidApp && (
             <ScreenShareMenu
               sharing={screenSharing}
               disabled={stoppingNativeShare}
@@ -2519,6 +2531,7 @@ export function VoiceStage({
               onStart={() => void toggleScreenShare()}
               onStop={() => void toggleScreenShare()}
             />
+            )}
 
             <ScreenSourcePickerModal
               open={sourcePickerOpen && !screenSharing && connState !== ConnectionState.Disconnected}

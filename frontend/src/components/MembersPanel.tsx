@@ -3,6 +3,7 @@ import { PanelRightClose, Users } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { PresenceUser } from '../types/discord.js';
 import { setMembersPanelOpen, useMembersPanelOpen } from '../utils/membersPanel.js';
+import { useNarrowScreen } from '../utils/useNarrowScreen.js';
 import { ClickableAvatar } from './ClickableAvatar.js';
 
 /**
@@ -56,6 +57,17 @@ function MembersPanelView({ onlineUsers, showRail = true }: { onlineUsers: Prese
   const allUsers = useAllUsers(onlineUsers);
   const onlineIds = useMemo(() => new Set(onlineUsers.map((u) => u.userId)), [onlineUsers]);
   const offline = useMemo(() => allUsers.filter((u) => !onlineIds.has(u.userId)), [allUsers, onlineIds]);
+  // Phone: the panel is a sheet over the view (styles/movil.css). Escape, the backdrop and the
+  // Android back button (which sends Escape to dialogs) close it.
+  const sheet = useNarrowScreen() && open;
+  useEffect(() => {
+    if (!sheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMembersPanelOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sheet]);
 
   if (!open) {
     if (!showRail) return null;
@@ -74,8 +86,12 @@ function MembersPanelView({ onlineUsers, showRail = true }: { onlineUsers: Prese
     );
   }
 
-  return (
-    <aside className="members-drawer" aria-label="Miembros">
+  const panel = (
+    <aside
+      className="members-drawer"
+      aria-label="Miembros"
+      {...(sheet ? { role: 'dialog', 'aria-modal': true } : {})}
+    >
       <div className="members-drawer-head">
         <div className="section-label">Conectados — {onlineUsers.length}</div>
         <button
@@ -105,6 +121,13 @@ function MembersPanelView({ onlineUsers, showRail = true }: { onlineUsers: Prese
         </>
       )}
     </aside>
+  );
+  if (!sheet) return panel;
+  return (
+    <>
+      <button type="button" className="members-backdrop" aria-label="Cerrar miembros" onClick={() => setMembersPanelOpen(false)} />
+      {panel}
+    </>
   );
 }
 

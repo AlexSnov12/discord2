@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MembersPanel } from '../src/components/MembersPanel.js';
 import { TextChat } from '../src/components/TextChat.js';
 import type { PresenceUser } from '../src/types/discord.js';
-import { MEMBERS_PANEL_STORAGE_KEY, resetMembersPanelForTests } from '../src/utils/membersPanel.js';
+import { MEMBERS_PANEL_STORAGE_KEY, resetMembersPanelForTests, setMembersPanelOpen } from '../src/utils/membersPanel.js';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -94,6 +94,73 @@ describe('MembersPanel', () => {
     expect(userFetches()).toBe(2);
     expect(screen.getByText('Conectados — 3')).toBeInTheDocument();
     expect(screen.getByText('Desconectados — 2')).toBeInTheDocument();
+  });
+});
+
+describe('MembersPanel on a phone', () => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 720px)',
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    resetMembersPanelForTests();
+  });
+
+  it('is a sheet that starts closed, closes with the backdrop or Escape, and is not remembered', () => {
+    localStorage.setItem(MEMBERS_PANEL_STORAGE_KEY, 'shown');
+    render(<MembersPanel onlineUsers={online} showRail={false} />);
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+
+    act(() => setMembersPanelOpen(true));
+    expect(screen.getByRole('dialog', { name: 'Miembros' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+
+    act(() => setMembersPanelOpen(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar miembros' }));
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+    expect(localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY)).toBe('shown');
+  });
+});
+
+describe('MembersPanel when the window crosses 720px', () => {
+  it('starts as a closed sheet when narrow and gets the saved preference back when widened', () => {
+    let narrow = true;
+    const changeListeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        return narrow;
+      },
+      media: query,
+      addEventListener: (_: string, cb: () => void) => changeListeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => changeListeners.delete(cb),
+    }));
+    const resize = (toNarrow: boolean) =>
+      act(() => {
+        narrow = toNarrow;
+        for (const cb of [...changeListeners]) cb();
+      });
+    localStorage.setItem(MEMBERS_PANEL_STORAGE_KEY, 'shown');
+    resetMembersPanelForTests();
+
+    render(<MembersPanel onlineUsers={online} showRail={false} />);
+    expect(screen.queryByRole('complementary', { name: 'Miembros' })).toBeNull();
+
+    resize(false);
+    expect(screen.getByRole('complementary', { name: 'Miembros' })).toBeInTheDocument();
+    expect(localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY)).toBe('shown');
+
+    // An open sheet closes when the window gets wide; the saved choice is untouched.
+    fireEvent.click(screen.getByRole('button', { name: 'Ocultar miembros' }));
+    expect(localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY)).toBe('hidden');
+    resize(true);
+    act(() => setMembersPanelOpen(true));
+    expect(screen.getByRole('dialog', { name: 'Miembros' })).toBeInTheDocument();
+    resize(false);
+    expect(screen.queryByRole('complementary', { name: 'Miembros' })).toBeNull();
+    expect(localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY)).toBe('hidden');
   });
 });
 
