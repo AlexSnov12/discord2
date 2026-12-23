@@ -27,7 +27,8 @@ Luego genera la configuración y arranca todo. Guía completa en [docs/autoaloja
 
 ## Estado
 
-- [x] Repositorio Git inicializado (`main`)
-- [ ] Selección de arquitectura y stack base (TeamSpeak, LiveKit, Matrix/Element, Stoat/Revolt, Spacebar, etc.)
-- [ ] Diseño de red y puertos con AirVPN
-- [ ] Plan de implementación por fases
+En uso. La versión publicada es la de `desktop/package.json` (etiquetas `vX.Y.Z` en GitHub). Hay clientes de escritorio para
+Windows y Linux (AppImage) y una app Android, todos con actualización automática firmada.
+
+El stack es LiveKit para voz, vídeo y pantalla, con un backend Node y una web React, todo detrás de gluetun (AirVPN) y Caddy.
+Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md).
