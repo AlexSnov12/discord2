@@ -104,6 +104,8 @@ interface PlaylistPanelProps {
    * plano en vez de la franja inferior del chat. En pantallas anchas se ignora.
    */
   dockHost?: HTMLElement | null;
+  /** Se pulsó «Mostrar vídeo» en la barra en segundo plano (App cierra el cajón para que se vea). */
+  onShowVideo?: () => void;
   /** Quién está unido ahora a la reproducción (presencia `playlistListening`). */
   listeners?: PresenceUser[];
   /** Capa de reacciones con sticker que se dibuja dentro del frame del reproductor. */
@@ -192,6 +194,7 @@ export function PlaylistPanel({
   background = false,
   onOpen,
   dockHost = null,
+  onShowVideo,
   listeners,
   reactionLayer,
   reactions,
@@ -857,7 +860,10 @@ export function PlaylistPanel({
           className="btn-ghost btn-xs"
           aria-label="Mostrar vídeo"
           title="Mostrar vídeo"
-          onClick={() => setMiniHidden(false)}
+          onClick={() => {
+            setMiniHidden(false);
+            onShowVideo?.();
+          }}
         >
           <Eye size={13} />
           <span className="playlist-mini-label">Mostrar vídeo</span>
