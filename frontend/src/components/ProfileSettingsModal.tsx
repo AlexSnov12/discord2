@@ -447,7 +447,7 @@ export function ProfileSettingsModal({
                 <small>
                   {nativeAudio
                     ? 'Elimina ruido de fondo fuerte (teclado, clics, ventiladores, voces de fondo) en el cliente nativo'
-                    : 'Elimina ruido de fondo fuerte (teclado, ventiladores) en tu navegador con RNNoise'}
+                    : 'Elimina ruido de fondo (ventiladores, calle, zumbidos) en tu dispositivo con RNNoise. Sustituye a la supresión del navegador'}
                 </small>
               </div>
               <input
@@ -479,6 +479,43 @@ export function ProfileSettingsModal({
                 </select>
               </label>
             )}
+            <label className="field-label">
+              Intensidad de la supresión
+              <select
+                value={draftAudio.noiseIntensity}
+                disabled={!draftAudio.rnnoiseEnabled || draftAudio.stereoMusicMode}
+                onChange={(e) =>
+                  setDraftAudio((prev) => ({
+                    ...prev,
+                    noiseIntensity: e.target.value === 'suave' || e.target.value === 'fuerte' ? e.target.value : 'media',
+                  }))
+                }
+              >
+                <option value="suave">Suave: voz más natural, deja algo de fondo</option>
+                <option value="media">Media: recomendada</option>
+                <option value="fuerte">Fuerte: quita más ruido, la voz puede sonar más apagada</option>
+              </select>
+            </label>
+
+            {!nativeAudio && (
+              <label className="settings-toggle-row">
+                <div>
+                  <strong>Puerta de voz</strong>
+                  <small>Baja el fondo que queda entre frases y se abre en cuanto hablas (con la supresión IA)</small>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="ui-switch"
+                  checked={draftAudio.voiceGate}
+                  disabled={!draftAudio.rnnoiseEnabled || draftAudio.stereoMusicMode}
+                  onChange={(e) =>
+                    setDraftAudio((prev) => ({ ...prev, voiceGate: e.target.checked }))
+                  }
+                />
+              </label>
+            )}
+
             {nativeAudio && (
               <fieldset className="listening-settings" aria-label="Filtros de voz">
 
@@ -557,7 +594,7 @@ export function ProfileSettingsModal({
                 <label className="settings-toggle-row">
                   <div>
                     <strong>Supresión de ruido del navegador</strong>
-                    <small>Filtro WebRTC estándar para ruido constante</small>
+                    <small>Filtro WebRTC estándar para ruido constante. Si activas la supresión IA, este se apaga solo</small>
                   </div>
                   <input
                     type="checkbox"

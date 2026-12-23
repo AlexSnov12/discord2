@@ -1,5 +1,8 @@
+import { NOISE_INTENSITY_DB, type NoiseIntensity } from './voiceCleaner.js';
+
 /** DeepFilterNet3 (better, +30 ms) or RNNoise (lighter). The browser always uses RNNoise. */
 export type AiNoiseModel = 'deepfilter' | 'rnnoise';
+export type { NoiseIntensity };
 
 export interface AudioSettings {
   inputDeviceId: string;
@@ -8,6 +11,8 @@ export interface AudioSettings {
   rnnoiseEnabled: boolean;
   /** Native engine model used when `rnnoiseEnabled` ("Supresión de ruido IA") is on. */
   aiNoiseModel: AiNoiseModel;
+  /** How hard the AI suppression may lower the background (attenuation limit). */
+  noiseIntensity: NoiseIntensity;
   echoCancellation: boolean;
   autoGainControl: boolean;
   stereoMusicMode: boolean;
@@ -23,6 +28,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   noiseSuppression: true,
   rnnoiseEnabled: false,
   aiNoiseModel: 'deepfilter',
+  noiseIntensity: 'media',
   echoCancellation: true,
   autoGainControl: true,
   stereoMusicMode: false,
@@ -56,6 +62,10 @@ export function loadAudioSettings(): AudioSettings {
         parsed.aiNoiseModel === 'rnnoise' || parsed.aiNoiseModel === 'deepfilter'
           ? parsed.aiNoiseModel
           : DEFAULT_AUDIO_SETTINGS.aiNoiseModel,
+      noiseIntensity:
+        typeof parsed.noiseIntensity === 'string' && parsed.noiseIntensity in NOISE_INTENSITY_DB
+          ? parsed.noiseIntensity
+          : DEFAULT_AUDIO_SETTINGS.noiseIntensity,
       echoCancellation:
         typeof parsed.echoCancellation === 'boolean'
           ? parsed.echoCancellation
@@ -86,4 +96,18 @@ export function saveAudioSettings(settings: AudioSettings): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+/** Attenuation limit (dB) of the AI noise suppression for these settings. */
+export function noiseAttenuationDb(settings: Pick<AudioSettings, 'noiseIntensity'>): number {
+  return NOISE_INTENSITY_DB[settings.noiseIntensity] ?? NOISE_INTENSITY_DB.media;
+}
+
+/**
+ * The browser's own noise suppression (WebRTC NS inside getUserMedia) is skipped while the AI
+ * suppression runs: stacking both over-processes the voice (measured in
+ * docs/pruebas-supresion-ruido.md). Music mode never uses either.
+ */
+export function browserNoiseSuppression(settings: Pick<AudioSettings, 'noiseSuppression' | 'rnnoiseEnabled'>): boolean {
+  return settings.noiseSuppression && !settings.rnnoiseEnabled;
 }

@@ -1,4 +1,5 @@
 import { VOICE_MAX_GAIN } from './volumeCurve.js';
+import { NOISE_INTENSITY_DB, type NoiseIntensity } from './voiceCleaner.js';
 
 const clampGain = (v: number) =>
   Number.isFinite(v) ? Math.min(VOICE_MAX_GAIN, Math.max(0, v)) : 1;
@@ -75,6 +76,8 @@ export interface NativeAudioSettings {
   rnnoise_enabled?: boolean;
   /** Model of the AI noise suppression (engines before 2.8.2 ignore it and use RNNoise). */
   ai_noise_model?: 'deepfilter' | 'rnnoise';
+  /** Attenuation limit of the AI suppression, dB (older engines ignore it). */
+  ai_attenuation_db?: number;
   stereo_music_mode?: boolean;
   voice_filters?: { noise_suppression: boolean; high_pass: boolean; gate: boolean; clarity: boolean };
 }
@@ -94,6 +97,7 @@ export function toNativeAudioSettings(settings: {
   outputDeviceId: string;
   rnnoiseEnabled: boolean;
   aiNoiseModel?: 'deepfilter' | 'rnnoise';
+  noiseIntensity?: NoiseIntensity;
   stereoMusicMode: boolean;
   noiseSuppression?: boolean;
   voiceHighPass?: boolean;
@@ -105,6 +109,7 @@ export function toNativeAudioSettings(settings: {
     output_device_id: settings.outputDeviceId || '',
     rnnoise_enabled: settings.rnnoiseEnabled,
     ai_noise_model: settings.aiNoiseModel ?? 'deepfilter',
+    ai_attenuation_db: NOISE_INTENSITY_DB[settings.noiseIntensity ?? 'media'],
     stereo_music_mode: settings.stereoMusicMode,
     voice_filters: {
       noise_suppression: settings.noiseSuppression ?? true,
