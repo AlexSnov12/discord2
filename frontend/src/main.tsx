@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { isOverlayPage } from './overlay/protocol.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 import { installKeyboardWatcher } from './utils/keyboardOpen.js';
+import { installStaleBuildReload } from './utils/staleBuild.js';
 // Mixtape: fuentes empaquetadas (funciona sin conexión en la app de escritorio) y estilos.
 import '@fontsource/anton/400.css';
 import '@fontsource-variable/archivo/index.css';
@@ -12,6 +13,9 @@ import './styles/tokens.css';
 import './styles.css';
 import './styles/mixtape.css';
 import './styles/movil.css';
+
+// Versión nueva desplegada con la página abierta: recarga una vez (utils/staleBuild.ts).
+installStaleBuildReload();
 
 const root = createRoot(document.getElementById('root')!);
 

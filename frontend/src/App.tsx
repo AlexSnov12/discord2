@@ -25,6 +25,7 @@ import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
 import type { ChatMessage, PresenceUser, User } from './types/discord.js';
 import { useStableBy } from './state/externalStore.js';
 import { deferPanel } from './components/ui/deferPanel.js';
+import { setStaleReloadBlocked } from './utils/staleBuild.js';
 
 // Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
 // tree positions below while navigating between views, including while playing in the dock.
@@ -166,6 +167,11 @@ export function App() {
     : NO_MESSAGES;
   const activeTextId = activeTextChannel?.id ?? null;
   const activeVoiceId = activeVoiceChannel?.id ?? null;
+  // Una versión nueva desplegada no recarga la página en mitad de una llamada: espera a que se cuelgue.
+  const inVoiceCall = store.activeVoiceChannelId !== null;
+  useEffect(() => {
+    setStaleReloadBlocked(inVoiceCall);
+  }, [inVoiceCall]);
 
   // Stable props for the memoized panels (they must not change on unrelated WS events).
   const {
