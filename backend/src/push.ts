@@ -11,8 +11,9 @@ import type { DB } from './db.js';
  *   La app lo pide con su sesión (`POST /api/push/devices`) y no lleva ningún secreto dentro del APK.
  * - Solo el backend publica, con el token de un usuario de ntfy con permiso de escritura (`NTFY_TOKEN`).
  * - Cerrar la sesión borra su tópico (FK en `push_devices`), así que un móvil desconectado deja de recibir.
- * - No se avisa a quien ya está mirando la app: si tiene un cliente conectado y visible (la app Android dice
- *   cuándo pasa a segundo plano con `PUT /api/push/visibility`), lo ve en el propio chat.
+ * - No se avisa a quien ya está mirando la app: algún cliente suyo dijo por el WebSocket que su pantalla está a
+ *   la vista (`client:visibility`: pestaña visible, ventana de escritorio ni oculta ni minimizada, app Android
+ *   delante). Un cliente que no lo dice no cuenta, así la PC con la app en la bandeja no se traga los avisos.
  *
  * El contenido pasa por el ntfy propio (que lo guarda unas horas en caché para los móviles sin conexión).
  */
@@ -43,8 +44,6 @@ type FetchLike = (url: string, init: RequestInit) => Promise<{ ok: boolean; stat
 export class PushNotifier {
   readonly enabled: boolean;
   private readonly prefix: string;
-  /** Sesiones cuya app está en segundo plano (no cuentan como «mirando el chat»). Solo en memoria. */
-  private readonly hidden = new Set<string>();
   private readonly topicOf;
   private readonly topicsOfUser;
   private readonly insert;
@@ -78,17 +77,6 @@ export class PushNotifier {
 
   unregisterDevice(sessionId: string): void {
     this.remove.run(sessionId);
-    this.hidden.delete(sessionId);
-  }
-
-  /** La app de esa sesión pasó a primer plano (`true`) o a segundo plano (`false`). */
-  setVisible(sessionId: string, visible: boolean): void {
-    if (visible) this.hidden.delete(sessionId);
-    else this.hidden.add(sessionId);
-  }
-
-  isHidden(sessionId: string): boolean {
-    return this.hidden.has(sessionId);
   }
 
   /**

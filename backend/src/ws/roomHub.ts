@@ -46,6 +46,8 @@ export const CLOSE_SESSION_ENDED = 4002;
  * so 16 KB used to drop the connection on imports. Keep in sync with WS_MAX_FRAME_BYTES in the frontend.
  */
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
+/** «Llamar a todos» manda aviso de prioridad máxima a los móviles: como mucho uno por usuario cada 45 s. */
+export const RING_PUSH_COOLDOWN_MS = 45_000;
 const MAX_CHAT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 200;
 const MAX_QUEUE_LENGTH = 1000;
@@ -118,6 +120,12 @@ interface Client {
   playlistListening: boolean;
   /** Understands `playlist:patch` (said so with `playlist:caps`); otherwise it gets full states. */
   playlistPatch: boolean;
+  /**
+   * La pantalla de este cliente está a la vista (`client:visibility`): pestaña visible, ventana de escritorio
+   * ni oculta ni minimizada, app Android delante. Hasta que lo diga cuenta como no visible, así un cliente
+   * viejo o una pestaña olvidada no se tragan los avisos del móvil.
+   */
+  visible: boolean;
   /** Missed playlist updates while its buffer was full: gets the full state once it drains. */
   playlistStale: boolean;
   alive: boolean;
@@ -344,11 +352,13 @@ export function attachWebSocketHub(
 
   // ---- avisos push (app Android, ver push.ts) -------------------------------
   const allUsersForPush = db.prepare('SELECT id, username, display_name AS displayName FROM users');
-  /** Mirando la app: algún cliente conectado de ese usuario que no esté en segundo plano. */
+  /** Mirando la app: algún cliente conectado de ese usuario dijo que su pantalla está a la vista. */
   const isWatching = (userId: number) => {
-    for (const c of clients) if (c.user.id === userId && !push.isHidden(c.sessionId)) return true;
+    for (const c of clients) if (c.user.id === userId && c.visible) return true;
     return false;
   };
+  /** Último aviso push de «llamar a todos» por usuario: como mucho uno cada RING_PUSH_COOLDOWN_MS. */
+  const lastRingPushAt = new Map<number, number>();
   const PUSH_TITLES: Record<Exclude<PushKind, 'ring'>, (author: string, channel: string) => string> = {
     mention: (a, c) => `${a} te mencionó en #${c}`,
     reply: (a, c) => `${a} te respondió en #${c}`,
@@ -1007,7 +1017,11 @@ export function attachWebSocketHub(
           send(peer, payload);
         }
       }
-      if (push.enabled) {
+      const now = Date.now();
+      const lastPush = lastRingPushAt.get(client.user.id);
+      if (push.enabled && (lastPush === undefined || now - lastPush >= RING_PUSH_COOLDOWN_MS)) {
+        lastRingPushAt.set(client.user.id, now);
+        for (const [uid, at] of lastRingPushAt) if (now - at >= RING_PUSH_COOLDOWN_MS) lastRingPushAt.delete(uid);
         const inChannel = new Set([...clients].filter((c) => c.voiceChannelId === channel.id).map((c) => c.user.id));
         const ids = (allUsersForPush.all() as Array<{ id: number }>)
           .map((u) => u.id)
@@ -1015,6 +1029,11 @@ export function attachWebSocketHub(
         const message = { kind: 'ring' as const, title: `${visibleName(client.user)} llama a todos`, body: `Únete a la sala ${channel.name}` };
         void push.notify(ids, message, isWatching);
       }
+    },
+
+    /** Su pantalla pasó a estar a la vista o dejó de estarlo (decide si sus avisos van al móvil). */
+    'client:visibility': (client, msg) => {
+      client.visible = msg.visible === true;
     },
 
     /** The client understands `playlist:patch` (sent after `hello`); it gets the full state now. */
@@ -1373,6 +1392,7 @@ export function attachWebSocketHub(
       voiceChannelId: null,
       playlistListening: false,
       playlistPatch: false,
+      visible: false,
       playlistStale: false,
       alive: true,
       rateWindowStart: Date.now(),

@@ -8,8 +8,8 @@ import type { PushNotifier } from '../push.js';
  * Avisos push de la app Android (ver `push.ts`):
  * - `GET /api/push/config` → `{ enabled }`.
  * - `POST /api/push/devices` → `{ server, topic }`: el tópico secreto de esta sesión (se crea la primera vez).
- * - `DELETE /api/push/devices/current`: deja de avisar a esta sesión.
- * - `PUT /api/push/visibility` `{ visible }`: la app pasó a primer o segundo plano (en segundo plano sí se avisa).
+ * - `DELETE /api/push/devices/current`: deja de avisar a esta sesión (la app lo llama al cerrar sesión).
+ * Si el usuario está mirando la app lo dice cada cliente por el WebSocket (`client:visibility`, roomHub.ts).
  */
 export function registerPushRoutes(app: FastifyInstance, db: DB, config: AppConfig, push: PushNotifier): void {
   const auth = { onRequest: requireAuth(db, config) };
@@ -26,18 +26,4 @@ export function registerPushRoutes(app: FastifyInstance, db: DB, config: AppConf
     push.unregisterDevice(request.sessionId!);
     return { ok: true };
   });
-
-  app.put<{ Body: { visible: boolean } }>(
-    '/api/push/visibility',
-    {
-      ...auth,
-      schema: {
-        body: { type: 'object', required: ['visible'], properties: { visible: { type: 'boolean' } }, additionalProperties: false },
-      },
-    },
-    async (request) => {
-      push.setVisible(request.sessionId!, request.body.visible);
-      return { ok: true };
-    },
-  );
 }

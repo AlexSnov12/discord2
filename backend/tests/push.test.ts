@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { createDatabase, type DB } from '../src/db.js';
 import { buildApp } from '../src/index.js';
 import { PushNotifier, mentionsName, pushExcerpt } from '../src/push.js';
+import { RING_PUSH_COOLDOWN_MS } from '../src/ws/roomHub.js';
 import { createSession } from '../src/auth.js';
 import { registerAndGetCookie, testConfig } from './helpers.js';
 
@@ -89,15 +90,6 @@ describe('PushNotifier', () => {
     push.registerDevice(ana.id, ana.sessionId);
     expect(await push.notify([ana.id], { kind: 'ring', title: 'T', body: 'B' }, () => false)).toBe(0);
     expect(warn).toHaveBeenCalled();
-  });
-
-  it('tracks which sessions are in the background', () => {
-    const push = new PushNotifier(db, { push: PUSH }, silentLog);
-    expect(push.isHidden('s1')).toBe(false);
-    push.setVisible('s1', false);
-    expect(push.isHidden('s1')).toBe(true);
-    push.setVisible('s1', true);
-    expect(push.isHidden('s1')).toBe(false);
   });
 });
 
@@ -193,21 +185,45 @@ describe('push from the hub', () => {
       tags: ['d2-mention', `ch-${textChannel().id}`],
     });
 
-    // Beto opens the app: the message shows in the chat, no push.
-    await connect(betoCookie);
+    // Connected but never said it is on screen (tray, hidden tab, old client): still pushes.
+    const beto = await connect(betoCookie);
+    await say(ana, '@beto ¿estás?');
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+
+    // Beto has the app in front: the message shows in the chat, no push.
+    beto.ws.send(JSON.stringify({ type: 'client:visibility', visible: true }));
+    await settle();
     await say(ana, 'otra vez @beto');
     await settle();
-    expect(published).toHaveLength(1);
+    expect(published).toHaveLength(2);
 
-    // The app goes to the background: pushes again.
-    await app.inject({ method: 'PUT', url: '/api/push/visibility', headers: { cookie: betoCookie }, payload: { visible: false } });
+    // Minimized / sent to the tray / phone app in the background: pushes again.
+    beto.ws.send(JSON.stringify({ type: 'client:visibility', visible: false }));
+    await settle();
     await say(ana, '@beto ¿sigues?');
-    await vi.waitFor(() => expect(published).toHaveLength(2));
+    await vi.waitFor(() => expect(published).toHaveLength(3));
 
     // Messages without a mention do not push; the author is never notified.
     await say(ana, 'nada para nadie @ana');
     await settle();
-    expect(published).toHaveLength(2);
+    expect(published).toHaveLength(3);
+  });
+
+  it('one visible client is enough, whatever the others say', async () => {
+    await registerBeto();
+    const ana = await connect(anaCookie);
+    const desktop = await connect(betoCookie);
+    const hiddenTab = await connect(betoCookie);
+    desktop.ws.send(JSON.stringify({ type: 'client:visibility', visible: true }));
+    hiddenTab.ws.send(JSON.stringify({ type: 'client:visibility', visible: false }));
+    await settle();
+    await say(ana, '@beto mira');
+    await settle();
+    expect(published).toHaveLength(0);
+    desktop.ws.terminate();
+    await settle();
+    await say(ana, '@beto ¿y ahora?');
+    await vi.waitFor(() => expect(published).toHaveLength(1));
   });
 
   it('replies and @all notify too, each once', async () => {
@@ -240,6 +256,40 @@ describe('push from the hub', () => {
       tags: ['d2-ring'],
       priority: 5,
     });
+
+    // Ringing again right away still rings in the app, but does not flood the phones.
+    ana.ws.send(JSON.stringify({ type: 'voice:ring-all', channelId: voiceChannel().id }));
+    await settle();
+    expect(published).toHaveLength(1);
+  });
+
+  it('«Llamar a todos» pushes again once the cooldown is over', async () => {
+    await registerBeto();
+    const ana = await connect(anaCookie);
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(t0);
+    ana.ws.send(JSON.stringify({ type: 'voice:ring-all', channelId: voiceChannel().id }));
+    await vi.waitFor(() => expect(published).toHaveLength(1));
+    now.mockReturnValue(t0 + RING_PUSH_COOLDOWN_MS - 1);
+    ana.ws.send(JSON.stringify({ type: 'voice:ring-all', channelId: voiceChannel().id }));
+    await settle();
+    expect(published).toHaveLength(1);
+    now.mockReturnValue(t0 + RING_PUSH_COOLDOWN_MS);
+    ana.ws.send(JSON.stringify({ type: 'voice:ring-all', channelId: voiceChannel().id }));
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    now.mockRestore();
+  });
+
+  it('DELETE /api/push/devices/current forgets this phone', async () => {
+    await registerBeto();
+    const res = await app.inject({ method: 'DELETE', url: '/api/push/devices/current', headers: { cookie: betoCookie } });
+    expect(res.statusCode).toBe(200);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM push_devices').get()).toEqual({ n: 0 });
+    const ana = await connect(anaCookie);
+    await say(ana, '@beto hola');
+    await settle();
+    expect(published).toHaveLength(0);
   });
 
   it('logging out stops the pushes for that phone', async () => {

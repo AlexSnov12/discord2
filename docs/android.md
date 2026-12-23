@@ -20,7 +20,11 @@ Cómo funciona:
    cambiar de red; `PushPollJob` cada 15 min lo reabre o sondea (`poll=1`) si Android no deja arrancarlo, y
    `BootReceiver` lo arranca al encender el teléfono. Con la app delante no se muestran avisos.
 3. El backend publica en ntfy (`POST <NTFY_URL>/` con JSON y `Authorization: Bearer <NTFY_TOKEN>`) solo a los
-   destinatarios que no están mirando: con la app en segundo plano la web manda `PUT /api/push/visibility`.
+   destinatarios que no están mirando: cada cliente (navegador, escritorio y la propia app) dice por el
+   WebSocket si su pantalla está a la vista (`client:visibility`); el que no lo dice, o una pestaña oculta, una
+   ventana minimizada o en la bandeja, no cuenta. «Llamar a todos» avisa al móvil como mucho una vez cada 45 s
+   por usuario (dentro de la app sigue sonando cada vez). Al cerrar sesión la app borra su tópico
+   (`DELETE /api/push/devices/current`).
 
 El APK no lleva ningún secreto: el token de publicación solo lo tiene el backend, y el tópico (lo único que
 conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de esa sesión.
