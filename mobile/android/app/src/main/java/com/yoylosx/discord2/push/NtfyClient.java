@@ -68,6 +68,19 @@ final class NtfyClient {
         }
     }
 
+    /** Un flujo que aguantó al menos esto antes de cerrarse limpio se considera sano. */
+    static final long HEALTHY_STREAM_MS = 60_000;
+    /** Pausa tras cerrarse limpio un flujo sano (p. ej. el servidor reinició o cortó por tiempo). */
+    static final long CLEAN_CLOSE_PAUSE_MS = 2_000;
+
+    /**
+     * Fallos acumulados tras un cierre limpio: si el flujo duró poco (un proxy que corta al momento, un servidor que
+     * cierra sin dar error) cuenta como fallo, para no reconectar en bucle cada segundo.
+     */
+    static int failuresAfterCleanClose(long streamMs, int failures) {
+        return streamMs >= HEALTHY_STREAM_MS ? 0 : failures + 1;
+    }
+
     /** Espera antes de reconectar: 5 s, 10 s, 20 s… hasta 5 min. */
     static long backoffMs(int failures) {
         long ms = 5_000L << Math.min(Math.max(failures, 0), 6);

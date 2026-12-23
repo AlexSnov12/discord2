@@ -25,6 +25,9 @@ public class NtfyClientTest {
         eq("espera 1.º fallo", 5_000L, NtfyClient.backoffMs(0));
         eq("espera 3.er fallo", 20_000L, NtfyClient.backoffMs(2));
         eq("espera tope 5 min", 300_000L, NtfyClient.backoffMs(20));
+        eq("cierre limpio tras un flujo largo: sano", 0, NtfyClient.failuresAfterCleanClose(10 * 60_000L, 3));
+        eq("cierre limpio al momento: cuenta como fallo", 1, NtfyClient.failuresAfterCleanClose(200, 0));
+        eq("cierres rápidos seguidos: la espera crece", 4, NtfyClient.failuresAfterCleanClose(5_000, 3));
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         List<String> paths = new ArrayList<>();

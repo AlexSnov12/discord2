@@ -82,9 +82,10 @@ public class PushService extends Service {
             String topic = PushStore.topic(this);
             if (server == null || topic == null) break;
             String url = NtfyClient.subscribeUrl(server, topic, PushStore.lastId(this), false);
+            long openedAt = System.currentTimeMillis();
             try {
                 NtfyClient.read(url, NtfyClient.STREAM_READ_TIMEOUT_MS, line -> PushNotifications.handle(this, line), current);
-                failures = 0; // el servidor cerró limpio: se vuelve a abrir enseguida
+                failures = NtfyClient.failuresAfterCleanClose(System.currentTimeMillis() - openedAt, failures);
             } catch (NtfyClient.HttpStatusException e) {
                 Log.w(TAG, "ntfy respondió " + e.code);
                 failures++;
@@ -99,7 +100,7 @@ public class PushService extends Service {
                 failures++;
             }
             if (!running) break;
-            sleep(failures == 0 ? 1_000 : NtfyClient.backoffMs(failures - 1));
+            sleep(failures == 0 ? NtfyClient.CLEAN_CLOSE_PAUSE_MS : NtfyClient.backoffMs(failures - 1));
         }
         if (running) stopSelf();
     }
