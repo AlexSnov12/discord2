@@ -25,7 +25,12 @@ public class PushPollJob extends JobService {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(true)
             .build();
-        js.schedule(job);
+        try {
+            js.schedule(job);
+        } catch (RuntimeException e) {
+            // Sin el sondeo el servicio sigue funcionando; nunca debe tumbar la app.
+            android.util.Log.w("D2Push", "No se pudo programar el sondeo de avisos: " + e);
+        }
     }
 
     public static void cancel(Context context) {

@@ -24,6 +24,8 @@ public class PushService extends Service {
     private static final int NOTIFICATION_ID = 4102;
 
     private volatile boolean running;
+    /** La conexión se cortó a propósito (cambio de red, nueva configuración): reabrir ya, sin contar un fallo. */
+    private volatile boolean reconnectRequested;
     private Thread worker;
     private final HttpURLConnection[] current = new HttpURLConnection[1];
     private final Object wake = new Object();
@@ -88,6 +90,11 @@ public class PushService extends Service {
                 failures++;
             } catch (Exception e) {
                 if (!running) break;
+                if (reconnectRequested) {
+                    reconnectRequested = false;
+                    failures = 0;
+                    continue;
+                }
                 Log.i(TAG, "Conexión de avisos perdida: " + e.getMessage());
                 failures++;
             }
@@ -111,6 +118,7 @@ public class PushService extends Service {
     private void reconnectNow() {
         HttpURLConnection conn = current[0];
         if (conn != null) {
+            reconnectRequested = true;
             new Thread(conn::disconnect).start();
         }
         synchronized (wake) {
