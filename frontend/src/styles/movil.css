@@ -231,6 +231,12 @@
     min-height: 0;
   }
 
+  /* Sin vídeo (aún no te uniste, o la cola está vacía) el aviso no cabe en 16:9: el marco mide lo
+     que el aviso, para que su botón no quede cortado. */
+  .panel-stage:not(.is-fullscreen) .player-frame:has(> .player-join, > .empty-state-mx) {
+    aspect-ratio: auto;
+  }
+
   .playlist-toolbar {
     padding-inline: 0.6rem;
   }
@@ -302,5 +308,51 @@
   .modal-card {
     width: calc(100vw - 1rem);
     max-height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  /* ---------- Miembros ---------- */
+
+  /* Hoja sobre la vista desde la derecha, como el cajón de canales lo es desde la izquierda.
+     Empieza cerrada y no se recuerda (utils/membersPanel.ts). */
+  .members-drawer {
+    display: block;
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 900;
+    width: min(300px, 86vw);
+    padding-top: calc(0.85rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    box-shadow: var(--mx-shadow-lg);
+  }
+
+  .members-drawer-head .icon-btn-sm {
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+  }
+
+  .members-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 890;
+    background: rgba(5, 5, 6, 0.7);
+    border: 0;
+    padding: 0;
+  }
+
+  /* ---------- Cajón de canales ---------- */
+
+  /* Filas de 44 px. Los botones de administración (NSFW, eliminar) salen solo en la fila del canal
+     abierto: en el móvil, junto a cada nombre, eran fáciles de tocar sin querer. */
+  .channel-item {
+    min-height: var(--mx-touch);
+  }
+
+  .channel-row > .icon-btn-sm {
+    width: var(--mx-touch);
+    height: var(--mx-touch);
+  }
+
+  .channel-row:not(:has(> .channel-item.active)) > .icon-btn-sm {
+    display: none;
   }
 }

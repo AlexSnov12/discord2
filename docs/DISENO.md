@@ -11,11 +11,15 @@ Archivos fuente:
 | `frontend/src/styles/tokens.css` | Todos los tokens `--mx-*`, los alias heredados, el foco global y la regla de movimiento reducido |
 | `frontend/src/styles.css` | Estilos de la app (ya expresados con tokens) |
 | `frontend/src/styles/mixtape.css` | Avatar disquete, `.ui-switch`, `.btn-group`, `EmptyState`, consultas de contenedor y puntos de corte |
+| `frontend/src/styles/movil.css` | Ajustes del móvil (≤ 720px): cabecera única, franja inferior, áreas táctiles, playlist, miembros y cajón |
+| `frontend/src/utils/useNarrowScreen.ts` | `useNarrowScreen()` / `isNarrowScreen()`: el mismo corte de 720px para la lógica (textos más cortos, estados que empiezan cerrados) |
 | `frontend/src/components/ui/EmptyState.tsx` | Estados vacíos y de carga ilustrados |
 | `frontend/src/components/Avatar.tsx` | Avatar disquete |
 | `docs/historico/rediseno-propuestas/mixtape.html` | Maqueta de referencia |
 
-Orden de carga (en `main.tsx`): fuentes → `tokens.css` → `styles.css` → `mixtape.css`.
+Orden de carga (en `main.tsx`): fuentes → `tokens.css` → `styles.css` → `mixtape.css` → `movil.css`.
+
+Inventario de pantallas, con lo que muestra cada una en el móvil: [`PANTALLAS.md`](PANTALLAS.md).
 
 ---
 
@@ -69,7 +73,7 @@ Usa siempre `var(--mx-…)`. Si te falta un valor, añádelo a `tokens.css` con 
   - **Prohibido** `box-shadow` con blur para dar elevación.
 - **Texto:** `--mx-text-xs` 12px · `sm` 13px · `md` 15px · `lg` 20px · `xl` 32px. No bajes de 12px.
 - **Movimiento:** `--mx-fast` (90ms) y `--mx-base` (160ms). No hagas animaciones largas ni en bucle salvo en estados de carga.
-- **Alturas:** `--mx-header-h` (56px), `--mx-control-h` (40px), `--mx-control-h-sm` (32px) y `--mx-footer-h` (64px: panel de usuario y barras de llamada, que forman una sola franja inferior).
+- **Alturas:** `--mx-header-h` (56px), `--mx-control-h` (40px), `--mx-control-h-sm` (32px) y `--mx-footer-h` (64px: panel de usuario y barras de llamada, que forman una sola franja inferior). `--mx-touch` (44px) es el área táctil mínima en el móvil.
 
 Los alias heredados (`--bg-deep`, `--accent`, `--text-muted`…) existen para que el CSS antiguo herede la paleta. En código nuevo usa los `--mx-*`.
 
@@ -225,13 +229,19 @@ Puntos de corte (en `mixtape.css`; amplía estos, no inventes otros):
 | ≤ 1180px | Los `.btn-group` muestran solo iconos y se oculta `.switch-text-long` |
 | ≤ 1100px | La cola baja a 280px de ancho y los miembros a 200px |
 | ≤ 900px | La barra lateral baja a 236px, los miembros se ocultan y la playlist pasa a una columna |
-| ≤ 720px | La barra lateral se vuelve un cajón (`.app-shell.nav-open`, `.mobile-topbar` y `.sidebar-backdrop`), la cabecera puede pasar a dos líneas y el cuerpo es una sola columna con scroll |
+| ≤ 720px | La barra lateral se vuelve un cajón (`.app-shell.nav-open`, `.mobile-topbar` y `.sidebar-backdrop`), la cabecera puede pasar a dos líneas y el cuerpo es una sola columna con scroll. El resto del móvil está en `movil.css` (ver abajo) |
 | ≤ 480px | Se ocultan las etiquetas de `.stage-actions` y los controles secundarios |
 
 - **Consultas de contenedor:** la escena de voz (`.voice-stage`, contenedor `voice`) compacta su barra de control según *su* ancho, no el de la ventana. Úsalas en cualquier panel que pueda vivir en anchos distintos.
 - **Usa estas utilidades:** `.mobile-only` (visible solo con el cajón), `100dvh` en lugar de `100vh`, y `min-width: 0` en los hijos flexibles con texto.
+- **Móvil (`movil.css`, ≤ 720px):**
+  - *Una sola cabecera:* el botón del cajón se superpone a la cabecera de cada vista; `.mobile-topbar` no ocupa fila.
+  - *Franja inferior:* la barra de la playlist en segundo plano y la de la llamada van siempre abajo, en ese orden, en una fila de 44px cada una, con iconos sin texto (el nombre va en `aria-label`).
+  - *Áreas táctiles:* todo lo que se toca mide al menos `--mx-touch`. Los campos de texto usan 16px para que el navegador no haga zoom.
+  - *Lo que molesta empieza cerrado:* el mini vídeo de la playlist (sigue sonando; «Mostrar vídeo» lo saca) y el panel de miembros, que es una hoja desde la derecha y no se recuerda.
+  - *Textos cortos:* con `useNarrowScreen()` («Mensaje a #canal», «Busca o pega un enlace»).
 - **Prueba siempre a 1100, 900, 720 y 375px.** No debe haber scroll horizontal ni botones cortados.
-- **App Android** (`mobile/`, misma web): el botón Atrás cierra, en orden, pantalla completa → diálogo, menú o visor (`[aria-modal]`, `[role=dialog]`, `[role=menu]`, vía Escape) → cajón de canales; si no hay nada, manda la app al fondo. Un panel flotante nuevo debe llevar uno de esos roles y cerrarse con Escape. Neko y el pizarrón no se ofrecen en la app (`isAndroidShell()`). Las barras del sistema son oscuras sobre `--mx-asfalto`.
+- **App Android** (`mobile/`, misma web): el botón Atrás cierra, en orden, pantalla completa → diálogo, menú o visor (`[aria-modal]`, `[role=dialog]`, `[role=menu]`, vía Escape) → cajón de canales; si no hay nada, manda la app al fondo. Un panel flotante nuevo debe llevar uno de esos roles y cerrarse con Escape. Neko, el pizarrón, la cámara y compartir pantalla no se ofrecen en la app (`isAndroidShell()`). Las barras del sistema son oscuras sobre `--mx-asfalto`.
 
 ---
 

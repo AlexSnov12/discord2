@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MembersPanel } from '../src/components/MembersPanel.js';
 import { TextChat } from '../src/components/TextChat.js';
 import type { PresenceUser } from '../src/types/discord.js';
-import { MEMBERS_PANEL_STORAGE_KEY, resetMembersPanelForTests } from '../src/utils/membersPanel.js';
+import { MEMBERS_PANEL_STORAGE_KEY, resetMembersPanelForTests, setMembersPanelOpen } from '../src/utils/membersPanel.js';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -94,6 +94,34 @@ describe('MembersPanel', () => {
     expect(userFetches()).toBe(2);
     expect(screen.getByText('Conectados — 3')).toBeInTheDocument();
     expect(screen.getByText('Desconectados — 2')).toBeInTheDocument();
+  });
+});
+
+describe('MembersPanel on a phone', () => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 720px)',
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    resetMembersPanelForTests();
+  });
+
+  it('is a sheet that starts closed, closes with the backdrop or Escape, and is not remembered', () => {
+    localStorage.setItem(MEMBERS_PANEL_STORAGE_KEY, 'shown');
+    render(<MembersPanel onlineUsers={online} showRail={false} />);
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+
+    act(() => setMembersPanelOpen(true));
+    expect(screen.getByRole('dialog', { name: 'Miembros' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+
+    act(() => setMembersPanelOpen(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar miembros' }));
+    expect(screen.queryByRole('dialog', { name: 'Miembros' })).toBeNull();
+    expect(localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY)).toBe('shown');
   });
 });
 

@@ -1,9 +1,14 @@
 import { useSyncExternalStore } from 'react';
+import { isNarrowScreen } from './useNarrowScreen.js';
 
-/** Whether the members panel is shown, remembered on this device (shown by default). */
+/**
+ * Whether the members panel is shown, remembered on this device (shown by default). On a phone
+ * (`isNarrowScreen`) it is a sheet over the view instead: it starts closed and is not remembered.
+ */
 export const MEMBERS_PANEL_STORAGE_KEY = 'discord2.membersPanel';
 
 function load(): boolean {
+  if (isNarrowScreen()) return false;
   try {
     return window.localStorage.getItem(MEMBERS_PANEL_STORAGE_KEY) !== 'hidden';
   } catch {
@@ -20,6 +25,10 @@ export function isMembersPanelOpen(): boolean {
 
 export function setMembersPanelOpen(next: boolean): void {
   open = next;
+  if (isNarrowScreen()) {
+    for (const l of listeners) l();
+    return;
+  }
   try {
     window.localStorage.setItem(MEMBERS_PANEL_STORAGE_KEY, next ? 'shown' : 'hidden');
   } catch {
