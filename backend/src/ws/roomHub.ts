@@ -27,6 +27,7 @@ import { getEveryoneWords, mentionsEveryone } from '../mentions.js';
 import { NsfwGate } from '../nsfw.js';
 import type { JellyfinItem } from '../jellyfin.js';
 import { RingTone } from '../ringTone.js';
+import { PushNotifier, mentionsName, pushExcerpt, type PushKind } from '../push.js';
 import { JellyfinRoom, JellyfinRoomError, type JellyfinActor, type JellyfinState } from '../jellyfinRoom.js';
 
 export type { JellyfinState };
@@ -326,6 +327,7 @@ export function attachWebSocketHub(
   config: AppConfig,
   board: Whiteboard = new Whiteboard(db, config),
   ring: RingTone = new RingTone(config, server.log),
+  push: PushNotifier = new PushNotifier(db, config, server.log),
 ): RoomHub {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   const clients = new Set<Client>();
@@ -339,6 +341,48 @@ export function attachWebSocketHub(
   const avatarOfUser = (id: number) => avatars.ref(id);
   const getChannel = db.prepare('SELECT id, name, type FROM channels WHERE id = ?');
   const nsfw = new NsfwGate(db);
+
+  // ---- avisos push (app Android, ver push.ts) -------------------------------
+  const allUsersForPush = db.prepare('SELECT id, username, display_name AS displayName FROM users');
+  /** Mirando la app: algún cliente conectado de ese usuario que no esté en segundo plano. */
+  const isWatching = (userId: number) => {
+    for (const c of clients) if (c.user.id === userId && !push.isHidden(c.sessionId)) return true;
+    return false;
+  };
+  const PUSH_TITLES: Record<Exclude<PushKind, 'ring'>, (author: string, channel: string) => string> = {
+    mention: (a, c) => `${a} te mencionó en #${c}`,
+    reply: (a, c) => `${a} te respondió en #${c}`,
+    everyone: (a, c) => `${a} avisó a todos en #${c}`,
+  };
+  /** Menciones (`@nombre`), respuestas y `@todos` de un mensaje nuevo → aviso a quien no esté mirando la app. */
+  const pushChatMessage = (
+    author: AuthUser,
+    channel: { id: number; name: string },
+    content: string,
+    attachmentUrl: string | null,
+    replyAuthorId: number | null,
+    everyone: boolean,
+  ) => {
+    if (!push.enabled) return;
+    const audience = nsfw.audience(channel.id);
+    const canRead = (userId: number) => userId !== author.id && (audience === null || audience.has(userId));
+    const users = allUsersForPush.all() as Array<{ id: number; username: string; displayName: string | null }>;
+    const kindOf = new Map<number, Exclude<PushKind, 'ring'>>();
+    for (const u of users) {
+      if (canRead(u.id) && (mentionsName(content, u.username) || mentionsName(content, u.displayName))) kindOf.set(u.id, 'mention');
+    }
+    if (replyAuthorId !== null && canRead(replyAuthorId) && !kindOf.has(replyAuthorId)) kindOf.set(replyAuthorId, 'reply');
+    if (everyone) for (const u of users) if (canRead(u.id) && !kindOf.has(u.id)) kindOf.set(u.id, 'everyone');
+    if (kindOf.size === 0) return;
+    // En un canal NSFW el texto no sale a la pantalla de bloqueo.
+    const body = audience !== null ? 'Mensaje en un canal NSFW' : pushExcerpt(content, attachmentUrl);
+    for (const kind of ['mention', 'reply', 'everyone'] as const) {
+      const ids = [...kindOf].filter(([, k]) => k === kind).map(([id]) => id);
+      if (ids.length === 0) continue;
+      const message = { kind, title: PUSH_TITLES[kind](visibleName(author), channel.name), body, channelId: channel.id };
+      void push.notify(ids, message, isWatching);
+    }
+  };
   /** NSFW text channels: nothing of their content reaches a user who has not accepted the warning. */
   const assertCanView = (client: Client, channelId: number, extra: Record<string, unknown> = {}) => {
     if (!nsfw.canView(client.user.id, channelId)) {
@@ -677,7 +721,7 @@ export function attachWebSocketHub(
       }
       const channelId = msg.channelId;
       const channel = Number.isInteger(channelId)
-        ? (getChannel.get(channelId) as { id: number; type: string } | undefined)
+        ? (getChannel.get(channelId) as { id: number; name: string; type: string } | undefined)
         : undefined;
       if (!channel || channel.type !== 'text') throw new HubError('INVALID_CHANNEL', 'Unknown text channel', ack);
       assertCanView(client, channel.id, ack);
@@ -697,12 +741,14 @@ export function attachWebSocketHub(
         throw new HubError('INVALID_MESSAGE', `Message must be 1-${MAX_CHAT_LENGTH} characters`, ack);
       }
       let replyTo: number | null = null;
+      let replyAuthorId: number | null = null;
       if (msg.replyTo !== undefined && msg.replyTo !== null) {
         const original = Number.isInteger(msg.replyTo) ? (getMessageMeta.get(msg.replyTo) as MessageMeta | undefined) : undefined;
         if (!original || original.channelId !== channel.id) {
           throw new HubError('INVALID_MESSAGE', 'The message you are replying to does not exist', ack);
         }
         replyTo = original.id;
+        replyAuthorId = original.userId;
       }
       const createdAt = Date.now();
       const id = Number(
@@ -730,13 +776,15 @@ export function attachWebSocketHub(
       // Writing in a channel means having read it up to your own message.
       markChannelRead(db, client.user.id, channel.id, id);
       lastTypingAt.delete(client.user.id);
+      const everyone = mentionsEveryone(content, getEveryoneWords(db));
       // Others who have not accepted a NSFW channel only learn that there is something new (unread badge).
       broadcastToChannel(
         channel.id,
         // Tells the readers it mentions everyone (with the words accepted now): they are notified.
-        { type: 'chat:message', message, mentionsEveryone: mentionsEveryone(content, getEveryoneWords(db)), ...ack },
+        { type: 'chat:message', message, mentionsEveryone: everyone, ...ack },
         { type: 'chat:activity', channelId: channel.id, messageId: id, userId: client.user.id },
       );
+      pushChatMessage(client.user, channel, content, attachmentUrl, replyAuthorId, everyone);
     },
 
     // Ephemeral "X está escribiendo…": relayed to everyone else, never stored.
@@ -958,6 +1006,14 @@ export function attachWebSocketHub(
         if (peer.user.id !== client.user.id && peer.voiceChannelId !== channel.id) {
           send(peer, payload);
         }
+      }
+      if (push.enabled) {
+        const inChannel = new Set([...clients].filter((c) => c.voiceChannelId === channel.id).map((c) => c.user.id));
+        const ids = (allUsersForPush.all() as Array<{ id: number }>)
+          .map((u) => u.id)
+          .filter((id) => id !== client.user.id && !inChannel.has(id));
+        const message = { kind: 'ring' as const, title: `${visibleName(client.user)} llama a todos`, body: `Únete a la sala ${channel.name}` };
+        void push.notify(ids, message, isWatching);
       }
     },
 
