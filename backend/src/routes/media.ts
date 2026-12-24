@@ -89,7 +89,7 @@ export function registerMediaRoutes(
       const at = new AccessToken(config.livekitApiKey, config.livekitApiSecret, {
         identity,
         name: visibleName(user),
-        ttl: '6h',
+        ttl: config.livekitTokenTtlSec,
         metadata: JSON.stringify({ userId: user.id, role: user.role }),
       });
       at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
@@ -99,7 +99,7 @@ export function registerMediaRoutes(
         const viewerAt = new AccessToken(config.livekitApiKey, config.livekitApiSecret, {
           identity: `${identity}-viewer`,
           name: visibleName(user),
-          ttl: '6h',
+          ttl: config.livekitTokenTtlSec,
           metadata: JSON.stringify({ userId: user.id, role: user.role, isViewer: true }),
         });
         viewerAt.addGrant({

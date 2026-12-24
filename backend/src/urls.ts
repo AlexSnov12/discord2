@@ -133,6 +133,25 @@ export async function isSafeServerFetchUrl(url: URL): Promise<boolean> {
   }
 }
 
+/**
+ * Links for the shared playlist, which every listener's browser loads (`<audio>`/`<video>` with the URL as is):
+ * `validateMediaUrl`, plus a public host (no IP of a private range, no `localhost`, no single-label LAN name: one
+ * member must not make everyone's browser poke their own home network) and `https:` (plain `http:` only for the
+ * known media sites, whose players/yt-dlp take the link, not the browser).
+ */
+export function validateSharedMediaUrl(rawUrl: unknown): URL | null {
+  const url = validateMediaUrl(rawUrl);
+  if (!url || !isPublicFetchUrl(url)) return null;
+  if (url.protocol === 'https:' || isTrustedMediaHost(normalizedHost(url))) return url;
+  return null;
+}
+
+/** A thumbnail other browsers will load: https and a public host (see `validateSharedMediaUrl`). */
+export function isSafeThumbnailUrl(raw: unknown): boolean {
+  const url = validateMediaUrl(raw);
+  return url !== null && url.protocol === 'https:' && isPublicFetchUrl(url);
+}
+
 const TIKTOK_HOSTS = ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'];
 
 /** True for tiktok.com and its subdomains (www, m, vm, vt…), the only hosts the video relay may fetch. */

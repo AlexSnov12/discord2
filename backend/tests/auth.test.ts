@@ -35,8 +35,8 @@ describe('password hashing & tokens', () => {
     const user = { id: 7, username: 'ana', role: 'admin' as const };
     const token = signToken(user, secret);
     expect(token.split('.')).toHaveLength(3);
-    expect(verifyToken(token, secret)).toEqual({ ...user, sessionId: null });
-    expect(verifyToken(signToken(user, secret, 60, 'sesion-1'), secret)).toEqual({ ...user, sessionId: 'sesion-1' });
+    expect(verifyToken(token, secret)).toEqual({ ...user, sessionId: null, expiresAt: expect.any(Number) });
+    expect(verifyToken(signToken(user, secret, 60, 'sesion-1'), secret)).toEqual({ ...user, sessionId: 'sesion-1', expiresAt: expect.any(Number) });
     expect(verifyToken(token, 'y'.repeat(32))).toBeNull();
 
     const [h, p, s] = token.split('.');

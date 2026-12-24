@@ -2,3 +2,5 @@
 tls {
 	issuer acme
 }
+# Certificado público: el navegador puede exigir HTTPS en adelante (HSTS).
+header Strict-Transport-Security "max-age=31536000"

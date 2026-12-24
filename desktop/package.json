@@ -21,5 +21,10 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }

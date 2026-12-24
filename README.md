@@ -31,4 +31,4 @@ En uso. La versión publicada es la de `desktop/package.json` (etiquetas `vX.Y.Z
 Windows y Linux (AppImage) y una app Android, todos con actualización automática firmada.
 
 El stack es LiveKit para voz, vídeo y pantalla, con un backend Node y una web React, todo detrás de gluetun (AirVPN) y Caddy.
-Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md).
+Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md). Seguridad del despliegue: [docs/seguridad.md](docs/seguridad.md).

@@ -931,7 +931,7 @@ export function useRoomStore() {
               typeof data.message === 'string'
                 ? data.message
                 : code === 'INVALID_URL'
-                  ? 'URL inválida: solo se permiten enlaces http:// o https://'
+                  ? 'URL inválida: solo se aceptan enlaces https a sitios públicos'
                   : 'Error en tiempo real';
             if (requestType === 'sticker:react' && code !== 'COOLDOWN') setStickerCooldownUntil(0);
             if (requestType.startsWith('jellyfin:')) {

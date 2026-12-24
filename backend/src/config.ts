@@ -14,8 +14,13 @@ export interface AppConfig {
   sessionTtlSec: number;
   /** Lifetime of a session opened from the Android app (MOBILE_SESSION_TTL_SEC); renewed on every app start. */
   mobileSessionTtlSec: number;
-  /** Mark the session cookie as Secure (HTTPS only). */
+  /** Mark the session cookie as Secure (HTTPS only); then it is named `__Host-d2_session`. */
   cookieSecure: boolean;
+  /**
+   * Still accept (and migrate) the pre-`__Host-` `d2_session` cookie (SESSION_COOKIE_LEGACY, on by default).
+   * Turn it off once every client has been back once: then a cookie planted from a sibling subdomain is ignored.
+   */
+  legacySessionCookie: boolean;
   /** Code required to register (SERVER_INVITE_CODE). */
   inviteCode: string;
   /** Origin used to build the invite link shown to admins (INVITE_BASE_URL, else the public origin). */
@@ -24,6 +29,11 @@ export interface AppConfig {
   adminUsername: string | null;
   livekitApiKey: string;
   livekitApiSecret: string;
+  /**
+   * Lifetime of the LiveKit join tokens (LIVEKIT_TOKEN_TTL_SEC). Short: it only has to last until the client
+   * connects (LiveKit then refreshes it on the open connection), so a leaked token is soon useless.
+   */
+  livekitTokenTtlSec: number;
   /** Internal HTTP URL for LiveKit server-to-server RoomService API. */
   livekitInternalUrl: string;
   /** Absolute wss:// URL the browser uses to reach LiveKit, or null to let the client derive it. */
@@ -40,8 +50,13 @@ export interface AppConfig {
   nekoPassword: string | null;
   nekoAdminPassword: string | null;
   nekoInternalUrl: string;
-  /** Browser origins allowed to open the WebSocket. Empty = no Origin check. */
+  /**
+   * Browser origins allowed to open the WebSocket and to send state-changing requests (besides the request's
+   * own host). Empty = only the request's own host for HTTP, no Origin check for the WebSocket.
+   */
   allowedOrigins: string[];
+  /** Open WebSockets one user may keep at once (WS_MAX_CONNECTIONS_PER_USER); more are refused. */
+  wsMaxConnectionsPerUser: number;
   audioProxyEnabled: boolean;
   ytDlpPath: string;
   ytdlpCookiesPath: string | null;
@@ -106,7 +121,12 @@ export interface AppConfig {
   jellyfinMaxBitrate: number;
   /** Bitrate budget (bps) shared by everyone watching at once (JELLYFIN_TOTAL_BITRATE). */
   jellyfinTotalBitrate: number;
-  trustProxy: boolean;
+  /**
+   * Which proxies may set X-Forwarded-For (TRUST_PROXY, Fastify `trustProxy`). Default `loopback`: only Caddy,
+   * which talks to the backend over 127.0.0.1. A number trusts that many hops; `true` trusts anyone (unsafe:
+   * any client could fake its IP and skip the per-IP login limits).
+   */
+  trustProxy: boolean | number | string;
   /** Automatic backups (BACKUP_*). `dir` null = disabled. */
   backup: BackupConfig;
 }
@@ -141,6 +161,16 @@ function ringDirFor(dbPath: string): string {
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value.trim() === '') return fallback;
   return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
+}
+
+/** TRUST_PROXY: unset → `loopback`; true/false; an integer = hops; anything else = addresses/CIDRs/keywords. */
+function parseTrustProxy(value: string | undefined): boolean | number | string {
+  const v = value?.trim().toLowerCase();
+  if (!v) return 'loopback';
+  if (['true', 'yes', 'on'].includes(v)) return true;
+  if (['false', 'no', 'off', '0'].includes(v)) return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return value!.trim();
 }
 
 function nonEmpty(value: string | undefined): string | null {
@@ -253,6 +283,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const loginMaxFailuresPerIp = parseIntInRange('LOGIN_MAX_FAILURES_PER_IP', env.LOGIN_MAX_FAILURES_PER_IP, 20, 1, 10_000, errors);
   const loginMaxFailuresPerUser = parseIntInRange('LOGIN_MAX_FAILURES_PER_USER', env.LOGIN_MAX_FAILURES_PER_USER, 10, 1, 10_000, errors);
   const loginFailureWindowSec = parseIntInRange('LOGIN_FAILURE_WINDOW_SEC', env.LOGIN_FAILURE_WINDOW_SEC, 15 * 60, 10, 24 * 60 * 60, errors);
+  const livekitTokenTtlSec = parseIntInRange('LIVEKIT_TOKEN_TTL_SEC', env.LIVEKIT_TOKEN_TTL_SEC, 15 * 60, 60, 6 * 60 * 60, errors);
+  const wsMaxConnectionsPerUser = parseIntInRange('WS_MAX_CONNECTIONS_PER_USER', env.WS_MAX_CONNECTIONS_PER_USER, 16, 1, 1000, errors);
   const nekoLoginTtlSec = parseIntInRange('NEKO_LOGIN_TTL_SEC', env.NEKO_LOGIN_TTL_SEC, 60, 10, 3600, errors);
   const nekoInternalPort = parseIntInRange('NEKO_PUERTO_INTERNO', env.NEKO_PUERTO_INTERNO, 8080, 1, 65535, errors);
   const whiteboardMaxElements = parseIntInRange('WHITEBOARD_MAX_ELEMENTS', env.WHITEBOARD_MAX_ELEMENTS, 5000, 10, 100_000, errors);
@@ -303,11 +335,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlSec,
     mobileSessionTtlSec,
     cookieSecure: parseBool(env.COOKIE_SECURE, isProduction),
+    legacySessionCookie: parseBool(env.SESSION_COOKIE_LEGACY, true),
     inviteCode,
     inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? null,
     adminUsername: nonEmpty(env.ADMIN_USERNAME),
     livekitApiKey,
     livekitApiSecret,
+    livekitTokenTtlSec,
     livekitInternalUrl,
     livekitPublicUrl,
     nekoEnabled: parseBool(env.NEKO_ENABLED, true),
@@ -322,6 +356,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     nekoAdminPassword: nonEmpty(env.NEKO_ADMIN_PASSWORD),
     nekoInternalUrl: (nonEmpty(env.NEKO_INTERNAL_URL) ?? `http://127.0.0.1:${nekoInternalPort}`).replace(/\/+$/, ''),
     allowedOrigins,
+    wsMaxConnectionsPerUser,
     audioProxyEnabled: parseBool(env.AUDIO_PROXY_ENABLED, false),
     ytDlpPath: nonEmpty(env.YTDLP_PATH) ?? 'yt-dlp',
     audioProxyMaxConcurrent,
@@ -364,7 +399,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jellyfinUser: nonEmpty(env.JELLYFIN_USER),
     jellyfinMaxBitrate,
     jellyfinTotalBitrate,
-    trustProxy: parseBool(env.TRUST_PROXY, true),
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
     backup: {
       dir: nonEmpty(env.BACKUP_DIR),
       keepDaily: backupKeepDaily,

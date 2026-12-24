@@ -298,6 +298,7 @@ describe('push from the hub', () => {
     const ana = await connect(anaCookie);
     await say(ana, '@beto hola');
     await settle();
-    expect(published).toHaveLength(0);
+    // Logging out also asks LiveKit (same stubbed fetch) to drop the session from calls: only ntfy counts here.
+    expect(published.filter((p) => !String(p.url).includes('/twirp/livekit.'))).toHaveLength(0);
   });
 });

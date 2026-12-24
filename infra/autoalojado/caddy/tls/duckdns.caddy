@@ -2,3 +2,5 @@
 tls {
 	dns duckdns {env.DUCKDNS_TOKEN}
 }
+# Certificado público: el navegador puede exigir HTTPS en adelante (HSTS).
+header Strict-Transport-Security "max-age=31536000"
