@@ -34,6 +34,12 @@
 	request_header Cookie "(^|;\s*)__Secure-snov_disp=[^;]*" ""
 	request_header Cookie "^;\s*" ""
 
+	# Compresión de la web y de la API (zstd o gzip según el navegador; unas 3 veces menos peso). Caddy solo
+	# comprime los tipos de texto (HTML, JS, CSS, JSON, SVG, wasm) a partir de 512 bytes. Quedan fuera, por
+	# prudencia, los WebSocket (/ws, LiveKit y Neko) y las descargas, que van tal cual con su tamaño exacto.
+	@comprimible not path /ws /livekit/* /neko/* /download/*
+	encode @comprimible zstd gzip
+
 	@backend {
 		path /api/* /ws
 	}

@@ -873,7 +873,7 @@ describe('VoiceStage and useRoomStore integration', () => {
     expect(mockRoomDisconnect).not.toHaveBeenCalled();
   });
 
-  it('VoiceStage surfaces native bridge loss instead of staying in "Conectando..."', async () => {
+  it('VoiceStage rejoins on its own after losing the native bridge (A2)', async () => {
     resetBridgeMocks(true);
     let bridgeHandler: ((ev: { event: string; data?: Record<string, unknown> }) => void) | null =
       null;
@@ -903,8 +903,10 @@ describe('VoiceStage and useRoomStore integration', () => {
     act(() => {
       bridgeHandler!({ event: 'bridge_disconnected' });
     });
-    expect(screen.getByRole('alert')).toHaveTextContent(/cliente nativo/i);
-    expect(screen.getByText('Desconectado')).toBeInTheDocument();
+    expect(screen.getByText('Reconectando la voz...')).toBeInTheDocument();
+    // After the first wait (1 s) it asks for a fresh token and joins again.
+    await waitFor(() => expect(api.getLiveKitToken).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(2));
   });
 
   it('VoiceStage on Linux (no native sources) starts sharing without asking the shell for thumbnails', async () => {

@@ -50,9 +50,13 @@ public final class Updater {
 
     private Updater() {}
 
-    /** Llamado en cada onResume: como mucho una consulta cada 6 h, y retoma una instalación que esperaba permiso. */
+    /**
+     * Llamado en cada onResume: como mucho una consulta cada 6 h, y retoma una instalación que esperaba permiso.
+     * Nunca durante una llamada.
+     */
     public static void onResume(Activity activity) {
-        if (busy) return;
+        // En plena llamada no se ofrece nada (instalar cierra la app y corta la voz): se mira al volver después.
+        if (busy || CallService.isRunning()) return;
         String server = ShellConfig.getServer(activity);
         if (server == null) return;
         SharedPreferences p = prefs(activity);
@@ -87,7 +91,7 @@ public final class Updater {
     }
 
     private static void offer(Activity activity, String server, UpdateFeed feed) {
-        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (activity.isFinishing() || activity.isDestroyed() || CallService.isRunning()) return;
         String size = feed.size > 0 ? " (" + Math.max(1, feed.size / (1024 * 1024)) + " MB)" : "";
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Versión " + feed.version + " disponible")

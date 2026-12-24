@@ -1151,6 +1151,15 @@ h4 {
   color: var(--mx-directo);
 }
 
+/* Conexión de esa persona (B4): regular en aviso, perdida como error. */
+.participant-status-icon.is-poor {
+  color: var(--mx-aviso);
+}
+
+.participant-status-icon.is-lost {
+  color: var(--mx-alarma-texto);
+}
+
 .participant-tile-name-pill {
   position: absolute;
   left: 0.55rem;

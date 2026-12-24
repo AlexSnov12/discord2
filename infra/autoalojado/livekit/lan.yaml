@@ -1,7 +1,14 @@
 # LiveKit solo para la red local (compose/red-lan.yml): sin STUN; anuncia NODE_IP (la IP de la LAN
 # del servidor, que compose/red-lan.yml toma de SITE_DOMAIN).
 port: 7880
-prometheus_port: 6789
+prometheus:
+  port: 6789
+
+# Indicador de quién habla (aro de la tarjeta): niveles cada 200 ms y media de 2 intervalos, en lugar de
+# 500 ms × 4 por defecto. Aparece y se va casi al ritmo de la voz; si parpadea, subir smooth_intervals a 3.
+audio:
+  update_interval: 200
+  smooth_intervals: 2
 
 rtc:
   use_external_ip: false

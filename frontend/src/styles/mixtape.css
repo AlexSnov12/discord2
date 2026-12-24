@@ -1100,6 +1100,23 @@ input[type='checkbox']:not(.ui-switch) {
   border: var(--mx-border);
   box-shadow: var(--mx-shadow);
 }
+/* Ajustes › Audio › Escúchate (MicTestPanel): franja del nivel bueno bajo la barra. */
+.mic-test-meter {
+  height: 10px;
+}
+.mic-test-zone {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--mx-linea-fuerte);
+}
+.mic-test-meter .mic-meter-fill {
+  opacity: 0.9;
+}
+.mic-test-play {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
 @media (prefers-reduced-motion: reduce) {
   .mic-meter-fill {
     transition: none;

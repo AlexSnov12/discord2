@@ -13,8 +13,15 @@ server {
     try_files $uri $uri/ /index.html;
   }
 
-  location ~* \.(js|css|svg|png|jpg|jpeg|gif|ico|woff2?)$ {
-    expires 7d;
-    add_header Cache-Control "public, immutable";
+  # Lo que genera Vite lleva un hash en el nombre: nunca cambia, así que se guarda un año sin revalidar
+  # («^~»: gana a la regla de extensiones de abajo).
+  location ^~ /assets/ {
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    try_files $uri =404;
+  }
+
+  # El resto de estáticos (iconos, wasm de RNNoise…) conserva su nombre entre versiones: una semana.
+  location ~* \.(js|css|svg|png|jpg|jpeg|gif|ico|woff2?|wasm)$ {
+    add_header Cache-Control "public, max-age=604800";
   }
 }

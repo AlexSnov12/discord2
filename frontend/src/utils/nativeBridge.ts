@@ -238,6 +238,12 @@ export interface DesktopShellApi {
   getDeviceInfo?: () => Promise<DesktopDeviceInfo | null>;
   onWindowVisibility?: (cb: (payload: unknown) => void) => () => void;
   getWindowVisibility?: () => Promise<unknown>;
+  /** Shell 2.12+ (`desktopShell.ts`): sleep/wake, taskbar badge and voice shortcuts. */
+  onPower?: (cb: (payload: unknown) => void) => () => void;
+  setBadge?: (count: number) => void;
+  showWindow?: () => void;
+  setVoiceHotkeys?: (hotkeys: { mute: string; deafen: string } | null) => Promise<unknown>;
+  onVoiceHotkey?: (cb: (payload: unknown) => void) => () => void;
 }
 
 /** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */
@@ -271,7 +277,7 @@ export interface NativeBridgeOptions {
   requireDesktop?: boolean;
 }
 
-function getDesktopApi(): DesktopShellApi | null {
+export function getDesktopApi(): DesktopShellApi | null {
   if (typeof window === 'undefined') return null;
   const api = (window as unknown as { discord2Desktop?: DesktopShellApi }).discord2Desktop;
   return api && api.isDesktop === true ? api : null;

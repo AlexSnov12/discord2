@@ -1,4 +1,4 @@
-import { NOISE_INTENSITY_DB, type NoiseIntensity } from './voiceCleaner.js';
+import { NOISE_INTENSITY_DB, type NoiseIntensity, type VoiceCleanerOptions } from './voiceCleaner.js';
 
 /** DeepFilterNet3 (better, +30 ms) or RNNoise (lighter). The browser always uses RNNoise. */
 export type AiNoiseModel = 'deepfilter' | 'rnnoise';
@@ -19,6 +19,8 @@ export interface AudioSettings {
   /** Native engine voice filters (speech mode): 80 Hz high-pass, noise gate, clarity EQ. */
   voiceHighPass: boolean;
   voiceGate: boolean;
+  /** «Sitio con gente»: stricter voice gate of the browser/Android cleaner (`CROWDED_GATE_TUNING`). */
+  voiceGateCrowded: boolean;
   voiceClarity: boolean;
 }
 
@@ -36,6 +38,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   stereoMusicMode: false,
   voiceHighPass: true,
   voiceGate: true,
+  voiceGateCrowded: false,
   voiceClarity: false,
 };
 
@@ -83,6 +86,7 @@ export function loadAudioSettings(): AudioSettings {
       voiceHighPass:
         typeof parsed.voiceHighPass === 'boolean' ? parsed.voiceHighPass : DEFAULT_AUDIO_SETTINGS.voiceHighPass,
       voiceGate: typeof parsed.voiceGate === 'boolean' ? parsed.voiceGate : DEFAULT_AUDIO_SETTINGS.voiceGate,
+      voiceGateCrowded: parsed.voiceGateCrowded === true,
       voiceClarity:
         typeof parsed.voiceClarity === 'boolean' ? parsed.voiceClarity : DEFAULT_AUDIO_SETTINGS.voiceClarity,
     };
@@ -98,6 +102,13 @@ export function saveAudioSettings(settings: AudioSettings): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+/** Options of the browser/Android voice cleaner (RNNoise + limit + gate) for these settings. */
+export function voiceCleanerOptions(
+  settings: Pick<AudioSettings, 'noiseIntensity' | 'voiceGate' | 'voiceGateCrowded'>,
+): VoiceCleanerOptions {
+  return { attenuationDb: noiseAttenuationDb(settings), gate: settings.voiceGate, crowded: settings.voiceGateCrowded };
 }
 
 /** Attenuation limit (dB) of the AI noise suppression for these settings. */

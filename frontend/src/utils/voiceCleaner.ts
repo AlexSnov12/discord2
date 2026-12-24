@@ -27,6 +27,8 @@ export interface VoiceCleanerOptions {
   attenuationDb: number;
   /** Voice gate between phrases. */
   gate: boolean;
+  /** «Sitio con gente»: stricter gate that only opens for a voice almost as loud as yours. */
+  crowded?: boolean;
 }
 
 /** Intensity presets of «Supresión de ruido IA» (attenuation limit in dB). */
@@ -42,8 +44,25 @@ export interface GateTuning {
   vadKeep: number;
   /** A voiced frame opens it only within this many dB of the user's own voice level. */
   belowVoiceDb: number;
-  /** Any frame this close to the voice level opens it, whatever its speech probability. */
+  /**
+   * Once open, speech keeps it open only within this many dB of the voice level (`Infinity`:
+   * any speech, so quiet syllables are never chopped). Finite only in «Sitio con gente», where
+   * the voices around would otherwise hold it open for good.
+   */
+  keepBelowVoiceDb: number;
+  /** A frame this close to the voice level opens it even with a low speech probability… */
   loudDb: number;
+  /**
+   * …but not below this one: a keystroke or a knock next to the mic is as loud as the voice and
+   * has almost no speech probability. 0.25 keeps the voice (cuts unchanged on the test set) and
+   * lowers keyboard noise 1-2 dB more (docs/pruebas-supresion-ruido.md).
+   */
+  loudVad: number;
+  /**
+   * How fast the tracked voice level follows quieter voiced frames (per frame, in log steps).
+   * 0.01 ≈ 1 s; slower keeps other people's voices from dragging it down during your pauses.
+   */
+  voiceLevelFall: number;
   /** Frames kept open after the last voiced one: word endings and short pauses. */
   holdFrames: number;
   /** Extra attenuation once closed (dB), reached by multiplying the gain per frame. */
@@ -55,10 +74,28 @@ export const DEFAULT_GATE_TUNING: GateTuning = {
   vadOpen: 0.4,
   vadKeep: 0.3,
   belowVoiceDb: 20,
+  keepBelowVoiceDb: Infinity,
   loudDb: 6,
+  loudVad: 0.25,
+  voiceLevelFall: 0.01,
   holdFrames: 20,
   depthDb: 15,
   releasePerFrame: 0.75,
+};
+
+/**
+ * «Sitio con gente» (B3.1): opens only within 12 dB of your voice and stays open only within 15 dB,
+ * closes 30 dB down, and your voice level barely follows quieter voices (≈ 10 s instead of 1 s), so
+ * other people talking around you cannot hold it open. Measured with the test set: far voices
+ * 15 dB under yours go from 1.6 to 6.5 dB of reduction, keyboard and street gain 1-4 dB, and cut
+ * frames rise from ~1-3 % to ~2-4 % (docs/pruebas-supresion-ruido.md).
+ */
+export const CROWDED_GATE_TUNING: GateTuning = {
+  ...DEFAULT_GATE_TUNING,
+  belowVoiceDb: 12,
+  keepBelowVoiceDb: 15,
+  depthDb: 30,
+  voiceLevelFall: 0.001,
 };
 
 /**
@@ -67,7 +104,6 @@ export const DEFAULT_GATE_TUNING: GateTuning = {
  */
 const VOICE_LEVEL_START = 0.03; // −30 dBFS
 const VOICE_LEVEL_UP = 0.3;
-const VOICE_LEVEL_DOWN = 0.01;
 const VOICE_LEVEL_MIN = 0.0056; // −45 dBFS
 const VOICE_LEVEL_MAX = 0.25; // −12 dBFS
 
@@ -93,7 +129,8 @@ export class VoiceCleaner {
   private open = true;
   private hold = 0;
   private voiceLevel = VOICE_LEVEL_START;
-  private readonly tuning: GateTuning;
+  private readonly baseTuning: GateTuning;
+  private tuning: GateTuning;
 
   /**
    * @param denoiserDelay delay of `denoise`'s output (RNNoise: 480 samples).
@@ -107,8 +144,9 @@ export class VoiceCleaner {
     tuning: GateTuning = DEFAULT_GATE_TUNING,
   ) {
     this.denoise = denoise;
-    this.tuning = tuning;
+    this.baseTuning = tuning;
     this.opts = { ...opts };
+    this.tuning = this.pickTuning();
     this.denoiserDelay = denoiserDelay;
     this.dry = new Float32Array(denoiserDelay + VOICE_CLEANER_FRAME);
     // Pre-roll so the FIFO never runs dry: the most a frame can lag behind the quanta read
@@ -122,6 +160,12 @@ export class VoiceCleaner {
 
   setOptions(opts: Partial<VoiceCleanerOptions>): void {
     this.opts = { ...this.opts, ...opts };
+    this.tuning = this.pickTuning();
+  }
+
+  /** «Sitio con gente» replaces the default tuning; a custom one (tests, bench) is kept as is. */
+  private pickTuning(): GateTuning {
+    return this.opts.crowded && this.baseTuning === DEFAULT_GATE_TUNING ? CROWDED_GATE_TUNING : this.baseTuning;
   }
 
   /** Streams `input` through; writes the same number of samples to `output`. */
@@ -182,7 +226,7 @@ export class VoiceCleaner {
   private track(rms: number, vad: number): void {
     if (vad < 0.85 || rms <= 0) return;
     const step = Math.log(rms / this.voiceLevel);
-    this.voiceLevel *= Math.exp(step * (step > 0 ? VOICE_LEVEL_UP : VOICE_LEVEL_DOWN));
+    this.voiceLevel *= Math.exp(step * (step > 0 ? VOICE_LEVEL_UP : this.tuning.voiceLevelFall));
     this.voiceLevel = Math.min(VOICE_LEVEL_MAX, Math.max(VOICE_LEVEL_MIN, this.voiceLevel));
   }
 
@@ -191,8 +235,10 @@ export class VoiceCleaner {
     const t = this.tuning;
     // Opening needs speech near the user's level; once open, any speech keeps it open (so
     // quieter syllables and word endings are never chopped).
-    const voiced = this.open ? vad >= t.vadKeep : vad >= t.vadOpen && rms >= this.voiceLevel * dbToGain(t.belowVoiceDb);
-    const loud = rms >= this.voiceLevel * dbToGain(t.loudDb);
+    const voiced = this.open
+      ? vad >= t.vadKeep && rms >= this.voiceLevel * dbToGain(t.keepBelowVoiceDb)
+      : vad >= t.vadOpen && rms >= this.voiceLevel * dbToGain(t.belowVoiceDb);
+    const loud = vad >= t.loudVad && rms >= this.voiceLevel * dbToGain(t.loudDb);
     if (voiced || loud) {
       this.open = true;
       this.hold = t.holdFrames;

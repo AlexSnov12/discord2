@@ -32,6 +32,12 @@ describe('participantStatusIcons', () => {
     expect(participantStatusIcons(baseLocal)).toEqual([]);
   });
 
+  it('solo marca la conexión cuando va mal (B4)', () => {
+    expect(participantStatusIcons({ ...baseRemote, connection: 'poor' }).map((i) => i.key)).toEqual(['poor']);
+    expect(participantStatusIcons({ ...baseLocal, connection: 'lost' })[0]!.label).toMatch(/Tu conexión/);
+    expect(participantStatusIcons({ ...baseRemote, connection: undefined })).toEqual([]);
+  });
+
   it('devuelve iconos individuales con sus etiquetas accesibles', () => {
     expect(participantStatusIcons({ ...baseRemote, micEnabled: false })).toEqual([
       { key: 'mic-off', label: 'Micrófono silenciado' },

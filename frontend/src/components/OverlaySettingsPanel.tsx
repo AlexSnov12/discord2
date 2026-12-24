@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Eye, Move, RotateCcw } from 'lucide-react';
 import {
   OVERLAY_MIN_API,
@@ -17,21 +17,11 @@ import {
   type OverlayWidgetSize,
 } from '../overlay/prefs.js';
 
+import { acceleratorFromKey } from '../utils/accelerator.js';
+
 registerBuiltinOverlayWidgets();
 
-/** Electron accelerator from a key press (`null` while only modifiers are held). */
-export function acceleratorFromKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>): string | null {
-  let key: string | null = null;
-  if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
-  else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
-  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) key = e.key;
-  else if (e.code === 'Backquote') key = '`';
-  else if (e.code === 'Space') key = 'Space';
-  if (!key) return null;
-  const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[];
-  if (mods.length === 0 && !/^F\d+$/.test(key)) return null;
-  return [...mods, key].join('+');
-}
+export { acceleratorFromKey };
 
 const HOTKEY_ROWS: Array<{ id: OverlayHotkeyName; title: string; hint: string }> = [
   { id: 'toggle', title: 'Mostrar u ocultar', hint: 'Enseña o esconde el overlay entero' },

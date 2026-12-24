@@ -15,6 +15,11 @@ const IPC = Object.freeze({
   deviceInfo: 'discord2:device-info',
   windowVisibility: 'discord2:window-visibility',
   getWindowVisibility: 'discord2:get-window-visibility',
+  power: 'discord2:power',
+  setBadge: 'discord2:set-badge',
+  showWindow: 'discord2:show-window',
+  setVoiceHotkeys: 'discord2:set-voice-hotkeys',
+  voiceHotkey: 'discord2:voice-hotkey',
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',
   overlaySetDisplay: 'discord2:overlay-set-display',
@@ -82,6 +87,19 @@ contextBridge.exposeInMainWorld(
      */
     onWindowVisibility: (callback) => subscribe(IPC.windowVisibility, callback),
     getWindowVisibility: () => ipcRenderer.invoke(IPC.getWindowVisibility),
+    /** `{ state: 'suspend' | 'resume' }` when the machine sleeps or wakes. Returns an unsubscribe function. */
+    onPower: (callback) => subscribe(IPC.power, callback),
+    /** Unread messages on the taskbar / dock icon (0 clears it). */
+    setBadge: (count) => ipcRenderer.send(IPC.setBadge, count),
+    /** Shows and focuses the main window (from the tray too), e.g. on a click on a notice. */
+    showWindow: () => ipcRenderer.send(IPC.showWindow),
+    /**
+     * Global mute / deafen shortcuts (Electron accelerators) while in a call, or null to drop them.
+     * Resolves `{ mute, deafen }` with whether each one could be registered.
+     */
+    setVoiceHotkeys: (hotkeys) => ipcRenderer.invoke(IPC.setVoiceHotkeys, hotkeys ?? null),
+    /** `'mute'` or `'deafen'` when one of those shortcuts is pressed. Returns an unsubscribe function. */
+    onVoiceHotkey: (callback) => subscribe(IPC.voiceHotkey, callback),
     /**
      * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
      * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.

@@ -16,7 +16,12 @@ Controles comunes:
 - **Puerta de voz**: baja 15 dB más lo que queda entre frases. En el navegador se guía por la
   probabilidad de voz de RNNoise y por el nivel de la voz propia (sube rápido y baja lento), así
   que las voces lejanas no la abren tan fácil; una vez abierta, cualquier sílaba la mantiene (200 ms
-  de espera). En el nativo es la «Puerta de ruido automática» de los filtros de voz.
+  de espera). Lo que suena casi tan fuerte como tu voz también la abre, pero solo con una
+  probabilidad de voz de al menos 0,25: un golpe de teclado junto al micro ya no la abre 200 ms.
+  En el nativo es la «Puerta de ruido automática» de los filtros de voz (por nivel, sin este ajuste).
+- **Sitio con gente** (navegador y Android, con la puerta activa): puerta más estricta. Abre solo con
+  una voz a menos de 12 dB de la tuya, la mantiene solo a menos de 15 dB, cierra 30 dB y el nivel
+  de tu voz apenas baja con las voces de alrededor (unos 10 s en lugar de 1 s). `CROWDED_GATE_TUNING`.
 - Con la IA activa **se apaga la supresión del navegador** (WebRTC NS de `getUserMedia`): apiladas
   bajan la voz 3 dB y la cortan siete veces más (tabla abajo).
 
@@ -63,6 +68,24 @@ Lo que dicen los números:
   voz con voces de fondo y gasta tres veces más. DFN3 en WebAssembly no es viable en un AudioWorklet de
   móvil (sin SIMD afinado, varias veces más lento que el nativo). El límite de atenuación reduce a la
   mitad los cortes de RNNoise, y la puerta recupera el ruido de las pausas.
+
+### Puerta del navegador: teclado y «Sitio con gente» (24-12-2026)
+
+Mismo banco y métricas, con la voz limpia regenerada con `espeak-ng` (la del informe original no se
+conservó), así que las cifras absolutas no se comparan con la tabla de arriba, solo entre sí.
+Intensidad media y puerta activa. RR / cortes:
+
+| Configuración | Teclado (12 dB) | Teclado junto al micro (0 dB) | Voces de fondo (8 dB) | Voces lejanas (15 dB) | Calle | Todo |
+| --- | --- | --- | --- | --- | --- | --- |
+| Puerta anterior (lo fuerte la abre siempre) | 14,9 / 0,9 | 14,2 / 1,1 | 1,4 / 0,4 | 1,6 / 0,3 | 26,9 / 2,0 | 15,4 / 2,3 |
+| **Puerta actual** (lo fuerte necesita voz ≥ 0,25) | 16,0 / 0,9 | 15,6 / 1,1 | 1,4 / 0,4 | 1,6 / 0,3 | 26,9 / 2,0 | 15,8 / 2,4 |
+| **Sitio con gente** | 17,0 / 2,4 | — | 2,0 / 0,9 | 6,5 / 1,9 | 31,0 / 2,8 | 18,3 / 3,6 |
+
+- El umbral de voz en la regla de «fuerte» no sube los cortes en ningún escenario (probados 0,05 a
+  0,3; desde 0,25 da lo mismo que quitar la regla) y quita 1-1,5 dB más de teclado.
+- «Sitio con gente» baja 5 dB las voces lejanas, que la puerta normal deja pasar enteras, a cambio de
+  algo más de cortes (1-2 puntos). Con voces casi tan altas como la tuya (8 dB) no hay puerta que
+  las separe.
 
 ## Repetir las medidas
 

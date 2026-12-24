@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Puente con el cascarón Android (Capacitor, `mobile/`). La web se carga desde el servidor y Capacitor le
@@ -48,11 +48,27 @@ function safeCall(fn: () => Promise<unknown> | unknown): void {
   }
 }
 
+/** Salida de audio de la llamada en Android (A6). */
+export type AndroidAudioRoute = 'speaker' | 'earpiece' | 'wired' | 'bluetooth';
+
+export interface AndroidRoutesInfo {
+  routes: AndroidAudioRoute[];
+  current: AndroidAudioRoute | null;
+  bluetoothPermission: 'granted' | 'denied' | 'prompt';
+}
+
 interface CallPlugin {
   start(options: { title: string; text: string }): Promise<void>;
   stop(): Promise<void>;
+  /** Cascarón 2.12+: lo que sigue puede faltar en apps más viejas. */
+  setMuted?(options: { muted: boolean }): Promise<void>;
+  routes?(): Promise<AndroidRoutesInfo>;
+  setRoute?(options: { route: AndroidAudioRoute }): Promise<AndroidRoutesInfo>;
+  requestBluetooth?(): Promise<AndroidRoutesInfo>;
   addListener(event: 'audioFocus', cb: (e: { state: string }) => void): ListenerResult;
   addListener(event: 'hangup', cb: () => void): ListenerResult;
+  addListener(event: 'muteToggle', cb: () => void): ListenerResult;
+  addListener(event: 'routes', cb: (e: AndroidRoutesInfo) => void): ListenerResult;
 }
 
 interface ShellPlugin {
@@ -111,6 +127,8 @@ interface CallServiceOptions {
   channelName: string;
   /** «Colgar» en la notificación. */
   onHangup: () => void;
+  /** «Silenciar» / «Activar micro» en la notificación (la web cambia el micro y lo confirma con `setAndroidCallMuted`). */
+  onToggleMute?: () => void;
   /** Otra app o una llamada de teléfono se llevó el audio. */
   onFocusLost: () => void;
   /** El audio volvió a la app. */
@@ -127,9 +145,9 @@ interface CallServiceOptions {
  * se active bien, para que el servicio añada el tipo micrófono. Si el permiso se deniega no pasa nada: la sala
  * sigue en modo escucha.
  */
-export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFocusRegained }: CallServiceOptions): () => void {
-  const handlers = useRef({ onHangup, onFocusLost, onFocusRegained });
-  handlers.current = { onHangup, onFocusLost, onFocusRegained };
+export function useAndroidCallService({ channelName, onHangup, onToggleMute, onFocusLost, onFocusRegained }: CallServiceOptions): () => void {
+  const handlers = useRef({ onHangup, onToggleMute, onFocusLost, onFocusRegained });
+  handlers.current = { onHangup, onToggleMute, onFocusLost, onFocusRegained };
 
   const start = useCallback(() => {
     const call = capacitor()?.Plugins?.Call;
@@ -154,6 +172,7 @@ export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFo
       keep,
     );
     listen(() => call.addListener('hangup', () => handlers.current.onHangup()), keep);
+    listen(() => call.addListener('muteToggle', () => handlers.current.onToggleMute?.()), keep);
     return () => {
       disposed = true;
       handles.forEach((h) => safeCall(() => h.remove()));
@@ -162,6 +181,58 @@ export function useAndroidCallService({ channelName, onHangup, onFocusLost, onFo
   }, []);
 
   return start;
+}
+
+/** Refleja el micro en la notificación de llamada (botón «Silenciar» o «Activar micro»). */
+export function setAndroidCallMuted(muted: boolean): void {
+  const call = capacitor()?.Plugins?.Call;
+  if (call?.setMuted) safeCall(() => call.setMuted!({ muted }));
+}
+
+const ROUTE_ORDER: AndroidAudioRoute[] = ['speaker', 'earpiece', 'wired', 'bluetooth'];
+
+function normalizeRoutes(info: Partial<AndroidRoutesInfo> | null | undefined): AndroidRoutesInfo {
+  const routes = Array.isArray(info?.routes) ? ROUTE_ORDER.filter((r) => info!.routes!.includes(r)) : [];
+  const current = info?.current && ROUTE_ORDER.includes(info.current) ? info.current : null;
+  const p = info?.bluetoothPermission;
+  return { routes, current, bluetoothPermission: p === 'granted' || p === 'denied' ? p : 'prompt' };
+}
+
+/**
+ * Salida de audio en la app Android mientras `active` (en llamada): las disponibles, la actual y `select`.
+ * En cuanto aparece un dispositivo Bluetooth sin el permiso BLUETOOTH_CONNECT se pide una vez: es el momento en
+ * que hace falta, y sin él la llamada no pasa a los auriculares BT. Fuera de Android, `routes` está vacío.
+ */
+export function useAndroidAudioRoutes(active: boolean): AndroidRoutesInfo & { select: (r: AndroidAudioRoute) => void } {
+  const [info, setInfo] = useState<AndroidRoutesInfo>({ routes: [], current: null, bluetoothPermission: 'prompt' });
+  const askedRef = useRef(false);
+  useEffect(() => {
+    const call = capacitor()?.Plugins?.Call;
+    if (!active || !call?.routes) return;
+    let disposed = false;
+    const apply = (raw: Partial<AndroidRoutesInfo> | null | undefined) => {
+      if (disposed) return;
+      const next = normalizeRoutes(raw);
+      setInfo(next);
+      if (next.routes.includes('bluetooth') && next.bluetoothPermission === 'prompt' && !askedRef.current && call.requestBluetooth) {
+        askedRef.current = true;
+        void call.requestBluetooth().then(apply, () => undefined);
+      }
+    };
+    void call.routes().then(apply, () => undefined);
+    let handle: PluginListenerHandle | null = null;
+    listen(() => call.addListener('routes', apply), (h) => (disposed ? safeCall(() => h.remove()) : (handle = h)));
+    return () => {
+      disposed = true;
+      if (handle) safeCall(() => handle!.remove());
+    };
+  }, [active]);
+  const select = useCallback((route: AndroidAudioRoute) => {
+    const call = capacitor()?.Plugins?.Call;
+    if (!call?.setRoute) return;
+    void call.setRoute({ route }).then((raw) => setInfo(normalizeRoutes(raw)), () => undefined);
+  }, []);
+  return { ...info, select };
 }
 
 /** Capas que el botón Atrás cierra antes de salir: diálogos, visor de imágenes, menús y selectores. */

@@ -29,6 +29,19 @@ const IPC = Object.freeze({
   // the page's own visibility API never reports a minimized or tray-hidden window.
   windowVisibility: 'discord2:window-visibility',
   getWindowVisibility: 'discord2:get-window-visibility',
+  // The machine goes to sleep or wakes up (`{ state: 'suspend' | 'resume' }`): the page leaves the
+  // call cleanly before sleeping and rejoins at once on waking (powerMonitor).
+  power: 'discord2:power',
+  // Unread messages for the taskbar / dock badge (number ≥ 0).
+  setBadge: 'discord2:set-badge',
+  // Bring the main window to the front (click on a mention notice shown by the page).
+  showWindow: 'discord2:show-window',
+  // Global mute / deafen shortcuts while in a call: `{ mute, deafen }` accelerators or null to drop them.
+  // The page sends it on joining (even with no shortcuts) and null on leaving, so main also knows a
+  // call is live (the updater then waits instead of offering «Reiniciar ahora»).
+  setVoiceHotkeys: 'discord2:set-voice-hotkeys',
+  // A voice shortcut was pressed (`'mute' | 'deafen'`).
+  voiceHotkey: 'discord2:voice-hotkey',
   // Overlay (docs/overlay.md). Main window ⇄ shell:
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',

@@ -1,3 +1,4 @@
+import { setMentionNotices, useMentionNoticeState, type NoticeState } from '../utils/mentionNotices.js';
 import { useSyncExternalStore } from 'react';
 import { Play } from 'lucide-react';
 import { VolumeSlider } from './ui/VolumeSlider.js';
@@ -53,6 +54,8 @@ export function SoundSettingsPanel() {
         />
       </label>
 
+      <MentionNoticesRow />
+
       <div role="group" aria-label="Sonidos por categoría" className="sound-categories">
         {CATEGORY_ROWS.map((row) => (
           <div key={row.id} className="settings-toggle-row sound-category-row">
@@ -103,5 +106,34 @@ export function SoundSettingsPanel() {
         Con la pestaña en segundo plano solo suenan la voz, los mensajes, la llamada y la conexión.
       </small>
     </div>
+  );
+}
+
+const NOTICE_HINT: Record<Exclude<NoticeState, 'unsupported'>, string> = {
+  on: 'Un aviso del sistema cuando te mencionan, te responden o avisan a todos con la app en segundo plano',
+  off: 'Desactivados',
+  ask: 'Actívalo para que el navegador te pida permiso',
+  blocked: 'El navegador los tiene bloqueados para esta web: permítelos en la configuración del sitio',
+};
+
+/** System notices for mentions (desktop and browser; Android uses its own pushes). */
+function MentionNoticesRow() {
+  const state = useMentionNoticeState();
+  if (state === 'unsupported') return null;
+  return (
+    <label className="settings-toggle-row">
+      <div>
+        <strong>Avisos de menciones</strong>
+        <small>{NOTICE_HINT[state]}. Respetan «No molestar»</small>
+      </div>
+      <input
+        type="checkbox"
+        role="switch"
+        className="ui-switch"
+        checked={state === 'on'}
+        disabled={state === 'blocked'}
+        onChange={(e) => void setMentionNotices(e.target.checked)}
+      />
+    </label>
   );
 }

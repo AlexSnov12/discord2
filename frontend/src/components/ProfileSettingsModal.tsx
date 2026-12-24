@@ -18,6 +18,8 @@ import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
+import { VoiceHotkeysSettings } from './VoiceHotkeysSettings.js';
+import { MicTestPanel } from './MicTestPanel.js';
 import { PasswordChangeForm } from './PasswordChangeForm.js';
 
 
@@ -475,7 +477,7 @@ export function ProfileSettingsModal({
                   }
                 >
                   <option value="deepfilter">DeepFilterNet3: más limpio, +30 ms de retardo</option>
-                  <option value="rnnoise">RNNoise: ligero, para equipos lentos</option>
+                  <option value="rnnoise">RNNoise: baja latencia (unos 20 ms menos) y ligero; limpia algo menos</option>
                 </select>
               </label>
             )}
@@ -515,6 +517,30 @@ export function ProfileSettingsModal({
                 />
               </label>
             )}
+
+            {!nativeAudio && (
+              <label className="settings-toggle-row">
+                <div>
+                  <strong>Sitio con gente</strong>
+                  <small>
+                    Puerta más estricta: solo se abre con una voz casi tan fuerte como la tuya. Úsalo con gente
+                    hablando o la tele cerca; puede comerse el principio de alguna frase dicha en voz baja
+                  </small>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="ui-switch"
+                  checked={draftAudio.voiceGateCrowded}
+                  disabled={!draftAudio.rnnoiseEnabled || !draftAudio.voiceGate || draftAudio.stereoMusicMode}
+                  onChange={(e) =>
+                    setDraftAudio((prev) => ({ ...prev, voiceGateCrowded: e.target.checked }))
+                  }
+                />
+              </label>
+            )}
+
+            {!nativeAudio && <MicTestPanel settings={draftAudio} />}
 
             {nativeAudio && (
               <fieldset className="listening-settings" aria-label="Filtros de voz">
@@ -656,6 +682,8 @@ export function ProfileSettingsModal({
                 }
               />
             </label>
+
+            <VoiceHotkeysSettings />
 
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={onClose}>
