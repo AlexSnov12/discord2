@@ -130,6 +130,13 @@ import {
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
 import { isAndroidShell, useAndroidCallService } from '../utils/androidShell.js';
 import { shouldAutoReconnect, useVoiceReconnect } from '../utils/useVoiceReconnect.js';
+import {
+  hasDesktopVoiceHotkeys,
+  loadVoiceHotkeys,
+  onDesktopVoiceHotkey,
+  setDesktopVoiceHotkeys,
+  subscribeVoiceHotkeys,
+} from '../utils/desktopShell.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -1706,6 +1713,25 @@ export function VoiceStage({
       void toggleDeafen().then(() => (muted.micWasOn ? toggleMic() : undefined));
     },
   });
+
+  // Desktop: global mute / deafen shortcuts while connected (B5; set in Ajustes › Audio).
+  const voiceTogglesRef = useRef({ toggleMic, toggleDeafen });
+  voiceTogglesRef.current = { toggleMic, toggleDeafen };
+  const callLive = connState === ConnectionState.Connected;
+  useEffect(() => {
+    if (!callLive || !hasDesktopVoiceHotkeys()) return;
+    const apply = () => void setDesktopVoiceHotkeys(loadVoiceHotkeys());
+    apply();
+    const offChange = subscribeVoiceHotkeys(apply);
+    const offKey = onDesktopVoiceHotkey((name) => {
+      void (name === 'mute' ? voiceTogglesRef.current.toggleMic() : voiceTogglesRef.current.toggleDeafen());
+    });
+    return () => {
+      offChange();
+      offKey();
+      void setDesktopVoiceHotkeys(null);
+    };
+  }, [callLive]);
 
   const toggleCamera = async () => {
     if (nativeModeRef.current) return;

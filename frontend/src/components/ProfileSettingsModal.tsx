@@ -18,6 +18,7 @@ import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
+import { VoiceHotkeysSettings } from './VoiceHotkeysSettings.js';
 import { PasswordChangeForm } from './PasswordChangeForm.js';
 
 
@@ -678,6 +679,8 @@ export function ProfileSettingsModal({
                 }
               />
             </label>
+
+            <VoiceHotkeysSettings />
 
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={onClose}>
