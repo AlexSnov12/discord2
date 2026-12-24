@@ -21,7 +21,7 @@ import type { Channel, ChannelType, PresenceUser, User } from '../types/discord.
 import type { ActiveView, WsStatus } from '../state/useRoomStore.js';
 import { nativeBridge } from '../utils/nativeBridge.js';
 import { isAndroidShell } from '../utils/androidShell.js';
-import { brandNameSize, useBrand } from '../utils/brand.js';
+import { useBrand } from '../utils/brand.js';
 import { BrandTitle } from './ui/BrandTitle.js';
 
 interface ChannelSidebarProps {
@@ -90,7 +90,6 @@ function ChannelSidebarView({
   const [busy, setBusy] = useState(false);
 
   const brand = useBrand();
-  const compactPill = wsStatus === 'connected' && brandNameSize(brand) !== 's';
   const isAdmin = user.role === 'admin';
   const textChannels = channels.filter((c) => c.type === 'text');
   const voiceChannels = channels.filter((c) => c.type === 'voice');
@@ -121,7 +120,7 @@ function ChannelSidebarView({
       <div className="sidebar-header">
         <BrandTitle brand={brand} />
         <span
-          className={`ws-pill ws-${wsStatus}${compactPill ? ' ws-pill-compact' : ''}`}
+          className={`ws-pill ws-${wsStatus}`}
           title={wsStatus === 'connected' ? 'En línea' : `WebSocket: ${wsStatus}`}
         >
           {/* With a long name the «En línea» text is kept for screen readers only (a problem state

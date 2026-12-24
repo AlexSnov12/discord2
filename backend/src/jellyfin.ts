@@ -208,7 +208,7 @@ export function browserDeviceProfile(maxBitrate: number): Record<string, unknown
   const videoCodecs = 'h264,vp8,vp9,av1';
   const audioCodecs = 'aac,mp3,opus,flac,vorbis';
   return {
-    Name: 'Discord 2',
+    Name: 'Concord',
     MaxStreamingBitrate: maxBitrate,
     MaxStaticBitrate: maxBitrate,
     MusicStreamingTranscodingBitrate: 192_000,
@@ -305,7 +305,7 @@ export class JellyfinClient {
   }
 
   authHeader(deviceId = 'discord2-backend'): string {
-    return `MediaBrowser Client="Discord 2", Device="Discord 2", DeviceId="${deviceId}", Version="1.0.0", Token="${this.config.jellyfinApiKey ?? ''}"`;
+    return `MediaBrowser Client="Concord", Device="Concord", DeviceId="${deviceId}", Version="1.0.0", Token="${this.config.jellyfinApiKey ?? ''}"`;
   }
 
   url(path: string): string {

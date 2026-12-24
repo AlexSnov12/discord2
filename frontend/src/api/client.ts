@@ -183,6 +183,51 @@ async function sendRequest<T>(path: string, init: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+/**
+ * Files above this go up in parts (backend/src/routes/fileUploads.ts): a CDN in front of the server (Cloudflare,
+ * 100 MB per request on its free plan) would refuse them in one request.
+ */
+export const CHUNKED_UPLOAD_FROM_BYTES = 8 * 1024 * 1024;
+
+type StoredChatFile = { url: string; name: string; size: number; folder: string };
+
+/**
+ * Sends `file` in parts, in order. Returns null when the server has no part uploads (older backend), so the caller
+ * falls back to one request. If a part fails, the upload is cancelled on the server and the error goes up.
+ */
+async function uploadInParts(file: File, query: URLSearchParams): Promise<StoredChatFile | null> {
+  const startQuery = new URLSearchParams(query);
+  startQuery.set('size', String(file.size));
+  let started: { uploadId: string; chunkBytes: number };
+  try {
+    started = await requestJson('/api/files/uploads?' + startQuery.toString(), {
+      method: 'POST',
+      headers: { 'X-Upload-Type': file.type || 'application/octet-stream' },
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+  const base = `/api/files/uploads/${encodeURIComponent(started.uploadId)}`;
+  const chunk = Math.max(1, started.chunkBytes);
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      const res = await requestJson<{ received: number }>(`${base}?offset=${offset}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file.slice(offset, offset + chunk),
+      });
+      if (res.received <= offset) throw new ApiError('La subida no avanzó. Inténtalo de nuevo.', 500);
+      offset = res.received;
+    }
+    return await requestJson<StoredChatFile>(`${base}/complete`, { method: 'POST' });
+  } catch (err) {
+    void sendRequest(base, { method: 'DELETE' }).catch(() => undefined);
+    throw err;
+  }
+}
+
 export function buildWebSocketUrl(
   loc: Pick<Location, 'protocol' | 'host'> = window.location,
 ): string {
@@ -526,8 +571,8 @@ export const api = {
     return { revokedSessions: Number(data?.revokedSessions) || 0 };
   },
 
-  async getBrand(): Promise<{ word: string; tagline: string }> {
-    return requestJson<{ word: string; tagline: string }>('/api/brand');
+  async getBrand(): Promise<{ name: string; tagline: string }> {
+    return requestJson<{ name: string; tagline: string }>('/api/brand');
   },
 
   /** Admin only. The server validates, stores and broadcasts `brand:updated`. */
@@ -544,8 +589,8 @@ export const api = {
     return Array.isArray(data.everyone) ? data.everyone.filter((w): w is string => typeof w === 'string') : everyone;
   },
 
-  async updateBrand(input: { word?: string; tagline?: string }): Promise<{ word: string; tagline: string }> {
-    return requestJson<{ word: string; tagline: string }>('/api/brand', {
+  async updateBrand(input: { tagline: string }): Promise<{ name: string; tagline: string }> {
+    return requestJson<{ name: string; tagline: string }>('/api/brand', {
       method: 'PUT',
       body: JSON.stringify(input),
     });
@@ -569,6 +614,10 @@ export const api = {
     const query = new URLSearchParams({ name: file.name });
     if (opts.folder?.trim()) query.set('folder', opts.folder.trim());
     else if (opts.channelId !== undefined) query.set('channelId', String(opts.channelId));
+    if (file.size > CHUNKED_UPLOAD_FROM_BYTES) {
+      const stored = await uploadInParts(file, query);
+      if (stored) return stored;
+    }
     return requestJson(`/api/files?${query.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },

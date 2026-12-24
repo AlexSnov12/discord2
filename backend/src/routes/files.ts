@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { SAFE_INPUT_ARGS, runProcess } from '../stickerVideo.js';
+import { registerChunkedUploadRoutes } from './fileUploads.js';
+import { FileHttpError, sendUploadError, writeLimited, type StoredUpload, type UploadQuery, type UploadTarget } from './uploadIo.js';
+
+export { FileHttpError } from './uploadIo.js';
 
 const MAX_FOLDER_DEPTH = 3;
 const MAX_SEGMENT_LENGTH = 64;
@@ -30,14 +32,6 @@ export const VIDEO_MIME_BY_EXT: Record<string, string> = {
   '.ogv': 'video/ogg',
 };
 
-export class FileHttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export function resolveFilesDir(config: AppConfig): string {
   if (config.dbPath === ':memory:' && config.filesDir === '/data/files') {
@@ -205,25 +199,58 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
   /** Real path of the files root, resolved on demand (the directory may be remounted). */
   const realRoot = () => realpathSync(filesRoot);
 
+  /** Where a new upload goes (folder from `folder`, else the channel's, else «general») and its names on disk. */
+  const planUpload = (query: UploadQuery): UploadTarget => {
+    const originalName = cleanOriginalName(query.name ?? '');
+    let folderSegments: string[];
+    if (query.folder !== undefined && query.folder !== '') {
+      folderSegments = parseFolder(query.folder);
+    } else {
+      const channelId = Number(query.channelId);
+      const channel = Number.isInteger(channelId) ? (findChannel.get(channelId) as { name: string } | undefined) : undefined;
+      folderSegments = [channel ? channelFolderName(channel.name) : DEFAULT_FOLDER];
+    }
+    const root = realRoot();
+    const dir = ensureFolder(root, folderSegments);
+    const id = randomUUID();
+    const finalPath = join(dir, `${id}-${sanitizeDiskName(originalName)}`);
+    return { id, root, originalName, folder: folderSegments.join('/'), finalPath, partPath: `${finalPath}.part` };
+  };
+
+  /** Moves a complete `.part` into place and records it; returns the body of the 201 answer. */
+  const finishUpload = (target: UploadTarget, size: number, mimeType: string, userId: number): StoredUpload => {
+    renameSync(target.partPath, target.finalPath);
+    insertFile.run(
+      target.id,
+      target.originalName,
+      relative(target.root, target.finalPath),
+      target.folder,
+      size,
+      mimeType.slice(0, 200) || 'application/octet-stream',
+      userId,
+      Date.now(),
+    );
+    return { id: target.id, url: `/api/files/${target.id}`, name: target.originalName, size, folder: target.folder };
+  };
+
+  const uploadQuerySchema = {
+    type: 'object',
+    properties: {
+      name: { type: 'string', maxLength: 1024 },
+      folder: { type: 'string', maxLength: 512 },
+      channelId: { type: 'string', maxLength: 12 },
+    },
+  } as const;
+
   app.register(async (scope) => {
     // Hand the raw request stream to the route: the body is never buffered in memory.
     scope.addContentTypeParser('*', (_request, payload, done) => done(null, payload));
 
-    scope.post<{ Querystring: { name?: string; folder?: string; channelId?: string } }>(
+    // Whole file in one request (up to MAX_FILE_BYTES). Behind a CDN with a per-request limit (Cloudflare: 100 MB)
+    // the web app sends big files in parts instead (fileUploads.ts).
+    scope.post<{ Querystring: UploadQuery }>(
       '/api/files',
-      {
-        onRequest: auth,
-        schema: {
-          querystring: {
-            type: 'object',
-            properties: {
-              name: { type: 'string', maxLength: 1024 },
-              folder: { type: 'string', maxLength: 512 },
-              channelId: { type: 'string', maxLength: 12 },
-            },
-          },
-        },
-      },
+      { onRequest: auth, schema: { querystring: uploadQuerySchema } },
       async (request, reply) => {
         let partPath: string | null = null;
         try {
@@ -236,69 +263,21 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
           if (!body || typeof (body as { pipe?: unknown }).pipe !== 'function') {
             throw new FileHttpError(415, 'Send the file as a raw request body');
           }
-
-          const originalName = cleanOriginalName(request.query.name ?? '');
-          let folderSegments: string[];
-          if (request.query.folder !== undefined && request.query.folder !== '') {
-            folderSegments = parseFolder(request.query.folder);
-          } else {
-            const channelId = Number(request.query.channelId);
-            const channel = Number.isInteger(channelId)
-              ? (findChannel.get(channelId) as { name: string } | undefined)
-              : undefined;
-            folderSegments = [channel ? channelFolderName(channel.name) : DEFAULT_FOLDER];
-          }
-
-          const root = realRoot();
-          const dir = ensureFolder(root, folderSegments);
-
-          const id = randomUUID();
-          const diskName = `${id}-${sanitizeDiskName(originalName)}`;
-          const finalPath = join(dir, diskName);
-          partPath = `${finalPath}.part`;
-
-          let size = 0;
-          const limiter = new Transform({
-            transform(chunk: Buffer, _enc, cb) {
-              size += chunk.length;
-              if (size > config.maxFileBytes) {
-                cb(new FileHttpError(413, `File exceeds the ${config.maxFileBytes} byte limit`));
-              } else {
-                cb(null, chunk);
-              }
-            },
-          });
-          await pipeline(body, limiter, createWriteStream(partPath, { flags: 'wx', mode: 0o640 }));
+          const target = planUpload(request.query);
+          partPath = target.partPath;
+          const size = await writeLimited(body, target.partPath, 'wx', config.maxFileBytes);
           if (size === 0) throw new FileHttpError(400, 'Empty files are not allowed');
-
-          renameSync(partPath, finalPath);
+          const stored = finishUpload(target, size, String(request.headers['content-type'] ?? ''), request.user!.id);
           partPath = null;
-          const folder = folderSegments.join('/');
-          insertFile.run(
-            id,
-            originalName,
-            relative(root, finalPath),
-            folder,
-            size,
-            String(request.headers['content-type'] ?? 'application/octet-stream').slice(0, 200),
-            request.user!.id,
-            Date.now(),
-          );
-          return reply.code(201).send({ id, url: `/api/files/${id}`, name: originalName, size, folder });
+          return reply.code(201).send(stored);
         } catch (err) {
           if (partPath) rmSync(partPath, { force: true });
-          if (err instanceof FileHttpError) {
-            return reply.code(err.status).send({ error: err.message });
-          }
-          const cause = (err as { cause?: unknown }).cause;
-          if (cause instanceof FileHttpError) {
-            return reply.code(cause.status).send({ error: cause.message });
-          }
-          request.log.error({ err }, 'file upload failed');
-          return reply.code(500).send({ error: 'Upload failed' });
+          return sendUploadError(request, reply, err);
         }
       },
     );
+
+    registerChunkedUploadRoutes(scope, config, auth, { planUpload, finishUpload, querySchema: uploadQuerySchema });
   });
 
   app.get('/api/files/folders', { onRequest: auth }, async () => {

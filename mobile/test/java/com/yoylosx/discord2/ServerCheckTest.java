@@ -32,6 +32,15 @@ public class ServerCheckTest {
         eq("con usuario no", null, ServerCheck.normalizeOrigin("https://a:b@yo.ejemplo.com", false));
         eq("vacío", null, ServerCheck.normalizeOrigin("  ", false));
 
+        // Mudanza a la dirección pública: solo la ruta exacta con un código válido.
+        String handoff = "/api/auth/handoff?token=AbCdEfGhIjKlMnOpQrStUvWx_-12";
+        eq("ruta de mudanza válida", handoff, ServerCheck.handoffPath(handoff));
+        eq("sin next", null, ServerCheck.handoffPath(null));
+        eq("otra ruta no", null, ServerCheck.handoffPath("/api/auth/logout"));
+        eq("otro sitio no", null, ServerCheck.handoffPath("//malo.example.com/api/auth/handoff?token=AbCdEfGhIjKlMnOpQr"));
+        eq("código con más cosas no", null, ServerCheck.handoffPath("/api/auth/handoff?token=AbCdEfGhIjKlMnOpQr&x=1"));
+        eq("código corto no", null, ServerCheck.handoffPath("/api/auth/handoff?token=abc"));
+
         Map<String, ServerCheck.Response> m = new HashMap<>();
         // Redirección corta tipo Cloudflare: 302 a la raíz del dominio real con puerto.
         m.put("https://d2.ejemplo.com/api/auth/me", new ServerCheck.Response(302, "https://yo.ejemplo.com:18178/"));

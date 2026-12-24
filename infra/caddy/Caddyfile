@@ -9,7 +9,9 @@
 	admin unix//run/caddy/admin.sock
 }
 
-# Rutas comunes del sitio; las usan los dos dominios mientras dura el paso de DuckDNS a jsnov.com.
+# Rutas comunes del sitio: las usan todas sus direcciones (SITE_DOMAIN, DUCKDNS_DOMAIN mientras dure, y la pública).
+# Contrato con el anfitrión: un sitio de sitios/*.caddy puede servir la app en otra dirección con «import discord2»,
+# p. ej. la pública tras Cloudflare (PUBLIC_ORIGIN; ver docs/autoalojar.md «Detrás de Cloudflare»).
 (discord2) {
 	# Cabeceras de seguridad (docs/seguridad.md). Las que lleven «?» solo se ponen si el backend no puso las suyas
 	# (p. ej. la CSP «sandbox» de las descargas). La CSP que se aplica solo limita marcos, plugins, <base> y
@@ -44,7 +46,12 @@
 		path /api/* /ws
 	}
 	handle @backend {
-		reverse_proxy 127.0.0.1:3000
+		reverse_proxy 127.0.0.1:3000 {
+			# IP real del cliente para los límites por IP del backend (TRUST_PROXY=loopback): {client_ip} es la
+			# conexión, salvo que el anfitrión declare proxies de confianza (servers > trusted_proxies, p. ej. los
+			# rangos de Cloudflare con client_ip_headers Cf-Connecting-Ip). Así un X-Forwarded-For de fuera nunca cuenta.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle_path /livekit/* {
@@ -80,9 +87,9 @@
 	header Strict-Transport-Security "max-age=31536000"
 }
 
-# Sitios propios del anfitrión que no van en el repo (p. ej. otros proyectos colgados de
-# jsnov.com): un archivo *.caddy por sitio en infra/caddy/sitios/ (ignorado por git, salvo
-# el README). Si no hay ninguno, Caddy solo avisa y sigue.
+# Sitios propios del anfitrión que no van en el repo (otros proyectos, o la dirección pública de la app con
+# «import discord2»): un archivo *.caddy por sitio en infra/caddy/sitios/ (ignorado por git, salvo el README).
+# Si no hay ninguno, Caddy solo avisa y sigue.
 import sitios/*.caddy
 
 # Dominio antiguo: lo siguen usando las apps instaladas para buscar actualizaciones. Retirarlo

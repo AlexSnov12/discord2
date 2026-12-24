@@ -10,7 +10,7 @@ echo "Iniciando Discord 2..."
 echo ""
 docker compose ps
 echo ""
-echo "Disponible en: https://yo.jsnov.com:18178"
+echo "Disponible en: https://concord.jsnov.com"
 
 if [ "${1:-}" = "--pause" ]; then
   echo ""

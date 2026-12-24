@@ -187,8 +187,8 @@ import { EmptyState } from './ui/EmptyState';
 ### Marca: logotipo casete y nombre visible
 
 - El logotipo es `<BrandMark size={…} />` (`components/ui/BrandMark.tsx`), la misma pieza que el icono de la app (`desktop/icons/icon.svg`). No uses otro icono como logo ni lo redibujes a mano.
-- El nombre visible es «Yo y los X» y lo elige el admin: léelo siempre con `useBrand()` y `brandName(brand)` de `utils/brand.ts`. **Nunca** escribas «Discord 2» en un texto visible; es solo el nombre interno.
-- El nombre puede ser largo (hasta 24 caracteres tras «Yo y los»; el subtítulo, hasta 60). Para la cabecera usa `<BrandTitle brand={…} />` (`components/ui/BrandTitle.tsx`); en otros sitios aplica la clase `brand-size-${brandNameSize(brand)}`, que baja la letra en dos pasos (≤16, ≤24 y más caracteres). Como mucho dos líneas y luego elipsis, siempre con `title` con el texto entero. Con nombre mediano o largo, y siempre a ≤900px, «En línea» se queda en un punto (`.ws-pill-compact`) para no robar sitio.
+- El nombre visible es **Concord**, fijo: usa `APP_NAME` de `utils/brand.ts` (y `DOCUMENT_TITLE` para títulos). **Nunca** escribas «Discord 2» (nombre interno) ni «Yo y los…» (marca anterior) en un texto visible.
+- El admin solo elige el subtítulo (hasta 60 caracteres), que se lee con `useBrand()`. Para la cabecera usa `<BrandTitle brand={…} />` (`components/ui/BrandTitle.tsx`): el subtítulo largo baja un paso (`brand-tagline-long`) y se recorta con elipsis, con `title` con el texto entero. A ≤900px, «En línea» se queda en un punto para no robar sitio.
 
 ### Avatar disquete
 

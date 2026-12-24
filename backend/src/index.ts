@@ -20,6 +20,7 @@ import { registerStickerCollectionRoutes } from './routes/stickerCollections.js'
 import { registerStickerVideoRoutes } from './routes/stickerVideo.js';
 import { registerWhiteboardRoutes } from './routes/whiteboard.js';
 import { registerBrandRoutes } from './routes/brand.js';
+import { registerServerRoutes } from './routes/server.js';
 import { registerMentionRoutes } from './routes/mentions.js';
 import { registerJellyfinRoutes } from './routes/jellyfin.js';
 import { Whiteboard } from './whiteboard.js';
@@ -107,6 +108,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerBrandRoutes(app, db, config, {
     onBrandChanged: (brand) => hub?.broadcast({ type: 'brand:updated', brand }),
   });
+  registerServerRoutes(app, db, config);
   registerMentionRoutes(app, db, config, {
     onEveryoneWordsChanged: (everyone) => hub?.broadcast({ type: 'mentions:updated', everyone }),
   });

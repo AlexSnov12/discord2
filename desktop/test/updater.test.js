@@ -138,10 +138,9 @@ test('during a call the update waits for quit: a notice, never the restart dialo
   assert.match(notices[0], /2\.5\.0 se instalará al cerrar/);
 });
 
-test('dialogs use the visible brand name, not «Discord 2»', async () => {
+test('dialogs use the visible name Concord, not «Discord 2»', async () => {
   const autoUpdater = makeFakeAutoUpdater();
   const dialogs = [];
-  let name = 'Yo y los…';
   const updater = createUpdater({
     app: { isPackaged: true },
     platform: 'win32',
@@ -154,14 +153,12 @@ test('dialogs use the visible brand name, not «Discord 2»', async () => {
     },
     getMainWindow: () => null,
     autoUpdater,
-    getAppName: () => name,
   });
 
   updater.init();
-  name = 'Yo y los Panas';
   autoUpdater.emit('update-downloaded', { version: '3.0.0' });
   await new Promise((r) => setImmediate(r));
-  assert.equal(dialogs[0].message, 'Se descargó Yo y los Panas v3.0.0.');
+  assert.equal(dialogs[0].message, 'Se descargó Concord v3.0.0.');
   assert.doesNotMatch(dialogs[0].message, /discord/i);
 });
 
@@ -197,7 +194,6 @@ test('interactive check shows «Buscando…», then download notification, progr
     dialog: { showMessageBox: async () => ({ response: 1 }) },
     getMainWindow: () => null,
     autoUpdater,
-    getAppName: () => 'Yo y los Panas',
     ...ui.deps,
   });
 
@@ -209,7 +205,7 @@ test('interactive check shows «Buscando…», then download notification, progr
 
   autoUpdater.emit('update-available', { version: '2.5.1' });
   assert.deepEqual(ui.notifications, [
-    { title: 'Actualización disponible', body: 'Descargando la versión 2.5.1 de Yo y los Panas…' },
+    { title: 'Actualización disponible', body: 'Descargando la versión 2.5.1 de Concord…' },
   ]);
   assert.equal(ui.progress.at(-1), 'indeterminate');
   assert.equal(ui.statuses.at(-1), 'Descargando la versión 2.5.1…');

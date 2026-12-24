@@ -7,7 +7,7 @@
  *    Linux): cookies (the login), Local Storage (the server picked in `ui/index.html`),
  *    `overlay.json`, `desktop-state.json` and `logs/`. Electron derives it from the `name` in the
  *    packaged `package.json` (electron-builder does NOT inject `productName` there), so it has
- *    always been `discord2-desktop`, not `Discord2` nor the visible brand «Yo y los…». We pin it
+ *    always been `discord2-desktop`, not `Discord2` nor the visible name «Concord». We pin it
  *    explicitly so a future rename of `name`/`productName` cannot move it (and lose the login).
  *  * The NSIS uninstaller only deletes it with `deleteAppDataOnUninstall: true` (we keep it
  *    `false`) or `--delete-app-data`; updates never do.

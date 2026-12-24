@@ -32,7 +32,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { FALLBACK_APP_NAME } = require('./brand');
+const { APP_NAME } = require('./brand');
 const { SIGNATURE_FIELD, verifyInstallerFile } = require('./updateSignature');
 const { UPDATE_PUBLIC_KEYS } = require('./updateKeys');
 
@@ -99,7 +99,6 @@ function createUpdater({
   dialog,
   getMainWindow,
   autoUpdater,
-  getAppName = () => FALLBACK_APP_NAME,
   cooldownMs = CHECK_COOLDOWN_MS,
   now = () => Date.now(),
   onStatus = () => {},
@@ -160,7 +159,7 @@ function createUpdater({
     const where = currentFeedUrl ? `${currentFeedUrl}/discord2.AppImage` : 'la web de tu servidor';
     void showInfo(
       'Actualización disponible',
-      `Hay una versión nueva${version ? ` (${version})` : ''} de ${getAppName()}, pero no se puede instalar sola: ${reason}.`,
+      `Hay una versión nueva${version ? ` (${version})` : ''} de ${APP_NAME}, pero no se puede instalar sola: ${reason}.`,
       `Mueve la AppImage a una carpeta tuya donde puedas escribir (por ejemplo ~/Aplicaciones) y ábrela desde ahí para que se actualice sola, o descarga la versión nueva desde ${where}.`,
     );
   }
@@ -262,8 +261,8 @@ function createUpdater({
           notify,
           'Actualización disponible',
           version
-            ? `Descargando la versión ${version} de ${getAppName()}…`
-            : `Descargando una nueva versión de ${getAppName()}…`,
+            ? `Descargando la versión ${version} de ${APP_NAME}…`
+            : `Descargando una nueva versión de ${APP_NAME}…`,
         );
       }
     });
@@ -279,7 +278,7 @@ function createUpdater({
       setState(null);
       if (interactiveCheck) {
         interactiveCheck = false;
-        void showInfo('Sin actualizaciones', `Ya tienes la última versión de ${getAppName()}.`);
+        void showInfo('Sin actualizaciones', `Ya tienes la última versión de ${APP_NAME}.`);
       }
     });
 
@@ -326,7 +325,7 @@ function createUpdater({
         promptShownForVersion = version;
         if (isInCall()) {
           // A modal that restarts by default must not pop up in the middle of a call.
-          notify('Actualización lista', `${getAppName()} v${version} se instalará al cerrar la app.`);
+          notify('Actualización lista', `${APP_NAME} v${version} se instalará al cerrar la app.`);
           return;
         }
 
@@ -337,7 +336,7 @@ function createUpdater({
           defaultId: 0,
           cancelId: 1,
           title: 'Actualización lista',
-          message: `Se descargó ${getAppName()} v${version}.`,
+          message: `Se descargó ${APP_NAME} v${version}.`,
           detail: '¿Quieres reiniciar ahora para instalar la actualización? Si eliges Más tarde, se instalará al cerrar la app.',
         };
         const promise = win && !win.isDestroyed()
@@ -455,7 +454,7 @@ function createUpdater({
           setState(null);
           if (interactiveCheck) {
             interactiveCheck = false;
-            void showInfo('Sin actualizaciones', `Ya tienes la última versión de ${getAppName()}.`);
+            void showInfo('Sin actualizaciones', `Ya tienes la última versión de ${APP_NAME}.`);
           }
         }
         return true;

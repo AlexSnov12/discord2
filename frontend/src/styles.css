@@ -456,13 +456,6 @@ h4 {
   font: 400 1.15rem/1 var(--mx-font-display);
   text-transform: uppercase;
   letter-spacing: 0.02em;
-  /* «Yo y los X» puede ser largo: hasta dos líneas y luego elipsis. */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
 }
 
 .accent-icon {

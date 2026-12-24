@@ -92,7 +92,7 @@ final class ServerCheck {
             }
             if (res.code == 200 || res.code == 401) return Result.ok(current);
             if (!isRedirect(res.code)) {
-                return Result.fail("El servidor respondió " + res.code + ": ¿es la dirección de Yo y los X?");
+                return Result.fail("El servidor respondió " + res.code + ": ¿es la dirección de Concord?");
             }
             if (hop == MAX_REDIRECTS) return Result.fail("Demasiadas redirecciones desde " + origin);
             if (res.location == null || res.location.isEmpty()) {
@@ -110,6 +110,19 @@ final class ServerCheck {
             current = next;
         }
         return Result.fail("Demasiadas redirecciones desde " + origin);
+    }
+
+    /** Ruta de la mudanza que lleva la sesión al servidor nuevo (backend/src/routes/server.ts). */
+    static final String HANDOFF_PREFIX = "/api/auth/handoff?token=";
+
+    /**
+     * `next` de `Shell.setServer` si es exactamente la ruta de la mudanza con su código, o null. Nada más se acepta:
+     * la web no puede hacer que la app abra otra ruta ni otro sitio.
+     */
+    static String handoffPath(String next) {
+        if (next == null || !next.startsWith(HANDOFF_PREFIX)) return null;
+        String code = next.substring(HANDOFF_PREFIX.length());
+        return code.matches("[A-Za-z0-9_-]{16,64}") ? next : null;
     }
 
     static boolean isRedirect(int code) {

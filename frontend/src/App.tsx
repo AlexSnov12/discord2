@@ -20,7 +20,7 @@ import { WhiteboardView } from './whiteboard/WhiteboardView.js';
 import { StickerStudio } from './components/StickerStudio.js';
 import { EmptyState } from './components/ui/EmptyState.js';
 import { PanelErrorBoundary } from './components/ui/PanelErrorBoundary.js';
-import { brandName, brandNameSize, useBrand } from './utils/brand.js';
+import { APP_NAME } from './utils/brand.js';
 import { useOverlayAppFeed } from './overlay/useOverlayAppFeed.js';
 import type { ChatMessage, PresenceUser, User } from './types/discord.js';
 import { useStableBy } from './state/externalStore.js';
@@ -73,7 +73,6 @@ const listenersKey = (list: PresenceUser[]) => json(list.map((u) => [u.userId, u
 
 export function App() {
   const store = useRoomStore();
-  const brand = useBrand();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
   const activeVoiceChannelIdRef = useRef<number | null>(store.activeVoiceChannelId);
@@ -361,9 +360,7 @@ export function App() {
           >
             <Menu size={18} />
           </button>
-          <span className={`mobile-topbar-title brand-size-${brandNameSize(brand)}`} title={brandName(brand)}>
-            {brandName(brand)}
-          </span>
+          <span className="mobile-topbar-title">{APP_NAME}</span>
           {totalUnread > 0 && (
             <span className="badge badge-unread" aria-label={`${totalUnread} mensajes sin leer`}>
               {totalUnread > 99 ? '99+' : totalUnread}

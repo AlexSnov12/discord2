@@ -25,6 +25,12 @@ export interface AppConfig {
   inviteCode: string;
   /** Origin used to build the invite link shown to admins (INVITE_BASE_URL, else the public origin). */
   inviteBaseUrl: string | null;
+  /**
+   * The address users should use (PUBLIC_ORIGIN, e.g. https://concord.example.com behind a CDN), or null when not
+   * set. When set, clients that open the site on another of its addresses (SITE_DOMAIN, DUCKDNS_DOMAIN) move to it
+   * keeping their session (routes/server.ts). Only the explicit variable counts: nothing is moved by default.
+   */
+  publicOrigin: string | null;
   /** Username granted admin on registration while no admin exists yet (besides the first user). */
   adminUsername: string | null;
   livekitApiKey: string;
@@ -36,7 +42,11 @@ export interface AppConfig {
   livekitTokenTtlSec: number;
   /** Internal HTTP URL for LiveKit server-to-server RoomService API. */
   livekitInternalUrl: string;
-  /** Absolute wss:// URL the browser uses to reach LiveKit, or null to let the client derive it. */
+  /**
+   * Absolute wss:// URL the browser uses to reach LiveKit, or null to let the client derive it. Derived from the
+   * direct address (SITE_DOMAIN/DUCKDNS_DOMAIN with its port) before PUBLIC_ORIGIN: the public origin may sit
+   * behind a CDN (Cloudflare), and calls must not depend on it.
+   */
   livekitPublicUrl: string | null;
   /** Whether the shared Neko browser activity is active (NEKO_ENABLED, true by default). */
   nekoEnabled: boolean;
@@ -217,10 +227,9 @@ function deriveSiteOrigins(env: NodeJS.ProcessEnv): string[] {
   return origins;
 }
 
-function derivePublicOrigin(env: NodeJS.ProcessEnv): string | null {
-  const explicit = nonEmpty(env.PUBLIC_ORIGIN);
-  if (explicit) return explicit.replace(/\/+$/, '');
-  return deriveSiteOrigins(env)[0] ?? null;
+/** PUBLIC_ORIGIN without the trailing slash, or null when unset. */
+function explicitPublicOrigin(env: NodeJS.ProcessEnv): string | null {
+  return nonEmpty(env.PUBLIC_ORIGIN)?.replace(/\/+$/, '') ?? null;
 }
 
 /**
@@ -307,20 +316,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (inviteBaseUrlEnv && !/^https?:\/\/[^/]+$/i.test(inviteBaseUrlEnv)) {
     errors.push(`INVITE_BASE_URL must be an http(s) origin such as https://d2.example.com (got "${inviteBaseUrlEnv}")`);
   }
+  const explicitOrigin = explicitPublicOrigin(env);
+  if (explicitOrigin && !/^https?:\/\/[^/]+$/i.test(explicitOrigin)) {
+    errors.push(`PUBLIC_ORIGIN must be an http(s) origin such as https://chat.example.com (got "${explicitOrigin}")`);
+  }
 
   if (errors.length > 0) {
     throw new Error(`Invalid configuration:\n - ${errors.join('\n - ')}`);
   }
 
-  const publicOrigin = derivePublicOrigin(env);
+  // The public origin first, then the direct addresses, which stay open for clients that have not moved yet.
+  const siteOrigins = deriveSiteOrigins(env);
+  const publicOrigin = explicitOrigin ? explicitOrigin.toLowerCase() : null;
   const allowedOrigins = nonEmpty(env.ALLOWED_ORIGINS)
     ? env.ALLOWED_ORIGINS!.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
-    : nonEmpty(env.PUBLIC_ORIGIN)
-      ? [publicOrigin!]
-      : deriveSiteOrigins(env);
+    : [...new Set([...(publicOrigin ? [publicOrigin] : []), ...siteOrigins])];
 
+  const livekitOrigin = siteOrigins[0] ?? publicOrigin;
   const livekitPublicUrl =
-    nonEmpty(env.LIVEKIT_PUBLIC_URL) ?? (publicOrigin ? `${publicOrigin.replace(/^http/, 'ws')}/livekit` : null);
+    nonEmpty(env.LIVEKIT_PUBLIC_URL) ?? (livekitOrigin ? `${livekitOrigin.replace(/^http/, 'ws')}/livekit` : null);
 
   let nekoPath = nonEmpty(env.NEKO_PATH) ?? '/neko/';
   if (!nekoPath.startsWith('/')) nekoPath = `/${nekoPath}`;
@@ -337,7 +351,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cookieSecure: parseBool(env.COOKIE_SECURE, isProduction),
     legacySessionCookie: parseBool(env.SESSION_COOKIE_LEGACY, true),
     inviteCode,
-    inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? null,
+    inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? siteOrigins[0] ?? null,
+    publicOrigin,
     adminUsername: nonEmpty(env.ADMIN_USERNAME),
     livekitApiKey,
     livekitApiSecret,

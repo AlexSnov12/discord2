@@ -70,7 +70,8 @@ const { mainWindowSize } = require('./windowSize');
 const { nextZoom, restoreBounds } = require('./windowState');
 const { shortcutFor } = require('./shortcuts');
 const { HIDDEN_FLAG, createDesktopIntegration, startedHidden } = require('./desktopIntegration');
-const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
+const { APP_NAME } = require('./brand');
+const { isServerMoveUrl, movedServerOrigin } = require('./serverMove');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
@@ -99,8 +100,6 @@ const WINDOW_STATE_SAVE_DELAY_MS = 800;
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
 /** Icon copied to ~/.local/share/icons for the Linux menu entry (desktopIntegration.js). */
 const MENU_ICON_PATH = path.join(ROOT, 'icons', '256x256.png');
-/** Visible name (from the page title); internally the app is still «Discord 2». */
-let visibleName = FALLBACK_APP_NAME;
 /** Updater status for the tray tooltip («Descargando la versión 2.5.1… 42 %»), or null. */
 let updaterStatusText = null;
 
@@ -208,6 +207,8 @@ let serverOrigin = null;
  * `serverOrigin` it never follows redirects: it is the only possible update feed (`updater.js`).
  */
 let configuredServer = originOf(desktopState.serverUrl);
+/** Configured origin when the page started a move to the public address (serverMove.js), else null. */
+let pendingMoveFrom = null;
 /** Aborts a main-frame load that hangs (server not answering) and shows the offline page. */
 let loadWatchdog = null;
 /** Flushes cookies + Local Storage to disk soon after they change (set up when ready). */
@@ -366,7 +367,6 @@ const updater = createUpdater({
   dialog,
   getMainWindow: () => mainWindow,
   autoUpdater,
-  getAppName: () => visibleName,
   // Linux: after installing over the AppImage, start the (possibly renamed) new image once this
   // process is gone; `quitAndInstall` quits right after.
   relaunch: ({ appImage }) => relaunchApp(undefined, { appImage }),
@@ -408,7 +408,7 @@ const voiceHotkeys = new VoiceHotkeys({
 
 function refreshTrayTooltip() {
   if (!tray) return;
-  tray.setToolTip(updaterStatusText ? `${visibleName} — ${updaterStatusText}` : visibleName);
+  tray.setToolTip(updaterStatusText ? `${APP_NAME} — ${updaterStatusText}` : APP_NAME);
 }
 
 // --- Window ---------------------------------------------------------------------------------
@@ -452,7 +452,7 @@ function createWindow() {
     height: size.minHeight,
   });
   mainWindow = new BrowserWindow({
-    title: FALLBACK_APP_NAME,
+    title: APP_NAME,
     ...size,
     ...(restored
       ? { x: restored.x, y: restored.y, width: restored.width, height: restored.height }
@@ -504,12 +504,6 @@ function createWindow() {
     keepAwake.set(false);
   });
   mainWindow.on('focus', () => mainWindow && !mainWindow.isDestroyed() && mainWindow.flashFrame(false));
-  // The window title follows the page's document.title («Yo y los X — …», set from the
-  // server's brand, live); the tray tooltip and updater dialogs use just the name.
-  mainWindow.on('page-title-updated', (_event, title) => {
-    visibleName = appNameFromTitle(title);
-    refreshTrayTooltip();
-  });
 
   wc.on('will-navigate', (event, url) => {
     const currentUrl = wc.getURL();
@@ -520,6 +514,8 @@ function createWindow() {
         configuredServer = originOf(url);
         rememberServer(configuredServer);
       }
+      // The page moves to the server's public address: adopt where it lands (did-navigate).
+      pendingMoveFrom = isServerMoveUrl(url, configuredServer) ? configuredServer : null;
       return;
     }
     event.preventDefault();
@@ -553,6 +549,13 @@ function createWindow() {
     }
     const origin = originOf(url);
     serverOrigin = origin && origin.startsWith('https://') ? origin : null;
+    const moved = movedServerOrigin({ moveFrom: pendingMoveFrom, configuredOrigin: configuredServer, landedUrl: url });
+    pendingMoveFrom = null;
+    if (moved) {
+      console.warn(`[desktop] the server moved to ${moved}: saved as the server and update feed`);
+      configuredServer = moved;
+      rememberServer(moved);
+    }
     if (serverOrigin) {
       // The feed is the configured server, never this (possibly redirected) origin.
       updater.setServer({ configuredOrigin: configuredServer, visitedOrigin: serverOrigin });

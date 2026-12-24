@@ -190,7 +190,11 @@ services:
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
       - AIRVPN_PORT_HTTPS=${AIRVPN_PORT_HTTPS}
       - SERVER_INVITE_CODE=${SERVER_INVITE_CODE}
-      - INVITE_BASE_URL=${INVITE_BASE_URL:-https://d2.jsnov.com}
+      # Dirección pública de la app (p. ej. https://concord.example.com tras Cloudflare). Vacía: la de SITE_DOMAIN.
+      # Con ella, quien abra otra dirección del servidor se muda a esta sin volver a entrar (docs/autoalojar.md).
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-}
+      # Enlace de invitación; vacío = PUBLIC_ORIGIN o, sin ella, la dirección de SITE_DOMAIN.
+      - INVITE_BASE_URL=${INVITE_BASE_URL:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - JWT_SECRET=${JWT_SECRET}
       - LIVEKIT_URL=http://127.0.0.1:7880

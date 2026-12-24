@@ -31,8 +31,8 @@ ln -s discord2.png "${APPDIR}/.DirIcon"
 cat > "${APPDIR}/discord2.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Yo y los…
-Comment=Voz, streaming y co-watching con tu grupo
+Name=Concord
+Comment=Voz, video, chat, pantalla compartida y actividades compartidas con amigos
 Exec=discord2 %U
 Icon=discord2
 Terminal=false

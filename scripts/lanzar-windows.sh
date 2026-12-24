@@ -83,4 +83,4 @@ node scripts/firmar-actualizacion.js --verificar "${RELEASES_DIR}"
 gh run view "${RUN_ID}" --log 2>/dev/null | grep -m1 -i "identity signing certificate" || true
 
 paso "Listo: Windows ${NUEVA}"
-echo "Descarga: https://yo.jsnov.com:18178/download/Discord2%20Setup%20${NUEVA}.exe"
+echo "Descarga: https://concord.jsnov.com/download/Discord2%20Setup%20${NUEVA}.exe"
