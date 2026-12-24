@@ -27,6 +27,7 @@ import { feedback } from '../utils/feedback.js';
 import { setBrand } from '../utils/brand.js';
 import { setMentionWords } from '../utils/mentionWords.js';
 import { mentionsUser } from '../utils/chatMarkdown.js';
+import { onDesktopPower } from '../utils/desktopShell.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
 import { SESSION_CLOSE_CODES, sessionCloseMessage } from '../utils/sessionClose.js';
 import { createExternalStore, type ExternalStore } from './externalStore.js';
@@ -986,14 +987,37 @@ export function useRoomStore() {
         }
         const delayMs = Math.min(10000, 1000 * 2 ** attempt);
         attempt += 1;
-        reconnectTimer = window.setTimeout(connect, delayMs);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = undefined;
+          connect();
+        }, delayMs);
       };
     };
 
     connect();
 
+    // Network back, page shown again or desktop awake: reconnect now instead of waiting the backoff.
+    const reconnectNow = () => {
+      if (disposed || reconnectTimer === undefined) return;
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      attempt = 0;
+      connect();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') reconnectNow();
+    };
+    window.addEventListener('online', reconnectNow);
+    document.addEventListener('visibilitychange', onVisible);
+    const offPower = onDesktopPower((state) => {
+      if (state === 'resume') reconnectNow();
+    });
+
     return () => {
       disposed = true;
+      window.removeEventListener('online', reconnectNow);
+      document.removeEventListener('visibilitychange', onVisible);
+      offPower();
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
       }

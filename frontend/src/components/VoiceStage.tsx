@@ -4,6 +4,7 @@ import {
   RoomEvent,
   Track,
   ConnectionState,
+  DisconnectReason,
   VideoQuality,
   type LocalTrackPublication,
   type Participant,
@@ -35,6 +36,7 @@ import {
   Smile,
   Users,
   Cpu,
+  RotateCw,
 } from 'lucide-react';
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
@@ -127,6 +129,7 @@ import {
 } from '../utils/nativeBridge.js';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
 import { isAndroidShell, useAndroidCallService } from '../utils/androidShell.js';
+import { shouldAutoReconnect, useVoiceReconnect } from '../utils/useVoiceReconnect.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -783,6 +786,10 @@ export function VoiceStage({
   const audioSettingsRef = useRef(audioSettings);
   audioSettingsRef.current = audioSettings;
   const [connState, setConnState] = useState<ConnectionState>(ConnectionState.Connecting);
+  // Back to the call on its own after an unexpected drop or a sleep (A2).
+  const reconnect = useVoiceReconnect();
+  const reconnectRef = useRef(reconnect);
+  reconnectRef.current = reconnect;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [settingsFailed, setSettingsFailed] = useState(false);
@@ -791,6 +798,11 @@ export function VoiceStage({
 
   const [micEnabled, setMicEnabled] = useState(true);
   const [deafened, setDeafened] = useState(false);
+  // What the user chose, restored after an automatic rejoin (a new session starts unmuted).
+  const micEnabledRef = useRef(micEnabled);
+  micEnabledRef.current = micEnabled;
+  const deafenedRef = useRef(deafened);
+  deafenedRef.current = deafened;
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   // Sound cues that follow visible state: sharing (A9/A10), call reconnection (E4/E5), errors (E3).
@@ -1040,8 +1052,22 @@ export function VoiceStage({
   }, []);
 
   useEffect(() => {
+    const { session, suspended } = reconnectRef.current;
+    if (suspended) {
+      // Asleep: the previous session was left by the cleanup; nothing to join until waking.
+      updateSpeakerIds([]);
+      setConnState(ConnectionState.Disconnected);
+      return;
+    }
+    // A rejoin after a drop keeps quiet (no join/leave cues) and keeps mute and deafen as they were.
+    const isRetry = reconnectRef.current.retrying;
+    const retryState = (state: ConnectionState) =>
+      isRetry && state === ConnectionState.Connecting ? ConnectionState.Reconnecting : state;
     let cancelled = false;
     let nativeJoined = false;
+    // Last engine state: a drop right after «reconnecting» is the network; without it, it is a kick
+    // (same account joined elsewhere, removed), which must not be retried.
+    let nativeLastState = '';
     let unsubscribeBridge: (() => void) | null = null;
     const room = new Room(createVoiceRoomOptions(audioSettingsRef.current));
     roomRef.current = room;
@@ -1065,7 +1091,7 @@ export function VoiceStage({
 
     // Kicked, room closed or connection lost: the engine already released the mic and
     // any capture; reset what this UI shows for them so a re-join starts clean.
-    const resetNativeSession = () => {
+    const resetNativeSession = (retry = false) => {
       nativeJoined = false;
       setScreenSharing(false);
       setActiveShare(null);
@@ -1073,8 +1099,13 @@ export function VoiceStage({
       setSourcePickerOpen(false);
       setNativeParticipants([]);
       updateSpeakerIds([]);
-      setConnState(ConnectionState.Disconnected);
-      setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
+      if (retry) {
+        setConnState(ConnectionState.Reconnecting);
+        reconnectRef.current.dropped();
+      } else {
+        setConnState(ConnectionState.Disconnected);
+        setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
+      }
     };
 
     // A full engine status: the `get_status` reply after joining, or `status_resync`, which
@@ -1150,8 +1181,10 @@ export function VoiceStage({
         case 'connection_state_changed': {
           if (!nativeJoined) break;
           const state = String(data.state ?? '').toLowerCase();
+          const previous = nativeLastState;
+          nativeLastState = state;
           if (state.includes('disconnect') || state.includes('fail')) {
-            resetNativeSession();
+            resetNativeSession(previous === 'reconnecting');
           } else if (state === 'reconnecting') {
             // LiveKit retries on its own; same notice and cue as the browser room.
             setConnState(ConnectionState.Reconnecting);
@@ -1189,13 +1222,14 @@ export function VoiceStage({
           );
           break;
         case 'bridge_disconnected':
+          // The engine died; the shell restarts it, so join again once it is back.
           nativeJoined = false;
           setNativeParticipants([]);
           updateSpeakerIds([]);
           setNativePreviewUrl(null);
-          setConnState(ConnectionState.Disconnected);
-          setErrorMsg('Se perdió la conexión con el cliente nativo.');
+          setConnState(ConnectionState.Reconnecting);
           void room.disconnect();
+          reconnectRef.current.dropped();
           break;
         default:
           break;
@@ -1208,7 +1242,7 @@ export function VoiceStage({
 
     room
       .on(RoomEvent.ConnectionStateChanged, (state) => {
-        if (!cancelled) setConnState(state);
+        if (!cancelled) setConnState(retryState(state));
       })
       .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
         if (!cancelled && !shouldIgnorePeer(p)) playVoiceCue('peerJoin');
@@ -1242,7 +1276,7 @@ export function VoiceStage({
       .on(RoomEvent.Reconnected, handleRefresh)
       // The server renames participants when someone changes their display name.
       .on(RoomEvent.ParticipantNameChanged, handleRefresh)
-      .on(RoomEvent.Disconnected, () => {
+      .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         viewerLive = false;
         if (cancelled) return;
         setViewerConnected(false);
@@ -1250,7 +1284,12 @@ export function VoiceStage({
         // viewer room dropped.
         if (!nativeModeRef.current) {
           updateSpeakerIds([]);
-          setConnState(ConnectionState.Disconnected);
+          if (shouldAutoReconnect(reason)) {
+            setConnState(ConnectionState.Reconnecting);
+            reconnectRef.current.dropped();
+          } else {
+            setConnState(ConnectionState.Disconnected);
+          }
         }
       });
 
@@ -1262,7 +1301,7 @@ export function VoiceStage({
         setGainFailed(false);
         setWaitingForMic(false);
         updateSpeakerIds([]);
-        setConnState(ConnectionState.Connecting);
+        setConnState(retryState(ConnectionState.Connecting));
 
         let bridgeAvailable = await nativeBridge.connect();
         if (cancelled) return;
@@ -1311,14 +1350,22 @@ export function VoiceStage({
               await nativeBridge.joinRoom(serverUrl, res.token);
             }
             nativeJoined = true;
+            nativeLastState = 'connected';
             if (cancelled) return;
+            if (isRetry) {
+              // A fresh engine session starts unmuted: put back what the user had.
+              if (deafenedRef.current) await nativeBridge.setDeafened(true).catch(() => undefined);
+              if (!micEnabledRef.current) await nativeBridge.setMicMuted(true).catch(() => undefined);
+              if (cancelled) return;
+            }
             // The engine may have restarted since the last list (T7).
             void nativeBridge
               .setHiddenScreenShares(hiddenScreenIdentitiesRef.current)
               .catch(() => undefined);
 
             setConnState(ConnectionState.Connected);
-            playVoiceCue('join');
+            reconnectRef.current.connected();
+            if (!isRetry) playVoiceCue('join');
             void nativeBridge
               .getStatus()
               .then((status) => {
@@ -1358,10 +1405,17 @@ export function VoiceStage({
           await room.disconnect();
           return;
         }
-        playVoiceCue('join');
+        reconnectRef.current.connected();
+        if (!isRetry) playVoiceCue('join');
 
         try {
-          await room.localParticipant.setMicrophoneEnabled(true);
+          // A rejoin keeps the microphone off if the user had muted it (or deafened).
+          const micOn = !isRetry || (micEnabledRef.current && !deafenedRef.current);
+          await room.localParticipant.setMicrophoneEnabled(micOn);
+          if (!micOn) {
+            syncRoomSnapshot(room);
+            return;
+          }
           refreshCallService();
           const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
           await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current);
@@ -1372,7 +1426,11 @@ export function VoiceStage({
 
         syncRoomSnapshot(room);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && isRetry) {
+          // Still no network or server: wait a bit longer and try again.
+          setConnState(ConnectionState.Reconnecting);
+          reconnectRef.current.dropped();
+        } else if (!cancelled) {
           setConnState(ConnectionState.Disconnected);
           setErrorMsg(
             err instanceof Error
@@ -1389,7 +1447,10 @@ export function VoiceStage({
       cancelled = true;
       roomRef.current = null;
       pausedVideoRef.current.clear();
-      playVoiceCue('leave');
+      // Torn down for a rejoin or a sleep (not hanging up or switching channel): no cue.
+      const forRejoin =
+        reconnectRef.current.session !== session || reconnectRef.current.suspended !== suspended;
+      if (!forRejoin) playVoiceCue('leave');
       unsubscribeBridge?.();
       if (nativeModeRef.current) {
         nativeModeRef.current = false;
@@ -1398,7 +1459,7 @@ export function VoiceStage({
       }
       void room.disconnect();
     };
-  }, [channel.id, syncRoomSnapshot, updateSpeakerIds]);
+  }, [channel.id, syncRoomSnapshot, updateSpeakerIds, reconnect.session, reconnect.suspended]);
 
   // Browser playback: output device of the shared Web Audio bus (general volumes are folded
   // into each voice / stream gain, so voices and streams stay independent).
@@ -1587,7 +1648,12 @@ export function VoiceStage({
     try {
       const next = !micEnabled;
       await room.localParticipant.setMicrophoneEnabled(next);
-      if (next) refreshCallService();
+      if (next) {
+        refreshCallService();
+        // The first track may be created here (a rejoin while muted): give it the cleaner too.
+        const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
+        await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current);
+      }
       playVoiceCue(next ? 'unmute' : 'mute');
       if (next && deafened) {
         setDeafened(false);
@@ -2103,11 +2169,11 @@ export function VoiceStage({
       case ConnectionState.Reconnecting:
         return nativeMode ? 'Reconectando la voz...' : 'Reconectando WebRTC...';
       case ConnectionState.Disconnected:
-        return 'Desconectado';
+        return reconnect.suspended ? 'En reposo: vuelve al despertar' : 'Desconectado';
       default:
         return 'Conectando a LiveKit...';
     }
-  }, [connState, nativeMode, waitingForMic, settingsFailed, gainFailed]);
+  }, [connState, nativeMode, waitingForMic, settingsFailed, gainFailed, reconnect.suspended]);
 
   const isLinking =
     connState === ConnectionState.Connecting || connState === ConnectionState.Reconnecting;
@@ -2426,12 +2492,24 @@ export function VoiceStage({
                     <EmptyState
                       art="signal"
                       title="Sin señal"
-                      description="Se perdió la conexión con la sala de voz. Sal y vuelve a entrar para reconectar."
+                      description={
+                        reconnect.suspended
+                          ? 'El equipo se fue a dormir y saliste de la sala. Vuelves solo al despertarlo.'
+                          : reconnect.gaveUp
+                            ? 'No se pudo volver a la sala tras varios intentos. Se reintenta solo cuando vuelva la red.'
+                            : 'Se perdió la conexión con la sala de voz.'
+                      }
                       actions={
-                        <button type="button" className="btn-danger" onClick={onLeave}>
-                          <PhoneOff size={15} />
-                          Salir de la sala
-                        </button>
+                        <>
+                          <button type="button" className="btn-primary" onClick={reconnect.retryNow}>
+                            <RotateCw size={15} />
+                            Reintentar
+                          </button>
+                          <button type="button" className="btn-danger" onClick={onLeave}>
+                            <PhoneOff size={15} />
+                            Salir de la sala
+                          </button>
+                        </>
                       }
                     />
                   ) : (
