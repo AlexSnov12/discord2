@@ -6,6 +6,12 @@
 
 # Rutas comunes del sitio; las usan los dos dominios mientras dura el paso de DuckDNS a jsnov.com.
 (discord2) {
+	# La app de Snov Door (HomeServer) guarda un pase de dispositivo en la cookie __Secure-snov_disp del dominio
+	# padre: no debe llegar a Discord 2. Equivale al snippet hs_cookie_dispositivo de HomeServer, sin depender de él.
+	request_header -X-Snov-Disp
+	request_header Cookie "(^|;\s*)__Secure-snov_disp=[^;]*" ""
+	request_header Cookie "^;\s*" ""
+
 	@backend {
 		path /api/* /ws
 	}
