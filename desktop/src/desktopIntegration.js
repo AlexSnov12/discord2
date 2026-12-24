@@ -17,10 +17,10 @@
  */
 
 const path = require('node:path');
+const { APP_NAME } = require('./brand');
 
 const MANAGED_KEY = 'X-Discord2-Managed';
 const HIDDEN_FLAG = '--hidden';
-const APP_TITLE = 'Yo y los…';
 
 function isOff(value) {
   return ['1', 'true', 'yes'].includes(String(value || '').toLowerCase());
@@ -45,8 +45,8 @@ function desktopEntry({ appImage, name, autostart = false }) {
   const lines = [
     '[Desktop Entry]',
     'Type=Application',
-    `Name=${APP_TITLE}`,
-    'Comment=Voz, streaming y co-watching con tu grupo',
+    `Name=${APP_NAME}`,
+    'Comment=Voz, video, chat, pantalla compartida y actividades compartidas con amigos',
     `Exec=${exec}`,
     `TryExec=${appImage.replace(/\n/g, '')}`,
     `Icon=${name}`,
