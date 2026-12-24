@@ -37,6 +37,8 @@ const IPC = Object.freeze({
   // Bring the main window to the front (click on a mention notice shown by the page).
   showWindow: 'discord2:show-window',
   // Global mute / deafen shortcuts while in a call: `{ mute, deafen }` accelerators or null to drop them.
+  // The page sends it on joining (even with no shortcuts) and null on leaving, so main also knows a
+  // call is live (the updater then waits instead of offering «Reiniciar ahora»).
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   // A voice shortcut was pressed (`'mute' | 'deafen'`).
   voiceHotkey: 'discord2:voice-hotkey',

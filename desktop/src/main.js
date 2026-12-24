@@ -114,7 +114,9 @@ app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 // Chromium keeps only the LAST `enable-features` switch, so every feature goes in this one list.
 // On Linux, hardware video decoding (VAAPI) is off by default: receiving 1080p60 (e.g. on the
 // Steam Deck) would otherwise decode H.264/VP8 in software. DISCORD2_NO_VAAPI_DECODE=1 turns it off.
-const enabledFeatures = ['WaylandWindowDecorations'];
+// GlobalShortcutsPortal: global shortcuts (overlay, mute / deafen) through xdg-desktop-portal on
+// native Wayland, where X11 key grabs do not exist.
+const enabledFeatures = ['WaylandWindowDecorations', 'GlobalShortcutsPortal'];
 if (process.platform === 'linux' && !['1', 'true'].includes(String(process.env.DISCORD2_NO_VAAPI_DECODE || '').toLowerCase())) {
   enabledFeatures.push('AcceleratedVideoDecodeLinuxGL', 'AcceleratedVideoDecodeLinuxZeroCopyGL', 'VaapiVideoDecoder');
 }
@@ -348,6 +350,7 @@ const updater = createUpdater({
   // Linux: after installing over the AppImage, start the (possibly renamed) new image once this
   // process is gone; `quitAndInstall` quits right after.
   relaunch: ({ appImage }) => relaunchApp(undefined, { appImage }),
+  isInCall: () => voiceHotkeys.inCall,
   onStatus: (text) => {
     updaterStatusText = text;
     refreshTrayTooltip();

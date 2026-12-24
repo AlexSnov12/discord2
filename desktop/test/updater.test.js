@@ -113,6 +113,31 @@ test('prompts user on update-downloaded and restarts if accepted', async () => {
   assert.equal(autoUpdater.quitAndInstallCount, 1);
 });
 
+test('during a call the update waits for quit: a notice, never the restart dialog', async () => {
+  const autoUpdater = makeFakeAutoUpdater();
+  const dialogs = [];
+  const notices = [];
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    verifyInstaller: async () => null,
+    dialog: { showMessageBox: async (opts) => (dialogs.push(opts), { response: 0 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+    notify: (title, body) => notices.push(body),
+    isInCall: () => true,
+  });
+
+  updater.init();
+  autoUpdater.emit('update-downloaded', { version: '2.5.0' });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(dialogs.length, 0);
+  assert.equal(autoUpdater.quitAndInstallCount, 0);
+  assert.equal(autoUpdater.autoInstallOnAppQuit, true);
+  assert.match(notices[0], /2\.5\.0 se instalará al cerrar/);
+});
+
 test('dialogs use the visible brand name, not «Discord 2»', async () => {
   const autoUpdater = makeFakeAutoUpdater();
   const dialogs = [];

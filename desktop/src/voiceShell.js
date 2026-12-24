@@ -85,11 +85,14 @@ class VoiceHotkeys {
     this.globalShortcut = globalShortcut;
     this.onHotkey = onHotkey;
     this.registered = [];
+    /** The page sets them (even empty) on joining a call and null on leaving: so main knows. */
+    this.inCall = false;
   }
 
   /** `{ mute, deafen }` accelerators (empty = none) or null. Returns whether each one is active. */
   set(hotkeys) {
     this.clear();
+    this.inCall = Boolean(hotkeys && typeof hotkeys === 'object');
     const result = { mute: false, deafen: false };
     if (!hotkeys || typeof hotkeys !== 'object') return result;
     const seen = new Set();
@@ -112,6 +115,7 @@ class VoiceHotkeys {
   }
 
   clear() {
+    this.inCall = false;
     for (const accel of this.registered) {
       try {
         this.globalShortcut.unregister(accel);

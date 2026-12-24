@@ -114,6 +114,8 @@ function createUpdater({
   checkAppImage = (p) => appImageInstallBlocker(p),
   /** Linux: `({ appImage }) => void`, starts `appImage` once this process has exited. */
   relaunch = () => {},
+  /** True while the page is in a voice call: no «Reiniciar ahora» dialog then, only a notice. */
+  isInCall = () => false,
 }) {
   let initialized = false;
   let lastCheckAt = 0;
@@ -319,6 +321,11 @@ function createUpdater({
         }
         if (promptShownForVersion === version) return;
         promptShownForVersion = version;
+        if (isInCall()) {
+          // A modal that restarts by default must not pop up in the middle of a call.
+          notify('Actualización lista', `${getAppName()} v${version} se instalará al cerrar la app.`);
+          return;
+        }
 
         const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
         const opts = {

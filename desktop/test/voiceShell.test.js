@@ -32,8 +32,12 @@ test('voice hotkeys: registers valid ones, reports the taken ones and clears the
   assert.equal(gs.active.size, 0);
   hk.set({ mute: 'Alt+M', deafen: 'Alt+M' });
   assert.deepEqual([...gs.active.keys()], ['Alt+M']);
+  assert.equal(hk.inCall, true);
   hk.set(null);
   assert.equal(gs.active.size, 0);
+  assert.equal(hk.inCall, false);
+  hk.set({ mute: '', deafen: '' });
+  assert.equal(hk.inCall, true, 'joining a call with no shortcuts still counts as in a call');
 });
 
 test('mention badge: count on Linux, overlay dot and flash on Windows', () => {
