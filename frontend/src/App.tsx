@@ -26,6 +26,7 @@ import type { ChatMessage, PresenceUser, User } from './types/discord.js';
 import { useStableBy } from './state/externalStore.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 import { setStaleReloadBlocked } from './utils/staleBuild.js';
+import { setDesktopBadge } from './utils/desktopShell.js';
 
 // Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
 // tree positions below while navigating between views, including while playing in the dock.
@@ -150,6 +151,8 @@ export function App() {
   useEffect(() => {
     const base = document.title.replace(/^\(\d+\+?\) /, '');
     document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ${base}` : base;
+    // Desktop app: the same count on the taskbar / dock icon (no-op elsewhere).
+    setDesktopBadge(totalUnread);
   }, [totalUnread]);
 
   const activeTextChannel =

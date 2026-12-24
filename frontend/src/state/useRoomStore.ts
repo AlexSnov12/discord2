@@ -28,6 +28,7 @@ import { setBrand } from '../utils/brand.js';
 import { setMentionWords } from '../utils/mentionWords.js';
 import { mentionsUser } from '../utils/chatMarkdown.js';
 import { onDesktopPower } from '../utils/desktopShell.js';
+import { maybeNotifyMention, mentionKind } from '../utils/mentionNotices.js';
 import { clearChatDrafts, newClientId } from './chatDrafts.js';
 import { SESSION_CLOSE_CODES, sessionCloseMessage } from '../utils/sessionClose.js';
 import { createExternalStore, type ExternalStore } from './externalStore.js';
@@ -326,6 +327,8 @@ export function useRoomStore() {
   const userIdRef = useRef<number | null>(null);
   userIdRef.current = user?.id ?? null;
   const usernameRef = useRef<string | null>(null);
+  /** Opens a channel from a mention notice (set once `selectTextChannel` exists, below). */
+  const selectTextChannelRef = useRef<((channelId: number) => void) | null>(null);
   usernameRef.current = user?.username ?? null;
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -669,6 +672,20 @@ export function useRoomStore() {
               // Mentioning this user or everyone («@all», «@todos»… as the server decided) rings louder.
               const mentioned = data.mentionsEveryone === true || mentionsUser(msg.content, usernameRef.current);
               feedback(mentioned ? 'mention' : 'message');
+              // Out of view (tray, minimized, other tab): a system notice, like the phone push.
+              const me = userIdRef.current;
+              if (me !== null) {
+                maybeNotifyMention(
+                  mentionKind(msg, { id: me, username: usernameRef.current ?? '' }, data.mentionsEveryone === true),
+                  {
+                    author: msg.username,
+                    channelName: channelsRef.current.find((c) => c.id === msg.channelId)?.name ?? 'chat',
+                    content: msg.content,
+                    channelId: msg.channelId,
+                    onOpen: (id) => selectTextChannelRef.current?.(id),
+                  },
+                );
+              }
             }
             setTypingByChannel((prev) => {
               const list = prev[msg.channelId];
@@ -1188,6 +1205,7 @@ export function useRoomStore() {
     setActiveChannelId(channelId);
     setActiveView('chat');
   }, []);
+  selectTextChannelRef.current = selectTextChannel;
 
   /** «Entrar» of the NSFW warning: remembered on the server, then the channel loads. */
   const acceptNsfwChannel = useCallback(async (channelId: number) => {

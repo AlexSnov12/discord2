@@ -241,6 +241,7 @@ export interface DesktopShellApi {
   /** Shell 2.12+ (`desktopShell.ts`): sleep/wake, taskbar badge and voice shortcuts. */
   onPower?: (cb: (payload: unknown) => void) => () => void;
   setBadge?: (count: number) => void;
+  showWindow?: () => void;
   setVoiceHotkeys?: (hotkeys: { mute: string; deafen: string } | null) => Promise<unknown>;
   onVoiceHotkey?: (cb: (payload: unknown) => void) => () => void;
 }

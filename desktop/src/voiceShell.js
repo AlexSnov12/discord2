@@ -3,7 +3,7 @@
 /**
  * Small shell helpers for the call and the chat, without Electron imports (unit-tested with
  * `node --test`; main.js passes the real modules):
- *  - `createMentionBadge`: unread mentions on the taskbar / dock icon.
+ *  - `createMentionBadge`: unread messages on the taskbar / dock icon.
  *  - `VoiceHotkeys`: global mute / deafen shortcuts, registered only while the page is in a call.
  */
 
@@ -33,7 +33,7 @@ function createMentionBadge({ app, platform, getWindow, dotIcon }) {
       const win = getWindow();
       if (platform === 'win32') {
         if (win && !win.isDestroyed()) {
-          win.setOverlayIcon(next > 0 ? dotIcon() : null, next > 0 ? `${next} menciones sin leer` : '');
+          win.setOverlayIcon(next > 0 ? dotIcon() : null, next > 0 ? `${next} mensajes sin leer` : '');
         }
       } else if (typeof app.setBadgeCount === 'function') {
         try {

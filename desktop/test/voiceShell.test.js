@@ -53,7 +53,7 @@ test('mention badge: count on Linux, overlay dot and flash on Windows', () => {
   const windows = createMentionBadge({ app: {}, platform: 'win32', getWindow: () => win, dotIcon: () => 'dot' });
   windows.set(3);
   windows.set(0);
-  assert.deepEqual(calls, [['overlay', 'dot', '3 menciones sin leer'], ['flash', true], ['overlay', null, '']]);
+  assert.deepEqual(calls, [['overlay', 'dot', '3 mensajes sin leer'], ['flash', true], ['overlay', null, '']]);
   assert.equal(clampBadge(500), 99);
   assert.equal(clampBadge('x'), 0);
 });

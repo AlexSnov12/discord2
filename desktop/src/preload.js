@@ -17,6 +17,7 @@ const IPC = Object.freeze({
   getWindowVisibility: 'discord2:get-window-visibility',
   power: 'discord2:power',
   setBadge: 'discord2:set-badge',
+  showWindow: 'discord2:show-window',
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   voiceHotkey: 'discord2:voice-hotkey',
   overlayGetState: 'discord2:overlay-get-state',
@@ -88,8 +89,10 @@ contextBridge.exposeInMainWorld(
     getWindowVisibility: () => ipcRenderer.invoke(IPC.getWindowVisibility),
     /** `{ state: 'suspend' | 'resume' }` when the machine sleeps or wakes. Returns an unsubscribe function. */
     onPower: (callback) => subscribe(IPC.power, callback),
-    /** Unread mentions on the taskbar / dock icon (0 clears it). */
+    /** Unread messages on the taskbar / dock icon (0 clears it). */
     setBadge: (count) => ipcRenderer.send(IPC.setBadge, count),
+    /** Shows and focuses the main window (from the tray too), e.g. on a click on a notice. */
+    showWindow: () => ipcRenderer.send(IPC.showWindow),
     /**
      * Global mute / deafen shortcuts (Electron accelerators) while in a call, or null to drop them.
      * Resolves `{ mute, deafen }` with whether each one could be registered.

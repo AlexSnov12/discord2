@@ -17,7 +17,15 @@ export function onDesktopPower(cb: (state: PowerState) => void): () => void {
   });
 }
 
-/** Unread mentions on the taskbar / dock icon (0 clears it). */
+/** Brings the desktop window to the front (also from the tray); false outside the desktop app. */
+export function showDesktopWindow(): boolean {
+  const api = getDesktopApi();
+  if (!api || typeof api.showWindow !== 'function') return false;
+  api.showWindow();
+  return true;
+}
+
+/** Unread messages on the taskbar / dock icon (0 clears it). */
 export function setDesktopBadge(count: number): void {
   try {
     getDesktopApi()?.setBadge?.(Math.max(0, Math.floor(count)));

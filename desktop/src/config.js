@@ -32,8 +32,10 @@ const IPC = Object.freeze({
   // The machine goes to sleep or wakes up (`{ state: 'suspend' | 'resume' }`): the page leaves the
   // call cleanly before sleeping and rejoins at once on waking (powerMonitor).
   power: 'discord2:power',
-  // Unread mentions for the taskbar / dock badge (number ≥ 0).
+  // Unread messages for the taskbar / dock badge (number ≥ 0).
   setBadge: 'discord2:set-badge',
+  // Bring the main window to the front (click on a mention notice shown by the page).
+  showWindow: 'discord2:show-window',
   // Global mute / deafen shortcuts while in a call: `{ mute, deafen }` accelerators or null to drop them.
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   // A voice shortcut was pressed (`'mute' | 'deafen'`).

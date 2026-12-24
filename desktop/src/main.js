@@ -728,6 +728,9 @@ function setupIpc() {
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (isTrustedSender(event)) mentionBadge.set(count);
   });
+  ipcMain.on(IPC.showWindow, (event) => {
+    if (isTrustedSender(event)) showMain();
+  });
   ipcMain.handle(IPC.setVoiceHotkeys, (event, hotkeys) => {
     if (!isTrustedSender(event)) return { mute: false, deafen: false };
     return voiceHotkeys.set(hotkeys);
