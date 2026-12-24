@@ -22,7 +22,19 @@ declare module 'fastify' {
   }
 }
 
-export const SESSION_COOKIE = 'd2_session';
+/**
+ * Session cookie. With Secure cookies (production) it carries the `__Host-` prefix: the browser only accepts it
+ * from this exact origin, Secure, with `Path=/` and no `Domain`, so a sibling subdomain of the same parent domain
+ * cannot plant or overwrite it. Without HTTPS (development) browsers refuse `__Host-`, so the plain name is used.
+ */
+export const LEGACY_SESSION_COOKIE = 'd2_session';
+export const HOST_SESSION_COOKIE = '__Host-d2_session';
+/** Kept for callers that only need the development name. */
+export const SESSION_COOKIE = LEGACY_SESSION_COOKIE;
+
+export function sessionCookieName(config: Pick<AppConfig, 'cookieSecure'>): string {
+  return config.cookieSecure ? HOST_SESSION_COOKIE : LEGACY_SESSION_COOKIE;
+}
 
 /** Name shown to others (chat, presence, calls): the display name when set, else the username. */
 export function visibleName(user: Pick<AuthUser, 'username' | 'displayName'>): string {
@@ -112,6 +124,8 @@ function hmac(data: string, secret: string): Buffer {
 /** Verified token claims; `sessionId` is null for tokens issued before sessions existed. */
 export interface TokenClaims extends AuthUser {
   sessionId: string | null;
+  /** Expiry of the token (ms since epoch). */
+  expiresAt: number;
 }
 
 export function signToken(
@@ -150,7 +164,7 @@ export function verifyToken(token: string, secret: string): TokenClaims | null {
     if (typeof claims.sub !== 'number' || typeof claims.username !== 'string') return null;
     if (claims.role !== 'admin' && claims.role !== 'member') return null;
     const sessionId = typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
-    return { id: claims.sub, username: claims.username, role: claims.role, sessionId };
+    return { id: claims.sub, username: claims.username, role: claims.role, sessionId, expiresAt: claims.exp * 1000 };
   } catch {
     return null;
   }
@@ -250,10 +264,22 @@ export function pruneExpiredSessions(db: DB): void {
 // Session resolution & Fastify guards
 // ---------------------------------------------------------------------------
 
-/** Extracts a raw token from the session cookie or `Authorization: Bearer`. */
-export function extractToken(cookies: Record<string, string | undefined> | undefined, authorization?: string): string | null {
-  const fromCookie = cookies?.[SESSION_COOKIE];
-  if (fromCookie) return fromCookie;
+/**
+ * Extracts a raw token from the session cookie or `Authorization: Bearer`. The `__Host-` cookie wins; the old
+ * `d2_session` is still read (unless `legacySessionCookie` is off) so sessions opened before the rename keep
+ * working until `migrateLegacySessionCookie` moves them.
+ */
+export function extractToken(
+  cookies: Record<string, string | undefined> | undefined,
+  authorization?: string,
+  config: Pick<AppConfig, 'cookieSecure' | 'legacySessionCookie'> = { cookieSecure: false, legacySessionCookie: true },
+): string | null {
+  const primary = cookies?.[sessionCookieName(config)];
+  if (primary) return primary;
+  if (config.cookieSecure && config.legacySessionCookie) {
+    const legacy = cookies?.[LEGACY_SESSION_COOKIE];
+    if (legacy) return legacy;
+  }
   if (authorization?.startsWith('Bearer ')) return authorization.slice(7).trim() || null;
   return null;
 }
@@ -291,7 +317,7 @@ export function resolveUser(token: string | null, db: DB, config: AppConfig): Au
 
 export function requireAuth(db: DB, config: AppConfig): onRequestAsyncHookHandler {
   return async function (request: FastifyRequest, reply: FastifyReply) {
-    const session = resolveSession(extractToken(request.cookies, request.headers.authorization), db, config);
+    const session = resolveSession(extractToken(request.cookies, request.headers.authorization, config), db, config);
     if (!session) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
@@ -312,15 +338,40 @@ export function requireAdmin(db: DB, config: AppConfig): onRequestAsyncHookHandl
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string, config: AppConfig, ttlSec = config.sessionTtlSec): void {
-  reply.setCookie(SESSION_COOKIE, token, {
+  reply.setCookie(sessionCookieName(config), token, {
     httpOnly: true,
     sameSite: 'lax',
     secure: config.cookieSecure,
     path: '/',
     maxAge: ttlSec,
   });
+  clearLegacySessionCookie(reply, config);
 }
 
 export function clearSessionCookie(reply: FastifyReply, config: AppConfig): void {
-  reply.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/' });
+  reply.clearCookie(sessionCookieName(config), { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/' });
+  clearLegacySessionCookie(reply, config);
+}
+
+/** Drops the pre-`__Host-` cookie (only when the new name is in use, i.e. with Secure cookies). */
+function clearLegacySessionCookie(reply: FastifyReply, config: AppConfig): void {
+  if (sessionCookieName(config) === LEGACY_SESSION_COOKIE) return;
+  reply.clearCookie(LEGACY_SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/' });
+}
+
+/**
+ * Moves a session from the old `d2_session` cookie to `__Host-d2_session` without signing the user out: same
+ * token, same remaining lifetime. Only valid tokens are moved (a cookie planted from a sibling subdomain with a
+ * bad token is just ignored). Call it from an `onRequest` hook.
+ */
+export function migrateLegacySessionCookie(request: FastifyRequest, reply: FastifyReply, config: AppConfig): void {
+  if (!config.cookieSecure || !config.legacySessionCookie) return;
+  const cookies = request.cookies;
+  const legacy = cookies?.[LEGACY_SESSION_COOKIE];
+  if (!legacy || cookies?.[HOST_SESSION_COOKIE]) return;
+  const claims = verifyToken(legacy, config.jwtSecret);
+  if (!claims?.sessionId) return;
+  const remainingSec = Math.floor((claims.expiresAt - Date.now()) / 1000);
+  if (remainingSec <= 0) return;
+  setSessionCookie(reply, legacy, config, remainingSec);
 }

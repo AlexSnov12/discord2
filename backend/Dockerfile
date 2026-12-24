@@ -38,7 +38,7 @@ RUN apt-get update \
 
 ENV NODE_ENV=production \
     PORT=3000 \
-    HOST=0.0.0.0 \
+    HOST=127.0.0.1 \
     DB_PATH=/data/discord2.db
 
 WORKDIR /app

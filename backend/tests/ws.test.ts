@@ -128,13 +128,11 @@ describe('WebSocket hub', () => {
     expect((await c.closed).code).toBe(4001);
   });
 
-  it('accepts a token via query string as an alternative to the cookie', async () => {
+  it('ignores a token in the query string (it would end up in access logs): only the cookie counts', async () => {
     const token = anaCookie.replace('d2_session=', '');
     const c = new TestClient(`${baseUrl}/ws?token=${encodeURIComponent(token)}`);
     clients.push(c);
-    await c.opened;
-    const hello = await c.next((m) => m.type === 'hello');
-    expect(hello.user).toMatchObject({ username: 'ana' });
+    expect((await c.closed).code).toBe(4001);
   });
 
   it('rejects a disallowed browser Origin with 4003', async () => {

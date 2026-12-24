@@ -3,7 +3,7 @@ import type { AppConfig } from '../config.js';
 import { type DB, userNameSql } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { randomUUID } from 'node:crypto';
-import { youTubeVideoId } from '../urls.js';
+import { isSafeThumbnailUrl, validateSharedMediaUrl, youTubeVideoId } from '../urls.js';
 import { createResolver } from '../resolver.js';
 import { fetchSpotifyList, parseSpotifyUrl, SpotifyError, type SpotifyTrack } from '../spotify.js';
 import { parseTrackLines, PasteError } from '../trackLines.js';
@@ -255,7 +255,7 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
           request.body.title?.trim() || `https://www.youtube.com/watch?v=${videoId}`,
           request.body.channel ?? null,
           request.body.durationSec ?? null,
-          thumb && /^https?:\/\//.test(thumb) ? thumb : `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+          thumb && isSafeThumbnailUrl(thumb) ? thumb : `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
           'manual',
           itemId,
           id,
@@ -278,10 +278,10 @@ export function registerPlaylistRoutes(app: FastifyInstance, db: DB, config: App
   const insertAdded = db.prepare(
     "INSERT INTO saved_playlist_items (playlist_id, position, url, title, thumbnail, status, created_at) VALUES (?, ?, ?, ?, ?, 'added', ?)",
   );
-  /** Only http(s) links are stored; YouTube videos get their usual thumbnail. */
+  /** Only links the shared playlist accepts are stored (validateSharedMediaUrl); YouTube videos get their usual thumbnail. */
   const addedTrack = (t: { url: string; title?: string }) => {
     const url = t.url.trim();
-    if (!/^https?:\/\//i.test(url)) return null;
+    if (!validateSharedMediaUrl(url)) return null;
     const videoId = youTubeVideoId(url);
     return {
       url,

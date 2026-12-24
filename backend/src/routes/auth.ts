@@ -27,6 +27,7 @@ import {
   visibleName,
 } from '../auth.js';
 import { FailureCounter } from '../limiter.js';
+import { hasKnownDevice, rememberKnownDevice } from '../knownDevice.js';
 
 /** An Android session is renewed by /api/auth/me at most this often. */
 const SESSION_RENEW_EVERY_SEC = 60 * 60;
@@ -50,8 +51,8 @@ const credentialsProps = {
 } as const;
 
 export interface AuthRouteHooks {
-  /** Called after a session is revoked (logout) so open WebSockets of that session are closed. */
-  onSessionRevoked?: (sessionId: string) => void;
+  /** Called after a session of `userId` is revoked (logout) so its WebSockets and calls are closed. */
+  onSessionRevoked?: (sessionId: string, userId: number) => void;
   /** Called after a profile change (name, username or avatar) so it reaches chat, presence and calls. */
   onProfileUpdated?: (user: AuthUser) => void;
   /**
@@ -104,13 +105,14 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
    * Opens a new login session for the device that sent the request (Android app or browser, see
    * detectSessionDevice: a hint, not a security boundary), sets the cookie and returns the token.
    */
-  const issueSession = (user: AuthUser, reply: FastifyReply, headers: FastifyRequest['headers']) => {
+  const issueSession = (user: AuthUser, reply: FastifyReply, request: FastifyRequest) => {
     pruneExpiredSessions(db);
-    const device = detectSessionDevice(headers['user-agent'], headers[CLIENT_HEADER]);
+    const device = detectSessionDevice(request.headers['user-agent'], request.headers[CLIENT_HEADER]);
     const ttlSec = sessionTtlFor(device.client, config);
     const sessionId = createSession(db, user.id, ttlSec, device);
     const token = signToken(user, config.jwtSecret, ttlSec, sessionId);
     setSessionCookie(reply, token, config, ttlSec);
+    rememberKnownDevice(reply, request.cookies, user.id, config);
     return token;
   };
 
@@ -169,7 +171,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         return reply.code(409).send({ error: 'Username already taken' });
       }
 
-      const token = issueSession(user, reply, request.headers);
+      const token = issueSession(user, reply, request);
       return reply.code(201).send({ user, token });
     },
   );
@@ -192,16 +194,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
       const { username, password } = request.body;
       const ipKey = `ip:${request.ip}`;
       const userKey = `user:${username.toLowerCase()}`;
-      const wait = Math.max(ipFailures.blockedFor(ipKey), userFailures.blockedFor(userKey));
+      const row = findUser.get(username) as (AuthUser & { password_hash: string }) | undefined;
+      // A device that already signed in to this account (signed «known device» cookie) is not held back by
+      // the per-account brake: whoever floods an account name with wrong passwords cannot lock its owner out.
+      // The per-IP brake still applies to everyone.
+      const knownDevice = row !== undefined && hasKnownDevice(request.cookies, row.id, config);
+      const wait = Math.max(ipFailures.blockedFor(ipKey), knownDevice ? 0 : userFailures.blockedFor(userKey));
       if (wait > 0) return tooMany(reply, wait);
 
-      const row = findUser.get(username) as (AuthUser & { password_hash: string }) | undefined;
       // Unknown users go through the same scrypt (and the same queue) as a wrong password,
       // so the response time does not reveal which usernames exist.
       const ok = row ? await verifyPassword(password, row.password_hash) : (await burnPasswordCheck(password), false);
       if (!row || !ok) {
         ipFailures.fail(ipKey);
-        userFailures.fail(userKey);
+        if (!knownDevice) userFailures.fail(userKey);
         return reply.code(401).send({ error: 'Invalid credentials' });
       }
       userFailures.clear(userKey);
@@ -213,7 +219,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
         avatarUrl: row.avatarUrl ?? null,
         role: row.role,
       };
-      const token = issueSession(user, reply, request.headers);
+      const token = issueSession(user, reply, request);
       return reply.send({ user, token });
     },
   );
@@ -224,10 +230,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
    * was already invalid, so the client can always clear its state.
    */
   app.post('/api/auth/logout', async (request, reply) => {
-    const claims = verifyToken(extractToken(request.cookies, request.headers.authorization) ?? '', config.jwtSecret);
+    const claims = verifyToken(extractToken(request.cookies, request.headers.authorization, config) ?? '', config.jwtSecret);
     if (claims?.sessionId && revokeSession(db, claims.sessionId)) {
       try {
-        hooks.onSessionRevoked?.(claims.sessionId);
+        hooks.onSessionRevoked?.(claims.sessionId, claims.id);
       } catch (err) {
         request.log.error({ err }, 'failed to close the WebSockets of a revoked session');
       }
@@ -302,7 +308,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: DB, config: AppConf
       if (!ownSession.get(id, request.user!.id)) return reply.code(404).send({ error: 'Session not found' });
       revokeSession(db, id);
       try {
-        hooks.onSessionRevoked?.(id);
+        hooks.onSessionRevoked?.(id, request.user!.id);
       } catch (err) {
         request.log.error({ err }, 'failed to close the WebSockets of a revoked session');
       }

@@ -4,8 +4,10 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { loadConfig, type AppConfig } from './config.js';
 import { createDatabase, type DB } from './db.js';
-import { visibleName } from './auth.js';
-import { renameLivekitParticipant } from './livekitNames.js';
+import { migrateLegacySessionCookie, visibleName } from './auth.js';
+import { registerCsrfGuard } from './csrf.js';
+import { removeLivekitParticipant, renameLivekitParticipant } from './livekitNames.js';
+import { livekitRoomName } from './routes/media.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerChannelRoutes } from './routes/channels.js';
 import { registerDiagnosticsRoutes } from './routes/diagnostics.js';
@@ -44,19 +46,46 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   const db = createDatabase(dbPath);
   const app = Fastify({
     logger: config.isProduction ? { level: 'info' } : false,
-    trustProxy: config.trustProxy,
+    // A hop count becomes a function (proxy-addr semantics: trust the first `n` hops from the socket).
+    trustProxy:
+      typeof config.trustProxy === 'number'
+        ? ((hops: number) => (_addr: string, i: number) => i < hops)(config.trustProxy)
+        : config.trustProxy,
     bodyLimit: 6 * 1024 * 1024,
   });
 
   app.decorate('db', db);
   app.register(cookie);
+  registerCsrfGuard(app, config);
+  // Sessions opened before the `__Host-` cookie move to it on their next request (same token, no sign-out).
+  app.addHook('onRequest', async (request, reply) => migrateLegacySessionCookie(request, reply, config));
 
   let hub: RoomHub | null = null;
 
+  /**
+   * A revoked session must not stay in a call: its LiveKit token outlives the login session. Takes the user out
+   * of every voice room except those where `keepChannels` says another, still valid session is in.
+   */
+  const kickFromVoice = (userId: number, keepChannels: ReadonlySet<number>) => {
+    void removeLivekitParticipant(config, db, userId, new Set([...keepChannels].map(livekitRoomName))).catch((err) =>
+      app.log.warn({ err }, 'could not remove a revoked session from LiveKit'),
+    );
+  };
+
   app.get('/api/health', async () => ({ ok: true }));
   registerAuthRoutes(app, db, config, {
-    onSessionRevoked: (sessionId) => hub?.closeSession(sessionId),
-    onOtherSessionsRevoked: (userId, keepSessionId) => hub?.closeUserSessions(userId, keepSessionId),
+    onSessionRevoked: (sessionId, userId) => {
+      if (!hub) return;
+      const elsewhere = hub.leaveVoiceSession(userId, sessionId);
+      hub.closeSession(sessionId);
+      kickFromVoice(userId, elsewhere);
+    },
+    onOtherSessionsRevoked: (userId, keepSessionId) => {
+      if (!hub) return;
+      const kept = hub.voiceChannelsOfSession(keepSessionId);
+      hub.closeUserSessions(userId, keepSessionId);
+      kickFromVoice(userId, kept);
+    },
     onProfileUpdated: (user) => {
       hub?.updateUser(user);
       void renameLivekitParticipant(config, db, user.id, visibleName(user)).catch((err) =>

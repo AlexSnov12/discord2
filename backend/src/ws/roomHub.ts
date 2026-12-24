@@ -6,7 +6,7 @@ import { fetchMediaTitle, fileTitle } from '../mediaTitle.js';
 import type { AppConfig } from '../config.js';
 import { type DB, userNameSql } from '../db.js';
 import { avatarCache } from '../avatar.js';
-import { type AuthUser, isSessionActive, resolveSession, SESSION_COOKIE, visibleName } from '../auth.js';
+import { type AuthUser, extractToken, isSessionActive, resolveSession, visibleName } from '../auth.js';
 import { hydrateMessages, listChannels, MSG_COLUMNS, type ChatMessage } from '../routes/channels.js';
 import {
   getReactions,
@@ -19,7 +19,7 @@ import {
   REACTION_COOLDOWN_MS,
 } from '../chatExtras.js';
 import { deleteAttachmentFile } from '../routes/files.js';
-import { validateMediaUrl } from '../urls.js';
+import { validateMediaUrl, validateSharedMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
@@ -37,6 +37,8 @@ export { validateMediaUrl };
 export const WS_PATH = '/ws';
 export const CLOSE_UNAUTHORIZED = 4001;
 export const CLOSE_FORBIDDEN_ORIGIN = 4003;
+/** The user already has WS_MAX_CONNECTIONS_PER_USER sockets open. */
+export const CLOSE_TOO_MANY_CONNECTIONS = 4008;
 /** The user signed out of this login session (POST /api/auth/logout): do not reconnect. */
 export const CLOSE_SESSION_ENDED = 4002;
 
@@ -208,6 +210,8 @@ export interface RoomHub {
    * echarlo de esas salas de LiveKit.
    */
   leaveVoiceSession(userId: number, sessionId: string): Set<number>;
+  /** Voice channels this login session is in right now (to keep it in its calls when others are revoked). */
+  voiceChannelsOfSession(sessionId: string): Set<number>;
   close(): Promise<void>;
 }
 
@@ -1055,8 +1059,8 @@ export function attachWebSocketHub(
     },
 
     'playlist:add': (client, msg) => {
-      const url = validateMediaUrl(msg.url);
-      if (!url) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
+      const url = validateSharedMediaUrl(msg.url);
+      if (!url) throw new HubError('INVALID_URL', 'Only https links to public sites are allowed');
       if (playlist.queue.length >= MAX_QUEUE_LENGTH) throw new HubError('QUEUE_FULL', 'Playlist is full');
       const rawTitle = typeof msg.title === 'string' ? msg.title.trim() : '';
       const title = (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH);
@@ -1080,13 +1084,13 @@ export function attachWebSocketHub(
       if (room <= 0) throw new HubError('QUEUE_FULL', 'Playlist is full');
       const valid: Array<{ url: string; title: string }> = [];
       for (const raw of msg.items as Array<{ url?: unknown; title?: unknown }>) {
-        const url = validateMediaUrl(raw?.url);
+        const url = validateSharedMediaUrl(raw?.url);
         if (!url) continue;
         const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
         valid.push({ url: url.href, title: (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH) });
         if (valid.length >= room) break;
       }
-      if (valid.length === 0) throw new HubError('INVALID_URL', 'Only http(s) URLs are allowed');
+      if (valid.length === 0) throw new HubError('INVALID_URL', 'Only https links to public sites are allowed');
       const firstIndex = playlist.queue.length;
       const addedAt = Date.now();
       const insertAll = db.transaction(() => {
@@ -1379,18 +1383,20 @@ export function attachWebSocketHub(
       return;
     }
 
-    const cookies = parseCookies(req.headers.cookie);
-    let token = cookies[SESSION_COOKIE] ?? null;
-    if (!token) {
-      const url = new URL(req.url ?? '/', 'http://localhost');
-      token = url.searchParams.get('token');
-    }
+    // Only the session cookie: a token in the URL (`?token=`) would end up in access logs.
+    const token = extractToken(parseCookies(req.headers.cookie), undefined, config);
     const session = resolveSession(token, db, config);
     if (!session) {
       ws.close(CLOSE_UNAUTHORIZED, 'Unauthorized');
       return;
     }
     const { user } = session;
+    let open = 0;
+    for (const c of clients) if (c.user.id === user.id) open++;
+    if (open >= config.wsMaxConnectionsPerUser) {
+      ws.close(CLOSE_TOO_MANY_CONNECTIONS, 'Too many connections');
+      return;
+    }
 
     const client: Client = {
       ws,
@@ -1555,6 +1561,11 @@ export function attachWebSocketHub(
       }
       if (changed) broadcastPresence();
       return elsewhere;
+    },
+    voiceChannelsOfSession: (sessionId) => {
+      const channels = new Set<number>();
+      for (const c of clients) if (c.sessionId === sessionId && c.voiceChannelId !== null) channels.add(c.voiceChannelId);
+      return channels;
     },
     close: async () => {
       titleQueue.close();
