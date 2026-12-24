@@ -21,6 +21,12 @@ Recargar la configuración sin cortar conexiones:
 docker exec discord2-caddy caddy reload --config /etc/caddy/Caddyfile --address unix//run/caddy/admin.sock
 ```
 
+**Ojo al cambiar el propio `Caddyfile`:** se monta como archivo suelto (solo lectura). Copiarlo con `git archive | tar`
+o `cp` crea un archivo nuevo y el contenedor sigue viendo el antiguo, así que la recarga no cambia nada. Tras
+actualizar el `Caddyfile`, usar `docker restart discord2-caddy` (vuelve a montar por la ruta; corta unos segundos
+todos los sitios). La recarga sin corte sirve para lo que va en carpetas montadas (`sitios/`, `extra-discord2/`).
+Lo mismo pasa con `infra/livekit/livekit.yaml`: tras cambiarlo, `docker restart discord2-livekit`.
+
 Un anfitrión que use su propia imagen de Caddy hereda el `tmpfs` del compose; si lo sustituye, debe crear
 `/run/caddy` de otra forma.
 
