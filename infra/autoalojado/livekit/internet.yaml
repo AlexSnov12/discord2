@@ -3,7 +3,14 @@
 # A diferencia de infra/livekit/livekit.yaml no se limita a tun0 ni ajusta el control de congestión
 # para el túnel de AirVPN: valores por defecto de LiveKit.
 port: 7880
-prometheus_port: 6789
+prometheus:
+  port: 6789
+
+# Indicador de quién habla (aro de la tarjeta): niveles cada 200 ms y media de 2 intervalos, en lugar de
+# 500 ms × 4 por defecto. Aparece y se va casi al ritmo de la voz; si parpadea, subir smooth_intervals a 3.
+audio:
+  update_interval: 200
+  smooth_intervals: 2
 
 rtc:
   # Descubre la IP pública por STUN y la anuncia a los clientes (el router reenvía el puerto).

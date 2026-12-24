@@ -7,7 +7,14 @@ port: 7880
 # Métricas Prometheus (O6): escucha en :6789/metrics dentro de la red de gluetun.
 # El cortafuegos de gluetun bloquea el acceso desde la VPN (no está en FIREWALL_VPN_INPUT_PORTS)
 # y docker-compose.yml solo lo publica en loopback (127.0.0.1:6789).
-prometheus_port: 6789
+prometheus:
+  port: 6789
+
+# Indicador de quién habla (aro de la tarjeta): niveles cada 200 ms y media de 2 intervalos, en lugar de
+# 500 ms × 4 por defecto. Aparece y se va casi al ritmo de la voz; si parpadea, subir smooth_intervals a 3.
+audio:
+  update_interval: 200
+  smooth_intervals: 2
 
 rtc:
   # Single-port WebRTC muxing for AirVPN forwarded port (udp_port and tcp_port injected via docker-compose.yml)
