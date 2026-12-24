@@ -1060,7 +1060,7 @@ export function attachWebSocketHub(
 
     'playlist:add': (client, msg) => {
       const url = validateSharedMediaUrl(msg.url);
-      if (!url) throw new HubError('INVALID_URL', 'Only https links to public sites are allowed');
+      if (!url) throw new HubError('INVALID_URL', 'Solo se aceptan enlaces https a sitios públicos (no IPs ni nombres de la red local)');
       if (playlist.queue.length >= MAX_QUEUE_LENGTH) throw new HubError('QUEUE_FULL', 'Playlist is full');
       const rawTitle = typeof msg.title === 'string' ? msg.title.trim() : '';
       const title = (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH);
@@ -1090,7 +1090,7 @@ export function attachWebSocketHub(
         valid.push({ url: url.href, title: (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH) });
         if (valid.length >= room) break;
       }
-      if (valid.length === 0) throw new HubError('INVALID_URL', 'Only https links to public sites are allowed');
+      if (valid.length === 0) throw new HubError('INVALID_URL', 'Solo se aceptan enlaces https a sitios públicos (no IPs ni nombres de la red local)');
       const firstIndex = playlist.queue.length;
       const addedAt = Date.now();
       const insertAll = db.transaction(() => {
