@@ -20,6 +20,7 @@ const {
   Menu,
   Notification,
   Tray,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
@@ -63,6 +64,7 @@ const {
   isServerDownStatus,
 } = require('./connectionFailure');
 const { chooseDisplaySource } = require('./displaySource');
+const { contextMenuTemplate, pickSpellcheckLanguages } = require('./contextMenu');
 const { mainWindowSize } = require('./windowSize');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
@@ -525,6 +527,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (event) => event.preventDefault());
+  wc.on('context-menu', (_event, params) => showContextMenu(wc, params));
   // A dead renderer (out of memory, GPU driver crash) would leave the window blank: log it and
   // reload, a few times at most (crashRecovery.js).
   let rendererReloads = [];
@@ -563,6 +566,40 @@ function createWindow() {
   });
 
   void loadSetupPage();
+}
+
+/** Right-click menu: spellchecker, cut / copy / paste, links and images (contextMenu.js). */
+function showContextMenu(wc, params) {
+  const template = contextMenuTemplate(params, {
+    isSafeExternalUrl,
+    actions: {
+      replaceMisspelling: (word) => wc.replaceMisspelling(word),
+      addToDictionary: (word) => wc.session.addWordToSpellCheckerDictionary(word),
+      openLink: (url) => void shell.openExternal(url),
+      copyLink: (url) => clipboard.writeText(url),
+      copyImage: (x, y) => wc.copyImageAt(x, y),
+      // No savePath: Electron asks where to save it with the system dialog.
+      saveImage: (url) => wc.downloadURL(url),
+    },
+  });
+  if (template.length === 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  Menu.buildFromTemplate(template).popup({ window: mainWindow });
+}
+
+/**
+ * Spellchecker in Spanish and English (Linux; Windows uses the system one). On Linux Chromium
+ * downloads the hunspell dictionaries from Google's CDN the first time; DISCORD2_SPELLCHECK_DICT_URL
+ * points it elsewhere (a folder with the `.bdic` files), DISCORD2_SPELLCHECK=0 turns it off.
+ */
+function setupSpellcheck(ses) {
+  if (['0', 'false'].includes(String(process.env.DISCORD2_SPELLCHECK || '').toLowerCase())) {
+    ses.setSpellCheckerEnabled(false);
+    return;
+  }
+  if (process.platform === 'darwin') return;
+  if (process.env.DISCORD2_SPELLCHECK_DICT_URL) ses.setSpellCheckerDictionaryDownloadURL(process.env.DISCORD2_SPELLCHECK_DICT_URL);
+  const languages = pickSpellcheckLanguages(ses.availableSpellCheckerLanguages);
+  if (languages.length) ses.setSpellCheckerLanguages(languages);
 }
 
 // --- Permissions ----------------------------------------------------------------------------
@@ -627,6 +664,11 @@ const screenShareConsent = createScreenShareConsent({
 
 function setupPermissions() {
   const ses = session.defaultSession;
+  try {
+    setupSpellcheck(ses);
+  } catch (err) {
+    console.warn(`[desktop] spellchecker: ${err && err.message ? err.message : err}`);
+  }
   // A login sets the session cookie: write it to disk soon, not «some time later», so an
   // installer that kills the app right after does not log the user out.
   storageFlusher = createStorageFlusher(ses);
