@@ -130,6 +130,7 @@ import {
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
 import { isAndroidShell, useAndroidCallService } from '../utils/androidShell.js';
 import { shouldAutoReconnect, useVoiceReconnect } from '../utils/useVoiceReconnect.js';
+import { createMutedMicReader, useMutedSpeechWarning } from '../utils/mutedSpeech.js';
 import {
   hasDesktopVoiceHotkeys,
   loadVoiceHotkeys,
@@ -1714,6 +1715,18 @@ export function VoiceStage({
     },
   });
 
+  // «Estás hablando con el micro silenciado» (A5): reads the level only while muted. Not on Android,
+  // where a second capture next to the call's could take the microphone from it.
+  const othersTalking = [...speakerIds].some((id) => id !== selfIdentity && id !== roomRef.current?.localParticipant.identity);
+  const talkingWhileMuted = useMutedSpeechWarning(
+    connState === ConnectionState.Connected && !micEnabled && !deafened && (nativeMode || !androidApp),
+    () =>
+      nativeModeRef.current
+        ? { read: () => nativeBridge.getInputLevel() }
+        : createMutedMicReader(audioSettingsRef.current.inputDeviceId || undefined),
+    othersTalking,
+  );
+
   // Desktop: global mute / deafen shortcuts while connected (B5; set in Ajustes › Audio).
   const voiceTogglesRef = useRef({ toggleMic, toggleDeafen });
   voiceTogglesRef.current = { toggleMic, toggleDeafen };
@@ -2391,6 +2404,14 @@ export function VoiceStage({
           {micWarning && (
             <div className="warn-banner" role="status">
               {micWarning}
+            </div>
+          )}
+          {talkingWhileMuted && (
+            <div className="warn-banner" role="status">
+              Estás hablando con el micro silenciado.{' '}
+              <button type="button" className="btn-ghost" onClick={() => void toggleMic()}>
+                Activar micro
+              </button>
             </div>
           )}
 
