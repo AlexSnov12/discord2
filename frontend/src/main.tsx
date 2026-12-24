@@ -4,6 +4,7 @@ import { isOverlayPage } from './overlay/protocol.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 import { installKeyboardWatcher } from './utils/keyboardOpen.js';
 import { installStaleBuildReload } from './utils/staleBuild.js';
+import { moveToPublicOrigin } from './utils/serverMove.js';
 // Mixtape: fuentes empaquetadas (funciona sin conexión en la app de escritorio) y estilos.
 import '@fontsource/anton/400.css';
 import '@fontsource-variable/archivo/index.css';
@@ -32,6 +33,8 @@ if (isOverlayPage()) {
     </StrictMode>,
   );
 } else {
+  // Opened on an old address of the server: go to the public one keeping the session (utils/serverMove.ts).
+  void moveToPublicOrigin();
   installKeyboardWatcher();
   const App = deferPanel(() => import('./AppEntry.js'), 'la aplicación');
   root.render(

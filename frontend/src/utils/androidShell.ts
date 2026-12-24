@@ -8,7 +8,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * Plugins (Java, `mobile/android/app/src/main/java/...`):
  *  - `Call`: servicio en primer plano mientras hay voz (micro y audio con la pantalla apagada) y eventos
  *    `audioFocus` ({state}) y `hangup` (botón «Colgar» de la notificación).
- *  - `Shell`: `minimize()`, `getServer()`, `resetServer()`.
+ *  - `Shell`: `minimize()`, `getServer()`, `resetServer()` y `setServer({url, next})` (cambio de dirección, ver
+ *    utils/serverMove.ts; `next` desde el cascarón 2.13).
  *  - `App` (@capacitor/app): evento `backButton`.
  *  - `Push`: suscripción a los avisos por ntfy. `configure({server, topic})` con lo que da `POST /api/push/devices`,
  *    `clear()`, `status()`, `requestPermissions()` (notificaciones) y `requestBatteryExemption()`. Cascarón 2.12+:
