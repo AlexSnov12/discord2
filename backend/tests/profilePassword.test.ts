@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import type { DB } from '../src/db.js';
 import { buildApp } from '../src/index.js';
-import { renameLivekitParticipant } from '../src/livekitNames.js';
+import { removeLivekitParticipant, renameLivekitParticipant } from '../src/livekitNames.js';
 import { buildAuthOnlyApp, register, sessionCookie, testConfig } from './helpers.js';
 
 const PASSWORD = 'contraseña-larga';
@@ -246,6 +246,35 @@ describe('renameLivekitParticipant', () => {
         [`voice-${voiceId}`, 'user-7', 'Ana López'],
         [`voice-${voiceId}`, 'user-7-viewer', 'Ana López'],
       ]);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('removeLivekitParticipant', () => {
+  it('saca al usuario (y su gemelo viewer) de las salas de voz, salvo las que se conservan', async () => {
+    const { app, db } = await buildAuthOnlyApp();
+    try {
+      const ids = (db.prepare("SELECT id FROM channels WHERE type='voice'").all() as Array<{ id: number }>).map((c) => c.id);
+      const voiceId = ids[0];
+      const calls: Array<[string, string]> = [];
+      const fake = {
+        listRooms: async () => [{ name: `voice-${voiceId}` }, { name: 'otra-sala' }] as never,
+        removeParticipant: (async (room: string, identity: string) => {
+          calls.push([room, identity]);
+          if (identity.endsWith('-viewer')) throw new Error('participant not found');
+        }) as never,
+      };
+      const removed = await removeLivekitParticipant(testConfig(), db, 7, new Set(), fake);
+      expect(removed).toBe(1);
+      expect(calls).toEqual([
+        [`voice-${voiceId}`, 'user-7'],
+        [`voice-${voiceId}`, 'user-7-viewer'],
+      ]);
+      calls.length = 0;
+      expect(await removeLivekitParticipant(testConfig(), db, 7, new Set([`voice-${voiceId}`]), fake)).toBe(0);
+      expect(calls).toEqual([]);
     } finally {
       await app.close();
     }

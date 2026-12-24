@@ -787,6 +787,29 @@ describe('WebSocket hub', () => {
     expect(left).toBeDefined();
   });
 
+  it('POST /api/voice/leave saca de la voz los sockets de esa sesión (app Android cerrada sin colgar)', async () => {
+    const ana = await connectReady(anaCookie);
+    const voiceId = (db.prepare("SELECT id FROM channels WHERE type='voice' LIMIT 1").get() as { id: number }).id;
+    await ana.request(
+      { type: 'voice:join', channelId: voiceId },
+      (m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[])[0]?.voiceChannelId === voiceId,
+    );
+    const mark = ana.messages.length;
+    const res = await app.inject({ method: 'POST', url: '/api/voice/leave', headers: { cookie: anaCookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().ok).toBe(true);
+    const left = await ana.next(
+      (m) => m.type === 'presence:state' && (m.users as { voiceChannelId: number | null }[])[0]?.voiceChannelId === null,
+      mark,
+    );
+    expect(left).toBeDefined();
+  });
+
+  it('POST /api/voice/leave pide sesión', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/voice/leave' });
+    expect(res.statusCode).toBe(401);
+  });
+
   describe('playlist:listening', () => {
     type P = { username: string; playlistListening: boolean };
     const listening = (m: Msg) =>

@@ -27,6 +27,7 @@ import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 import { RingTone } from './ringTone.js';
 import { PushNotifier } from './push.js';
 import { registerPushRoutes } from './routes/push.js';
+import { registerVoiceRoutes } from './routes/voice.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -90,6 +91,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   registerPushRoutes(app, db, config, push);
 
   hub = attachWebSocketHub(app, db, config, whiteboard, ring, push);
+  registerVoiceRoutes(app, db, config, hub);
   // Production fetches the ring song at start, so the first call already plays it.
   if (config.isProduction) app.addHook('onReady', async () => void ring.ensure());
   app.decorate('hub', hub);
