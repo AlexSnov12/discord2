@@ -8,6 +8,19 @@ let cachedWasmPromise: Promise<ArrayBuffer> | null = null;
 
 export const MIC_PROCESSOR_NAMES = { rnnoise: 'mic-rnnoise', gain: 'mic-gain' } as const;
 
+/** RNNoise's WebAssembly, fetched once (SIMD build when the browser supports it). */
+export async function loadRnnoiseWasm(): Promise<ArrayBuffer> {
+  if (!cachedWasmPromise) {
+    cachedWasmPromise = import('@sapphi-red/web-noise-suppressor').then(({ loadRnnoise }) =>
+      loadRnnoise({ url: '/rnnoise/rnnoise.wasm', simdUrl: '/rnnoise/rnnoise_simd.wasm' }),
+    );
+    cachedWasmPromise.catch(() => {
+      cachedWasmPromise = null;
+    });
+  }
+  return cachedWasmPromise;
+}
+
 /** Current microphone input gain (linear) from the listening prefs. */
 export function micInputGain(): number {
   return sliderToGain(getListeningPrefs().micGain);
@@ -67,15 +80,7 @@ export function createMicProcessor(
       destination = audioCtx.createMediaStreamDestination();
 
       if (options.rnnoise) {
-        const { loadRnnoise } = await import('@sapphi-red/web-noise-suppressor');
-        if (!cachedWasmPromise) {
-          // Picks the SIMD build when the browser supports it.
-          cachedWasmPromise = loadRnnoise({
-            url: '/rnnoise/rnnoise.wasm',
-            simdUrl: '/rnnoise/rnnoise_simd.wasm',
-          });
-        }
-        const wasmBinary = await cachedWasmPromise;
+        const wasmBinary = await loadRnnoiseWasm();
         await audioCtx.audioWorklet.addModule(workletUrl);
         workletNode = new AudioWorkletNode(audioCtx, VOICE_CLEANER_WORKLET, {
           numberOfInputs: 1,

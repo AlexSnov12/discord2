@@ -19,6 +19,7 @@ import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
 import { VoiceHotkeysSettings } from './VoiceHotkeysSettings.js';
+import { MicTestPanel } from './MicTestPanel.js';
 import { PasswordChangeForm } from './PasswordChangeForm.js';
 
 
@@ -538,6 +539,8 @@ export function ProfileSettingsModal({
                 />
               </label>
             )}
+
+            {!nativeAudio && <MicTestPanel settings={draftAudio} />}
 
             {nativeAudio && (
               <fieldset className="listening-settings" aria-label="Filtros de voz">
