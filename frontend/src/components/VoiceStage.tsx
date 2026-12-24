@@ -44,6 +44,7 @@ import {
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
 import { StreamFrame } from './StreamFrame.js';
+import { useScreenWakeLock } from '../utils/screenWakeLock.js';
 import {
   StreamReactionButton,
   StreamReactionOverlay,
@@ -501,6 +502,8 @@ export function TrackVideoTile({
   }, [entry.track]);
 
   const isScreen = entry.source === Track.Source.ScreenShare;
+  // Mirando la pantalla o la cámara de otro: que el monitor o el móvil no se apaguen.
+  useScreenWakeLock(!entry.isLocal && !isHiddenByFullscreen);
   // Pantallas remotas: capa completa en cuanto el mosaico es útil + lo recibido de verdad.
   const received = useScreenShareReception(
     entry.track,

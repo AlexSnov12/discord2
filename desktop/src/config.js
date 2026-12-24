@@ -36,6 +36,8 @@ const IPC = Object.freeze({
   setBadge: 'discord2:set-badge',
   // Bring the main window to the front (click on a mention notice shown by the page).
   showWindow: 'discord2:show-window',
+  // Keep the display on (true) while a stream or the cinema is on screen (voiceShell.js).
+  setKeepAwake: 'discord2:set-keep-awake',
   // «Iniciar con el sistema» (`{ supported, enabled }`; desktopIntegration.js).
   getAutostart: 'discord2:get-autostart',
   setAutostart: 'discord2:set-autostart',

@@ -38,6 +38,7 @@ import { sliderToGain } from '../utils/volumeCurve.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { PanelReactButton, type PanelReactions } from './PanelReactButton.js';
 import { VolumeSlider } from './ui/VolumeSlider.js';
+import { useScreenWakeLock } from '../utils/screenWakeLock.js';
 
 const PAGE = 100;
 const VOLUME_KEY = 'd2.jellyfin.volume';
@@ -243,6 +244,8 @@ function JellyfinPlayer({
   /** Bumped by «Resincronizar»/«Reintentar»: asks for a fresh stream. */
   const [reloadKey, setReloadKey] = useState(0);
   const scrubTimer = useRef<number | null>(null);
+  // A film playing for everyone: keep the screen on (Chromium alone does not when it is muted here).
+  useScreenWakeLock(Boolean(itemId) && state.isPlaying);
 
   const expectedNow = useCallback(
     () => computeExpectedPosition(state.positionSec, state.isPlaying, state.updatedAtMs, Date.now() + clockOffsetMs),

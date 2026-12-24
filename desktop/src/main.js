@@ -27,6 +27,7 @@ const {
   globalShortcut,
   nativeImage,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -73,7 +74,7 @@ const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
-const { VoiceHotkeys, createMentionBadge, redDotBitmap } = require('./voiceShell');
+const { VoiceHotkeys, createKeepAwake, createMentionBadge, redDotBitmap } = require('./voiceShell');
 const {
   createStorageFlusher,
   loadDesktopState,
@@ -399,6 +400,7 @@ const mentionBadge = createMentionBadge({
   getWindow: () => mainWindow,
   dotIcon: () => nativeImage.createFromBitmap(redDotBitmap(), { width: 16, height: 16 }),
 });
+const keepAwake = createKeepAwake({ powerSaveBlocker, log: (msg) => console.log(msg) });
 const voiceHotkeys = new VoiceHotkeys({
   globalShortcut,
   onHotkey: (name) => sendToRenderer(IPC.voiceHotkey, name),
@@ -499,6 +501,7 @@ function createWindow() {
   wc.on('did-navigate', () => {
     voiceHotkeys.clear();
     mentionBadge.set(0);
+    keepAwake.set(false);
   });
   mainWindow.on('focus', () => mainWindow && !mainWindow.isDestroyed() && mainWindow.flashFrame(false));
   // The window title follows the page's document.title («Yo y los X — …», set from the
@@ -568,6 +571,7 @@ function createWindow() {
   let rendererReloads = [];
   wc.on('render-process-gone', (_event, details) => {
     const reason = details && details.reason;
+    keepAwake.set(false);
     console.error(`[desktop] renderer gone: ${reason} (exit code ${details && details.exitCode})`);
     if (quitting) return;
     const decision = decideRendererRecovery({ reason, history: rendererReloads, now: Date.now() });
@@ -891,6 +895,9 @@ function setupIpc() {
   setupOverlayIpc();
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (isTrustedSender(event)) mentionBadge.set(count);
+  });
+  ipcMain.on(IPC.setKeepAwake, (event, on) => {
+    if (isTrustedSender(event)) keepAwake.set(on === true);
   });
   ipcMain.handle(IPC.getAutostart, (event) => {
     if (!isTrustedSender(event)) return null;

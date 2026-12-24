@@ -18,6 +18,7 @@ const IPC = Object.freeze({
   power: 'discord2:power',
   setBadge: 'discord2:set-badge',
   showWindow: 'discord2:show-window',
+  setKeepAwake: 'discord2:set-keep-awake',
   getAutostart: 'discord2:get-autostart',
   setAutostart: 'discord2:set-autostart',
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
@@ -95,6 +96,8 @@ contextBridge.exposeInMainWorld(
     setBadge: (count) => ipcRenderer.send(IPC.setBadge, count),
     /** Shows and focuses the main window (from the tray too), e.g. on a click on a notice. */
     showWindow: () => ipcRenderer.send(IPC.showWindow),
+    /** Keeps the display on while true (a stream or the cinema on screen). */
+    setKeepAwake: (on) => ipcRenderer.send(IPC.setKeepAwake, on === true),
     /**
      * «Iniciar con el sistema» (off by default): `get()` resolves `{ supported, enabled }`,
      * `set(on)` turns it on or off and resolves the same. Starts straight to the tray.
