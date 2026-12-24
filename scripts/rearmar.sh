@@ -61,7 +61,7 @@ echo ""
 if [ "${DO_UP}" -eq 1 ]; then
   docker compose ps
   echo ""
-  echo "Imágenes rearmadas. Disponible en: https://yo.jsnov.com:18178"
+  echo "Imágenes rearmadas. Disponible en: https://concord.jsnov.com"
 else
   echo "Imágenes compiladas y subidas a GHCR (stack local no levantado; usa --up para arrancarlo)."
 fi
