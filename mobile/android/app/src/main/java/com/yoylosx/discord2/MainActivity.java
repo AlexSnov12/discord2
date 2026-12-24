@@ -26,8 +26,18 @@ public class MainActivity extends BridgeActivity {
             bridge.getWebView().setWebChromeClient(new ShellChromeClient(bridge));
             bridge.addWebViewListener(new RendererWatch());
             RendererPriority.attach(bridge.getWebView());
+            openPendingPath();
         }
         EdgeToEdge.enable(this);
+    }
+
+    /** Tras una mudanza de servidor (Shell.setServer con `next`), abre la ruta que pasa la sesión al nuevo. */
+    private void openPendingPath() {
+        String path = ShellConfig.takePendingPath(this);
+        String server = ShellConfig.getServer(this);
+        if (path == null || server == null) return;
+        WebView webView = bridge.getWebView();
+        webView.post(() -> webView.loadUrl(server + path));
     }
 
     @Override

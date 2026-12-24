@@ -85,7 +85,7 @@ public final class PushNotifications {
         return new NotificationCompat.Builder(context, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_stat_d2)
             .setContentTitle("Recibiendo avisos")
-            .setContentText("Menciones, respuestas y llamadas de Yo y los X")
+            .setContentText("Menciones, respuestas y llamadas de Concord")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(openApp(context, 0, -1, false))
@@ -114,7 +114,7 @@ public final class PushNotifications {
             else if (t.startsWith("ch-")) channelId = parseChannelId(t);
         }
         ensureChannels(context);
-        String title = json.optString("title", "Yo y los X");
+        String title = json.optString("title", "Concord");
         String body = json.optString("message", "");
         long when = json.optLong("time", System.currentTimeMillis() / 1000) * 1000;
         int notificationId = id.hashCode();

@@ -10,7 +10,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 /**
  * Cascarón: qué servidor carga la app y cómo se cambia.
  * `Shell.getServer()` → {url, version}; `Shell.checkServer({url})` → {url: origen final tras redirecciones};
- * `Shell.setServer({url})` comprueba que responde como un servidor de Discord 2, guarda el origen final y recarga;
+ * `Shell.setServer({url, next?})` comprueba que responde como un servidor de Concord, guarda el origen final y recarga;
+ *   `next` (2.13+) es la ruta de mudanza `/api/auth/handoff?token=…`, que se abre una vez para conservar la sesión;
  * `Shell.resetServer()` vuelve a la pantalla de elegir servidor;
  * `Shell.minimize()` manda la app al fondo (el botón Atrás sin nada que cerrar).
  */
@@ -34,7 +35,7 @@ public class ShellPlugin extends Plugin {
         resolveInBackground(call, false);
     }
 
-    /** Comprueba la dirección, guarda el origen final y recarga la app con él. */
+    /** Comprueba la dirección, guarda el origen final y recarga la app con él (y abre `next` si es una mudanza). */
     @PluginMethod
     public void setServer(PluginCall call) {
         resolveInBackground(call, true);
@@ -58,16 +59,21 @@ public class ShellPlugin extends Plugin {
         boolean debuggable = ShellConfig.isDebuggable(getContext());
         String origin = ServerCheck.normalizeOrigin(call.getString("url"), debuggable);
         if (origin == null) {
-            call.reject("Escribe una dirección https válida, por ejemplo yo.ejemplo.com", "INVALID_URL");
+            call.reject("Escribe una dirección https válida, por ejemplo chat.ejemplo.com", "INVALID_URL");
             return;
         }
+        String next = save ? ServerCheck.handoffPath(call.getString("next")) : null;
         new Thread(() -> {
             ServerCheck.Result result = ServerCheck.resolve(origin, ServerCheck.HTTP, debuggable);
             if (result.error != null) {
                 call.reject(result.error, "UNREACHABLE");
                 return;
             }
-            if (save) ShellConfig.setServer(getContext(), result.origin);
+            if (save) {
+                ShellConfig.setServer(getContext(), result.origin);
+                // Solo si el servidor no redirigió a otro sitio: el código vale para el origen pedido.
+                if (next != null && result.origin.equals(origin)) ShellConfig.setPendingPath(getContext(), next);
+            }
             JSObject ret = new JSObject();
             ret.put("url", result.origin);
             ret.put("requested", origin);

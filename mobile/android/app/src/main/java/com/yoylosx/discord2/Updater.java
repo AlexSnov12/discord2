@@ -95,7 +95,7 @@ public final class Updater {
         String size = feed.size > 0 ? " (" + Math.max(1, feed.size / (1024 * 1024)) + " MB)" : "";
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Versión " + feed.version + " disponible")
-            .setMessage("Hay una versión nueva de Yo y los X" + size + ". Se descarga de tu servidor y se comprueba su firma antes de instalarla.")
+            .setMessage("Hay una versión nueva de Concord" + size + ". Se descarga de tu servidor y se comprueba su firma antes de instalarla.")
             .setPositiveButton("Actualizar", (d, w) -> download(activity, server, feed))
             .setNegativeButton("Ahora no", (d, w) -> prefs(activity).edit()
                 .putString("snoozedVersion", feed.version)
@@ -226,7 +226,7 @@ public final class Updater {
     private static void askInstallPermission(Activity activity) {
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Permitir actualizaciones")
-            .setMessage("Para instalar la versión nueva, Android pide que permitas a Yo y los X instalar apps. Actívalo y vuelve: la instalación sigue sola.")
+            .setMessage("Para instalar la versión nueva, Android pide que permitas a Concord instalar apps. Actívalo y vuelve: la instalación sigue sola.")
             .setPositiveButton("Abrir ajuste", (d, w) -> {
                 prefs(activity).edit().putBoolean("awaitingPermission", true).apply();
                 try {

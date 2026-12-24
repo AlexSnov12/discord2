@@ -21,6 +21,7 @@ final class ShellConfig {
 
     private static final String PREFS = "shell";
     private static final String KEY_SERVER = "serverUrl";
+    private static final String KEY_PENDING_PATH = "pendingPath";
 
     private ShellConfig() {}
 
@@ -59,6 +60,18 @@ final class ShellConfig {
 
     static void setServer(Context context, String origin) {
         prefs(context).edit().putString(KEY_SERVER, origin).apply();
+    }
+
+    /** Ruta que se abre una vez en el servidor tras recrear la actividad (la mudanza de sesión). */
+    static void setPendingPath(Context context, String path) {
+        prefs(context).edit().putString(KEY_PENDING_PATH, path).apply();
+    }
+
+    /** Devuelve y borra la ruta pendiente (null si no hay). */
+    static String takePendingPath(Context context) {
+        String path = prefs(context).getString(KEY_PENDING_PATH, null);
+        if (path != null) prefs(context).edit().remove(KEY_PENDING_PATH).apply();
+        return path;
     }
 
     static void clearServer(Context context) {
