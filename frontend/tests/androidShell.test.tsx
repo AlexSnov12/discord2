@@ -11,6 +11,7 @@ import {
   registerAndroidPush,
   unregisterAndroidPush,
   clearAndroidPush,
+  useAndroidNotices,
 } from '../src/utils/androidShell.js';
 
 type Listener = (e: never) => void;
@@ -312,5 +313,65 @@ describe('Android: mute in the notification and audio output (A6/A7)', () => {
     });
     expect(setRoute).toHaveBeenCalledWith({ route: 'earpiece' });
     expect(latest!.current).toBe('earpiece');
+  });
+});
+
+describe('useAndroidNotices (aviso tocado → canal; leer → borrar avisos)', () => {
+  function installPush() {
+    const listeners = new Map<string, (e: unknown) => void>();
+    const push = {
+      clearChannel: vi.fn(async () => undefined),
+      addListener: vi.fn((event: string, cb: (e: unknown) => void) => {
+        listeners.set(event, cb);
+        return { remove: vi.fn() };
+      }),
+    };
+    (window as unknown as { Capacitor?: unknown }).Capacitor = { getPlatform: () => 'android', Plugins: { Push: push } };
+    return { push, fire: (payload: unknown) => listeners.get('open')?.(payload) };
+  }
+
+  function Probe(props: { open: (t: { channelId: number; join: boolean }) => boolean; retryKey: unknown; viewing: number | null }) {
+    useAndroidNotices({ open: props.open, retryKey: props.retryKey, viewingTextChannelId: props.viewing });
+    return null;
+  }
+
+  it('opens the channel of a tapped notice, retrying until the channels load', async () => {
+    const { fire } = installPush();
+    let loaded = false;
+    const open = vi.fn(() => loaded);
+    const { rerender } = render(<Probe open={open} retryKey={0} viewing={null} />);
+    await act(async () => {
+      fire({ channelId: 7, join: true });
+      await flush();
+    });
+    expect(open).toHaveBeenLastCalledWith({ channelId: 7, join: true });
+    loaded = true;
+    open.mockClear();
+    rerender(<Probe open={open} retryKey={1} viewing={null} />);
+    expect(open).toHaveBeenCalledWith({ channelId: 7, join: true });
+    open.mockClear();
+    rerender(<Probe open={open} retryKey={2} viewing={null} />);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('ignores bad payloads', async () => {
+    const { fire } = installPush();
+    const open = vi.fn(() => true);
+    render(<Probe open={open} retryKey={0} viewing={null} />);
+    fire({ channelId: 'x' });
+    fire({ channelId: -3 });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('clears the notices of the text channel being read', () => {
+    const { push } = installPush();
+    const { rerender } = render(<Probe open={() => true} retryKey={0} viewing={4} />);
+    expect(push.clearChannel).toHaveBeenCalledWith({ channelId: 4 });
+    rerender(<Probe open={() => true} retryKey={0} viewing={null} />);
+    expect(push.clearChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a no-op outside Android', () => {
+    expect(() => render(<Probe open={() => true} retryKey={0} viewing={4} />)).not.toThrow();
   });
 });

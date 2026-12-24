@@ -27,6 +27,7 @@ import { useStableBy } from './state/externalStore.js';
 import { deferPanel } from './components/ui/deferPanel.js';
 import { setStaleReloadBlocked } from './utils/staleBuild.js';
 import { setDesktopBadge } from './utils/desktopShell.js';
+import { useAndroidNotices } from './utils/androidShell.js';
 
 // Each view has its own boundary. VoiceStage and PlaylistPanel keep their stable
 // tree positions below while navigating between views, including while playing in the dock.
@@ -139,6 +140,19 @@ export function App() {
   useEffect(() => {
     setViewingTextChannel(viewingTextChannelId);
   }, [viewingTextChannelId, setViewingTextChannel]);
+
+  // Android: tocar un aviso abre su canal («Unirme» entra en la sala) y leer un canal borra sus avisos.
+  useAndroidNotices({
+    open: ({ channelId, join }) => {
+      const channel = store.channels.find((c) => c.id === channelId);
+      if (!channel) return false;
+      if (channel.type === 'text') store.selectTextChannel(channelId);
+      else if (join && store.activeVoiceChannelId !== channelId) store.joinVoiceChannel(channelId);
+      return true;
+    },
+    retryKey: store.channels,
+    viewingTextChannelId,
+  });
 
   // Desktop overlay: playlist toast and stickers sent to my own screen share.
   useOverlayAppFeed({

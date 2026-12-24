@@ -68,3 +68,25 @@ test('red dot bitmap: opaque centre, transparent corner', () => {
   assert.equal(b[(8 * 16 + 8) * 4 + 3], 255);
   assert.equal(b[3], 0);
 });
+
+test('keep awake: one blocker while a stream is on screen, released after', () => {
+  const { createKeepAwake } = require('../src/voiceShell');
+  const started = new Set();
+  let next = 1;
+  const powerSaveBlocker = {
+    start: (type) => {
+      assert.equal(type, 'prevent-display-sleep');
+      started.add(next);
+      return next++;
+    },
+    stop: (id) => started.delete(id),
+    isStarted: (id) => started.has(id),
+  };
+  const k = createKeepAwake({ powerSaveBlocker });
+  assert.equal(k.set(true), true);
+  assert.equal(k.set(true), true);
+  assert.equal(started.size, 1);
+  assert.equal(k.set(false), false);
+  assert.equal(started.size, 0);
+  assert.equal(k.set('yes'), false);
+});

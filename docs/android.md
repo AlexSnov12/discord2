@@ -26,6 +26,23 @@ Cómo funciona:
    por usuario (dentro de la app sigue sonando cada vez). Al cerrar sesión la app borra su tópico
    (`DELETE /api/push/devices/current`).
 
+Cómo se ven (cascarón 2.12+, `push/PushNotifications.java`):
+
+- **Menciones y respuestas:** icono propio monocromo (`res/drawable/ic_stat_d2.xml`, el casete de la app) y
+  agrupadas por canal bajo un aviso resumen con las últimas líneas (suena una vez por grupo, no por mensaje).
+  Tocar uno abre la app **en ese canal**: el intent lleva el id (`ch-<id>` de las etiquetas) y el plugin `Push` se
+  lo pasa a la web con el evento `open` (guardado hasta que la web se suscribe, para el arranque en frío;
+  `useAndroidNotices` en `frontend/src/utils/androidShell.ts`). Al leer un canal con la app delante, la web pide
+  `Push.clearChannel` y sus avisos desaparecen.
+- **«Llamar a todos»:** suena con el tono de llamada (canal «Llamadas», id `llamadas2`; el antiguo `llamadas`, que
+  sonaba como un mensaje, se borra: un canal creado no cambia de sonido), trae **Unirme** (abre la app y entra en la
+  sala de voz) e **Ignorar**, y caduca sola a los 45 s. Sin `fullScreenIntent` (desde Android 14 es un permiso
+  especial).
+- **Llamada en curso** (`CallService`): notificación con estilo de llamada (`CallStyle`: en Android 12+ la pastilla
+  de la barra de estado con el tiempo y Colgar en rojo), con cronómetro desde que se entró y un solo botón más,
+  Silenciar / Activar micro. Si el sistema rechaza el estilo, queda una notificación normal con los dos botones.
+- El icono adaptativo tiene capa `<monochrome>` para los iconos temáticos de Android 13+.
+
 El APK no lleva ningún secreto: el token de publicación solo lo tiene el backend, y el tópico (lo único que
 conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de esa sesión.
 
@@ -41,6 +58,16 @@ conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de 
 
 En el móvil conviene quitar la optimización de batería para la app (la app lo pide una vez); en Xiaomi además
 «Inicio automático» y «Sin restricciones» en el ahorro de batería de la app.
+
+## WebView robusta
+
+- Fondo oscuro (`mx_asfalto`) en la WebView desde el arranque (`ShellConfig`): sin destello blanco entre el splash
+  y la web.
+- Si Android mata el renderizador de la WebView (memoria con la pantalla apagada) o falla, `MainActivity` lo atiende
+  (`onRenderProcessGone` → `true`): para el servicio de llamada de esa página y recrea la actividad con una WebView
+  nueva. Antes Android cerraba la app entera.
+- Durante una llamada el renderizador tiene prioridad «importante» también sin verse
+  (`RendererPriority.java`, `setRendererPriorityPolicy`); al colgar vuelve a la de siempre.
 
 ## Auto-actualización del APK
 
@@ -69,6 +96,14 @@ Compila el APK de publicación con la versión de `desktop/package.json`, lo fir
 y firma `latest-android.yml`, y copia a `$RELEASES_DIR` `Discord2-<versión>.apk`, `discord2.apk` (enlace estable
 para la primera instalación: `<servidor>/download/discord2.apk`) y el feed, en ese orden. Caddy sirve
 `/download/*.apk` y `/download/latest-android.yml`.
+
+Antes de compilar instala las dependencias exactas de `mobile/` (`npm ci --prefer-offline`) y pasa sus pruebas Java
+(`npm --prefix mobile test`; `scripts/lanzar-version.sh` también las pasa antes de subir la versión). Después
+compara la huella SHA-256 del certificado del APK con la de siempre y, si no coincide, no publica (con otro keystore
+ningún móvil podría actualizar). La de referencia es `DISCORD2_ANDROID_CERT_SHA256`, o la guardada en
+`~/.config/discord2/android-cert.sha256`, o la del `discord2.apk` ya publicado; la primera vez se guarda. Es una
+huella pública (la lleva cualquier APK), no un secreto. Ver la de un APK:
+`apksigner verify --print-certs Discord2-X.Y.Z.apk`.
 
 Se ejecuta después de `scripts/lanzar-version.sh` (que sube la versión), cuando cambie `mobile/` o se quiera que el
 número de la app acompañe al del servidor. El keystore se crea una sola vez y no se pierde nunca:

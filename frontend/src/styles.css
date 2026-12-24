@@ -5480,7 +5480,8 @@ button.chat-image-wrap {
   font-size: 0.74rem;
 }
 
-.screen-share-confirm {
+.screen-share-confirm,
+.screen-share-choose-other {
   align-self: stretch;
   justify-content: center;
 }

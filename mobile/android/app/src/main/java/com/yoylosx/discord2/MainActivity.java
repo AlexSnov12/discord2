@@ -1,12 +1,18 @@
 package com.yoylosx.discord2;
 
 import android.os.Bundle;
+import android.util.Log;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 import com.yoylosx.discord2.push.PushNotifications;
 import com.yoylosx.discord2.push.PushPlugin;
 
 public class MainActivity extends BridgeActivity {
+
+    private static final String TAG = "MainActivity";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -16,7 +22,11 @@ public class MainActivity extends BridgeActivity {
         // Servidor elegido en la primera pantalla (o ninguno: entonces se muestra www/index.html).
         config = ShellConfig.build(this);
         super.onCreate(savedInstanceState);
-        if (bridge != null) bridge.getWebView().setWebChromeClient(new ShellChromeClient(bridge));
+        if (bridge != null) {
+            bridge.getWebView().setWebChromeClient(new ShellChromeClient(bridge));
+            bridge.addWebViewListener(new RendererWatch());
+            RendererPriority.attach(bridge.getWebView());
+        }
         EdgeToEdge.enable(this);
     }
 
@@ -32,5 +42,35 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         PushNotifications.appInForeground = false;
         super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (bridge != null) RendererPriority.detach(bridge.getWebView());
+        super.onDestroy();
+    }
+
+    /**
+     * El renderizador de la WebView murió (Android lo mató por memoria con la pantalla apagada, o falló). Si nadie
+     * lo atiende, Android cierra el proceso entero, servicio de llamada incluido. Aquí se atiende: la llamada de esa
+     * página ya no existe, así que se para su servicio, y la actividad se recrea con una WebView nueva, que carga
+     * el servidor otra vez.
+     */
+    private final class RendererWatch extends WebViewListener {
+        @Override
+        public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+            boolean crashed = detail != null && detail.didCrash();
+            Log.w(TAG, "Renderizador de la WebView perdido (" + (crashed ? "fallo" : "falta de memoria") + "): se recrea la actividad");
+            RendererPriority.detach(webView);
+            try {
+                CallService.stop(getApplicationContext());
+            } catch (RuntimeException e) {
+                // Sin servicio en marcha: nada que parar.
+            }
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+            return true;
+        }
     }
 }

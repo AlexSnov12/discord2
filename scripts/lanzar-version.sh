@@ -9,6 +9,7 @@
 #   6. Crea el tag anotado vX y, con --push, sube main y el tag a GitHub.
 # Con --sin-appimage publica solo el servidor (scripts/rearmar.sh: imágenes Docker y stack) y no toca
 # el AppImage aunque haya cambiado desktop/ o native-client/ (p. ej. solo una URL por defecto).
+# Antes de subir la versión pasa siempre las pruebas Java de mobile/ (necesita un JDK).
 # Con --sin-publicar solo hace 1, 2 y 6 (tras pasar los tests de frontend y backend): no
 # rearma el servidor ni compila el AppImage; se publica todo junto más tarde con scripts/publicar.sh.
 # No lanza el CI de Windows (es manual: gh workflow run, solo cuando se acuerde).
@@ -122,6 +123,14 @@ if [ "${SIN_PUBLICAR}" -eq 1 ]; then
     git reset -q --hard "${ANTES}"
     falla "fallan las pruebas: main vuelve a como estaba (${ANTES:0:7})"
   fi
+fi
+
+# Las pruebas Java del cascarón Android (lógica pura: actualizador, firma, avisos) van siempre, también al
+# publicar: el APK sale después con esta misma versión (scripts/publicar-android.sh).
+paso "Pruebas de la app Android"
+if ! npm --prefix mobile test >/dev/null; then
+  git reset -q --hard "${ANTES}"
+  falla "fallan las pruebas de mobile/ (npm --prefix mobile test; necesita un JDK): main vuelve a como estaba (${ANTES:0:7})"
 fi
 
 paso "Subiendo versión"

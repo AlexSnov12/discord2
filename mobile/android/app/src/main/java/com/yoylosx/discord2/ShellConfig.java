@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.CapConfig;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,6 +29,8 @@ final class ShellConfig {
             .setAndroidScheme("https")
             .setHostname("localhost")
             .setAppendedUserAgentString(userAgentMarker(context))
+            // Fondo oscuro de la WebView desde el primer instante: sin el destello blanco entre el splash y la web.
+            .setBackgroundColor(backgroundColor(context))
             .setPluginsConfiguration(pluginsConfiguration());
         String server = getServer(context);
         if (server != null) {
@@ -43,6 +46,11 @@ final class ShellConfig {
         } catch (JSONException e) {
             return new JSONObject();
         }
+    }
+
+    /** Token mx_asfalto (res/values/colors.xml) como `#RRGGBB`, que es lo que espera Capacitor. */
+    private static String backgroundColor(Context context) {
+        return String.format("#%06X", 0xFFFFFF & ContextCompat.getColor(context, R.color.mx_asfalto));
     }
 
     static String getServer(Context context) {

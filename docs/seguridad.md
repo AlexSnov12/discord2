@@ -132,6 +132,15 @@ hosts públicos (ni IPs privadas, ni `localhost`, ni nombres de una sola palabra
 para los sitios de medios conocidos (YouTube, SoundCloud…), cuyo enlace no carga el navegador directamente.
 Las miniaturas de las listas guardadas siguen la misma regla.
 
+## Escritorio (Electron)
+
+Fusibles de Electron (`electronFuses` en `desktop/electron-builder.yml`, se aplican al empaquetar): el binario
+no se puede usar como un Node cualquiera (`ELECTRON_RUN_AS_NODE`, `--inspect`) ni acepta `NODE_OPTIONS`, y solo
+carga la app desde su `app.asar` (en Windows, además, con la integridad comprobada). Comprobar en un paquete:
+`node -e "require('@electron/fuses').getCurrentFuseWire('dist/linux-unpacked/discord2').then(console.log)"`
+desde `desktop/`. `enableCookieEncryption` sigue apagado: en Linux depende de KWallet/libsecret y podría cerrar
+sesiones o pedir la contraseña del monedero; probarlo aparte antes de activarlo.
+
 ## Android
 
 `allowBackup="false"` y `dataExtractionRules` que lo excluyen todo: las cookies de sesión de la WebView no van

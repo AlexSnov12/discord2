@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icono de la barra de estado: el casete de desktop/icons/icon-small.svg en una sola tinta (Android lo tiñe). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M1,3H15V13H1Z M3,5H13V9H3Z M4,6H6V8H4Z M10,6H12V8H10Z M4,13L5,11H11L12,13Z" />
+</vector>

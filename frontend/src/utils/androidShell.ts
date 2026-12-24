@@ -11,7 +11,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  *  - `Shell`: `minimize()`, `getServer()`, `resetServer()`.
  *  - `App` (@capacitor/app): evento `backButton`.
  *  - `Push`: suscripción a los avisos por ntfy. `configure({server, topic})` con lo que da `POST /api/push/devices`,
- *    `clear()`, `status()`, `requestPermissions()` (notificaciones) y `requestBatteryExemption()`.
+ *    `clear()`, `status()`, `requestPermissions()` (notificaciones) y `requestBatteryExemption()`. Cascarón 2.12+:
+ *    evento `open` ({channelId, join}) al tocar un aviso y `clearChannel({channelId})` para borrar los de un canal.
  */
 
 interface PluginListenerHandle {
@@ -85,6 +86,9 @@ interface PushPlugin {
   status(): Promise<{ configured?: boolean; notifications?: boolean; batteryExempt?: boolean }>;
   requestPermissions(): Promise<unknown>;
   requestBatteryExemption(): Promise<void>;
+  /** Cascarón 2.12+. */
+  clearChannel?(options: { channelId: number }): Promise<void>;
+  addListener?(event: 'open', cb: (e: { channelId?: unknown; join?: unknown }) => void): ListenerResult;
 }
 
 interface CapacitorGlobal {
@@ -331,4 +335,66 @@ export function installAndroidPush(doc: Document = document): void {
   doc.addEventListener('visibilitychange', () => {
     if (doc.visibilityState === 'visible') void registerAndroidPush();
   });
+}
+
+/** Aviso tocado en Android: abrir ese canal (y con `join`, entrar en la sala de voz: «Unirme»). */
+export interface AndroidNoticeOpen {
+  channelId: number;
+  join: boolean;
+}
+
+/**
+ * Lleva a la web los avisos tocados y borra los del canal que se está leyendo (cascarón 2.12+; si no, no-op).
+ *  - `open(target)` se llama con el canal del aviso; devuelve false si aún no se puede (los canales no han cargado,
+ *    p. ej. en un arranque en frío), y entonces se reintenta cada vez que cambia `retryKey`.
+ *  - `viewingTextChannelId`: el canal de texto a la vista; con la app delante, sus avisos se borran (ya está leído).
+ */
+export function useAndroidNotices({
+  open,
+  retryKey,
+  viewingTextChannelId,
+}: {
+  open: (target: AndroidNoticeOpen) => boolean;
+  retryKey: unknown;
+  viewingTextChannelId: number | null;
+}): void {
+  const openRef = useRef(open);
+  openRef.current = open;
+  const [pending, setPending] = useState<AndroidNoticeOpen | null>(null);
+
+  useEffect(() => {
+    const push = capacitor()?.Plugins?.Push;
+    if (!push?.addListener) return;
+    let disposed = false;
+    let handle: PluginListenerHandle | null = null;
+    listen(
+      () =>
+        push.addListener!('open', (e) => {
+          const channelId = Number(e?.channelId);
+          if (!Number.isInteger(channelId) || channelId <= 0) return;
+          const target = { channelId, join: e?.join === true };
+          if (!openRef.current(target)) setPending(target);
+        }),
+      (h) => (disposed ? safeCall(() => h.remove()) : (handle = h)),
+    );
+    return () => {
+      disposed = true;
+      if (handle) safeCall(() => handle!.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pending && openRef.current(pending)) setPending(null);
+  }, [pending, retryKey]);
+
+  useEffect(() => {
+    const push = capacitor()?.Plugins?.Push;
+    if (!push?.clearChannel || viewingTextChannelId === null) return;
+    const clear = () => {
+      if (document.visibilityState === 'visible') safeCall(() => push.clearChannel!({ channelId: viewingTextChannelId }));
+    };
+    clear();
+    document.addEventListener('visibilitychange', clear);
+    return () => document.removeEventListener('visibilitychange', clear);
+  }, [viewingTextChannelId]);
 }

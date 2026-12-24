@@ -20,12 +20,14 @@ const {
   Menu,
   Notification,
   Tray,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
   globalShortcut,
   nativeImage,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -63,12 +65,16 @@ const {
   isServerDownStatus,
 } = require('./connectionFailure');
 const { chooseDisplaySource } = require('./displaySource');
+const { contextMenuTemplate, pickSpellcheckLanguages } = require('./contextMenu');
 const { mainWindowSize } = require('./windowSize');
+const { nextZoom, restoreBounds } = require('./windowState');
+const { shortcutFor } = require('./shortcuts');
+const { HIDDEN_FLAG, createDesktopIntegration, startedHidden } = require('./desktopIntegration');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
-const { VoiceHotkeys, createMentionBadge, redDotBitmap } = require('./voiceShell');
+const { VoiceHotkeys, createKeepAwake, createMentionBadge, redDotBitmap } = require('./voiceShell');
 const {
   createStorageFlusher,
   loadDesktopState,
@@ -88,7 +94,11 @@ const {
 const ROOT = path.join(__dirname, '..');
 const SETUP_PAGE = path.join(ROOT, 'ui', 'index.html');
 const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
+/** Wait after the last move / resize before writing the window's bounds to disk. */
+const WINDOW_STATE_SAVE_DELAY_MS = 800;
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
+/** Icon copied to ~/.local/share/icons for the Linux menu entry (desktopIntegration.js). */
+const MENU_ICON_PATH = path.join(ROOT, 'icons', '256x256.png');
 /** Visible name (from the page title); internally the app is still «Discord 2». */
 let visibleName = FALLBACK_APP_NAME;
 /** Updater status for the tray tooltip («Descargando la versión 2.5.1… 42 %»), or null. */
@@ -134,8 +144,9 @@ const forcedX11 = process.platform === 'linux' && process.argv.includes(X11_FLAG
  * running one.
  */
 function relaunchApp(settings = overlay ? overlay.settings : overlaySettings, { appImage } = {}) {
+  // A restart (update, overlay) always shows the window, even if this run started in the tray.
   const args = argsWithOzone(
-    process.argv.slice(1),
+    process.argv.slice(1).filter((a) => a !== HIDDEN_FLAG),
     shouldForceX11({ platform: process.platform, env: process.env, settings }),
   );
   if (process.env.APPIMAGE) {
@@ -341,6 +352,15 @@ const overlay = new OverlayManager({
   channels: IPC,
 });
 
+// Linux menu entry / icon (AppImage) and «Iniciar con el sistema» (desktopIntegration.js).
+const desktopIntegration = createDesktopIntegration({
+  app,
+  fs,
+  home: require('node:os').homedir(),
+  iconPath: MENU_ICON_PATH,
+  log: (msg) => console.log(msg),
+});
+
 const updater = createUpdater({
   app,
   dialog,
@@ -380,6 +400,7 @@ const mentionBadge = createMentionBadge({
   getWindow: () => mainWindow,
   dotIcon: () => nativeImage.createFromBitmap(redDotBitmap(), { width: 16, height: 16 }),
 });
+const keepAwake = createKeepAwake({ powerSaveBlocker, log: (msg) => console.log(msg) });
 const voiceHotkeys = new VoiceHotkeys({
   globalShortcut,
   onHotkey: (name) => sendToRenderer(IPC.voiceHotkey, name),
@@ -423,12 +444,19 @@ function isTrustedSender(event) {
 }
 
 function createWindow() {
-  // Fits the work area of the main display (small laptops, high scaling: windowSize.js).
+  // Fits the work area of the main display (small laptops, high scaling: windowSize.js), or
+  // where the user left it if that display is still there (windowState.js).
   const size = mainWindowSize(screen.getPrimaryDisplay().workAreaSize);
+  const restored = restoreBounds(desktopState.window, screen.getAllDisplays(), {
+    width: size.minWidth,
+    height: size.minHeight,
+  });
   mainWindow = new BrowserWindow({
     title: FALLBACK_APP_NAME,
     ...size,
-    center: true,
+    ...(restored
+      ? { x: restored.x, y: restored.y, width: restored.width, height: restored.height }
+      : { center: true }),
     show: false,
     backgroundColor: '#1e1f22',
     icon: ICON_PATH,
@@ -448,7 +476,18 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(false);
 
   const wc = mainWindow.webContents;
-  mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow) return;
+    if (restored && restored.maximized) mainWindow.maximize();
+    // Started with the system: straight to the tray (without a tray, show it or it would be lost).
+    if (startedHidden(process.argv) && tray) {
+      console.log('[desktop] started with --hidden: window kept in the tray');
+      return;
+    }
+    mainWindow.show();
+  });
+  trackWindowState(mainWindow);
+  setupZoomAndShortcuts(wc);
   // The page cannot see a minimized or tray-hidden window (`backgroundThrottling: false`
   // keeps it 'visible'): tell it, so it can drop video nobody can see (own share preview).
   const reportVisibility = () => {
@@ -462,6 +501,7 @@ function createWindow() {
   wc.on('did-navigate', () => {
     voiceHotkeys.clear();
     mentionBadge.set(0);
+    keepAwake.set(false);
   });
   mainWindow.on('focus', () => mainWindow && !mainWindow.isDestroyed() && mainWindow.flashFrame(false));
   // The window title follows the page's document.title («Yo y los X — …», set from the
@@ -525,11 +565,13 @@ function createWindow() {
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (event) => event.preventDefault());
+  wc.on('context-menu', (_event, params) => showContextMenu(wc, params));
   // A dead renderer (out of memory, GPU driver crash) would leave the window blank: log it and
   // reload, a few times at most (crashRecovery.js).
   let rendererReloads = [];
   wc.on('render-process-gone', (_event, details) => {
     const reason = details && details.reason;
+    keepAwake.set(false);
     console.error(`[desktop] renderer gone: ${reason} (exit code ${details && details.exitCode})`);
     if (quitting) return;
     const decision = decideRendererRecovery({ reason, history: rendererReloads, now: Date.now() });
@@ -563,6 +605,103 @@ function createWindow() {
   });
 
   void loadSetupPage();
+}
+
+/** Saves the window's bounds (the normal ones when maximized) a moment after it moves or resizes. */
+function trackWindowState(win) {
+  let timer = null;
+  const save = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
+    desktopState.window = { ...win.getNormalBounds(), maximized: win.isMaximized() };
+    saveDesktopState(USER_DATA, desktopState);
+  };
+  const later = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, WINDOW_STATE_SAVE_DELAY_MS);
+  };
+  for (const evt of ['resize', 'move', 'maximize', 'unmaximize']) win.on(evt, later);
+  win.on('close', save);
+}
+
+/**
+ * Remembered zoom (Ctrl + / − / 0 and Ctrl + wheel) and the usual window shortcuts, which the app
+ * lost with its menu bar (shortcuts.js). Reloading in a call asks first: it would hang up.
+ */
+function setupZoomAndShortcuts(wc) {
+  const applyZoom = () => wc.setZoomLevel(desktopState.zoom || 0);
+  const zoom = (direction) => {
+    desktopState.zoom = nextZoom(desktopState.zoom, direction);
+    applyZoom();
+    saveDesktopState(USER_DATA, desktopState);
+  };
+  wc.on('did-navigate', applyZoom);
+  wc.on('zoom-changed', (_event, direction) => zoom(direction));
+  wc.on('before-input-event', (event, input) => {
+    const action = shortcutFor(input);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'zoomIn') zoom('in');
+    else if (action === 'zoomOut') zoom('out');
+    else if (action === 'zoomReset') zoom('reset');
+    else if (action === 'toggleFullscreen') mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    else void reloadPage({ ignoreCache: action === 'reloadIgnoringCache' });
+  });
+}
+
+/** Reloads the page; in a call, only after confirming (the reload leaves the call). */
+async function reloadPage({ ignoreCache = false } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (voiceHotkeys.inCall) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Recargar',
+      message: '¿Recargar la página?',
+      detail: 'Estás en una llamada: al recargar saldrás de ella y volverás a entrar a mano.',
+      buttons: ['Recargar', 'Cancelar'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response !== 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  }
+  if (ignoreCache) mainWindow.webContents.reloadIgnoringCache();
+  else mainWindow.webContents.reload();
+}
+
+/** Right-click menu: spellchecker, cut / copy / paste, links and images (contextMenu.js). */
+function showContextMenu(wc, params) {
+  const template = contextMenuTemplate(params, {
+    isSafeExternalUrl,
+    actions: {
+      replaceMisspelling: (word) => wc.replaceMisspelling(word),
+      addToDictionary: (word) => wc.session.addWordToSpellCheckerDictionary(word),
+      openLink: (url) => void shell.openExternal(url),
+      copyLink: (url) => clipboard.writeText(url),
+      copyImage: (x, y) => wc.copyImageAt(x, y),
+      // No savePath: Electron asks where to save it with the system dialog.
+      saveImage: (url) => wc.downloadURL(url),
+    },
+  });
+  if (template.length === 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  Menu.buildFromTemplate(template).popup({ window: mainWindow });
+}
+
+/**
+ * Spellchecker in Spanish and English (Linux; Windows uses the system one). On Linux Chromium
+ * downloads the hunspell dictionaries from Google's CDN the first time; DISCORD2_SPELLCHECK_DICT_URL
+ * points it elsewhere (a folder with the `.bdic` files), DISCORD2_SPELLCHECK=0 turns it off.
+ */
+function setupSpellcheck(ses) {
+  if (['0', 'false'].includes(String(process.env.DISCORD2_SPELLCHECK || '').toLowerCase())) {
+    ses.setSpellCheckerEnabled(false);
+    return;
+  }
+  if (process.platform === 'darwin') return;
+  if (process.env.DISCORD2_SPELLCHECK_DICT_URL) ses.setSpellCheckerDictionaryDownloadURL(process.env.DISCORD2_SPELLCHECK_DICT_URL);
+  const languages = pickSpellcheckLanguages(ses.availableSpellCheckerLanguages);
+  if (languages.length) ses.setSpellCheckerLanguages(languages);
 }
 
 // --- Permissions ----------------------------------------------------------------------------
@@ -627,6 +766,11 @@ const screenShareConsent = createScreenShareConsent({
 
 function setupPermissions() {
   const ses = session.defaultSession;
+  try {
+    setupSpellcheck(ses);
+  } catch (err) {
+    console.warn(`[desktop] spellchecker: ${err && err.message ? err.message : err}`);
+  }
   // A login sets the session cookie: write it to disk soon, not «some time later», so an
   // installer that kills the app right after does not log the user out.
   storageFlusher = createStorageFlusher(ses);
@@ -669,10 +813,18 @@ function trayTemplate() {
   const items = [
     { label: 'Mostrar', click: showMain },
     { label: 'Ocultar', click: () => mainWindow && mainWindow.hide() },
-    { label: 'Recargar página', click: () => mainWindow && mainWindow.webContents.reload() },
+    { label: 'Recargar página', click: () => void reloadPage() },
     { label: 'Cambiar servidor…', click: openServerSetup },
     { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
   ];
+  if (desktopIntegration.autostartSupported()) {
+    items.push({
+      label: 'Iniciar con el sistema',
+      type: 'checkbox',
+      checked: desktopIntegration.getAutostart(),
+      click: (item) => setAutostart(item.checked),
+    });
+  }
   const state = overlay.getState();
   if (state.running) {
     items.push(
@@ -683,6 +835,19 @@ function trayTemplate() {
   }
   items.push({ type: 'separator' }, { label: 'Salir', click: () => app.quit() });
   return items;
+}
+
+/** «Iniciar con el sistema» from the tray or from Ajustes; returns the resulting state. */
+function setAutostart(on) {
+  let enabled = false;
+  try {
+    enabled = desktopIntegration.setAutostart(on === true);
+  } catch (err) {
+    console.warn(`[desktop] autostart: ${err && err.message ? err.message : err}`);
+    enabled = desktopIntegration.getAutostart();
+  }
+  refreshTrayMenu();
+  return { supported: desktopIntegration.autostartSupported(), enabled };
 }
 
 function refreshTrayMenu() {
@@ -731,6 +896,14 @@ function setupIpc() {
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (isTrustedSender(event)) mentionBadge.set(count);
   });
+  ipcMain.on(IPC.setKeepAwake, (event, on) => {
+    if (isTrustedSender(event)) keepAwake.set(on === true);
+  });
+  ipcMain.handle(IPC.getAutostart, (event) => {
+    if (!isTrustedSender(event)) return null;
+    return { supported: desktopIntegration.autostartSupported(), enabled: desktopIntegration.getAutostart() };
+  });
+  ipcMain.handle(IPC.setAutostart, (event, on) => (isTrustedSender(event) ? setAutostart(on === true) : null));
   ipcMain.on(IPC.showWindow, (event) => {
     if (isTrustedSender(event)) showMain();
   });
@@ -786,6 +959,27 @@ function watchDisplays() {
   screen.on('display-metrics-changed', replace);
 }
 
+/**
+ * GPU state for desktop.log. At `ready` the GPU process has not started yet and Chromium reports
+ * everything as software (that misled the 2.11 logs); the real state comes with the first
+ * `gpu-info-update`. To check by hand: `chrome://gpu` is not reachable in the app, but
+ * `app.getGPUInfo('complete')` and this line say the same (docs/ARQUITECTURA.md).
+ */
+function logGpuStatus() {
+  let logged = false;
+  const log = (when) => {
+    if (logged) return;
+    logged = true;
+    try {
+      console.log(`[desktop] GPU (${when}): ${JSON.stringify(app.getGPUFeatureStatus())}`);
+    } catch {
+      // not available on this platform/version
+    }
+  };
+  app.once('gpu-info-update', () => log('gpu-info-update'));
+  setTimeout(() => log('sin gpu-info-update en 15 s'), 15_000).unref();
+}
+
 // --- App lifecycle --------------------------------------------------------------------------
 
 if (isPrimaryInstance) {
@@ -811,12 +1005,13 @@ if (isPrimaryInstance) {
         packaged: app.isPackaged,
       })}`,
     );
-    try {
-      console.log(`[desktop] GPU: ${JSON.stringify(app.getGPUFeatureStatus())}`);
-    } catch {
-      // not available on this platform/version
-    }
+    logGpuStatus();
     app.setAppUserModelId('app.discord2.desktop');
+    try {
+      desktopIntegration.syncLinux();
+    } catch (err) {
+      console.warn(`[desktop] desktop integration: ${err && err.message ? err.message : err}`);
+    }
     Menu.setApplicationMenu(null);
     setupPermissions();
     setupIpc();

@@ -175,6 +175,9 @@ struct StartScreenShareParams {
     content_hint: Option<String>,
     #[serde(default)]
     preview_frames: Option<bool>,
+    /// Linux: show the portal dialog again instead of reusing the remembered screen.
+    #[serde(default)]
+    choose_source: bool,
 }
 
 impl StartScreenShareParams {
@@ -622,6 +625,9 @@ async fn execute_rpc(
         },
         "start_screen_share" => match parse_params::<StartScreenShareParams>(method, params) {
             Ok(p) => {
+                if p.choose_source {
+                    crate::capture::forget_screen_share_source();
+                }
                 let (cfg, audio_mode) = p.into_config();
                 client
                     .start_screen_share(cfg, audio_mode, share_epoch)

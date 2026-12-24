@@ -67,6 +67,13 @@ pub struct CaptureSourceInfo {
 
 /// Lists every display and window that the OS capture backend exposes.
 ///
+/// Linux: forgets the screen the portal remembered (`persist_mode`), so the next share shows the
+/// portal dialog again. No-op elsewhere (there the page's own picker chooses every time).
+pub fn forget_screen_share_source() {
+    #[cfg(target_os = "linux")]
+    linux::forget_restore_token();
+}
+
 /// On Linux/Wayland the xdg-desktop-portal usually hides individual targets
 /// (the user picks in the portal dialog instead), so an empty list is a
 /// valid, non-error result.

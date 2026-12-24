@@ -29,6 +29,17 @@ extraResources:
       - "Discord2CaptureIdentity.msix"
       - "register-capture-identity.ps1"
 asar: true
+# Electron fuses (flipped in the packaged binary; `npm start` is not affected). Another program of
+# the user cannot run our binary as a plain Node (ELECTRON_RUN_AS_NODE, --inspect) nor inject code
+# with NODE_OPTIONS, and the app only loads from its asar (integrity-checked on Windows).
+# enableCookieEncryption stays off: on Linux it depends on KWallet/libsecret and could log users
+# out or ask for the wallet password (docs/seguridad.md).
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
 electronLanguages:
   - es
   - en-US

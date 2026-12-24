@@ -64,13 +64,16 @@ test('normalizeServerUrl accepts only https origins', () => {
 test('desktop state round-trips through desktop-state.json and tolerates garbage', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'd2-state-'));
   try {
-    assert.deepEqual(loadDesktopState(dir), { serverUrl: null });
+    assert.deepEqual(loadDesktopState(dir), { serverUrl: null, window: null, zoom: 0 });
     assert.equal(saveDesktopState(dir, { serverUrl: 'https://disc2.duckdns.org:18178/' }), true);
-    assert.deepEqual(loadDesktopState(dir), { serverUrl: 'https://disc2.duckdns.org:18178' });
+    assert.deepEqual(loadDesktopState(dir), { serverUrl: 'https://disc2.duckdns.org:18178', window: null, zoom: 0 });
+    const win = { x: 10, y: 20, width: 1000, height: 700, maximized: true };
+    saveDesktopState(dir, { serverUrl: 'https://a.example', window: win, zoom: 1.5, junk: 1 });
+    assert.deepEqual(loadDesktopState(dir), { serverUrl: 'https://a.example', window: win, zoom: 1.5 });
     fs.writeFileSync(path.join(dir, 'desktop-state.json'), '{nope');
-    assert.deepEqual(loadDesktopState(dir), { serverUrl: null });
+    assert.deepEqual(loadDesktopState(dir), { serverUrl: null, window: null, zoom: 0 });
     fs.writeFileSync(path.join(dir, 'desktop-state.json'), JSON.stringify({ serverUrl: 'http://evil' }));
-    assert.deepEqual(loadDesktopState(dir), { serverUrl: null });
+    assert.deepEqual(loadDesktopState(dir), { serverUrl: null, window: null, zoom: 0 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

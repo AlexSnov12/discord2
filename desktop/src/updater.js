@@ -220,8 +220,11 @@ function createUpdater({
     // Turned on only after the downloaded installer passed our signature check.
     autoUpdater.autoInstallOnAppQuit = false;
     if (isLinuxAppImage()) {
-      // Our AppImage has no embedded blockmap: always download the whole file (no noisy fallback).
-      autoUpdater.disableDifferentialDownload = true;
+      // Differential download: the AppImage carries its blockmap (scripts/generar-latest-linux.js), so
+      // only changed blocks are fetched; an old AppImage without one (≤ 2.11) falls back to the whole
+      // file. The rebuilt file is checked against the signed sha512 like a full download.
+      // DISCORD2_UPDATE_FULL_DOWNLOAD=1 always downloads the whole file.
+      autoUpdater.disableDifferentialDownload = ['1', 'true'].includes(String(env.DISCORD2_UPDATE_FULL_DOWNLOAD || '').toLowerCase());
       // A running «Discord2-2.6.0.AppImage» is replaced by «Discord2-2.6.1.AppImage» (versioned
       // names follow the version); an unversioned «discord2.AppImage» keeps its name.
       autoUpdater.on('appimage-filename-updated', (file) => {

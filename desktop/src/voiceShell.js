@@ -5,6 +5,7 @@
  * `node --test`; main.js passes the real modules):
  *  - `createMentionBadge`: unread messages on the taskbar / dock icon.
  *  - `VoiceHotkeys`: global mute / deafen shortcuts, registered only while the page is in a call.
+ *  - `createKeepAwake`: keeps the display on while the page shows a stream or the cinema.
  */
 
 const { normalizeAccelerator } = require('./overlayPolicy');
@@ -127,4 +128,28 @@ class VoiceHotkeys {
   }
 }
 
-module.exports = { createMentionBadge, redDotBitmap, VoiceHotkeys, clampBadge, MAX_BADGE };
+/**
+ * Display kept on while the page watches a stream or the cinema (R8). Chromium only does it for
+ * video with its own audio, and LiveKit's screen shares are muted video (the audio is another
+ * track), so the monitor went to sleep mid-stream. `set(true|false)` is idempotent.
+ */
+function createKeepAwake({ powerSaveBlocker, log = () => undefined }) {
+  let id = null;
+  return {
+    set(on) {
+      if (on === true && id === null) {
+        id = powerSaveBlocker.start('prevent-display-sleep');
+        log('[desktop] display kept on (stream / cinema on screen)');
+      } else if (on !== true && id !== null) {
+        if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+        id = null;
+      }
+      return id !== null;
+    },
+    get active() {
+      return id !== null;
+    },
+  };
+}
+
+module.exports = { createMentionBadge, createKeepAwake, redDotBitmap, VoiceHotkeys, clampBadge, MAX_BADGE };

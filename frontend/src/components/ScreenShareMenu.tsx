@@ -88,6 +88,7 @@ export function ScreenShareMenu({
   onChange,
   onStart,
   onStop,
+  onChooseOther,
   suggestion = null,
 }: {
   sharing: boolean;
@@ -96,6 +97,11 @@ export function ScreenShareMenu({
   onChange: (next: ScreenShareSettings) => void;
   onStart: () => void;
   onStop: () => void;
+  /**
+   * Linux desktop app: the system remembers the screen shared last time and starts it without asking;
+   * this offers «Elegir otra pantalla» (shows the system dialog again).
+   */
+  onChooseOther?: () => void;
   /** Hardware-based ceiling (Steam Deck, screens under 1080p): shown as a short notice. */
   suggestion?: ScreenShareSuggestion | null;
 }) {
@@ -244,6 +250,18 @@ export function ScreenShareMenu({
           >
             Compartir
           </button>
+          {onChooseOther && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm screen-share-choose-other"
+              onClick={() => {
+                setOpen(false);
+                onChooseOther();
+              }}
+            >
+              Elegir otra pantalla
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -51,6 +51,10 @@
         </receiver>
 
         <receiver
+            android:name=".push.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false">
             <intent-filter>

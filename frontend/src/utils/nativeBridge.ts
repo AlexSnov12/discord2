@@ -68,6 +68,8 @@ export interface NativeScreenShareOptions {
   content_hint?: 'motion' | 'detail';
   /** Still preview frames over the bridge; not needed when the UI receives WebRTC video. */
   preview_frames?: boolean;
+  /** Linux: forget the screen the portal remembered and show its dialog again (engine 2.12+). */
+  choose_source?: boolean;
 }
 
 export interface NativeAudioSettings {
@@ -244,6 +246,13 @@ export interface DesktopShellApi {
   showWindow?: () => void;
   setVoiceHotkeys?: (hotkeys: { mute: string; deafen: string } | null) => Promise<unknown>;
   onVoiceHotkey?: (cb: (payload: unknown) => void) => () => void;
+  /** Shell 2.12+: keep the display on while a stream or the cinema is on screen (`screenWakeLock.ts`). */
+  setKeepAwake?: (on: boolean) => void;
+  /** Shell 2.12+: «Iniciar con el sistema» (`desktopShell.ts`). */
+  autostart?: {
+    get: () => Promise<unknown>;
+    set: (on: boolean) => Promise<unknown>;
+  };
 }
 
 /** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */
@@ -286,6 +295,10 @@ export function getDesktopApi(): DesktopShellApi | null {
 /** True when the UI runs inside the Discord 2 desktop app (Electron, or legacy Tauri). */
 export function isDesktopApp(): boolean {
   return getDesktopApi() !== null || getTauriInternals() !== null;
+}
+
+export function isLinuxDesktop(): boolean {
+  return getDesktopApi()?.platform === 'linux';
 }
 
 export function isWindowsDesktop(): boolean {

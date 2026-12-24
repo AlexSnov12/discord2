@@ -19,6 +19,7 @@ import { BrandSettingsPanel } from './BrandSettingsPanel.js';
 import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
 import { VoiceHotkeysSettings } from './VoiceHotkeysSettings.js';
+import { DesktopStartupSetting } from './DesktopStartupSetting.js';
 import { MicTestPanel } from './MicTestPanel.js';
 import { PasswordChangeForm } from './PasswordChangeForm.js';
 
@@ -376,6 +377,8 @@ export function ProfileSettingsModal({
 
             {/* Its own form (forms cannot nest); the profile actions stay last, tied by `form`. */}
             <PasswordChangeForm />
+
+            <DesktopStartupSetting />
 
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={onClose} disabled={saving}>

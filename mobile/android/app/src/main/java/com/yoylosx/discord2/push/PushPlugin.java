@@ -18,12 +18,47 @@ import android.content.pm.ApplicationInfo;
  * Puente JS ↔ avisos: la web pide al backend su tópico (`POST /api/push/devices`) y lo pasa aquí.
  * `Push.configure({server, topic})`, `Push.clear()`, `Push.status()`, `Push.requestBatteryExemption()` y el permiso
  * `notifications` con `Push.requestPermissions()`.
+ *
+ * Tocar un aviso (o «Unirme» en uno de «Llamar a todos») abre la app con el canal en el intent: el evento
+ * `open` ({channelId, join}) se lo pasa a la web, y se guarda hasta que la web se suscribe (arranque en frío).
+ * `Push.clearChannel({channelId})` borra los avisos de un canal cuando la web lo muestra.
  */
 @CapacitorPlugin(
     name = "Push",
     permissions = { @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }) }
 )
 public class PushPlugin extends Plugin {
+
+    @Override
+    public void load() {
+        if (getActivity() != null) deliverOpen(getActivity().getIntent());
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        deliverOpen(intent);
+    }
+
+    /** Pasa a la web el canal del aviso tocado, una sola vez (se quita del intent: recrear no lo repite). */
+    private void deliverOpen(Intent intent) {
+        if (intent == null || !intent.hasExtra(PushNotifications.EXTRA_CHANNEL_ID)) return;
+        int channelId = intent.getIntExtra(PushNotifications.EXTRA_CHANNEL_ID, -1);
+        boolean join = intent.getBooleanExtra(PushNotifications.EXTRA_JOIN, false);
+        intent.removeExtra(PushNotifications.EXTRA_CHANNEL_ID);
+        intent.removeExtra(PushNotifications.EXTRA_JOIN);
+        if (channelId <= 0) return;
+        JSObject data = new JSObject();
+        data.put("channelId", channelId);
+        data.put("join", join);
+        notifyListeners("open", data, true);
+    }
+
+    @PluginMethod
+    public void clearChannel(PluginCall call) {
+        Integer channelId = call.getInt("channelId");
+        if (channelId != null) PushNotifications.clearChannel(getContext(), channelId);
+        call.resolve();
+    }
 
     @PluginMethod
     public void configure(PluginCall call) {

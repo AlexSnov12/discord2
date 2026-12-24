@@ -44,6 +44,7 @@ import {
 import { AdaptiveGrid } from './AdaptiveGrid.js';
 import { ParticipantTile, type ParticipantCardModel } from './ParticipantTile.js';
 import { StreamFrame } from './StreamFrame.js';
+import { useScreenWakeLock } from '../utils/screenWakeLock.js';
 import {
   StreamReactionButton,
   StreamReactionOverlay,
@@ -119,6 +120,7 @@ import {
   getDesktopCaptureThumbnails,
   isCaptureSourceGone,
   isViewerParticipant,
+  isLinuxDesktop,
   isWindowsDesktop,
   NATIVE_ENGINE_OUTDATED_MESSAGE,
   nativeBridge,
@@ -501,6 +503,8 @@ export function TrackVideoTile({
   }, [entry.track]);
 
   const isScreen = entry.source === Track.Source.ScreenShare;
+  // Mirando la pantalla o la cámara de otro: que el monitor o el móvil no se apaguen.
+  useScreenWakeLock(!entry.isLocal && !isHiddenByFullscreen);
   // Pantallas remotas: capa completa en cuanto el mosaico es útil + lo recibido de verdad.
   const received = useScreenShareReception(
     entry.track,
@@ -1801,6 +1805,7 @@ export function VoiceStage({
   const startNativeScreenShare = async (
     source?: NativeCaptureSource,
     audioScope: ScreenShareAudioScope = shareSystemAudio ? 'system' : 'none',
+    chooseSource = false,
   ) => {
     const profile = getScreenShareProfile(screenQuality);
     const applicationAudio = audioScope === 'application';
@@ -1821,6 +1826,8 @@ export function VoiceStage({
         content_hint: resolveScreenContentHint(gameMode, screenQuality),
         // With a working viewer session the preview comes from the SFU.
         preview_frames: !viewerConnected,
+        // Linux: the portal remembers the last screen (no dialog); this asks it to show the dialog again.
+        ...(chooseSource ? { choose_source: true } : {}),
       });
       // Older engines ignore the application scope, but receive system audio = false.
       if (applicationAudio && result?.audio_active !== true) {
@@ -2732,6 +2739,9 @@ export function VoiceStage({
               onChange={updateShareSettings}
               onStart={() => void toggleScreenShare()}
               onStop={() => void toggleScreenShare()}
+              onChooseOther={
+                nativeMode && isLinuxDesktop() ? () => void startNativeScreenShare(undefined, undefined, true) : undefined
+              }
             />
             )}
 
