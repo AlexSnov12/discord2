@@ -88,7 +88,7 @@ import {
 } from '../utils/voiceConfig.js';
 import { playVoiceCue } from '../utils/soundEffects.js';
 import { feedback } from '../utils/feedback.js';
-import { DEFAULT_AUDIO_SETTINGS, browserNoiseSuppression, noiseAttenuationDb, type AudioSettings } from '../utils/audioSettings.js';
+import { DEFAULT_AUDIO_SETTINGS, browserNoiseSuppression, voiceCleanerOptions, type AudioSettings } from '../utils/audioSettings.js';
 import {
   MIC_PROCESSOR_NAMES,
   createMicProcessor,
@@ -742,7 +742,7 @@ type MicTrack = {
 async function syncMicProcessor(track: MicTrack | undefined, settings: AudioSettings): Promise<void> {
   if (!track?.setProcessor) return;
   const rnnoise = settings.rnnoiseEnabled && !settings.stereoMusicMode;
-  const cleaner = { attenuationDb: noiseAttenuationDb(settings), gate: settings.voiceGate };
+  const cleaner = voiceCleanerOptions(settings);
   const current = track.getProcessor?.();
   if (!micNeedsProcessor(rnnoise)) {
     if (current && track.stopProcessor) await track.stopProcessor().catch(() => undefined);

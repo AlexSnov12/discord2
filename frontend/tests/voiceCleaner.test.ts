@@ -89,6 +89,46 @@ describe('VoiceCleaner', () => {
     expect(rms(gated, v0, v1)).toBeGreaterThan(rms(open, v0, v1) * 0.7);
   });
 
+  it('gate: a loud click with no speech probability does not open it (A4)', () => {
+    // 1 s of voice, then a pause with a click as loud as the voice every 150 ms (probability 0.05).
+    let frame = 0;
+    const den: FrameDenoiser = (f) => {
+      const i = frame++;
+      if (i < 100) return 1;
+      const click = i % 15 === 0;
+      if (!click) for (let k = 0; k < f.length; k++) f[k]! *= 0.01;
+      return click ? 0.05 : 0;
+    };
+    const x = new Float32Array(3 * RATE);
+    x.set(tone(1, 0.2), 0);
+    x.set(noise(2, 0.3), RATE);
+    const y = run(new VoiceCleaner(den, { attenuationDb: Infinity, gate: true }), x);
+    frame = 0;
+    const open = run(new VoiceCleaner(den, { attenuationDb: Infinity, gate: false }), x);
+    // Well after the voice: the clicks stay down instead of opening the gate for 200 ms each.
+    const a = Math.round(1.8 * RATE), z = Math.round(2.9 * RATE);
+    expect(20 * Math.log10(rms(y, a, z) / rms(open, a, z))).toBeLessThan(-10);
+  });
+
+  it('«Sitio con gente»: a voice 18 dB under yours does not hold the gate open', () => {
+    // Your voice for 1 s, then someone else talking 18 dB quieter (speech probability 1).
+    const den: FrameDenoiser = () => 1;
+    const x = new Float32Array(3 * RATE);
+    x.set(tone(1, 0.2), 0);
+    x.set(tone(2, 0.2 * 10 ** (-18 / 20)), RATE);
+    const a = Math.round(2.2 * RATE), z = Math.round(2.9 * RATE);
+    const normal = run(new VoiceCleaner(den, { attenuationDb: Infinity, gate: true }), x);
+    expect(rms(normal, a, z)).toBeCloseTo(rms(x, a, z), 2);
+    const crowded = run(new VoiceCleaner(den, { attenuationDb: Infinity, gate: true, crowded: true }), x);
+    expect(20 * Math.log10(rms(crowded, a, z) / rms(x, a, z))).toBeLessThan(-20);
+    // Switching it off live opens it again.
+    const c = new VoiceCleaner(den, { attenuationDb: Infinity, gate: true, crowded: true });
+    run(c, x);
+    c.setOptions({ crowded: false });
+    const back = run(c, x.subarray(RATE));
+    expect(rms(back, RATE, 2 * RATE - 1000)).toBeGreaterThan(rms(x, 2 * RATE, 3 * RATE - 1000) * 0.9);
+  });
+
   it('options change live', () => {
     const c = new VoiceCleaner(silencer, { attenuationDb: 18, gate: false });
     const x = noise(0.5, 0.1);

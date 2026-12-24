@@ -475,7 +475,7 @@ export function ProfileSettingsModal({
                   }
                 >
                   <option value="deepfilter">DeepFilterNet3: más limpio, +30 ms de retardo</option>
-                  <option value="rnnoise">RNNoise: ligero, para equipos lentos</option>
+                  <option value="rnnoise">RNNoise: baja latencia (unos 20 ms menos) y ligero; limpia algo menos</option>
                 </select>
               </label>
             )}
@@ -511,6 +511,28 @@ export function ProfileSettingsModal({
                   disabled={!draftAudio.rnnoiseEnabled || draftAudio.stereoMusicMode}
                   onChange={(e) =>
                     setDraftAudio((prev) => ({ ...prev, voiceGate: e.target.checked }))
+                  }
+                />
+              </label>
+            )}
+
+            {!nativeAudio && (
+              <label className="settings-toggle-row">
+                <div>
+                  <strong>Sitio con gente</strong>
+                  <small>
+                    Puerta más estricta: solo se abre con una voz casi tan fuerte como la tuya. Úsalo con gente
+                    hablando o la tele cerca; puede comerse el principio de alguna frase dicha en voz baja
+                  </small>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="ui-switch"
+                  checked={draftAudio.voiceGateCrowded}
+                  disabled={!draftAudio.rnnoiseEnabled || !draftAudio.voiceGate || draftAudio.stereoMusicMode}
+                  onChange={(e) =>
+                    setDraftAudio((prev) => ({ ...prev, voiceGateCrowded: e.target.checked }))
                   }
                 />
               </label>
