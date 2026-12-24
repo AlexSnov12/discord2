@@ -120,6 +120,7 @@ import {
   getDesktopCaptureThumbnails,
   isCaptureSourceGone,
   isViewerParticipant,
+  isLinuxDesktop,
   isWindowsDesktop,
   NATIVE_ENGINE_OUTDATED_MESSAGE,
   nativeBridge,
@@ -1804,6 +1805,7 @@ export function VoiceStage({
   const startNativeScreenShare = async (
     source?: NativeCaptureSource,
     audioScope: ScreenShareAudioScope = shareSystemAudio ? 'system' : 'none',
+    chooseSource = false,
   ) => {
     const profile = getScreenShareProfile(screenQuality);
     const applicationAudio = audioScope === 'application';
@@ -1824,6 +1826,8 @@ export function VoiceStage({
         content_hint: resolveScreenContentHint(gameMode, screenQuality),
         // With a working viewer session the preview comes from the SFU.
         preview_frames: !viewerConnected,
+        // Linux: the portal remembers the last screen (no dialog); this asks it to show the dialog again.
+        ...(chooseSource ? { choose_source: true } : {}),
       });
       // Older engines ignore the application scope, but receive system audio = false.
       if (applicationAudio && result?.audio_active !== true) {
@@ -2735,6 +2739,9 @@ export function VoiceStage({
               onChange={updateShareSettings}
               onStart={() => void toggleScreenShare()}
               onStop={() => void toggleScreenShare()}
+              onChooseOther={
+                nativeMode && isLinuxDesktop() ? () => void startNativeScreenShare(undefined, undefined, true) : undefined
+              }
             />
             )}
 

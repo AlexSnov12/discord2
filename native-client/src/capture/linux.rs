@@ -77,6 +77,10 @@ const LOOP_TICK: Duration = Duration::from_millis(50);
 const SOURCE_TYPES_ALL: u32 = 1 | 2 | 4;
 const CURSOR_MODE_HIDDEN: u32 = 1;
 const CURSOR_MODE_EMBEDDED: u32 = 2;
+/// `persist_mode` 2 = keep the permission until revoked (ScreenCast portal v4+): the next share
+/// reuses the same screen without the dialog, with the `restore_token` that `Start` returns.
+const PERSIST_MODE_PERSISTENT: u32 = 2;
+const PERSIST_MIN_PORTAL_VERSION: u32 = 4;
 
 static TOKEN_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -276,6 +280,14 @@ impl Portal {
         let token = Self::new_token();
         let mut opts = Self::base_options(&token);
 
+        if let Some(token) = portal_restore_token(self.get_u32_property("version")) {
+            opts.insert("persist_mode".into(), Variant(Box::new(PERSIST_MODE_PERSISTENT)));
+            if !token.is_empty() {
+                info!("Screen-cast portal: reusing the last source (restore token)");
+                opts.insert("restore_token".into(), Variant(Box::new(token)));
+            }
+        }
+
         let types = self
             .get_u32_property("AvailableSourceTypes")
             .map(|t| t & SOURCE_TYPES_ALL)
@@ -303,6 +315,10 @@ impl Portal {
             .method_call(SCREENCAST_IFACE, "Start", (session.clone(), "", opts))
             .map_err(|e| anyhow!("Portal Start failed: {e}"))?;
         let results = self.wait_response(&request, "Start", deadline, running)?;
+        // Single-use: the portal hands a new token on every Start (only with persist_mode).
+        if let Some(token) = results.get("restore_token").and_then(|v| v.0.as_str()) {
+            restore_token_store::save(token);
+        }
         results
             .get("streams")
             .and_then(first_stream_node_id)
@@ -328,6 +344,86 @@ impl Portal {
         let res: Result<(), _> = self.proxy(session).method_call(SESSION_IFACE, "Close", ());
         if let Err(e) = res {
             debug!(error = %e, "Closing screen-cast portal session failed (already closed?)");
+        }
+    }
+}
+
+/// Token to send with `SelectSources` (`Some("")` = ask to persist but nothing saved yet), or
+/// `None` when the portal is too old or `DISCORD2_PORTAL_PERSIST=0` turns it off.
+fn portal_restore_token(portal_version: Option<u32>) -> Option<String> {
+    if !restore_token_store::enabled() || portal_version.unwrap_or(0) < PERSIST_MIN_PORTAL_VERSION {
+        return None;
+    }
+    Some(restore_token_store::load().unwrap_or_default())
+}
+
+/// Forgets the saved portal source: the next share shows the portal dialog again («Elegir otra»).
+pub(super) fn forget_restore_token() {
+    restore_token_store::forget();
+}
+
+/// The ScreenCast `restore_token`, kept in `$XDG_STATE_HOME/discord2/screencast-restore-token`
+/// (mode 600). It only lets this app skip the dialog for the source the user already chose; the
+/// grant can be revoked in the desktop's settings (KDE: Permisos de aplicaciones).
+mod restore_token_store {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::PathBuf;
+    use tracing::{debug, warn};
+
+    const FILE_NAME: &str = "screencast-restore-token";
+    const MAX_LEN: usize = 512;
+
+    pub(super) fn enabled() -> bool {
+        !matches!(
+            std::env::var("DISCORD2_PORTAL_PERSIST").unwrap_or_default().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no"
+        )
+    }
+
+    fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_STATE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))?;
+        Some(base.join("discord2").join(FILE_NAME))
+    }
+
+    /// A token is an opaque printable string; anything else in the file is ignored.
+    pub(super) fn valid(token: &str) -> bool {
+        !token.is_empty() && token.len() <= MAX_LEN && token.chars().all(|c| c.is_ascii_graphic())
+    }
+
+    pub(super) fn load() -> Option<String> {
+        let token = fs::read_to_string(path()?).ok()?.trim().to_string();
+        valid(&token).then_some(token)
+    }
+
+    pub(super) fn save(token: &str) {
+        if !enabled() || !valid(token) {
+            return;
+        }
+        let Some(path) = path() else { return };
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("tmp");
+            let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+            f.write_all(token.as_bytes())?;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            fs::rename(&tmp, &path)
+        };
+        match write() {
+            Ok(()) => debug!("Screen-cast restore token saved"),
+            Err(e) => warn!(error = %e, "Could not save the screen-cast restore token"),
+        }
+    }
+
+    pub(super) fn forget() {
+        if let Some(path) = path() {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -1315,6 +1411,17 @@ fn log_capture_stats(data: &mut StreamData, now: Instant) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restore_token_validation_and_old_portals() {
+        use super::restore_token_store::valid;
+        assert!(valid("8f3a-token_ABC"));
+        assert!(!valid(""));
+        assert!(!valid("with space"));
+        assert!(!valid(&"x".repeat(600)));
+        assert_eq!(super::portal_restore_token(Some(3)), None);
+        assert_eq!(super::portal_restore_token(None), None);
+    }
+
     use super::*;
 
     #[test]

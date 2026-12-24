@@ -106,4 +106,29 @@ describe('etiquetas de calidad', () => {
     expect(labels['1080p60']).toBe('1080p 60fps (8 Mbps)');
     expect(labels['1080p60hq']).toBe('1080p 60fps (12 Mbps) · alta, 1 espectador');
   });
+
+  it('«Elegir otra pantalla» only when the shell offers it (Linux portal remembers the screen)', () => {
+    const settings = loadScreenShareSettings();
+    const onChooseOther = vi.fn();
+    const onStart = vi.fn();
+    const { rerender } = render(
+      <ScreenShareMenu sharing={false} settings={settings} onChange={vi.fn()} onStart={onStart} onStop={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /compartir pantalla/i }));
+    expect(screen.queryByRole('button', { name: 'Elegir otra pantalla' })).not.toBeInTheDocument();
+    rerender(
+      <ScreenShareMenu
+        sharing={false}
+        settings={settings}
+        onChange={vi.fn()}
+        onStart={onStart}
+        onStop={vi.fn()}
+        onChooseOther={onChooseOther}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Elegir otra pantalla' }));
+    expect(onChooseOther).toHaveBeenCalledTimes(1);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
 });
