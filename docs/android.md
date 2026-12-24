@@ -47,6 +47,7 @@ En el móvil conviene quitar la optimización de batería para la app (la app lo
 Igual que la app de escritorio: la app lee `<servidor>/download/latest-android.yml` como mucho cada 6 h y, si hay
 una versión más nueva **con firma válida**, ofrece «Actualizar / Ahora no». Descarga el APK del mismo servidor,
 comprueba su sha512, y lo instala con `PackageInstaller` (la primera vez Android pide permitir «instalar apps»).
+Durante una llamada no consulta ni ofrece nada (instalar cierra la app y cortaría la voz): lo hace al volver después.
 
 - El feed tiene `version`, `path`, `sha512`, `size` y `discord2Signature`: la misma firma Ed25519 que escritorio
   (`discord2-update-v1\n<versión>\n<sha512>\n`, claves de `desktop/src/updateKeys.js`, ver

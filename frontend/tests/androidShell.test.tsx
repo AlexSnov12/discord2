@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import {
   focusLost,
   handleAndroidBack,
   installAndroidBackButton,
   isAndroidShell,
   useAndroidCallService,
+  useAndroidAudioRoutes,
+  setAndroidCallMuted,
   registerAndroidPush,
   unregisterAndroidPush,
   clearAndroidPush,
@@ -261,5 +263,54 @@ describe('avisos push (Android)', () => {
     clearAndroidPush();
     await flush();
     expect(push.clear).toHaveBeenCalled();
+  });
+});
+
+describe('Android: mute in the notification and audio output (A6/A7)', () => {
+  it('the notification button reaches the web, and the web state reaches the notification', async () => {
+    const { call, fire } = installFakeShell();
+    const setMuted = vi.fn(async () => undefined);
+    Object.assign(call, { setMuted });
+    const onToggleMute = vi.fn();
+    render(<Stage channelName="General" onHangup={vi.fn()} onToggleMute={onToggleMute} onFocusLost={vi.fn()} onFocusRegained={vi.fn()} />);
+    await flush();
+    fire('muteToggle');
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    setAndroidCallMuted(true);
+    expect(setMuted).toHaveBeenCalledWith({ muted: true });
+  });
+
+  it('lists the outputs, asks for Bluetooth once when a headset shows up and switches', async () => {
+    const { call, fire } = installFakeShell();
+    const routes = vi.fn(async () => ({ routes: ['earpiece', 'speaker'], current: 'speaker', bluetoothPermission: 'prompt' }));
+    const requestBluetooth = vi.fn(async () => ({ routes: ['speaker', 'earpiece', 'bluetooth'], current: 'bluetooth', bluetoothPermission: 'granted' }));
+    const setRoute = vi.fn(async ({ route }: { route: string }) => ({ routes: ['speaker', 'earpiece'], current: route, bluetoothPermission: 'granted' }));
+    Object.assign(call, { routes, requestBluetooth, setRoute });
+    let latest: ReturnType<typeof useAndroidAudioRoutes> | null = null;
+    function Routes() {
+      latest = useAndroidAudioRoutes(true);
+      return null;
+    }
+    render(<Routes />);
+    await act(async () => flush());
+    expect(latest!.routes).toEqual(['speaker', 'earpiece']);
+    expect(requestBluetooth).not.toHaveBeenCalled();
+    await act(async () => {
+      fire('routes', { routes: ['speaker', 'bluetooth'], current: 'speaker', bluetoothPermission: 'prompt' });
+      await flush();
+    });
+    expect(requestBluetooth).toHaveBeenCalledTimes(1);
+    expect(latest!.current).toBe('bluetooth');
+    await act(async () => {
+      fire('routes', { routes: ['speaker', 'bluetooth'], current: 'speaker', bluetoothPermission: 'prompt' });
+      await flush();
+    });
+    expect(requestBluetooth).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      latest!.select('earpiece');
+      await flush();
+    });
+    expect(setRoute).toHaveBeenCalledWith({ route: 'earpiece' });
+    expect(latest!.current).toBe('earpiece');
   });
 });

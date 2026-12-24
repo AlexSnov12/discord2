@@ -18,6 +18,8 @@ import {
   Mic,
   MicOff,
   Headphones,
+  Bluetooth,
+  Ear,
   HeadphoneOff,
   Video,
   VideoOff,
@@ -129,7 +131,20 @@ import {
   type NativeParticipant,
 } from '../utils/nativeBridge.js';
 import { useAppWindowVisible } from '../utils/windowVisibility.js';
-import { isAndroidShell, useAndroidCallService } from '../utils/androidShell.js';
+import {
+  isAndroidShell,
+  setAndroidCallMuted,
+  useAndroidAudioRoutes,
+  useAndroidCallService,
+  type AndroidAudioRoute,
+} from '../utils/androidShell.js';
+
+const ROUTE_LABEL: Record<AndroidAudioRoute, string> = {
+  speaker: 'Altavoz',
+  earpiece: 'Auricular',
+  wired: 'Con cable',
+  bluetooth: 'Bluetooth',
+};
 import { shouldAutoReconnect, useVoiceReconnect } from '../utils/useVoiceReconnect.js';
 import { createMutedMicReader, useMutedSpeechWarning } from '../utils/mutedSpeech.js';
 import {
@@ -1719,6 +1734,7 @@ export function VoiceStage({
   const refreshCallService = useAndroidCallService({
     channelName: channel.name,
     onHangup: onLeave,
+    onToggleMute: () => void toggleMic(),
     onFocusLost: () => {
       if (focusMutedRef.current || deafened) return;
       focusMutedRef.current = { micWasOn: micEnabled };
@@ -1743,6 +1759,13 @@ export function VoiceStage({
         : createMutedMicReader(audioSettingsRef.current.inputDeviceId || undefined),
     othersTalking,
   );
+
+  // App Android: the call notification shows «Silenciar» or «Activar micro» as the web has it (A7), and the
+  // output can be switched between speaker, earpiece, wired and Bluetooth (A6).
+  useEffect(() => {
+    if (androidApp) setAndroidCallMuted(!micEnabled);
+  }, [androidApp, micEnabled]);
+  const audioRoutes = useAndroidAudioRoutes(androidApp && connState === ConnectionState.Connected);
 
   // Desktop: global mute / deafen shortcuts while connected (B5; set in Ajustes › Audio).
   const voiceTogglesRef = useRef({ toggleMic, toggleDeafen });
@@ -2659,6 +2682,31 @@ export function VoiceStage({
               {deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
               <span>{deafened ? 'Quitar ensordecido' : 'Ensordecer'}</span>
             </button>
+
+            {androidApp && audioRoutes.routes.length > 1 && (
+              <button
+                type="button"
+                className="control-btn"
+                onClick={() => {
+                  const list = audioRoutes.routes;
+                  const at = audioRoutes.current ? list.indexOf(audioRoutes.current) : -1;
+                  audioRoutes.select(list[(at + 1) % list.length]!);
+                }}
+                aria-label={`Cambiar salida de audio (ahora: ${ROUTE_LABEL[audioRoutes.current ?? 'speaker']})`}
+                title={`Salida: ${ROUTE_LABEL[audioRoutes.current ?? 'speaker']}. Toca para cambiar`}
+              >
+                {audioRoutes.current === 'bluetooth' ? (
+                  <Bluetooth size={18} />
+                ) : audioRoutes.current === 'earpiece' ? (
+                  <Ear size={18} />
+                ) : audioRoutes.current === 'wired' ? (
+                  <Headphones size={18} />
+                ) : (
+                  <Volume2 size={18} />
+                )}
+                <span>{ROUTE_LABEL[audioRoutes.current ?? 'speaker']}</span>
+              </button>
+            )}
 
             {/* La app Android solo recibe vídeo: enviar cámara o pantalla no está en la v1 (plan Android §1). */}
             {!androidApp && (

@@ -34,6 +34,8 @@ public class CallService extends Service {
 
     public static final String ACTION_START = "com.yoylosx.discord2.call.START";
     public static final String ACTION_HANGUP = "com.yoylosx.discord2.call.HANGUP";
+    /** «Silenciar» / «Activar micro» de la notificación: lo decide la web, que luego confirma con setMuted. */
+    public static final String ACTION_TOGGLE_MUTE = "com.yoylosx.discord2.call.TOGGLE_MUTE";
     /**
      * Parar va por la misma cola de intents que arrancar: si se parara con stopService() justo después de
      * startForegroundService(), el servicio moriría antes de llamar a startForeground() y Android cerraría la app
@@ -51,6 +53,10 @@ public class CallService extends Service {
         void onAudioFocusChange(String state);
 
         void onHangupRequested();
+
+        void onMuteToggleRequested();
+
+        void onRoutesChanged();
     }
 
     private static volatile Listener listener;
@@ -63,6 +69,12 @@ public class CallService extends Service {
     private int previousMode = AudioManager.MODE_NORMAL;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private CallAudio callAudio;
+    private String title = "En la sala";
+    private String text = "Voz activa";
+    /** Estado del micro según la web (la notificación lo refleja; nunca lo cambia por su cuenta). */
+    private static volatile boolean micMuted;
+    private static volatile CallService instance;
 
     public static void setListener(Listener l) {
         listener = l;
@@ -70,6 +82,19 @@ public class CallService extends Service {
 
     public static boolean isRunning() {
         return running;
+    }
+
+    /** La web cambió el silencio del micro: la notificación muestra el botón contrario. */
+    public static void setMuted(boolean muted) {
+        micMuted = muted;
+        CallService s = instance;
+        if (s != null && running) s.refreshNotification();
+    }
+
+    /** Salida de audio de la llamada en curso, o null sin llamada. */
+    static CallAudio audio() {
+        CallService s = instance;
+        return s != null && running ? s.callAudio : null;
     }
 
     /**
@@ -102,16 +127,22 @@ public class CallService extends Service {
             stopNow(startId);
             return START_NOT_STICKY;
         }
+        if (ACTION_TOGGLE_MUTE.equals(action)) {
+            Listener l = listener;
+            if (l != null) l.onMuteToggleRequested();
+            return START_NOT_STICKY;
+        }
         if (ACTION_HANGUP.equals(action)) {
             Listener l = listener;
             if (l != null) l.onHangupRequested();
             stopNow(startId);
             return START_NOT_STICKY;
         }
-        String title = intent != null && intent.getStringExtra(EXTRA_TITLE) != null ? intent.getStringExtra(EXTRA_TITLE) : "En la sala";
-        String text = intent != null && intent.getStringExtra(EXTRA_TEXT) != null ? intent.getStringExtra(EXTRA_TEXT) : "Voz activa";
+        if (intent != null && intent.getStringExtra(EXTRA_TITLE) != null) title = intent.getStringExtra(EXTRA_TITLE);
+        if (intent != null && intent.getStringExtra(EXTRA_TEXT) != null) text = intent.getStringExtra(EXTRA_TEXT);
+        instance = this;
 
-        Notification notification = buildNotification(title, text);
+        Notification notification = buildNotification();
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(hasMicPermission()));
         } catch (SecurityException e) {
@@ -144,7 +175,16 @@ public class CallService extends Service {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private Notification buildNotification(String title, String text) {
+    private void refreshNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        try {
+            nm.notify(NOTIFICATION_ID, buildNotification());
+        } catch (SecurityException e) {
+            // Sin permiso de notificaciones: el servicio sigue igual.
+        }
+    }
+
+    private Notification buildNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Llamada en curso", NotificationManager.IMPORTANCE_LOW);
@@ -155,13 +195,18 @@ public class CallService extends Service {
         PendingIntent openPi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         Intent hangup = new Intent(this, CallService.class).setAction(ACTION_HANGUP);
         PendingIntent hangupPi = PendingIntent.getService(this, 1, hangup, PendingIntent.FLAG_IMMUTABLE);
+        Intent mute = new Intent(this, CallService.class).setAction(ACTION_TOGGLE_MUTE);
+        PendingIntent mutePi = PendingIntent.getService(this, 2, mute, PendingIntent.FLAG_IMMUTABLE);
+        // Dos acciones como mucho (también caben en una notificación CallStyle si algún día se usa).
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(micMuted ? "Micro silenciado" : text)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(openPi)
+            .addAction(0, micMuted ? "Activar micro" : "Silenciar", mutePi)
             .addAction(0, "Colgar", hangupPi)
             .build();
     }
@@ -191,6 +236,10 @@ public class CallService extends Service {
             .setOnAudioFocusChangeListener(this::onFocusChange)
             .build();
         int result = audioManager.requestAudioFocus(focusRequest);
+        callAudio = new CallAudio(this, audioManager, () -> {
+            Listener l = listener;
+            if (l != null) l.onRoutesChanged();
+        });
         notifyFocus(result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? "gain" : "denied");
     }
 
@@ -277,6 +326,12 @@ public class CallService extends Service {
     public void onDestroy() {
         running = false;
         starting = false;
+        micMuted = false;
+        if (instance == this) instance = null;
+        if (callAudio != null) {
+            callAudio.release();
+            callAudio = null;
+        }
         if (audioManager != null) {
             if (focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
             audioManager.setMode(previousMode);
