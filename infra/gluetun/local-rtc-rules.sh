@@ -1,5 +1,6 @@
 #!/bin/sh
-# Genera /iptables/post-rules.txt (gluetun lo aplica cada vez que monta su firewall) y arranca gluetun.
+# Genera /iptables/post-rules.txt (gluetun lo aplica cada vez que monta su firewall) y arranca gluetun
+# (a través de infra/gluetun/control-auth.sh, que antes escribe la autenticación de su servidor de control).
 #
 # LiveKit solo escucha su puerto RTC en la IP de tun0 (infra/livekit/livekit.yaml), así que lo que
 # entra por eth0 (el puerto que Docker publica en 127.0.0.1 del host) no tiene socket que lo reciba.
@@ -26,4 +27,8 @@ else
   echo "local-rtc-rules: desactivado (puerto='$port' ip='$tun_ip')"
 fi
 
+# control-auth.sh termina arrancando gluetun; sin él montado (compose antiguo), se arranca directamente.
+if [ -f /control-auth.sh ]; then
+  exec /bin/sh /control-auth.sh "$@"
+fi
 exec /gluetun-entrypoint "$@"

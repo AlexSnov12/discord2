@@ -21,6 +21,9 @@
 # reiniciarse (corte de red, fallo de su comprobación) y cambiar de IP; LiveKit solo la detecta al
 # arrancar, así que seguiría anunciando la vieja y las llamadas no conectarían («could not establish
 # pc connection»). Si cambia, reinicia solo LiveKit.
+#
+# Y, si se configura, mantiene a gluetun en un servidor AirVPN preferido con respaldo
+# (infra/vigilante/servidor-preferido.sh).
 set -u
 
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [vigilante] $*"; }
@@ -108,6 +111,7 @@ watch_vpn_ip() {
   announced=""
   announced_for=""
   last_restart=0
+  last_target=""
   while true; do
     sleep 60
     lk="$(service_id livekit)"
@@ -122,12 +126,14 @@ watch_vpn_ip() {
       [ -n "${announced}" ] || announced="${current}"
     fi
     [ "${current}" = "${announced}" ] && continue
-    # Como mucho un reinicio cada 10 min, por si LiveKit sigue anunciando otra IP tras reiniciarlo.
+    # Como mucho un reinicio cada 10 min por la misma IP, por si LiveKit sigue anunciando otra tras
+    # reiniciarlo. Una IP nueva (otro cambio de servidor) sí reinicia enseguida.
     now="$(date +%s)"
-    if [ $((now - last_restart)) -lt 600 ]; then
+    if [ "${current}" = "${last_target}" ] && [ $((now - last_restart)) -lt 600 ]; then
       continue
     fi
     last_restart="${now}"
+    last_target="${current}"
     log "la IP de la VPN cambió (${announced} -> ${current}): reiniciando LiveKit para que anuncie la nueva"
     if docker restart "${lk}" >/dev/null 2>&1; then
       announced=""
@@ -141,6 +147,10 @@ watch_vpn_ip() {
 log "vigilando gluetun del proyecto ${PROJECT}"
 revive_with_retries &
 watch_vpn_ip &
+if [ -f /servidor-preferido.sh ]; then
+  . /servidor-preferido.sh
+  vigilar_servidor_preferido &
+fi
 
 while true; do
   docker events \

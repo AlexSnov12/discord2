@@ -61,4 +61,5 @@ npm --prefix backend test
 npm --prefix frontend test -- --run && npm --prefix frontend run build
 npm --prefix desktop test
 bash scripts/tests/autoalojado.test.sh
+sh scripts/tests/vigilante-preferido.test.sh
 ```

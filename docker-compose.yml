@@ -55,10 +55,15 @@ services:
       # Destinos de la LAN que los contenedores de esta red pueden alcanzar fuera de la VPN
       # (p. ej. 192.168.1.50/32 para Jellyfin). Vacío = ninguno, como hasta ahora.
       - FIREWALL_OUTBOUND_SUBNETS=${JELLYFIN_OUTBOUND_SUBNET:-}
+      # Servidor de control (:8000): cerrado salvo, con GLUETUN_CONTROL_API_KEY, las rutas que usa el
+      # vigilante para el servidor preferido (infra/gluetun/control-auth.sh escribe este archivo al arrancar).
+      - GLUETUN_CONTROL_API_KEY=${GLUETUN_CONTROL_API_KEY:-}
+      - HTTP_CONTROL_SERVER_AUTH_CONFIG_FILEPATH=/tmp/gluetun-control/config.toml
       - TZ=${TZ:-UTC}
     volumes:
       - gluetun_data:/gluetun
       - ./infra/gluetun/local-rtc-rules.sh:/local-rtc-rules.sh:ro
+      - ./infra/gluetun/control-auth.sh:/control-auth.sh:ro
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 15s
@@ -305,9 +310,23 @@ services:
     entrypoint: ["/bin/sh", "/vigilante.sh"]
     environment:
       - COMPOSE_PROJECT=${COMPOSE_PROJECT_NAME:-}
+      # Servidor AirVPN preferido con respaldo (infra/vigilante/servidor-preferido.sh). Vacío = desactivado.
+      - VPN_SERVIDOR_PREFERIDO=${VPN_SERVIDOR_PREFERIDO:-}
+      - VPN_SERVIDORES_RESPALDO=${VPN_SERVIDORES_RESPALDO:-}
+      - SERVER_NAMES=${SERVER_NAMES:-}
+      - VPN_RESPALDO_TRAS=${VPN_RESPALDO_TRAS:-180}
+      - VPN_PREFERIDO_COMPROBAR_CADA=${VPN_PREFERIDO_COMPROBAR_CADA:-300}
+      - VPN_PREFERIDO_ESPERA_MINIMA=${VPN_PREFERIDO_ESPERA_MINIMA:-1800}
+      - VPN_PREFERIDO_CONFIRMACIONES=${VPN_PREFERIDO_CONFIRMACIONES:-2}
+      - GLUETUN_CONTROL_API_KEY=${GLUETUN_CONTROL_API_KEY:-}
+      # Avisos de cada cambio de servidor (opcional): tema de ntfy y archivo con el token, dentro del contenedor.
+      # El vigilante no tiene red: para avisar hay que darle una que llegue a ntfy (ver docs/ARQUITECTURA.md).
+      - VIGILANTE_NTFY_URL=${VIGILANTE_NTFY_URL:-}
+      - VIGILANTE_NTFY_TOKEN_FILE=${VIGILANTE_NTFY_TOKEN_FILE:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./infra/vigilante/vigilante.sh:/vigilante.sh:ro
+      - ./infra/vigilante/servidor-preferido.sh:/servidor-preferido.sh:ro
 
 volumes:
   gluetun_data:
