@@ -51,8 +51,15 @@ Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`
      montada la imagen mientras alguien tenga abierta su tubería «keepalive» (el fd 3 de la app),
      y sin cerrarla la app nueva dejaba montada la vieja (y su proceso FUSE) hasta salir.
      «Más tarde» la instala al cerrar la app, sin reabrirla.
-   - Sin descargas diferenciales (nuestra AppImage no lleva blockmap): siempre baja el archivo
-     entero (~140 MB).
+   - Descarga diferencial (2.12+): `scripts/generar-latest-linux.js` incrusta al final de la AppImage su
+     blockmap (el mismo formato que el objetivo AppImage de electron-builder: mapa comprimido + 4 bytes con su
+     tamaño) y anota `blockMapSize` en `latest-linux.yml`, antes de calcular el sha512 que se firma.
+     electron-updater compara el mapa de la AppImage que corre con el de la nueva y pide por rangos HTTP solo
+     los bloques que cambian; el archivo reconstruido pasa la misma comprobación de sha512 y firma. Desde una
+     AppImage sin mapa (≤ 2.11) o si algo falla, baja el archivo entero (~140 MB). `DISCORD2_APPIMAGE_BLOCKMAP=0`
+     al empaquetar o `DISCORD2_UPDATE_FULL_DOWNLOAD=1` en la app lo desactivan. Cuánto se ahorra de verdad
+     depende de cuántos bloques del squashfs cambian entre versiones: medirlo en la primera actualización
+     (el log de la app dice cuánto bajó).
 
 ## Dónde vive la clave
 

@@ -94,14 +94,14 @@ function linuxUpdater({ env = { APPIMAGE: '/home/u/Aplicaciones/discord2.AppImag
 
 // --- Updater logic ---------------------------------------------------------------------------
 
-test('Linux AppImage: uses the configured server feed and downloads the whole file', async () => {
+test('Linux AppImage: uses the configured server feed and downloads differentially', async () => {
   const { autoUpdater, updater } = linuxUpdater();
   updater.setServer({ configuredOrigin: SERVER, visitedOrigin: SERVER });
   assert.deepEqual(autoUpdater.feedConfigs, [{ provider: 'generic', url: `${SERVER}/download` }]);
   assert.equal(autoUpdater.checkCount, 1);
   assert.equal(autoUpdater.autoDownload, true);
   assert.equal(autoUpdater.autoInstallOnAppQuit, false);
-  assert.equal(autoUpdater.disableDifferentialDownload, true);
+  assert.equal(autoUpdater.disableDifferentialDownload, false);
   // A redirect never moves the feed on Linux either.
   updater.setServer({ configuredOrigin: SERVER, visitedOrigin: 'https://evil.example' });
   assert.equal(autoUpdater.feedConfigs.length, 1);
@@ -289,7 +289,7 @@ test('latest-linux.yml has the electron-updater format and refuses wrong names',
   assert.throws(() => appImageName('2.6'));
   assert.throws(() => appImageName('2.6.1; rm -rf /'));
   const { file, buf } = tempAppImage('2.6.1');
-  const yml = await writeLinuxFeed(file, '2.6.1', { now: () => new Date('2026-12-09T10:00:00Z') });
+  const yml = await writeLinuxFeed(file, '2.6.1', { now: () => new Date('2026-12-09T10:00:00Z'), blockMap: false });
   const text = fs.readFileSync(yml, 'utf8');
   assert.equal(path.basename(yml), 'latest-linux.yml');
   assert.equal(
@@ -353,4 +353,35 @@ test('publicar-linux.sh: signs, copies AppImage, stable copy and feed last, dele
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /no verifica/);
   assert.deepEqual(fs.readdirSync(releases).sort(), ['Discord2-2.6.0.AppImage', 'latest.yml']);
+});
+
+test('Linux: DISCORD2_UPDATE_FULL_DOWNLOAD=1 always downloads the whole AppImage', () => {
+  const { autoUpdater, updater } = linuxUpdater({ env: { APPIMAGE: '/a/discord2.AppImage', DISCORD2_UPDATE_FULL_DOWNLOAD: '1' } });
+  updater.init();
+  assert.equal(autoUpdater.disableDifferentialDownload, true);
+});
+
+test('feed: embeds the blockmap once, lists blockMapSize and hashes the final file', async () => {
+  const { embeddedBlockMapSize } = require('../../scripts/generar-latest-linux');
+  const { dir, file } = tempAppImage('2.12.0', crypto.randomBytes(300 * 1024).toString('base64'));
+  try {
+    const before = fs.statSync(file).size;
+    assert.equal(embeddedBlockMapSize(file), null);
+    const yml = fs.readFileSync(await writeLinuxFeed(file, '2.12.0'), 'utf8');
+    const size = embeddedBlockMapSize(file);
+    assert.ok(size > 0);
+    assert.match(yml, new RegExp(`^    blockMapSize: ${size}$`, 'm'));
+    const after = fs.statSync(file).size;
+    assert.equal(after, before + size + 4);
+    assert.match(yml, new RegExp(`^    size: ${after}$`, 'm'));
+    assert.match(yml, new RegExp(`^sha512: ${sha512b64(fs.readFileSync(file)).replace(/[+/]/g, '\\$&')}$`, 'm'));
+    await writeLinuxFeed(file, '2.12.0');
+    assert.equal(fs.statSync(file).size, after, 'running it again does not append a second blockmap');
+    const plain = tempAppImage('2.12.0', 'x'.repeat(5000));
+    const ymlPlain = fs.readFileSync(await writeLinuxFeed(plain.file, '2.12.0', { blockMap: false }), 'utf8');
+    assert.doesNotMatch(ymlPlain, /blockMapSize/);
+    fs.rmSync(plain.dir, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
