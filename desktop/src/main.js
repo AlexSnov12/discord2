@@ -68,6 +68,7 @@ const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
+const { VoiceHotkeys, createMentionBadge, redDotBitmap } = require('./voiceShell');
 const {
   createStorageFlusher,
   loadDesktopState,
@@ -369,6 +370,18 @@ const updater = createUpdater({
   },
 });
 
+// Unread mentions on the taskbar / dock icon and global mute / deafen shortcuts (voiceShell.js).
+const mentionBadge = createMentionBadge({
+  app,
+  platform: process.platform,
+  getWindow: () => mainWindow,
+  dotIcon: () => nativeImage.createFromBitmap(redDotBitmap(), { width: 16, height: 16 }),
+});
+const voiceHotkeys = new VoiceHotkeys({
+  globalShortcut,
+  onHotkey: (name) => sendToRenderer(IPC.voiceHotkey, name),
+});
+
 function refreshTrayTooltip() {
   if (!tray) return;
   tray.setToolTip(updaterStatusText ? `${visibleName} — ${updaterStatusText}` : visibleName);
@@ -442,6 +455,12 @@ function createWindow() {
     });
   };
   for (const evt of ['show', 'hide', 'minimize', 'restore']) mainWindow.on(evt, reportVisibility);
+  // A new or reloaded page starts outside any call and with nothing unread: drop what the old one set.
+  wc.on('did-navigate', () => {
+    voiceHotkeys.clear();
+    mentionBadge.set(0);
+  });
+  mainWindow.on('focus', () => mainWindow && !mainWindow.isDestroyed() && mainWindow.flashFrame(false));
   // The window title follows the page's document.title («Yo y los X — …», set from the
   // server's brand, live); the tray tooltip and updater dialogs use just the name.
   mainWindow.on('page-title-updated', (_event, title) => {
@@ -706,6 +725,13 @@ function setupIpc() {
     return { visible: mainWindow.isVisible() && !mainWindow.isMinimized() };
   });
   setupOverlayIpc();
+  ipcMain.on(IPC.setBadge, (event, count) => {
+    if (isTrustedSender(event)) mentionBadge.set(count);
+  });
+  ipcMain.handle(IPC.setVoiceHotkeys, (event, hotkeys) => {
+    if (!isTrustedSender(event)) return { mute: false, deafen: false };
+    return voiceHotkeys.set(hotkeys);
+  });
   const isLocalRtcPort = createLocalRtcProber();
   ipcMain.handle(IPC.probeLocalRtc, async (event, port) => {
     if (!isTrustedSender(event)) return false;
@@ -790,6 +816,11 @@ if (isPrimaryInstance) {
     setupIpc();
     updater.init();
     updater.startPeriodicChecks({ powerMonitor });
+    // Sleep / wake: the page leaves the call cleanly before sleeping (no ghost for the others) and
+    // rejoins at once on waking, with a fresh token.
+    for (const state of ['suspend', 'resume']) {
+      powerMonitor.on(state, () => sendToRenderer(IPC.power, { state }));
+    }
     createWindow();
     watchDisplays();
     try {
@@ -809,6 +840,7 @@ if (isPrimaryInstance) {
     if (storageFlusher) storageFlusher.flushNow();
   });
   app.on('will-quit', () => {
+    voiceHotkeys.clear();
     overlay.dispose();
     globalShortcut.unregisterAll();
     forwarder.close();
