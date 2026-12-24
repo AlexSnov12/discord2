@@ -80,6 +80,10 @@ services:
       gluetun:
         condition: service_healthy
         restart: true
+    # Carpeta del socket de la API de administración (admin unix//run/caddy/admin.sock en el Caddyfile):
+    # no existe en la imagen y solo la ve este contenedor.
+    tmpfs:
+      - /run/caddy:mode=0700
     environment:
       - SITE_DOMAIN=${SITE_DOMAIN:?Falta SITE_DOMAIN en .env (p. ej. yo.jsnov.com)}
       - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:?Falta CLOUDFLARE_API_TOKEN en .env}
@@ -172,6 +176,10 @@ services:
         restart: true
     environment:
       - PORT=3000
+      # Solo loopback: Caddy le habla por 127.0.0.1 y el resto de contenedores de la red de gluetun no llegan.
+      - HOST=${BACKEND_HOST:-127.0.0.1}
+      # Proxies de confianza para X-Forwarded-For: solo Caddy (loopback). Ver docs/seguridad.md.
+      - TRUST_PROXY=${TRUST_PROXY:-loopback}
       - DB_PATH=/data/discord2.db
       - SITE_DOMAIN=${SITE_DOMAIN}
       - DUCKDNS_DOMAIN=${DUCKDNS_DOMAIN}
@@ -252,6 +260,9 @@ services:
       gluetun:
         condition: service_healthy
         restart: true
+    environment:
+      # nginx escucha solo en loopback (Caddy le habla por 127.0.0.1:80). Ver frontend/nginx/default.conf.template.
+      - NGINX_LISTEN=${FRONTEND_LISTEN:-127.0.0.1:80}
 
   # Mantiene los registros A de SITE_DOMAIN (Cloudflare) y DUCKDNS_DOMAIN apuntando a la IP pública
   # de salida de la VPN. Vive en la red de gluetun para ver esa IP y no la de casa.

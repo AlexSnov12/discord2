@@ -1,0 +1,20 @@
+# Plantilla de la imagen oficial de nginx: al arrancar, /docker-entrypoint.d/20-envsubst-on-templates.sh la
+# copia a /etc/nginx/conf.d/default.conf sustituyendo solo las variables de entorno definidas (NGINX_LISTEN).
+server {
+  # Solo loopback por defecto: Caddy, en la misma red, le habla por 127.0.0.1:80 (docker-compose.yml).
+  listen ${NGINX_LISTEN};
+  server_name _;
+  server_tokens off;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  location / {
+    add_header Cache-Control "no-cache, no-store, must-revalidate";
+    try_files $uri $uri/ /index.html;
+  }
+
+  location ~* \.(js|css|svg|png|jpg|jpeg|gif|ico|woff2?)$ {
+    expires 7d;
+    add_header Cache-Control "public, immutable";
+  }
+}

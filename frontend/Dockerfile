@@ -7,7 +7,9 @@ COPY . .
 RUN npm run build
 
 FROM nginx:alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# nginx.conf.template -> /etc/nginx/conf.d/default.conf al arrancar (envsubst de NGINX_LISTEN).
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+ENV NGINX_LISTEN=127.0.0.1:80
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 80

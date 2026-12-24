@@ -2,10 +2,32 @@
 	auto_https disable_redirects
 	# HTTP/3 según CADDY_HTTP3 (http3-true.caddy / http3-false.caddy).
 	import http3.caddy
+	# API de administración solo por un socket unix (no en 127.0.0.1:2019): la red de gluetun la comparten
+	# otros contenedores, que no ven este sistema de archivos. Recargar con
+	#   docker exec discord2-caddy caddy reload --config /etc/caddy/Caddyfile --address unix//run/caddy/admin.sock
+	# /run/caddy es un tmpfs del servicio caddy (docker-compose.yml).
+	admin unix//run/caddy/admin.sock
 }
 
 # Rutas comunes del sitio; las usan los dos dominios mientras dura el paso de DuckDNS a jsnov.com.
 (discord2) {
+	# Cabeceras de seguridad (docs/seguridad.md). Las que lleven «?» solo se ponen si el backend no puso las suyas
+	# (p. ej. la CSP «sandbox» de las descargas). La CSP que se aplica solo limita marcos, plugins, <base> y
+	# formularios; la completa va en Report-Only hasta comprobarla en web, Electron y Android.
+	header {
+		?X-Content-Type-Options nosniff
+		?X-Frame-Options SAMEORIGIN
+		?Referrer-Policy strict-origin-when-cross-origin
+		?Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+		?Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' wss: https:; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+		-Server
+		-X-Powered-By
+	}
+
+	# Punto de extensión del anfitrión (p. ej. registro de accesos y bouncer de CrowdSec en HomeServer): cada
+	# extra-discord2/*.caddy se importa dentro de cada sitio de Discord 2. Sin archivos, Caddy solo avisa.
+	import extra-discord2/*.caddy
+
 	# La app de Snov Door (HomeServer) guarda un pase de dispositivo en la cookie __Secure-snov_disp del dominio
 	# padre: no debe llegar a Discord 2. Equivale al snippet hs_cookie_dispositivo de HomeServer, sin depender de él.
 	request_header -X-Snov-Disp
@@ -48,6 +70,8 @@
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}
 	import discord2
+	# HSTS solo en sitios con certificado público (no en tls internal: haría imposible aceptar el aviso).
+	header Strict-Transport-Security "max-age=31536000"
 }
 
 # Sitios propios del anfitrión que no van en el repo (p. ej. otros proyectos colgados de
@@ -62,4 +86,6 @@ import sitios/*.caddy
 		dns duckdns {$DUCKDNS_TOKEN}
 	}
 	import discord2
+	# HSTS solo en sitios con certificado público (no en tls internal: haría imposible aceptar el aviso).
+	header Strict-Transport-Security "max-age=31536000"
 }

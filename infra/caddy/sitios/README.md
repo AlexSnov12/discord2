@@ -15,7 +15,14 @@ invitacion.example.com:{$AIRVPN_PORT_HTTPS} {
 }
 ```
 
-Tras crear o editar un archivo: `docker restart discord2-caddy`.
+Tras crear o editar un archivo, recargar sin cortar conexiones (la API de administración de Caddy solo
+escucha en un socket unix dentro del contenedor):
+
+```
+docker exec discord2-caddy caddy reload --config /etc/caddy/Caddyfile --address unix//run/caddy/admin.sock
+```
+
+`docker restart discord2-caddy` también sirve, pero corta las llamadas en curso.
 
 ## Otra carpeta de sitios
 

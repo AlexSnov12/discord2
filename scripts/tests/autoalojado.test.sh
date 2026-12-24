@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prueba del modo autoalojado (instalar.sh / infra/autoalojado/) sin arrancar nada:
 #   1. tests del generador (node --test),
-#   2. el bloque (discord2) de los dos Caddyfile es idéntico,
+#   2. el bloque (discord2) de los dos Caddyfile es idéntico y la API de administración va por socket unix,
 #   3. para varios escenarios: el asistente (modo sin ventana) escribe un .env en una carpeta temporal,
 #      `docker compose config` lo acepta con sus capas, el entorno del backend que sale de ahí pasa
 #      loadConfig() de backend/src/config.ts y, si está la imagen, Caddy valida su Caddyfile.
@@ -31,6 +31,17 @@ if diff <(bloque "${RAIZ}/infra/caddy/Caddyfile") <(bloque "${RAIZ}/infra/autoal
 else
   mal "el bloque (discord2) de infra/autoalojado/caddy/Caddyfile se ha separado del original"
 fi
+
+# La API de administración de Caddy no puede quedar en 127.0.0.1:2019 (la red de gluetun es compartida):
+# los dos Caddyfile la llevan a un socket unix y el compose monta su carpeta como tmpfs.
+for f in "${RAIZ}/infra/caddy/Caddyfile" "${RAIZ}/infra/autoalojado/caddy/Caddyfile"; do
+  if grep -Eq '^[[:space:]]*admin unix//run/caddy/admin\.sock$' "${f}"; then
+    ok "admin por socket unix en ${f#"${RAIZ}"/}"
+  else
+    mal "${f#"${RAIZ}"/} no pone la API de administración en unix//run/caddy/admin.sock"
+  fi
+done
+if grep -q -- '- /run/caddy' "${RAIZ}/docker-compose.yml"; then ok "tmpfs /run/caddy en docker-compose.yml"; else mal "falta el tmpfs /run/caddy del servicio caddy"; fi
 
 ZONA=0123456789abcdef0123456789abcdef
 CF=abcdefghijABCDEFGHIJabcdefghijABCDEFGHIJ
