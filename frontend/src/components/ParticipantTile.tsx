@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { VolumeSlider } from './ui/VolumeSlider.js';
 import { isBoosted, sliderPercent, VOICE_SLIDER_MAX } from '../utils/volumeCurve.js';
-import { HeadphoneOff, MicOff, MoreHorizontal, Radio, Volume2, VolumeX } from 'lucide-react';
+import { HeadphoneOff, MicOff, MoreHorizontal, Radio, SignalLow, Volume2, VolumeX, WifiOff } from 'lucide-react';
 import { Avatar } from './Avatar.js';
 
 /** Modelo de tarjeta de participante (WebRTC o lista del motor nativo). */
@@ -13,9 +13,11 @@ export interface ParticipantCardModel {
   screenSharing: boolean;
   deafened?: boolean;
   mutedByMe?: boolean;
+  /** Only when it is bad (LiveKit's connection quality): good connections show nothing. */
+  connection?: 'poor' | 'lost';
 }
 
-export type ParticipantStatusIconKey = 'mic-off' | 'deafened' | 'live' | 'muted-by-me';
+export type ParticipantStatusIconKey = 'mic-off' | 'deafened' | 'live' | 'muted-by-me' | 'poor' | 'lost';
 
 export interface ParticipantStatusIcon {
   key: ParticipantStatusIconKey;
@@ -27,7 +29,7 @@ export interface ParticipantStatusIcon {
  * Pura para facilitar su verificación con tests unitarios.
  */
 export function participantStatusIcons(
-  model: Pick<ParticipantCardModel, 'micEnabled' | 'screenSharing' | 'deafened' | 'isLocal' | 'mutedByMe'>,
+  model: Pick<ParticipantCardModel, 'micEnabled' | 'screenSharing' | 'deafened' | 'isLocal' | 'mutedByMe' | 'connection'>,
   mutedByMeOverride?: boolean,
 ): ParticipantStatusIcon[] {
   const icons: ParticipantStatusIcon[] = [];
@@ -44,6 +46,11 @@ export function participantStatusIcons(
   if (locallyMuted && !model.isLocal) {
     icons.push({ key: 'muted-by-me', label: 'Silenciado por ti' });
   }
+  if (model.connection === 'poor') {
+    icons.push({ key: 'poor', label: model.isLocal ? 'Tu conexión va mal: pueden oírte entrecortado' : 'Conexión inestable: puede oírse entrecortado' });
+  } else if (model.connection === 'lost') {
+    icons.push({ key: 'lost', label: model.isLocal ? 'Tu conexión se está cortando' : 'Conexión perdida: reconectando' });
+  }
   return icons;
 }
 
@@ -57,6 +64,10 @@ function renderStatusGlyph(key: ParticipantStatusIconKey) {
       return <Radio size={13} aria-hidden="true" />;
     case 'muted-by-me':
       return <VolumeX size={13} aria-hidden="true" />;
+    case 'poor':
+      return <SignalLow size={13} aria-hidden="true" />;
+    case 'lost':
+      return <WifiOff size={13} aria-hidden="true" />;
   }
 }
 

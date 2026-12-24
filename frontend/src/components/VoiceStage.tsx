@@ -3,6 +3,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  ConnectionQuality,
   ConnectionState,
   DisconnectReason,
   VideoQuality,
@@ -846,6 +847,8 @@ export function VoiceStage({
   const [audioTracks, setAudioTracks] = useState<TrackEntry[]>([]);
   const [remoteStreams, setRemoteStreams] = useState<RemoteStreamMeta[]>([]);
   const [speakerIds, setSpeakerIds] = useState<Set<string>>(new Set());
+  // Connection quality per person (B4), only the bad ones: LiveKit sends every participant's.
+  const [weakConnection, setWeakConnection] = useState<Record<string, 'poor' | 'lost'>>({});
   const updateSpeakerIds = useCallback((ids: string[]) => {
     const next = new Set(ids);
     setSpeakerIds((previous) =>
@@ -1077,6 +1080,7 @@ export function VoiceStage({
     // (same account joined elsewhere, removed), which must not be retried.
     let nativeLastState = '';
     let unsubscribeBridge: (() => void) | null = null;
+    setWeakConnection({});
     const room = new Room(createVoiceRoomOptions(audioSettingsRef.current));
     roomRef.current = room;
 
@@ -1280,6 +1284,19 @@ export function VoiceStage({
         if (!cancelled && !nativeModeRef.current) {
           updateSpeakerIds(speakers.filter((s) => !isViewerParticipant(s)).map((s) => s.identity));
         }
+      })
+      .on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, p: Participant) => {
+        // The hidden viewer of native mode shares your network; the native participant reports it.
+        if (cancelled || isViewerParticipant(p)) return;
+        const identity = p.identity;
+        const weak = quality === ConnectionQuality.Poor ? 'poor' : quality === ConnectionQuality.Lost ? 'lost' : undefined;
+        setWeakConnection((prev) => {
+          if (prev[identity] === weak) return prev;
+          const next = { ...prev };
+          if (weak) next[identity] = weak;
+          else delete next[identity];
+          return next;
+        });
       })
       .on(RoomEvent.Reconnected, handleRefresh)
       // The server renames participants when someone changes their display name.
@@ -2034,6 +2051,7 @@ export function VoiceStage({
         screenSharing: p.is_local ? screenSharing : p.screen_sharing,
         deafened: p.is_local ? deafened : false,
         mutedByMe: !p.is_local && Boolean(mutedUsers[p.identity]),
+        connection: weakConnection[p.identity],
       }));
     }
     return (viewerCardRoster ?? []).map((p) => {
@@ -2046,6 +2064,7 @@ export function VoiceStage({
         screenSharing: isLocal && nativeMode ? screenSharing : p.screenSharing,
         deafened: isLocal ? deafened : false,
         mutedByMe: !isLocal && Boolean(mutedUsers[p.identity]),
+        connection: weakConnection[p.identity],
       };
     });
   }, [
@@ -2057,6 +2076,7 @@ export function VoiceStage({
     deafened,
     mutedUsers,
     nativeMode,
+    weakConnection,
   ]);
 
   // Native mode: your own screen share comes back from the SFU and is shown inside the
