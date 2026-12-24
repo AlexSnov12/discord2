@@ -15,6 +15,21 @@ invitacion.example.com:{$AIRVPN_PORT_HTTPS} {
 }
 ```
 
+Ejemplo (`publica.caddy`): la propia app en su dirección pública tras Cloudflare (`PUBLIC_ORIGIN`), con
+las mismas rutas, cabeceras y extensiones que el sitio principal (snippet `discord2` del `Caddyfile`). La IP
+real del cliente sale de `Cf-Connecting-Ip` solo si el bloque global declara los rangos de Cloudflare
+(`servers { trusted_proxies static … ; client_ip_headers Cf-Connecting-Ip }`); ver docs/autoalojar.md.
+
+```
+chat.example.com:{$AIRVPN_PORT_HTTPS} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	import discord2
+	header Strict-Transport-Security "max-age=31536000"
+}
+```
+
 Tras crear o editar un archivo, recargar sin cortar conexiones (la API de administración de Caddy solo
 escucha en un socket unix dentro del contenedor):
 
