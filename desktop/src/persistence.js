@@ -15,11 +15,13 @@
  *    app (taskkill), so a fresh login could be lost: we flush both when cookies change and when
  *    the server page loads (`createStorageFlusher`).
  *  * A copy of the last server URL lives in `desktop-state.json` (main process), so the picker
- *    can still auto-connect if the file:// Local Storage was lost.
+ *    can still auto-connect if the file:// Local Storage was lost. It also keeps the window's
+ *    bounds and the page zoom (`windowState.js`).
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { clampZoom, normalizeWindowBounds } = require('./windowState');
 
 /** Folder name of userData inside appData. Never change it: it holds the login. */
 const USER_DATA_DIR_NAME = 'discord2-desktop';
@@ -46,18 +48,26 @@ function normalizeServerUrl(raw) {
   return url.origin;
 }
 
+/** Only known, valid fields survive (the file is user-writable). */
+function cleanDesktopState(data) {
+  return {
+    serverUrl: normalizeServerUrl(data && data.serverUrl),
+    window: normalizeWindowBounds(data && data.window),
+    zoom: clampZoom(data && data.zoom),
+  };
+}
+
 function loadDesktopState(userDataDir, readFile = fs.readFileSync) {
   try {
-    const data = JSON.parse(readFile(path.join(userDataDir, STATE_FILE), 'utf8'));
-    return { serverUrl: normalizeServerUrl(data && data.serverUrl) };
+    return cleanDesktopState(JSON.parse(readFile(path.join(userDataDir, STATE_FILE), 'utf8')));
   } catch {
-    return { serverUrl: null };
+    return cleanDesktopState(null);
   }
 }
 
 function saveDesktopState(userDataDir, state, writeFile = fs.writeFileSync) {
   try {
-    const clean = { serverUrl: normalizeServerUrl(state && state.serverUrl) };
+    const clean = cleanDesktopState(state);
     writeFile(path.join(userDataDir, STATE_FILE), `${JSON.stringify(clean, null, 2)}\n`, 'utf8');
     return true;
   } catch (err) {

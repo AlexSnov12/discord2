@@ -66,6 +66,8 @@ const {
 const { chooseDisplaySource } = require('./displaySource');
 const { contextMenuTemplate, pickSpellcheckLanguages } = require('./contextMenu');
 const { mainWindowSize } = require('./windowSize');
+const { nextZoom, restoreBounds } = require('./windowState');
+const { shortcutFor } = require('./shortcuts');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
@@ -90,6 +92,8 @@ const {
 const ROOT = path.join(__dirname, '..');
 const SETUP_PAGE = path.join(ROOT, 'ui', 'index.html');
 const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
+/** Wait after the last move / resize before writing the window's bounds to disk. */
+const WINDOW_STATE_SAVE_DELAY_MS = 800;
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
 /** Visible name (from the page title); internally the app is still «Discord 2». */
 let visibleName = FALLBACK_APP_NAME;
@@ -425,12 +429,19 @@ function isTrustedSender(event) {
 }
 
 function createWindow() {
-  // Fits the work area of the main display (small laptops, high scaling: windowSize.js).
+  // Fits the work area of the main display (small laptops, high scaling: windowSize.js), or
+  // where the user left it if that display is still there (windowState.js).
   const size = mainWindowSize(screen.getPrimaryDisplay().workAreaSize);
+  const restored = restoreBounds(desktopState.window, screen.getAllDisplays(), {
+    width: size.minWidth,
+    height: size.minHeight,
+  });
   mainWindow = new BrowserWindow({
     title: FALLBACK_APP_NAME,
     ...size,
-    center: true,
+    ...(restored
+      ? { x: restored.x, y: restored.y, width: restored.width, height: restored.height }
+      : { center: true }),
     show: false,
     backgroundColor: '#1e1f22',
     icon: ICON_PATH,
@@ -450,7 +461,13 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(false);
 
   const wc = mainWindow.webContents;
-  mainWindow.once('ready-to-show', () => mainWindow && mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow) return;
+    if (restored && restored.maximized) mainWindow.maximize();
+    mainWindow.show();
+  });
+  trackWindowState(mainWindow);
+  setupZoomAndShortcuts(wc);
   // The page cannot see a minimized or tray-hidden window (`backgroundThrottling: false`
   // keeps it 'visible'): tell it, so it can drop video nobody can see (own share preview).
   const reportVisibility = () => {
@@ -566,6 +583,69 @@ function createWindow() {
   });
 
   void loadSetupPage();
+}
+
+/** Saves the window's bounds (the normal ones when maximized) a moment after it moves or resizes. */
+function trackWindowState(win) {
+  let timer = null;
+  const save = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
+    desktopState.window = { ...win.getNormalBounds(), maximized: win.isMaximized() };
+    saveDesktopState(USER_DATA, desktopState);
+  };
+  const later = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, WINDOW_STATE_SAVE_DELAY_MS);
+  };
+  for (const evt of ['resize', 'move', 'maximize', 'unmaximize']) win.on(evt, later);
+  win.on('close', save);
+}
+
+/**
+ * Remembered zoom (Ctrl + / − / 0 and Ctrl + wheel) and the usual window shortcuts, which the app
+ * lost with its menu bar (shortcuts.js). Reloading in a call asks first: it would hang up.
+ */
+function setupZoomAndShortcuts(wc) {
+  const applyZoom = () => wc.setZoomLevel(desktopState.zoom || 0);
+  const zoom = (direction) => {
+    desktopState.zoom = nextZoom(desktopState.zoom, direction);
+    applyZoom();
+    saveDesktopState(USER_DATA, desktopState);
+  };
+  wc.on('did-navigate', applyZoom);
+  wc.on('zoom-changed', (_event, direction) => zoom(direction));
+  wc.on('before-input-event', (event, input) => {
+    const action = shortcutFor(input);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'zoomIn') zoom('in');
+    else if (action === 'zoomOut') zoom('out');
+    else if (action === 'zoomReset') zoom('reset');
+    else if (action === 'toggleFullscreen') mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    else void reloadPage({ ignoreCache: action === 'reloadIgnoringCache' });
+  });
+}
+
+/** Reloads the page; in a call, only after confirming (the reload leaves the call). */
+async function reloadPage({ ignoreCache = false } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (voiceHotkeys.inCall) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Recargar',
+      message: '¿Recargar la página?',
+      detail: 'Estás en una llamada: al recargar saldrás de ella y volverás a entrar a mano.',
+      buttons: ['Recargar', 'Cancelar'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response !== 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  }
+  if (ignoreCache) mainWindow.webContents.reloadIgnoringCache();
+  else mainWindow.webContents.reload();
 }
 
 /** Right-click menu: spellchecker, cut / copy / paste, links and images (contextMenu.js). */
@@ -711,7 +791,7 @@ function trayTemplate() {
   const items = [
     { label: 'Mostrar', click: showMain },
     { label: 'Ocultar', click: () => mainWindow && mainWindow.hide() },
-    { label: 'Recargar página', click: () => mainWindow && mainWindow.webContents.reload() },
+    { label: 'Recargar página', click: () => void reloadPage() },
     { label: 'Cambiar servidor…', click: openServerSetup },
     { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
   ];
