@@ -149,6 +149,18 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...site, INVITE_BASE_URL: 'd2.jsnov.com/x' })).toThrow(/INVITE_BASE_URL/);
   });
 
+  it('puts PUBLIC_ORIGIN first but keeps LiveKit on the direct address (never behind the CDN)', () => {
+    const env = { ...baseEnv, SITE_DOMAIN: 'yo.example.com', AIRVPN_PORT_HTTPS: '18178', PUBLIC_ORIGIN: 'https://Concord.example.com/' };
+    const config = loadConfig(env);
+    expect(config.publicOrigin).toBe('https://concord.example.com');
+    expect(config.allowedOrigins).toEqual(['https://concord.example.com', 'https://yo.example.com:18178']);
+    expect(config.livekitPublicUrl).toBe('wss://yo.example.com:18178/livekit');
+    expect(config.inviteBaseUrl).toBe('https://concord.example.com');
+    expect(loadConfig({ ...baseEnv, PUBLIC_ORIGIN: 'https://chat.example.com' }).livekitPublicUrl).toBe('wss://chat.example.com/livekit');
+    expect(loadConfig({ ...baseEnv, SITE_DOMAIN: 'yo.example.com' }).publicOrigin).toBeNull();
+    expect(() => loadConfig({ ...env, PUBLIC_ORIGIN: 'concord.example.com/x' })).toThrow(/PUBLIC_ORIGIN/);
+  });
+
   it('uses only the own domain when DuckDNS is gone', () => {
     const config = loadConfig({ ...baseEnv, SITE_DOMAIN: 'yo.jsnov.com', AIRVPN_PORT_HTTPS: '443' });
     expect(config.allowedOrigins).toEqual(['https://yo.jsnov.com']);
