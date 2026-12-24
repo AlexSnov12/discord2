@@ -571,8 +571,8 @@ export const api = {
     return { revokedSessions: Number(data?.revokedSessions) || 0 };
   },
 
-  async getBrand(): Promise<{ word: string; tagline: string }> {
-    return requestJson<{ word: string; tagline: string }>('/api/brand');
+  async getBrand(): Promise<{ name: string; tagline: string }> {
+    return requestJson<{ name: string; tagline: string }>('/api/brand');
   },
 
   /** Admin only. The server validates, stores and broadcasts `brand:updated`. */
@@ -589,8 +589,8 @@ export const api = {
     return Array.isArray(data.everyone) ? data.everyone.filter((w): w is string => typeof w === 'string') : everyone;
   },
 
-  async updateBrand(input: { word?: string; tagline?: string }): Promise<{ word: string; tagline: string }> {
-    return requestJson<{ word: string; tagline: string }>('/api/brand', {
+  async updateBrand(input: { tagline: string }): Promise<{ name: string; tagline: string }> {
+    return requestJson<{ name: string; tagline: string }>('/api/brand', {
       method: 'PUT',
       body: JSON.stringify(input),
     });

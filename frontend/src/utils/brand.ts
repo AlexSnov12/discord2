@@ -1,46 +1,30 @@
 import { useSyncExternalStore } from 'react';
 
 /**
- * Visible brand of the server: «Yo y los <word>» plus a tagline, both editable by the admin.
+ * Visible brand: the app is called «Concord» everywhere (fixed); the admin only edits the tagline.
  * Internally the project is still «Discord 2»; that name must not reach the UI.
  *
  * The server is the source of truth (`GET /api/brand`, live `brand:updated` over WS). The last
  * value seen is cached in localStorage only so the first paint does not flash the default.
  */
+export const APP_NAME = 'Concord';
+
 export interface Brand {
-  word: string;
   tagline: string;
 }
 
-export const DEFAULT_BRAND: Readonly<Brand> = Object.freeze({ word: 'Panas', tagline: 'Esta vez es personal' });
-/** Same limits as the backend (`backend/src/brand.ts`). */
-export const BRAND_WORD_MAX = 24;
+export const DEFAULT_BRAND: Readonly<Brand> = Object.freeze({ tagline: 'Esta vez es personal' });
+/** Same limit as the backend (`backend/src/brand.ts`). */
 export const BRAND_TAGLINE_MAX = 60;
-/** Fixed visible name used where the server's brand is not known yet (launcher, picker). */
-export const BRAND_FALLBACK_NAME = 'Yo y los…';
-const TITLE_SUFFIX = 'Voz, streaming y co-watching';
+const TITLE_SUFFIX = 'Voz, video y actividades con amigos';
 const CACHE_KEY = 'discord2.brand';
-
-export const brandName = (brand: Brand): string => `Yo y los ${brand.word}`;
-export type BrandSize = 's' | 'm' | 'l';
-
-/**
- * Size step for the visible name, so long names shrink progressively before wrapping:
- * up to 16 characters («Yo y los Panas») normal, up to 24 a bit smaller, longer ones smallest.
- * The CSS classes are `brand-size-s|m|l` (styles.css).
- */
-export function brandNameSize(brand: Brand): BrandSize {
-  const length = [...brandName(brand)].length;
-  if (length <= 16) return 's';
-  if (length <= 24) return 'm';
-  return 'l';
-}
 
 /** Taglines longer than this get the smaller type step (`brand-tagline-long`). */
 export const BRAND_TAGLINE_LONG = 32;
 export const isLongTagline = (brand: Brand): boolean => [...brand.tagline].length > BRAND_TAGLINE_LONG;
 
-export const brandDocumentTitle = (brand: Brand): string => `${brandName(brand)} — ${TITLE_SUFFIX}`;
+/** Title of the page, and through it of the desktop window: «Concord — …». */
+export const DOCUMENT_TITLE = `${APP_NAME} — ${TITLE_SUFFIX}`;
 
 function readCache(): Brand {
   try {
@@ -58,38 +42,30 @@ function readCache(): Brand {
 /** Accepts the server's JSON; returns null when it is not a usable brand. */
 export function normalizeBrand(value: unknown): Brand | null {
   if (!value || typeof value !== 'object') return null;
-  const { word, tagline } = value as Record<string, unknown>;
-  if (typeof word !== 'string' || !word.trim()) return null;
-  return { word: word.trim(), tagline: typeof tagline === 'string' ? tagline.trim() : '' };
+  const { tagline } = value as Record<string, unknown>;
+  if (typeof tagline !== 'string') return null;
+  return { tagline: tagline.trim() };
 }
 
 let current: Brand = readCache();
 const listeners = new Set<() => void>();
 
-function applyDocumentTitle(): void {
-  if (typeof document !== 'undefined') document.title = brandDocumentTitle(current);
-}
-applyDocumentTitle();
+if (typeof document !== 'undefined') document.title = DOCUMENT_TITLE;
 
 export function getBrand(): Brand {
   return current;
 }
 
-/** Replaces the brand everywhere (sidebar, login, document title and, through it, Electron). */
+/** Replaces the tagline everywhere (sidebar, login). */
 export function setBrand(next: unknown): void {
   const brand = normalizeBrand(next);
-  if (!brand) return;
-  if (brand.word === current.word && brand.tagline === current.tagline) {
-    applyDocumentTitle();
-    return;
-  }
+  if (!brand || brand.tagline === current.tagline) return;
   current = brand;
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify(brand));
   } catch {
     /* ignore */
   }
-  applyDocumentTitle();
   for (const listener of listeners) listener();
 }
 
@@ -120,6 +96,5 @@ export function resetBrandForTests(): void {
   } catch {
     /* ignore */
   }
-  applyDocumentTitle();
   for (const listener of listeners) listener();
 }

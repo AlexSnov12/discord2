@@ -1187,23 +1187,7 @@ input[type='checkbox']:not(.ui-switch) {
   animation: mx-pop var(--mx-base) var(--mx-ease);
 }
 
-/* --- Marca «Yo y los X» (pestaña Servidor de Configuración) --- */
-.brand-word-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.brand-word-row input {
-  flex: 1;
-  min-width: 0;
-}
-.brand-word-prefix {
-  font: 400 var(--mx-text-md) / 1 var(--mx-font-display);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  color: var(--mx-tiza);
-  white-space: nowrap;
-}
+/* --- Marca: subtítulo de Concord (pestaña Servidor de Configuración) --- */
 .brand-hint {
   font-size: var(--mx-text-xs);
   font-weight: 400;
@@ -1283,32 +1267,10 @@ input[type='checkbox']:not(.ui-switch) {
   flex-wrap: wrap;
 }
 
-/* --- Marca: el nombre «Yo y los X» baja de tamaño si es largo (brandNameSize), ocupa como
-   mucho dos líneas y luego se recorta con elipsis (el texto entero va en title). --- */
-.server-title-text .server-name.brand-size-m {
-  font-size: 1rem;
-}
-.server-title-text .server-name.brand-size-l {
-  font-size: 0.875rem;
-  letter-spacing: 0.01em;
-}
+/* --- Marca: el subtítulo largo baja de tamaño y se recorta con elipsis (el texto entero va en title). --- */
 .server-subtitle.brand-tagline-long {
   font-size: var(--mx-text-xs);
   letter-spacing: -0.01em;
-}
-.auth-brand h1 {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-.auth-brand h1.brand-size-m {
-  font-size: 1.7rem;
-}
-.auth-brand h1.brand-size-l {
-  font-size: 1.35rem;
-  line-height: 1.05;
 }
 .auth-brand p {
   max-width: 100%;
@@ -1342,11 +1304,6 @@ input[type='checkbox']:not(.ui-switch) {
   background: var(--mx-asfalto);
   border-bottom: 1px solid var(--mx-linea);
 }
-/* Con un nombre mediano o largo, «En línea» queda solo como punto (texto para lectores de
-   pantalla y en title) para dejar sitio al nombre. Los estados de problema no se compactan. */
-.ws-pill.ws-pill-compact {
-  padding: 0.35rem;
-}
 @media (max-width: 900px) {
   /* Barra lateral estrecha (236px): conectado se ve siempre como punto. */
   .sidebar-header .ws-pill.ws-connected {
@@ -1361,34 +1318,6 @@ input[type='checkbox']:not(.ui-switch) {
     white-space: nowrap;
   }
 }
-.ws-pill.ws-pill-compact .ws-pill-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-@media (max-width: 900px) {
-  .server-title-text .server-name.brand-size-m {
-    font-size: 0.9375rem;
-  }
-  .server-title-text .server-name.brand-size-l {
-    font-size: var(--mx-text-sm);
-    letter-spacing: 0;
-  }
-}
-@media (max-width: 720px) {
-  .mobile-topbar-title {
-    min-width: 0;
-  }
-  .mobile-topbar-title.brand-size-m {
-    font-size: 0.9375rem;
-  }
-  .mobile-topbar-title.brand-size-l {
-    font-size: var(--mx-text-sm);
-  }
-}
 /* La rejilla del login no debe crecer con el subtítulo largo (que se recorta con elipsis). */
 .auth-backdrop {
   grid-template-columns: minmax(0, 1fr);
@@ -1399,12 +1328,6 @@ input[type='checkbox']:not(.ui-switch) {
 @media (max-width: 480px) {
   .auth-brand h1 {
     font-size: 1.75rem;
-  }
-  .auth-brand h1.brand-size-m {
-    font-size: 1.45rem;
-  }
-  .auth-brand h1.brand-size-l {
-    font-size: 1.15rem;
   }
 }
 
