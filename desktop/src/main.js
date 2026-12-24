@@ -908,6 +908,27 @@ function watchDisplays() {
   screen.on('display-metrics-changed', replace);
 }
 
+/**
+ * GPU state for desktop.log. At `ready` the GPU process has not started yet and Chromium reports
+ * everything as software (that misled the 2.11 logs); the real state comes with the first
+ * `gpu-info-update`. To check by hand: `chrome://gpu` is not reachable in the app, but
+ * `app.getGPUInfo('complete')` and this line say the same (docs/ARQUITECTURA.md).
+ */
+function logGpuStatus() {
+  let logged = false;
+  const log = (when) => {
+    if (logged) return;
+    logged = true;
+    try {
+      console.log(`[desktop] GPU (${when}): ${JSON.stringify(app.getGPUFeatureStatus())}`);
+    } catch {
+      // not available on this platform/version
+    }
+  };
+  app.once('gpu-info-update', () => log('gpu-info-update'));
+  setTimeout(() => log('sin gpu-info-update en 15 s'), 15_000).unref();
+}
+
 // --- App lifecycle --------------------------------------------------------------------------
 
 if (isPrimaryInstance) {
@@ -933,11 +954,7 @@ if (isPrimaryInstance) {
         packaged: app.isPackaged,
       })}`,
     );
-    try {
-      console.log(`[desktop] GPU: ${JSON.stringify(app.getGPUFeatureStatus())}`);
-    } catch {
-      // not available on this platform/version
-    }
+    logGpuStatus();
     app.setAppUserModelId('app.discord2.desktop');
     Menu.setApplicationMenu(null);
     setupPermissions();
