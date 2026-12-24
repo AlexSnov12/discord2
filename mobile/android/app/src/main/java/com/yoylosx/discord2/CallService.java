@@ -20,6 +20,7 @@ import android.os.PowerManager;
 import android.util.Log;
 import android.webkit.CookieManager;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.Person;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import java.net.HttpURLConnection;
@@ -72,6 +73,10 @@ public class CallService extends Service {
     private CallAudio callAudio;
     private String title = "En la sala";
     private String text = "Voz activa";
+    /** Estilo de llamada de Android 12+; se apaga para siempre si el sistema lo rechaza. */
+    private static volatile boolean callStyle = true;
+    /** Inicio de la llamada: el cronómetro de la notificación cuenta desde aquí. */
+    private long startedAt = System.currentTimeMillis();
     /** Estado del micro según la web (la notificación lo refleja; nunca lo cambia por su cuenta). */
     private static volatile boolean micMuted;
     private static volatile CallService instance;
@@ -141,8 +146,26 @@ public class CallService extends Service {
         if (intent != null && intent.getStringExtra(EXTRA_TITLE) != null) title = intent.getStringExtra(EXTRA_TITLE);
         if (intent != null && intent.getStringExtra(EXTRA_TEXT) != null) text = intent.getStringExtra(EXTRA_TEXT);
         instance = this;
+        if (!running) startedAt = System.currentTimeMillis();
 
-        Notification notification = buildNotification();
+        try {
+            startForegroundWithTypes(buildNotification());
+        } catch (IllegalArgumentException e) {
+            Log.w("CallService", "Estilo de llamada rechazado: notificación normal", e);
+            callStyle = false;
+            startForegroundWithTypes(buildNotification());
+        }
+        starting = false;
+        if (!running) {
+            running = true;
+            acquireLocks();
+            requestAudioFocus();
+            RendererPriority.apply(true);
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void startForegroundWithTypes(Notification notification) {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(hasMicPermission()));
         } catch (SecurityException e) {
@@ -150,13 +173,6 @@ public class CallService extends Service {
             // solo con reproducción (la sala se oye; el micro vuelve con la siguiente orden START de la web).
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes(false));
         }
-        starting = false;
-        if (!running) {
-            running = true;
-            acquireLocks();
-            requestAudioFocus();
-        }
-        return START_NOT_STICKY;
     }
 
     /**
@@ -181,6 +197,15 @@ public class CallService extends Service {
             nm.notify(NOTIFICATION_ID, buildNotification());
         } catch (SecurityException e) {
             // Sin permiso de notificaciones: el servicio sigue igual.
+        } catch (IllegalArgumentException e) {
+            // El sistema rechazó el estilo de llamada: desde ahora, notificación normal.
+            Log.w("CallService", "Estilo de llamada rechazado: notificación normal", e);
+            callStyle = false;
+            try {
+                nm.notify(NOTIFICATION_ID, buildNotification());
+            } catch (RuntimeException ignored) {
+                // Sin notificación: el servicio sigue igual.
+            }
         }
     }
 
@@ -197,18 +222,30 @@ public class CallService extends Service {
         PendingIntent hangupPi = PendingIntent.getService(this, 1, hangup, PendingIntent.FLAG_IMMUTABLE);
         Intent mute = new Intent(this, CallService.class).setAction(ACTION_TOGGLE_MUTE);
         PendingIntent mutePi = PendingIntent.getService(this, 2, mute, PendingIntent.FLAG_IMMUTABLE);
-        // Dos acciones como mucho (también caben en una notificación CallStyle si algún día se usa).
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_d2)
             .setContentTitle(title)
             .setContentText(micMuted ? "Micro silenciado" : text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setContentIntent(openPi)
-            .addAction(0, micMuted ? "Activar micro" : "Silenciar", mutePi)
-            .addAction(0, "Colgar", hangupPi)
-            .build();
+            .setUsesChronometer(true)
+            .setShowWhen(true)
+            .setWhen(startedAt)
+            .setContentIntent(openPi);
+        NotificationCompat.Action muteAction = new NotificationCompat.Action.Builder(
+            0, micMuted ? "Activar micro" : "Silenciar", mutePi
+        ).build();
+        // Estilo de llamada (Android 12+: pastilla verde en la barra con el tiempo y Colgar en rojo). Admite Colgar
+        // y como mucho dos acciones más: aquí solo Silenciar. Lo permite por ser un servicio en primer plano.
+        if (!callStyle) return b.addAction(muteAction).addAction(0, "Colgar", hangupPi).build();
+        try {
+            Person caller = new Person.Builder().setName(title).setImportant(true).build();
+            return b.setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangupPi)).addAction(muteAction).build();
+        } catch (RuntimeException e) {
+            Log.w("CallService", "Sin estilo de llamada en este sistema: notificación normal", e);
+            return b.setStyle(null).clearActions().addAction(muteAction).addAction(0, "Colgar", hangupPi).build();
+        }
     }
 
     private void acquireLocks() {
@@ -327,6 +364,7 @@ public class CallService extends Service {
         running = false;
         starting = false;
         micMuted = false;
+        RendererPriority.apply(false);
         if (instance == this) instance = null;
         if (callAudio != null) {
             callAudio.release();

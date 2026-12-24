@@ -26,6 +26,23 @@ Cómo funciona:
    por usuario (dentro de la app sigue sonando cada vez). Al cerrar sesión la app borra su tópico
    (`DELETE /api/push/devices/current`).
 
+Cómo se ven (cascarón 2.12+, `push/PushNotifications.java`):
+
+- **Menciones y respuestas:** icono propio monocromo (`res/drawable/ic_stat_d2.xml`, el casete de la app) y
+  agrupadas por canal bajo un aviso resumen con las últimas líneas (suena una vez por grupo, no por mensaje).
+  Tocar uno abre la app **en ese canal**: el intent lleva el id (`ch-<id>` de las etiquetas) y el plugin `Push` se
+  lo pasa a la web con el evento `open` (guardado hasta que la web se suscribe, para el arranque en frío;
+  `useAndroidNotices` en `frontend/src/utils/androidShell.ts`). Al leer un canal con la app delante, la web pide
+  `Push.clearChannel` y sus avisos desaparecen.
+- **«Llamar a todos»:** suena con el tono de llamada (canal «Llamadas», id `llamadas2`; el antiguo `llamadas`, que
+  sonaba como un mensaje, se borra: un canal creado no cambia de sonido), trae **Unirme** (abre la app y entra en la
+  sala de voz) e **Ignorar**, y caduca sola a los 45 s. Sin `fullScreenIntent` (desde Android 14 es un permiso
+  especial).
+- **Llamada en curso** (`CallService`): notificación con estilo de llamada (`CallStyle`: en Android 12+ la pastilla
+  de la barra de estado con el tiempo y Colgar en rojo), con cronómetro desde que se entró y un solo botón más,
+  Silenciar / Activar micro. Si el sistema rechaza el estilo, queda una notificación normal con los dos botones.
+- El icono adaptativo tiene capa `<monochrome>` para los iconos temáticos de Android 13+.
+
 El APK no lleva ningún secreto: el token de publicación solo lo tiene el backend, y el tópico (lo único que
 conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de esa sesión.
 
@@ -41,6 +58,16 @@ conoce el móvil) es imposible de adivinar y solo sirve para leer los avisos de 
 
 En el móvil conviene quitar la optimización de batería para la app (la app lo pide una vez); en Xiaomi además
 «Inicio automático» y «Sin restricciones» en el ahorro de batería de la app.
+
+## WebView robusta
+
+- Fondo oscuro (`mx_asfalto`) en la WebView desde el arranque (`ShellConfig`): sin destello blanco entre el splash
+  y la web.
+- Si Android mata el renderizador de la WebView (memoria con la pantalla apagada) o falla, `MainActivity` lo atiende
+  (`onRenderProcessGone` → `true`): para el servicio de llamada de esa página y recrea la actividad con una WebView
+  nueva. Antes Android cerraba la app entera.
+- Durante una llamada el renderizador tiene prioridad «importante» también sin verse
+  (`RendererPriority.java`, `setRendererPriorityPolicy`); al colgar vuelve a la de siempre.
 
 ## Auto-actualización del APK
 
