@@ -2,11 +2,12 @@
 
 Lee primero `../AGENTS.md` si existe (base común de los proyectos de Alex). Aquí solo va lo propio de Discord 2.
 
-Discord 2 es una aplicación autoalojada de voz, video, chat, pantalla compartida y actividades compartidas
-(navegador Neko, cine con Jellyfin, pizarrón y playlist). Su marca visible es «Yo y los X»: el nombre interno
-sigue siendo Discord 2, así que no se renombran el repo, los contenedores, los paquetes ni el binario
-(`discord2-*`). El detalle de cada módulo está en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md): léelo solo
-para el módulo que vas a tocar.
+Discord 2 es una aplicación autoalojada de voz, video, chat, pantalla compartida y actividades compartidas con
+amigos (navegador Neko, cine con Jellyfin, pizarrón y playlist). Su nombre visible es **Concord**: el nombre
+interno sigue siendo Discord 2, así que no se renombran el repo, los contenedores, los paquetes, el binario
+(`discord2-*`) ni los identificadores de las apps (`applicationId`, `appId`, `productName`, nombres de los
+instaladores), de los que dependen las actualizaciones. El detalle de cada módulo está en
+[docs/ARQUITECTURA.md](docs/ARQUITECTURA.md): léelo solo para el módulo que vas a tocar.
 
 ## Mapa del código
 

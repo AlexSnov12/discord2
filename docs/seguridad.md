@@ -76,7 +76,9 @@ sin pasar por Caddy.
 ### IP del cliente (`TRUST_PROXY`)
 
 Por defecto `loopback`: el backend solo lee `X-Forwarded-For` cuando la conexión viene de `127.0.0.1`/`::1`
-(Caddy), y entonces toma lo último que añadió Caddy. Valores posibles: `loopback` (o una lista de IPs/CIDR),
+(Caddy), y entonces toma lo último que añadió Caddy. Caddy lo fija a `{client_ip}` (`header_up`), nunca a lo que
+mande el cliente: es la IP de la conexión, o la de `Cf-Connecting-Ip` solo si la conexión llega desde un proxy de
+confianza que declare el anfitrión (los rangos de Cloudflare, ver [autoalojar.md](autoalojar.md#detrás-de-cloudflare-dirección-sin-puerto)). Valores posibles: `loopback` (o una lista de IPs/CIDR),
 un número de saltos, `false` (usar la IP del socket) o `true` (fiarse de cualquiera; **no usar**: cualquier
 cliente elegiría su IP y se saltaría los límites de intentos por IP).
 
@@ -100,6 +102,16 @@ Migración sin cerrar sesiones: mientras `SESSION_COOKIE_LEGACY=true` (por defec
 trae la cookie antigua con un token válido recibe la nueva con el mismo token y la misma caducidad, y la
 antigua se borra. Cuando todos los clientes hayan entrado una vez tras actualizar, poner
 `SESSION_COOKIE_LEGACY=false`: desde entonces una `d2_session` plantada desde otro subdominio se ignora.
+
+### Mudanza de dirección (`PUBLIC_ORIGIN`)
+
+`backend/src/routes/server.ts`. `GET /api/server/move`, con sesión, redirige a
+`PUBLIC_ORIGIN/api/auth/handoff?token=<código>`; el código es aleatorio (24 bytes), de un solo uso, caduca a los
+60 s y vive en memoria (máximo 500 pendientes). Al canjearlo se pone en el host nuevo la misma cookie de la misma
+sesión (misma caducidad, sigue revocable). La dirección de destino sale solo de la configuración, nunca de la
+petición. Un enlace de mudanza que llegue desde otro sitio (`Sec-Fetch-Site: cross-site`) se ignora, para que nadie
+meta a otro en su cuenta con un enlace. Android solo acepta como `next` esa ruta exacta. El log de accesos de
+HomeServer tapa `token` y la cabecera `Location`.
 
 ### Intentos de entrar
 

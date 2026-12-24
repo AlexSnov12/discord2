@@ -197,6 +197,36 @@ Ejemplo de JSON:
 - Lo mejor es llevar esa carpeta a otro disco.
 - Para restaurar, ver [copias-de-seguridad.md](copias-de-seguridad.md).
 
+## Detrás de Cloudflare (dirección sin puerto)
+
+Si tu dominio está en Cloudflare y quieres una dirección limpia (`https://chat.example.com`, sin puerto) aunque
+el servidor escuche en otro puerto (AirVPN), puedes servir la app por el proxy de Cloudflare además de por la
+dirección directa:
+
+1. **DNS en Cloudflare:** un CNAME `chat` con proxy (nube naranja) hacia tu dirección directa (`SITE_DOMAIN`), y
+   una regla de origen (*Origin Rules*) que mande `chat.example.com` al puerto de `AIRVPN_PORT_HTTPS`. SSL/TLS en
+   modo *Full (strict)*. WebSockets activados (lo están por defecto).
+2. **Caddy:** un archivo en `infra/caddy/sitios/` que sirva la app en esa dirección con `import discord2` (ejemplo en
+   [infra/caddy/sitios/README.md](../infra/caddy/sitios/README.md)) y, en el bloque global, los rangos de
+   Cloudflare como proxies de confianza (`servers { trusted_proxies static <rangos>; client_ip_headers
+   Cf-Connecting-Ip }`). Sin eso, el backend y los límites por IP verían la IP de Cloudflare.
+3. **`.env`:** `PUBLIC_ORIGIN=https://chat.example.com`.
+
+Qué cambia:
+- La dirección pública va primero en los orígenes permitidos y en el enlace de invitación.
+- Quien abra la dirección directa (también las apps instaladas que la tienen guardada) se muda sola a la pública
+  **sin volver a entrar**: la web pide `/api/server`, comprueba que la pública responde y pasa la sesión con un código
+  de un solo uso (`/api/server/move` → `/api/auth/handoff`). La app de escritorio guarda la dirección nueva como
+  servidor y feed de actualizaciones; Android la cambia con `Shell.setServer` (desde la 2.13 conservando la sesión;
+  las anteriores piden entrar otra vez).
+- **LiveKit no pasa por Cloudflare:** el backend sigue dando `wss://SITE_DOMAIN:puerto/livekit` y los medios van al
+  puerto UDP/TCP de LiveKit. La dirección directa debe seguir viva.
+- Los archivos del chat de más de 8 MiB se suben por partes de 8 MiB (Cloudflare gratuito corta las peticiones de
+  más de 100 MB y espera como mucho 100 s la respuesta).
+
+Límites que quedan: lo que pasa por Cloudflare (web, API, chat, descargas, y el vídeo del cine con Jellyfin, que el
+backend reenvía) suma su latencia, y sus condiciones de uso limitan servir mucho vídeo por el plan gratuito.
+
 ## Problemas frecuentes
 
 - **«Algún puerto ya está ocupado».** Otro programa usa ese puerto, por ejemplo un servidor web en el 443. Ciérralo, o vuelve a ejecutar el asistente y elige otro puerto.

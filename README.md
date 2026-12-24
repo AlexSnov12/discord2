@@ -1,6 +1,8 @@
-# Discord 2 (Self-Hosted Voice, Video & Co-Watching Server)
+# Concord (proyecto Discord 2)
 
-Proyecto para montar un servidor propio de llamadas, chat y streaming de alta calidad como alternativa autoalojada a Discord.
+**Concord**: voz, video, chat, pantalla compartida y actividades compartidas con amigos, en un servidor propio. Una
+alternativa autoalojada a Discord. Internamente el proyecto sigue llamándose Discord 2 (repo, contenedores,
+paquetes e identificadores de las apps).
 
 ## Montar tu propio servidor
 
@@ -29,6 +31,9 @@ Luego genera la configuración y arranca todo. Guía completa en [docs/autoaloja
 
 En uso. La versión publicada es la de `desktop/package.json` (etiquetas `vX.Y.Z` en GitHub). Hay clientes de escritorio para
 Windows y Linux (AppImage) y una app Android, todos con actualización automática firmada.
+
+**Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** preparado en la rama
+`feat/concord`, sin integrar ni desplegar. Lo desplegado sigue mostrando la marca anterior.
 
 El stack es LiveKit para voz, vídeo y pantalla, con un backend Node y una web React, todo detrás de gluetun (AirVPN) y Caddy.
 Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md). Seguridad del despliegue: [docs/seguridad.md](docs/seguridad.md).

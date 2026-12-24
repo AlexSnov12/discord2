@@ -1,7 +1,14 @@
 # App Android: avisos y actualizaciones
 
-La app Android (`mobile/`) carga la web del servidor elegido (ver [ARQUITECTURA.md](ARQUITECTURA.md)). Aquí van
-las dos piezas que necesitan algo en el servidor: los avisos push y la auto-actualización.
+La app Android (`mobile/`) se llama **Concord** (internamente sigue siendo Discord 2: `applicationId`
+`com.yoylosx.discord2`, la firma y el feed no cambian, así que la app instalada se actualiza sola). Carga la web del
+servidor elegido (ver [ARQUITECTURA.md](ARQUITECTURA.md)). Aquí van las piezas que necesitan algo en el servidor: los
+avisos push, la auto-actualización y la mudanza de dirección.
+
+**Mudanza de dirección:** si el servidor declara `PUBLIC_ORIGIN` y la app tiene guardada otra de sus direcciones,
+la web llama a `Shell.setServer({url, next})`: la app comprueba la dirección nueva, la guarda y se recrea. Desde la
+2.13, `next` (solo la ruta exacta `/api/auth/handoff?token=…`) se abre una vez para conservar la sesión; las
+versiones anteriores ignoran `next` y piden entrar otra vez.
 
 ## Avisos push por ntfy (sin Google)
 
