@@ -244,6 +244,11 @@ export interface DesktopShellApi {
   showWindow?: () => void;
   setVoiceHotkeys?: (hotkeys: { mute: string; deafen: string } | null) => Promise<unknown>;
   onVoiceHotkey?: (cb: (payload: unknown) => void) => () => void;
+  /** Shell 2.12+: «Iniciar con el sistema» (`desktopShell.ts`). */
+  autostart?: {
+    get: () => Promise<unknown>;
+    set: (on: boolean) => Promise<unknown>;
+  };
 }
 
 /** The machine the desktop shell runs on (`desktop/src/deviceInfo.js`). */

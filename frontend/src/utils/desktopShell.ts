@@ -103,3 +103,37 @@ export function subscribeVoiceHotkeys(listener: () => void): () => void {
   hotkeyListeners.add(listener);
   return () => hotkeyListeners.delete(listener);
 }
+
+export interface DesktopAutostart {
+  /** This shell and system can start the app at login (Windows, or the Linux AppImage). */
+  supported: boolean;
+  enabled: boolean;
+}
+
+function parseAutostart(raw: unknown): DesktopAutostart | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { supported?: unknown; enabled?: unknown };
+  return { supported: r.supported === true, enabled: r.enabled === true };
+}
+
+/** «Iniciar con el sistema» state, or null outside the desktop app (or on an older shell). */
+export async function getDesktopAutostart(): Promise<DesktopAutostart | null> {
+  const api = getDesktopApi()?.autostart;
+  if (!api || typeof api.get !== 'function') return null;
+  try {
+    return parseAutostart(await api.get());
+  } catch {
+    return null;
+  }
+}
+
+/** Turns «Iniciar con el sistema» on or off; resolves the resulting state (null if unavailable). */
+export async function setDesktopAutostart(on: boolean): Promise<DesktopAutostart | null> {
+  const api = getDesktopApi()?.autostart;
+  if (!api || typeof api.set !== 'function') return null;
+  try {
+    return parseAutostart(await api.set(on));
+  } catch {
+    return null;
+  }
+}

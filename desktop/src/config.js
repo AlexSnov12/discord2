@@ -36,6 +36,9 @@ const IPC = Object.freeze({
   setBadge: 'discord2:set-badge',
   // Bring the main window to the front (click on a mention notice shown by the page).
   showWindow: 'discord2:show-window',
+  // «Iniciar con el sistema» (`{ supported, enabled }`; desktopIntegration.js).
+  getAutostart: 'discord2:get-autostart',
+  setAutostart: 'discord2:set-autostart',
   // Global mute / deafen shortcuts while in a call: `{ mute, deafen }` accelerators or null to drop them.
   // The page sends it on joining (even with no shortcuts) and null on leaving, so main also knows a
   // call is live (the updater then waits instead of offering «Reiniciar ahora»).

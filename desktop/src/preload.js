@@ -18,6 +18,8 @@ const IPC = Object.freeze({
   power: 'discord2:power',
   setBadge: 'discord2:set-badge',
   showWindow: 'discord2:show-window',
+  getAutostart: 'discord2:get-autostart',
+  setAutostart: 'discord2:set-autostart',
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   voiceHotkey: 'discord2:voice-hotkey',
   overlayGetState: 'discord2:overlay-get-state',
@@ -93,6 +95,14 @@ contextBridge.exposeInMainWorld(
     setBadge: (count) => ipcRenderer.send(IPC.setBadge, count),
     /** Shows and focuses the main window (from the tray too), e.g. on a click on a notice. */
     showWindow: () => ipcRenderer.send(IPC.showWindow),
+    /**
+     * «Iniciar con el sistema» (off by default): `get()` resolves `{ supported, enabled }`,
+     * `set(on)` turns it on or off and resolves the same. Starts straight to the tray.
+     */
+    autostart: Object.freeze({
+      get: () => ipcRenderer.invoke(IPC.getAutostart),
+      set: (on) => ipcRenderer.invoke(IPC.setAutostart, on === true),
+    }),
     /**
      * Global mute / deafen shortcuts (Electron accelerators) while in a call, or null to drop them.
      * Resolves `{ mute, deafen }` with whether each one could be registered.

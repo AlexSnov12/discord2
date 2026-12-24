@@ -68,6 +68,7 @@ const { contextMenuTemplate, pickSpellcheckLanguages } = require('./contextMenu'
 const { mainWindowSize } = require('./windowSize');
 const { nextZoom, restoreBounds } = require('./windowState');
 const { shortcutFor } = require('./shortcuts');
+const { HIDDEN_FLAG, createDesktopIntegration, startedHidden } = require('./desktopIntegration');
 const { FALLBACK_APP_NAME, appNameFromTitle } = require('./brand');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
@@ -95,6 +96,8 @@ const ICON_PATH = path.join(ROOT, 'icons', 'icon.png');
 /** Wait after the last move / resize before writing the window's bounds to disk. */
 const WINDOW_STATE_SAVE_DELAY_MS = 800;
 const TRAY_ICON_PATH = path.join(ROOT, 'icons', 'tray.png');
+/** Icon copied to ~/.local/share/icons for the Linux menu entry (desktopIntegration.js). */
+const MENU_ICON_PATH = path.join(ROOT, 'icons', '256x256.png');
 /** Visible name (from the page title); internally the app is still «Discord 2». */
 let visibleName = FALLBACK_APP_NAME;
 /** Updater status for the tray tooltip («Descargando la versión 2.5.1… 42 %»), or null. */
@@ -140,8 +143,9 @@ const forcedX11 = process.platform === 'linux' && process.argv.includes(X11_FLAG
  * running one.
  */
 function relaunchApp(settings = overlay ? overlay.settings : overlaySettings, { appImage } = {}) {
+  // A restart (update, overlay) always shows the window, even if this run started in the tray.
   const args = argsWithOzone(
-    process.argv.slice(1),
+    process.argv.slice(1).filter((a) => a !== HIDDEN_FLAG),
     shouldForceX11({ platform: process.platform, env: process.env, settings }),
   );
   if (process.env.APPIMAGE) {
@@ -347,6 +351,15 @@ const overlay = new OverlayManager({
   channels: IPC,
 });
 
+// Linux menu entry / icon (AppImage) and «Iniciar con el sistema» (desktopIntegration.js).
+const desktopIntegration = createDesktopIntegration({
+  app,
+  fs,
+  home: require('node:os').homedir(),
+  iconPath: MENU_ICON_PATH,
+  log: (msg) => console.log(msg),
+});
+
 const updater = createUpdater({
   app,
   dialog,
@@ -464,6 +477,11 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow) return;
     if (restored && restored.maximized) mainWindow.maximize();
+    // Started with the system: straight to the tray (without a tray, show it or it would be lost).
+    if (startedHidden(process.argv) && tray) {
+      console.log('[desktop] started with --hidden: window kept in the tray');
+      return;
+    }
     mainWindow.show();
   });
   trackWindowState(mainWindow);
@@ -795,6 +813,14 @@ function trayTemplate() {
     { label: 'Cambiar servidor…', click: openServerSetup },
     { label: 'Buscar actualizaciones…', click: () => void updater.checkNow({ interactive: true }) },
   ];
+  if (desktopIntegration.autostartSupported()) {
+    items.push({
+      label: 'Iniciar con el sistema',
+      type: 'checkbox',
+      checked: desktopIntegration.getAutostart(),
+      click: (item) => setAutostart(item.checked),
+    });
+  }
   const state = overlay.getState();
   if (state.running) {
     items.push(
@@ -805,6 +831,19 @@ function trayTemplate() {
   }
   items.push({ type: 'separator' }, { label: 'Salir', click: () => app.quit() });
   return items;
+}
+
+/** «Iniciar con el sistema» from the tray or from Ajustes; returns the resulting state. */
+function setAutostart(on) {
+  let enabled = false;
+  try {
+    enabled = desktopIntegration.setAutostart(on === true);
+  } catch (err) {
+    console.warn(`[desktop] autostart: ${err && err.message ? err.message : err}`);
+    enabled = desktopIntegration.getAutostart();
+  }
+  refreshTrayMenu();
+  return { supported: desktopIntegration.autostartSupported(), enabled };
 }
 
 function refreshTrayMenu() {
@@ -853,6 +892,11 @@ function setupIpc() {
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (isTrustedSender(event)) mentionBadge.set(count);
   });
+  ipcMain.handle(IPC.getAutostart, (event) => {
+    if (!isTrustedSender(event)) return null;
+    return { supported: desktopIntegration.autostartSupported(), enabled: desktopIntegration.getAutostart() };
+  });
+  ipcMain.handle(IPC.setAutostart, (event, on) => (isTrustedSender(event) ? setAutostart(on === true) : null));
   ipcMain.on(IPC.showWindow, (event) => {
     if (isTrustedSender(event)) showMain();
   });
@@ -956,6 +1000,11 @@ if (isPrimaryInstance) {
     );
     logGpuStatus();
     app.setAppUserModelId('app.discord2.desktop');
+    try {
+      desktopIntegration.syncLinux();
+    } catch (err) {
+      console.warn(`[desktop] desktop integration: ${err && err.message ? err.message : err}`);
+    }
     Menu.setApplicationMenu(null);
     setupPermissions();
     setupIpc();

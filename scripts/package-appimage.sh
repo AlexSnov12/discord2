@@ -37,7 +37,7 @@ Exec=discord2 %U
 Icon=discord2
 Terminal=false
 Categories=Network;Chat;
-StartupWMClass=Discord2
+StartupWMClass=discord2-desktop
 DESKTOP
 chmod -R a+rX "${APPDIR}"
 
