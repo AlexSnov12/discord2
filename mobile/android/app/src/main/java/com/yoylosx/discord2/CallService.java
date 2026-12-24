@@ -17,9 +17,13 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.util.Log;
+import android.webkit.CookieManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
  * Servicio en primer plano mientras hay una llamada de voz: mantiene vivo el proceso (y con él la WebView que
@@ -221,6 +225,51 @@ public class CallService extends Service {
     private void stopNow(int startId) {
         if (stopSelfResult(startId)) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        }
+    }
+
+    /**
+     * Quitaron la app de recientes en plena llamada: la WebView muere sin colgar y LiveKit tardaría unos 30 s en
+     * notarlo. Desde aquí (código nativo, el JS ya no corre) se avisa al servidor con la cookie de sesión de la
+     * WebView, que saca al usuario de la sala al momento, y después se para el servicio.
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (!running) {
+            stopSelf();
+            return;
+        }
+        final String server = ShellConfig.getServer(getApplicationContext());
+        new Thread(() -> {
+            try {
+                if (server != null) avisarSalida(server);
+            } finally {
+                stopSelf();
+            }
+        }, "discord2-colgar").start();
+    }
+
+    private static final int LEAVE_TIMEOUT_MS = 3000;
+
+    private static void avisarSalida(String server) {
+        HttpURLConnection conn = null;
+        try {
+            String cookies = CookieManager.getInstance().getCookie(server);
+            if (cookies == null || cookies.isEmpty()) return;
+            conn = (HttpURLConnection) new URL(server.replaceAll("/+$", "") + "/api/voice/leave").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(LEAVE_TIMEOUT_MS);
+            conn.setReadTimeout(LEAVE_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Cookie", cookies);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setDoOutput(true);
+            conn.getOutputStream().write("{}".getBytes("UTF-8"));
+            conn.getResponseCode();
+        } catch (Exception e) {
+            Log.w("CallService", "No se pudo avisar de la salida de la llamada", e);
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

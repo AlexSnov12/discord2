@@ -51,7 +51,8 @@ export const RING_PUSH_COOLDOWN_MS = 45_000;
 const MAX_CHAT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 200;
 const MAX_QUEUE_LENGTH = 1000;
-const HEARTBEAT_MS = 30_000;
+// Cada 10 s: un socket muerto (app cerrada sin despedirse) sale de la presencia en 10-20 s en vez de 30-60.
+const HEARTBEAT_MS = 10_000;
 /** How often the playing position of the Jellyfin cinema is written to SQLite. */
 const JELLYFIN_SAVE_EVERY_MS = 5_000;
 const RATE_WINDOW_MS = 10_000;
@@ -201,6 +202,12 @@ export interface RoomHub {
    * presence and a `user:updated` event so already rendered messages can be renamed in place.
    */
   updateUser(user: AuthUser): void;
+  /**
+   * La app Android se cerró en plena llamada sin colgar (`POST /api/voice/leave`): los sockets de esa sesión salen
+   * de la voz y se avisa a todos. Devuelve los canales de voz donde el usuario sigue desde otra sesión, para no
+   * echarlo de esas salas de LiveKit.
+   */
+  leaveVoiceSession(userId: number, sessionId: string): Set<number>;
   close(): Promise<void>;
 }
 
@@ -1534,6 +1541,21 @@ export function attachWebSocketHub(
     closeSession,
     closeUserSessions,
     updateUser,
+    leaveVoiceSession: (userId, sessionId) => {
+      let changed = false;
+      const elsewhere = new Set<number>();
+      for (const c of clients) {
+        if (c.user.id !== userId || c.voiceChannelId === null) continue;
+        if (c.sessionId === sessionId) {
+          c.voiceChannelId = null;
+          changed = true;
+        } else {
+          elsewhere.add(c.voiceChannelId);
+        }
+      }
+      if (changed) broadcastPresence();
+      return elsewhere;
+    },
     close: async () => {
       titleQueue.close();
       clearInterval(heartbeat);
