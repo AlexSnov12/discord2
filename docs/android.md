@@ -97,6 +97,14 @@ y firma `latest-android.yml`, y copia a `$RELEASES_DIR` `Discord2-<versión>.apk
 para la primera instalación: `<servidor>/download/discord2.apk`) y el feed, en ese orden. Caddy sirve
 `/download/*.apk` y `/download/latest-android.yml`.
 
+Antes de compilar instala las dependencias exactas de `mobile/` (`npm ci --prefer-offline`) y pasa sus pruebas Java
+(`npm --prefix mobile test`; `scripts/lanzar-version.sh` también las pasa antes de subir la versión). Después
+compara la huella SHA-256 del certificado del APK con la de siempre y, si no coincide, no publica (con otro keystore
+ningún móvil podría actualizar). La de referencia es `DISCORD2_ANDROID_CERT_SHA256`, o la guardada en
+`~/.config/discord2/android-cert.sha256`, o la del `discord2.apk` ya publicado; la primera vez se guarda. Es una
+huella pública (la lleva cualquier APK), no un secreto. Ver la de un APK:
+`apksigner verify --print-certs Discord2-X.Y.Z.apk`.
+
 Se ejecuta después de `scripts/lanzar-version.sh` (que sube la versión), cuando cambie `mobile/` o se quiera que el
 número de la app acompañe al del servidor. El keystore se crea una sola vez y no se pierde nunca:
 
