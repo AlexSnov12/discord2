@@ -7,6 +7,7 @@ const {
   createScreenShareConsent,
   describeSource,
   needsConsent,
+  withPortalPicker,
 } = require('../src/screenShareConsent');
 
 const share = (params = {}) => ({ jsonrpc: '2.0', id: 7, method: 'start_screen_share', params });
@@ -25,28 +26,45 @@ function gate(platform, answer) {
   return { check, asked };
 }
 
-test('only start_screen_share without a click needs confirmation, and never on Linux', () => {
-  assert.equal(needsConsent({ request: share(), userGesture: false, platform: 'win32' }), true);
-  assert.equal(needsConsent({ request: share(), userGesture: undefined, platform: 'darwin' }), true);
-  assert.equal(needsConsent({ request: share(), userGesture: true, platform: 'win32' }), false);
-  assert.equal(needsConsent({ request: share(), userGesture: false, platform: 'linux' }), false, 'portal asks');
-  assert.equal(needsConsent({ request: { method: 'stop_screen_share' }, userGesture: false, platform: 'win32' }), false);
-  assert.equal(needsConsent({ request: null, userGesture: false, platform: 'win32' }), false);
+test('only start_screen_share without a click needs confirmation, on every system', () => {
+  assert.equal(needsConsent({ request: share(), userGesture: false }), true);
+  assert.equal(needsConsent({ request: share(), userGesture: undefined }), true);
+  assert.equal(needsConsent({ request: share(), userGesture: true }), false);
+  assert.equal(needsConsent({ request: { method: 'stop_screen_share' }, userGesture: false }), false);
+  assert.equal(needsConsent({ request: null, userGesture: false }), false);
+});
+
+test('Linux without a click: the portal picker opens (the remembered screen is not reused), no extra dialog', async () => {
+  const { check, asked } = gate('linux', true);
+  const order = share({ fps: 30, choose_source: false });
+  const verdict = await check(order, false);
+  assert.deepEqual(verdict, { request: { ...order, params: { fps: 30, choose_source: true } } });
+  assert.deepEqual(asked, [], 'one confirmation: the portal');
+  assert.equal(order.params.choose_source, false, 'the original order is not mutated');
+  assert.deepEqual(withPortalPicker({ id: 1, method: 'start_screen_share' }).params, { choose_source: true });
+});
+
+test('Linux with a click: straight through, the remembered screen is reused', async () => {
+  const { check, asked } = gate('linux', false);
+  const order = share({ fps: 30 });
+  assert.deepEqual(await check(order, true), { request: order });
+  assert.deepEqual(asked, []);
 });
 
 test('a click from the page picker goes straight through (no second prompt)', async () => {
   const { check, asked } = gate('win32', false);
-  assert.equal(await check(share({ source_id: 'window:42' }), true), null);
+  const order = share({ source_id: 'window:42' });
+  assert.deepEqual(await check(order, true), { request: order });
   assert.deepEqual(asked, []);
 });
 
 test('without a click it asks, naming the source, and shares only if accepted', async () => {
   const yes = gate('win32', true);
-  assert.equal(await yes.check(share({ source_id: 'window:42' }), false), null);
+  assert.ok((await yes.check(share({ source_id: 'window:42' }), false)).request);
   assert.deepEqual(yes.asked, ['la ventana «Banco — Firefox»']);
 
   const no = gate('win32', false);
-  const denied = await no.check(share({ source_id: 'display:1' }), false);
+  const { denied } = await no.check(share({ source_id: 'display:1' }), false);
   assert.equal(denied.id, 7);
   assert.equal(denied.error.code, CONSENT_DENIED_CODE);
   assert.deepEqual(no.asked, ['la pantalla «DELL U2720Q»']);
@@ -54,7 +72,7 @@ test('without a click it asks, naming the source, and shares only if accepted', 
   const broken = gate('win32', () => {
     throw new Error('dialog failed');
   });
-  assert.ok((await broken.check(share(), false)).error, 'a failing dialog never shares');
+  assert.ok((await broken.check(share(), false)).denied.error, 'a failing dialog never shares');
 });
 
 test('only one confirmation at a time: more orders while it is open are refused', async () => {
@@ -63,16 +81,16 @@ test('only one confirmation at a time: more orders while it is open are refused'
   const first = check(share(), false);
   await new Promise((r) => setImmediate(r));
   const second = await check(share(), false);
-  assert.ok(second.error);
+  assert.ok(second.denied.error);
   assert.equal(asked.length, 1);
   release(true);
-  assert.equal(await first, null);
+  assert.ok((await first).request);
   // Closed again: the next order may ask.
   release = undefined;
   const third = check(share(), false);
   await new Promise((r) => setImmediate(r));
   release(false);
-  assert.ok((await third).error);
+  assert.ok((await third).denied.error);
   assert.equal(asked.length, 2);
 });
 
@@ -88,6 +106,6 @@ test('labels fall back when the source is unknown or the list fails', async () =
       throw new Error('engine down');
     },
   });
-  assert.equal(await check(share({ source_id: 'window:42' }), false), null);
+  assert.ok((await check(share({ source_id: 'window:42' }), false)).request);
   assert.deepEqual(asked, ['una ventana']);
 });
