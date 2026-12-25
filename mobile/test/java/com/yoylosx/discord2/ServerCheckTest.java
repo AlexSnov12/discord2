@@ -40,6 +40,9 @@ public class ServerCheckTest {
         eq("otro sitio no", null, ServerCheck.handoffPath("//malo.example.com/api/auth/handoff?token=AbCdEfGhIjKlMnOpQr"));
         eq("código con más cosas no", null, ServerCheck.handoffPath("/api/auth/handoff?token=AbCdEfGhIjKlMnOpQr&x=1"));
         eq("código corto no", null, ServerCheck.handoffPath("/api/auth/handoff?token=abc"));
+        eq("cabecera de la mudanza", "android/2.14.0", ServerCheck.handoffHeaders("2.14.0").get("X-Discord2-Client"));
+        eq("versión saneada (sin saltos de línea)", "android/2.14.0-debugXy", ServerCheck.handoffHeaders("2.14.0-debug\r\nX: y").get("X-Discord2-Client"));
+        eq("sin versión", "android/0", ServerCheck.handoffHeaders(null).get("X-Discord2-Client"));
 
         Map<String, ServerCheck.Response> m = new HashMap<>();
         // Redirección corta tipo Cloudflare: 302 a la raíz del dominio real con puerto.

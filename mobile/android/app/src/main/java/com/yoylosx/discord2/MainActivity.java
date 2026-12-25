@@ -37,7 +37,7 @@ public class MainActivity extends BridgeActivity {
         String server = ShellConfig.getServer(this);
         if (path == null || server == null) return;
         WebView webView = bridge.getWebView();
-        webView.post(() -> webView.loadUrl(server + path));
+        webView.post(() -> webView.loadUrl(server + path, ServerCheck.handoffHeaders(ShellConfig.versionName(this))));
     }
 
     @Override

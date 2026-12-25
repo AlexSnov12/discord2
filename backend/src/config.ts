@@ -31,6 +31,11 @@ export interface AppConfig {
    * keeping their session (routes/server.ts). Only the explicit variable counts: nothing is moved by default.
    */
   publicOrigin: string | null;
+  /**
+   * Bind each move code to the browser that asked for it with a cookie for the parent domain both addresses share
+   * (HANDOFF_BIND_COOKIE, on by default; routes/server.ts). Turn it off only if that parent is a public suffix.
+   */
+  handoffBindCookie: boolean;
   /** Username granted admin on registration while no admin exists yet (besides the first user). */
   adminUsername: string | null;
   livekitApiKey: string;
@@ -353,6 +358,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     inviteCode,
     inviteBaseUrl: inviteBaseUrlEnv ?? publicOrigin ?? siteOrigins[0] ?? null,
     publicOrigin,
+    handoffBindCookie: parseBool(env.HANDOFF_BIND_COOKIE, true),
     adminUsername: nonEmpty(env.ADMIN_USERNAME),
     livekitApiKey,
     livekitApiSecret,
