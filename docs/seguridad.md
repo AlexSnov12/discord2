@@ -106,12 +106,47 @@ antigua se borra. Cuando todos los clientes hayan entrado una vez tras actualiza
 ### Mudanza de dirección (`PUBLIC_ORIGIN`)
 
 `backend/src/routes/server.ts`. `GET /api/server/move`, con sesión, redirige a
-`PUBLIC_ORIGIN/api/auth/handoff?token=<código>`; el código es aleatorio (24 bytes), de un solo uso, caduca a los
-60 s y vive en memoria (máximo 500 pendientes). Al canjearlo se pone en el host nuevo la misma cookie de la misma
-sesión (misma caducidad, sigue revocable). La dirección de destino sale solo de la configuración, nunca de la
-petición. Un enlace de mudanza que llegue desde otro sitio (`Sec-Fetch-Site: cross-site`) se ignora, para que nadie
-meta a otro en su cuenta con un enlace. Android solo acepta como `next` esa ruta exacta. El log de accesos de
-HomeServer tapa `token` y la cabecera `Location`.
+`PUBLIC_ORIGIN/api/auth/handoff?token=<código>`. El código:
+
+- es aleatorio (24 bytes), de un solo uso y caduca a los 60 s;
+- vive en memoria: como mucho 500 pendientes y **3 por usuario** (uno nuevo expulsa el más viejo de ese usuario,
+  así que nadie vacía la tabla de los demás pidiendo códigos en bucle);
+- **va atado al navegador que lo pidió** cuando las dos direcciones comparten dominio padre (`yo.example.com` →
+  `concord.example.com`): ese navegador recibe un valor aleatorio en la cookie HttpOnly `__Secure-d2_handoff`
+  (`Domain` = el padre común, `Path=/api/auth/handoff`, 60 s), y el código solo vale con ella. Un enlace pegado en
+  el chat o un código leído por un script no sirven en otro navegador. Si el padre común es un sufijo público
+  (dos subdominios de un DNS dinámico) el navegador rechaza esa cookie: entonces hay que poner
+  `HANDOFF_BIND_COOKIE=false` y la mudanza queda solo con las reglas siguientes.
+
+Al canjearlo se pone en el host nuevo la misma cookie de la misma sesión (misma caducidad, sigue revocable) y
+también la marca de dispositivo conocido `__Host-d2_known` (ver «Intentos de entrar»), porque el código prueba que
+ese navegador tenía la sesión. La dirección de destino sale solo de la configuración, nunca de la petición.
+
+El canje se ignora (redirige a `/`, al login, sin gastar el código salvo en el último caso):
+
+- si la navegación no parece una mudanza (Fetch Metadata): nunca vale `cross-site` (enlace en otro sitio),
+  `same-origin` (enlace dentro de la propia app) ni la falta de cabecera. Los flujos reales mandan:
+  - navegador y escritorio: la página de la dirección antigua navega por script a `/api/server/move`, que redirige:
+    `Sec-Fetch-Site: same-site` y sin `Sec-Fetch-User` (no hay clic);
+  - Android: el cascarón abre el enlace con `WebView.loadUrl`: `Sec-Fetch-Site: none`. Desde la 2.14 añade
+    `X-Discord2-Client: android/<versión>`; los cascarones anteriores no mandan `Sec-Fetch-User`.
+
+  Sin atadura (direcciones sin padre común o `HANDOFF_BIND_COOKIE=false`) se exige además eso: `same-site` sin
+  clic, o `none` sin clic o con la cabecera del cascarón. Un enlace pulsado, escrito o pegado lleva
+  `Sec-Fetch-User: ?1`;
+- si ese navegador ya tiene en el host nuevo una sesión válida de **otra** cuenta: un código nunca cambia la
+  cuenta por debajo (login CSRF / fijación de sesión);
+- si el código es desconocido, está usado, ha caducado o le falta la cookie de atadura correcta.
+
+`POST /api/server/handoff` (el código en JSON) solo responde al cascarón Android, que lo reconoce por la marca
+`Discord2Android/` de su User-Agent (un script no puede cambiar el User-Agent en un navegador). Navegador y
+escritorio se mudan con el `GET`, cuya redirección un script no puede leer. Así, un XSS en la dirección antigua no
+convierte la cookie HttpOnly en un código canjeable desde otro navegador.
+
+Límites que quedan: Fetch Metadata solo protege a la víctima (quien tiene un código puede falsear las cabeceras
+desde su propio cliente), así que sin atadura un XSS dentro del cascarón Android aún podría sacar un código; con la
+atadura no, porque la cookie es HttpOnly. Android solo acepta como `next` la ruta exacta de la mudanza. El log de
+accesos de HomeServer tapa `token` y la cabecera `Location`.
 
 ### Intentos de entrar
 
@@ -131,6 +166,10 @@ HomeServer tapa `token` y la cabecera `Location`.
   otra sesión; cambiar la contraseña lo saca de todas menos de las de la sesión que la cambió. Un token robado
   deja de servir aunque no haya caducado.
 - `POST /api/voice/leave`: como mucho uno cada 5 s por sesión (429 con `Retry-After`).
+- El token de voz no da `canPublishData`: el chat, la playlist, el pizarrón y los stickers van por el
+  WebSocket, y nada usa los canales de datos de LiveKit.
+- `GET /api/server` anuncia `livekitUrl` (público, no es secreto) para que el cascarón de escritorio sepa a qué
+  LiveKit puede conectar el motor (ver «Escritorio»).
 
 ### WebSocket
 
@@ -144,7 +183,45 @@ hosts públicos (ni IPs privadas, ni `localhost`, ni nombres de una sola palabra
 para los sitios de medios conocidos (YouTube, SoundCloud…), cuyo enlace no carga el navegador directamente.
 Las miniaturas de las listas guardadas siguen la misma regla.
 
+Además, al añadir un enlace (`playlist:add` y `playlist:addMany`) el backend **resuelve el nombre** y lo rechaza si
+apunta a una IP privada, de loopback, link-local, CGNAT… o si no resuelve (`192-168-1-1.nip.io`, `localtest.me`, un
+dominio propio con un registro A a la LAN). El veredicto de cada host se guarda 60 s y cada consulta espera como
+mucho 3 s; los sitios de medios conocidos y las IPs literales no la necesitan (`checkSharedMediaUrls` en
+`backend/src/urls.ts`). Límite: es la resolución del servidor en ese momento. Un nombre cuyo DNS cambie después
+(*DNS rebinding*) o que un oyente resuelva distinto aún puede llevar su navegador a otra parte; exigir `https:` hace
+que un equipo de la LAN sin certificado válido corte en el TLS. Cerrarlo del todo exigiría que el servidor hiciera
+de intermediario de todo el audio.
+
+### Archivos del chat
+
+- `USER_FILES_QUOTA_MB` (0 = sin cuota, por defecto): lo que un usuario puede guardar en total, contando lo ya
+  subido y sus subidas en curso (413).
+- `FILES_MIN_FREE_MB` (1024 por defecto): una subida se rechaza (507) si, contando lo que aún falta por escribir de
+  todas las subidas en curso, dejaría el disco de archivos por debajo de ese margen. Una subida en una sola
+  petición sin `Content-Length` se corta donde se acaba el sitio.
+- Los `.part` viven en `FILES_DIR/.uploads` (no aparece en la lista de carpetas) y la carpeta de destino se crea
+  al completar: una subida cancelada o abandonada no deja carpetas.
+- Los `.part` que nadie va a terminar (caída, `kill -9`, corte de luz) se borran al arrancar (en toda la carpeta
+  de archivos, también los de versiones anteriores) y cada 5 min en `.uploads`, si llevan 30 min sin escribirse.
+- `/api/uploads/:id` sirve las imágenes con `nosniff` y `Content-Security-Policy: default-src 'none'; sandbox`:
+  aunque los bytes no fueran una imagen, nunca se ejecutan como página.
+
 ## Escritorio (Electron)
+
+- **Compartir pantalla sin clic.** Con clic (el gesto lo lee el preload en su mundo aislado) la orden pasa tal
+  cual. Sin clic, en Windows y macOS el cascarón pregunta con un diálogo nativo que nombra la fuente; en Linux la
+  orden se manda con `choose_source: true`, que hace que el motor olvide el `restore_token` del portal y abra su
+  selector: una sola confirmación. Antes Linux se daba por «siempre con portal», pero desde la 2.12 el motor
+  reutiliza el token y comparte la pantalla recordada sin diálogo (`desktop/src/screenShareConsent.js`).
+- **`join_room`** solo conecta el motor a `wss://` del host del servidor configurado o del `livekitUrl` que ese
+  servidor anuncia en `GET /api/server` (lo pide el proceso principal, no la página; `ws:` solo a loopback, para
+  desarrollo). Con un servidor anterior que no lo anuncia, solo el host del propio servidor
+  (`desktop/src/livekitHosts.js`, `policy.js`).
+- **Redirecciones:** el puente nativo y los permisos solo valen para el servidor configurado. Si una redirección
+  lleva la ventana a otro origen, la página carga sin funciones nativas; la única forma de cambiar de servidor
+  sin pasar por el selector es la mudanza deliberada (`/api/server/move`).
+- **Atajos globales:** necesitan Ctrl, Alt o Super, o una tecla F. `Shift+letra` ya no vale: quitaría una
+  mayúscula al resto del sistema durante la llamada y dejaría a la página saber cuándo se pulsa.
 
 Fusibles de Electron (`electronFuses` en `desktop/electron-builder.yml`, se aplican al empaquetar): el binario
 no se puede usar como un Node cualquiera (`ELECTRON_RUN_AS_NODE`, `--inspect`) ni acepta `NODE_OPTIONS`, y solo
@@ -159,6 +236,14 @@ sesiones o pedir la contraseña del monedero; probarlo aparte antes de activarlo
 a la copia de Google ni pasan a otro teléfono. Cambia con una versión nueva del APK.
 
 ## Pendiente
+
+- **`tar` en la cadena de electron-builder** (aviso alto, solo al empaquetar en la máquina de Alex):
+  `app-builder-lib` y `node-gyp` piden `tar@^7` y el arreglo está en `tar@8`, un salto de versión mayor que habría
+  que forzar con `overrides` y probar con un empaquetado completo de Linux y de Windows. Los avisos moderados de
+  `minimatch` y `semver` en esa cadena solo se quitan bajando a electron-builder 25 o esperando a la 27. No llegan
+  al paquete instalado.
+- **`cargo audit`** del motor nativo: no hay `cargo` en el host; se haría dentro del contenedor de
+  `scripts/build-linux-desktop.sh`.
 
 - **Carpeta de descargas separada de la de archivos del chat.** Hoy `RELEASES_DIR` (lo que Caddy sirve en
   `/download`) y `FILES_HOST_DIR` (donde escribe el backend) tienen el mismo valor por defecto. Hoy no es
