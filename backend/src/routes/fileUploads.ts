@@ -10,6 +10,7 @@ import {
   type UploadQuery,
   type UploadTarget,
 } from './uploadIo.js';
+import type { UploadSpace } from './uploadSpace.js';
 
 /**
  * Size of each part. Small enough for Cloudflare's limits (100 MB per request on the free plan and 100 s to answer)
@@ -20,6 +21,8 @@ export const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 export const UPLOAD_IDLE_MS = 30 * 60_000;
 /** Uploads in progress per user. */
 export const UPLOADS_PER_USER = 4;
+/** How often abandoned uploads (and orphan `.part` files) are swept, besides when another upload starts. */
+export const UPLOAD_SWEEP_INTERVAL_MS = 5 * 60_000;
 const UPLOAD_ID_PATTERN = /^[a-f0-9-]{36}$/i;
 
 interface PendingUpload {
@@ -37,19 +40,26 @@ export interface ChunkedUploadDeps {
   planUpload: (query: UploadQuery) => UploadTarget;
   finishUpload: (target: UploadTarget, size: number, mimeType: string, userId: number) => StoredUpload;
   querySchema: object;
+  /** Quota and free space (uploadSpace.ts). */
+  space: UploadSpace;
+  /** Deletes stale `.part` files nobody tracks any more (after a crash); called by the periodic sweep. */
+  sweepOrphans?: () => void;
 }
 
 /**
  * Upload in parts, for files bigger than one request may carry through a CDN:
  *
  *  1. `POST /api/files/uploads?name=…&folder=…|channelId=…&size=N` (header `X-Upload-Type`: the file's type)
- *     → `{ uploadId, chunkBytes }`. Checks the size against MAX_FILE_BYTES before anything is sent.
+ *     → `{ uploadId, chunkBytes }`. Checks the size against MAX_FILE_BYTES, the user's quota and the free space
+ *     (413 / 507) before anything is sent. The `.part` lives in the staging folder; the destination folder is
+ *     only created on `complete`.
  *  2. `PUT /api/files/uploads/:id?offset=N` with the raw bytes of the next part (at most `chunkBytes`), in order.
  *     → `{ received }`. A part sent twice or out of order gets 409 with the current `received`, to resume.
  *  3. `POST /api/files/uploads/:id/complete` → 201 with the same body as `POST /api/files`.
  *  `DELETE /api/files/uploads/:id` cancels. Only the user who started an upload can touch it.
  *
- * Pending uploads live in memory: a backend restart drops them (the web app then starts again).
+ * Pending uploads live in memory: a backend restart drops them (the web app then starts again). Abandoned ones are
+ * swept every UPLOAD_SWEEP_INTERVAL_MS, and `.part` files left by a crash on start (files.ts) and by the same sweep.
  */
 export function registerChunkedUploadRoutes(
   scope: FastifyInstance,
@@ -64,18 +74,29 @@ export function registerChunkedUploadRoutes(
     const upload = pending.get(id);
     if (!upload) return;
     pending.delete(id);
+    deps.space.release(id);
     rmSync(upload.target.partPath, { force: true });
   };
   const sweep = () => {
     const limit = now() - UPLOAD_IDLE_MS;
     for (const [id, upload] of pending) if (!upload.busy && upload.touchedAt < limit) drop(id);
   };
+  const timer = setInterval(() => {
+    sweep();
+    try {
+      deps.sweepOrphans?.();
+    } catch (err) {
+      scope.log.warn({ err }, 'could not sweep unfinished uploads');
+    }
+  }, UPLOAD_SWEEP_INTERVAL_MS);
+  timer.unref();
   const own = (id: string, userId: number): PendingUpload => {
     const upload = UPLOAD_ID_PATTERN.test(id) ? pending.get(id) : undefined;
     if (!upload || upload.userId !== userId) throw new FileHttpError(404, 'Upload not found');
     return upload;
   };
   scope.addHook('onClose', async () => {
+    clearInterval(timer);
     for (const id of [...pending.keys()]) drop(id);
   });
 
@@ -104,8 +125,10 @@ export function registerChunkedUploadRoutes(
         const mine = [...pending.values()].filter((u) => u.userId === userId).length;
         if (mine >= UPLOADS_PER_USER) throw new FileHttpError(429, 'Too many uploads in progress');
         const target = deps.planUpload(request.query);
+        deps.space.room(userId, target.root, size);
         closeSync(openSync(target.partPath, 'wx', 0o640));
         const uploadId = randomUUID();
+        deps.space.reserve(uploadId, userId, size);
         pending.set(uploadId, {
           userId,
           target,
@@ -152,6 +175,7 @@ export function registerChunkedUploadRoutes(
         const written = await writeLimited(body, upload.target.partPath, 'a', room);
         upload.received += written;
         upload.touchedAt = now();
+        deps.space.wrote(request.params.id, upload.received);
         return { received: upload.received };
       } catch (err) {
         // A part cut half-way leaves the file in an unknown state: the upload starts again.
@@ -170,6 +194,7 @@ export function registerChunkedUploadRoutes(
         return reply.code(409).send({ error: 'Upload incomplete', received: upload.received, size: upload.size });
       }
       pending.delete(request.params.id);
+      deps.space.release(request.params.id);
       try {
         return reply.code(201).send(deps.finishUpload(upload.target, upload.size, upload.mimeType, upload.userId));
       } catch (err) {

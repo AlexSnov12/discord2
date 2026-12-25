@@ -87,6 +87,10 @@ export interface AppConfig {
   filesDir: string;
   /** Maximum size in bytes of a single chat file upload. */
   maxFileBytes: number;
+  /** Chat files one user may keep in total, in bytes (USER_FILES_QUOTA_MB; 0 = no quota). */
+  userFilesQuotaBytes: number;
+  /** Free space that must remain on the files disk after an upload (FILES_MIN_FREE_MB). */
+  filesMinFreeBytes: number;
   /** Sticker import limits (STICKER_* env vars). */
   stickerMaxZipBytes: number;
   stickerMaxCount: number;
@@ -389,6 +393,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,
+    userFilesQuotaBytes: parseIntInRange('USER_FILES_QUOTA_MB', env.USER_FILES_QUOTA_MB, 0, 0, 2 ** 30, errors) * 1024 * 1024,
+    filesMinFreeBytes: parseIntInRange('FILES_MIN_FREE_MB', env.FILES_MIN_FREE_MB, 1024, 0, 2 ** 30, errors) * 1024 * 1024,
     stickerMaxZipBytes,
     stickerMaxCount,
     stickerMaxImageBytes,
