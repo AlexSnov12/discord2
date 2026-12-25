@@ -86,8 +86,9 @@ pub enum MediaEvent {
     /// Full roster (local participant first), sent on join and whenever a
     /// participant joins/leaves, (un)mutes or (un)publishes a track.
     ParticipantsChanged { participants: Vec<ParticipantInfo> },
-    /// The engine lost, re-opened or switched an audio device (`kind`: input/output;
-    /// `state`: lost/reopened/switched; `device_id`: UI id in use, `None` = default).
+    /// The engine opened, lost, re-opened or switched an audio device (`kind`:
+    /// input/output; `state`: opened/unavailable/lost/reopened/switched, see
+    /// [`crate::audio::AudioDeviceEvent`]; `device_id`: UI id in use, `None` = default).
     AudioDeviceChanged { kind: String, state: String, device_id: Option<String> },
     /// The hardware screen-share encoder fell back to software on `software_layers` of
     /// `layers` simulcast layers (`encoder` = libwebrtc's implementation name); `limited`
@@ -120,7 +121,7 @@ pub struct ParticipantInfo {
 
 /// Version of the IPC contract (methods, params, events). Bump it on any change the
 /// UI must know about; the UI compares it with the one it was built for (audit N16).
-pub const IPC_PROTOCOL_VERSION: u32 = 1;
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
 /// Version of this engine build.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -140,6 +141,10 @@ pub struct ClientStatus {
     pub local_identity: Option<String>,
     /// Current roster (same content as the last `participants_changed`).
     pub participants: Vec<ParticipantInfo>,
+    /// `false` while no microphone opens (listen-only; the engine keeps retrying).
+    pub mic_available: bool,
+    /// `false` while no speaker opens (the engine keeps retrying).
+    pub output_available: bool,
 }
 
 impl Default for ClientStatus {
@@ -154,6 +159,8 @@ impl Default for ClientStatus {
             screen_sharing: false,
             local_identity: None,
             participants: Vec::new(),
+            mic_available: true,
+            output_available: true,
         }
     }
 }
@@ -412,7 +419,9 @@ impl LiveKitClient {
             weak_self: weak_self.clone(),
         });
         let device_events = client.events_tx.clone();
+        let device_status = Arc::clone(&client.status);
         crate::audio::set_device_event_sink(move |e| {
+            apply_device_availability(&mut lock_std(&device_status), &e);
             let _ = device_events.send(MediaEvent::AudioDeviceChanged {
                 kind: e.kind.to_string(),
                 state: e.state.to_string(),
@@ -523,7 +532,9 @@ impl LiveKitClient {
         ));
 
         let settings = self.audio_settings();
-        let mic = match start_mic_chain(&room, &settings, &self.mixer, None).await {
+        // No microphone (or one that fails to open) must not cost the call: join
+        // listen-only and let the pipeline retry (`mic_available` tells the UI).
+        let mic = match start_mic_chain(&room, &settings, &self.mixer, None, false).await {
             Ok(mic) => mic,
             Err(err) => {
                 room_events_task.abort();
@@ -763,7 +774,9 @@ impl LiveKitClient {
             stop_blocking("microphone pipeline", move || pipeline.stop()).await;
         }
 
-        match start_mic_chain(&active.room, &next, &self.mixer, reuse.clone()).await {
+        // A microphone the user just picked must open, or the previous one comes back.
+        let require_input = next.input_device_id != previous.input_device_id;
+        match start_mic_chain(&active.room, &next, &self.mixer, reuse.clone(), require_input).await {
             Ok(mic) => {
                 mic.pipeline.set_muted(muted);
                 set_mic_publication_muted(&active.room, &mic.track_sid, muted);
@@ -773,7 +786,7 @@ impl LiveKitClient {
             Err(err) => {
                 warn!(error = %err, "Audio restart failed; reverting to previous settings");
                 *lock_std(&self.settings) = previous.clone();
-                match start_mic_chain(&active.room, &previous, &self.mixer, reuse).await {
+                match start_mic_chain(&active.room, &previous, &self.mixer, reuse, false).await {
                     Ok(mic) => {
                         mic.pipeline.set_muted(muted);
                         set_mic_publication_muted(&active.room, &mic.track_sid, muted);
@@ -1185,6 +1198,20 @@ impl LiveKitClient {
     }
 }
 
+/// Keeps `mic_available` / `output_available` in step with the audio device events.
+fn apply_device_availability(status: &mut ClientStatus, event: &crate::audio::AudioDeviceEvent) {
+    let available = match event.state {
+        "lost" | "unavailable" => false,
+        "opened" | "reopened" | "switched" => true,
+        _ => return,
+    };
+    match event.kind {
+        "input" => status.mic_available = available,
+        "output" => status.output_available = available,
+        _ => {}
+    }
+}
+
 fn lock_std<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -1247,7 +1274,9 @@ where
     }
 }
 
-/// Starts the audio pipeline and wires it to a published mic track. When
+/// Starts the audio pipeline and wires it to a published mic track. Without
+/// `require_input` a microphone that does not open leaves the track published but
+/// silent (listen-only) until the pipeline opens one. When
 /// `reuse` holds a source whose format matches the new pipeline, the existing
 /// publication is kept; otherwise the old track is unpublished and a new one
 /// is published.
@@ -1256,6 +1285,7 @@ async fn start_mic_chain(
     settings: &RuntimeAudioSettings,
     mixer: &Arc<AudioMixer>,
     reuse: Option<(NativeAudioSource, AudioConfig, TrackSid)>,
+    require_input: bool,
 ) -> Result<MicChain> {
     let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<i16>>(32);
     let pipeline_settings = settings.clone();
@@ -1266,6 +1296,7 @@ async fn start_mic_chain(
             pipeline_settings,
             pcm_tx,
             pipeline_mixer,
+            require_input,
         )
     })
     .await
@@ -2928,6 +2959,31 @@ mod tests {
         assert_eq!(v["protocol"], IPC_PROTOCOL_VERSION);
         assert_eq!(v["local_identity"], "user-1");
         assert_eq!(v["participants"][0]["name"], "Alice");
+    }
+
+    #[test]
+    fn device_events_track_mic_and_output_availability() {
+        use crate::audio::AudioDeviceEvent;
+        let ev = |kind, state| AudioDeviceEvent { kind, state, device_id: None };
+        let mut st = ClientStatus::default();
+        assert!(st.mic_available && st.output_available);
+
+        apply_device_availability(&mut st, &ev("input", "unavailable"));
+        assert!(!st.mic_available);
+        assert!(st.output_available);
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["mic_available"], false);
+        assert_eq!(v["output_available"], true);
+
+        apply_device_availability(&mut st, &ev("input", "reopened"));
+        assert!(st.mic_available);
+        apply_device_availability(&mut st, &ev("output", "lost"));
+        assert!(!st.output_available);
+        apply_device_availability(&mut st, &ev("output", "switched"));
+        assert!(st.output_available);
+        apply_device_availability(&mut st, &ev("input", "lost"));
+        apply_device_availability(&mut st, &ev("input", "opened"));
+        assert!(st.mic_available);
     }
 
     #[test]
