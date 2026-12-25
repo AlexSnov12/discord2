@@ -28,6 +28,7 @@ const {
   nativeImage,
   powerMonitor,
   powerSaveBlocker,
+  net,
   screen,
   session,
   shell,
@@ -54,6 +55,7 @@ const {
 } = require('./localServer');
 const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { CONSENT_TIMEOUT_MS, createScreenShareConsent } = require('./screenShareConsent');
+const { createLivekitHosts } = require('./livekitHosts');
 const { createUpdater } = require('./updater');
 const { relaunchAppImage } = require('./relaunch');
 const { getDeviceInfo } = require('./deviceInfo');
@@ -71,7 +73,7 @@ const { nextZoom, restoreBounds } = require('./windowState');
 const { shortcutFor } = require('./shortcuts');
 const { HIDDEN_FLAG, createDesktopIntegration, startedHidden } = require('./desktopIntegration');
 const { APP_NAME } = require('./brand');
-const { isServerMoveUrl, movedServerOrigin } = require('./serverMove');
+const { isServerMoveUrl, movedServerOrigin, trustedLandingOrigin } = require('./serverMove');
 const { OverlayManager, loadOverlaySettings, saveOverlaySettings } = require('./overlay');
 const { X11_FLAG, argsWithOzone, runningOzoneFor, shouldForceX11 } = require('./overlayPolicy');
 const { isOverlayUrl } = require('./overlayPolicy');
@@ -198,7 +200,7 @@ function hasExecutable(name) {
 }
 
 let mainWindow = null;
-let tray = null;
+/** Origin of the server loaded in the main window: the configured one, or null (`https://host[:port]`). */
 let quitting = false;
 /** Origin of the Discord 2 server currently loaded in the main window (`https://host[:port]`). */
 let serverOrigin = null;
@@ -547,14 +549,18 @@ function createWindow() {
       showConnectionError(url, `El servidor respondió con un error ${httpResponseCode}: puede que esté reiniciándose.`);
       return;
     }
-    const origin = originOf(url);
-    serverOrigin = origin && origin.startsWith('https://') ? origin : null;
     const moved = movedServerOrigin({ moveFrom: pendingMoveFrom, configuredOrigin: configuredServer, landedUrl: url });
     pendingMoveFrom = null;
     if (moved) {
       console.warn(`[desktop] the server moved to ${moved}: saved as the server and update feed`);
       configuredServer = moved;
       rememberServer(moved);
+    }
+    // Only the configured server is trusted (native bridge, permissions): never an origin some other
+    // redirect landed on. The deliberate move above is the one way to change it.
+    serverOrigin = trustedLandingOrigin({ landedUrl: url, configuredOrigin: configuredServer });
+    if (!serverOrigin && isHttpsUrl(url)) {
+      console.warn(`[desktop] landed on ${originOf(url)}, not the configured server ${configuredServer}: no native features`);
     }
     if (serverOrigin) {
       // The feed is the configured server, never this (possibly redirected) origin.
@@ -758,6 +764,16 @@ async function askScreenShareConsent(label) {
   return response === 0;
 }
 
+/** LiveKit hosts the configured server announces (livekitHosts.js), asked from this process. */
+const livekitHostsFor = createLivekitHosts({
+  fetchJson: async (url, { signal }) => {
+    const res = await net.fetch(url, { signal, cache: 'no-store', redirect: 'error' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+  log: (msg) => console.warn(msg),
+});
+
 const screenShareConsent = createScreenShareConsent({
   ask: askScreenShareConsent,
   listSources: async () => {
@@ -870,15 +886,18 @@ function buildTray() {
 function setupIpc() {
   ipcMain.handle(IPC.nativeRequest, async (event, request, userGesture) => {
     if (!isTrustedSender(event)) throw new Error('Origen no autorizado para el cliente nativo');
-    const denied = await screenShareConsent(request, userGesture === true);
-    if (denied) return denied;
-    if (request && request.method === 'join_room') {
-      const url = request.params && request.params.url;
-      const check = checkJoinRoomUrl(url, serverOrigin);
-      if (!check.ok) throw new Error('URL de LiveKit no válida para el motor nativo');
-      if (!check.sameHost) console.warn(`[desktop] join_room to LiveKit at ${check.host}, not on the server's host`);
+    const verdict = await screenShareConsent(request, userGesture === true);
+    if (verdict.denied) return verdict.denied;
+    const order = verdict.request;
+    if (order && order.method === 'join_room') {
+      const url = order.params && order.params.url;
+      const check = checkJoinRoomUrl(url, await livekitHostsFor(serverOrigin));
+      if (!check.ok) {
+        console.warn(`[desktop] join_room refused: LiveKit at ${check.host} is not this server's`);
+        throw new Error('URL de LiveKit no válida para el motor nativo');
+      }
     }
-    return forwarder.request(request);
+    return forwarder.request(order);
   });
   ipcMain.handle(IPC.captureThumbnails, async (event) => {
     if (!isTrustedSender(event)) return [];
