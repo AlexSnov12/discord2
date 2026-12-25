@@ -35,6 +35,10 @@ Windows y Linux (AppImage) y una app Android, todos con actualización automáti
 **Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** desplegado el
 24/12/2026 en `https://concord.jsnov.com` (web y servidor). Las apps instaladas muestran el nombre nuevo desde la 2.13.
 
+**Arreglos de la auditoría de seguridad del 24/12/2026 (tarde):** el servidor está desplegado el 25/12/2026 (mudanza
+atada al navegador, cuota y limpieza de subidas, filtro DNS de la playlist, CSP de archivos, LiveKit sin datos). La
+parte de escritorio (confirmación de pantalla en Linux, LiveKit solo del servidor) llega con la próxima versión.
+
 **Llamadas sin micrófono (solo escuchando):** la web desplegada el 24/12/2026 ya avisa en vez de cortar; el motor de
 escritorio que entra sin micro va en la 2.13.1 (publicada el 24/12/2026 para Windows, Linux y Android).
 
