@@ -32,6 +32,11 @@ test('accelerators need a modifier (or a function key) and known keys', () => {
   assert.equal(policy.normalizeAccelerator('F10'), 'F10');
   assert.equal(policy.normalizeAccelerator(''), '');
   assert.equal(policy.normalizeAccelerator('O'), null);
+  // Shift alone is not enough: it would take a capital letter (or Shift+Space) from every app.
+  assert.equal(policy.normalizeAccelerator('Shift+A'), null);
+  assert.equal(policy.normalizeAccelerator('Shift+Space'), null);
+  assert.equal(policy.normalizeAccelerator('Shift+F5'), 'Shift+F5');
+  assert.equal(policy.normalizeAccelerator('Ctrl+Shift+A'), 'Ctrl+Shift+A');
   assert.equal(policy.normalizeAccelerator('Alt+Alt+O'), null);
   assert.equal(policy.normalizeAccelerator('Hyper+O'), null);
   assert.equal(policy.normalizeAccelerator('Alt+'), null);

@@ -381,6 +381,8 @@ describe('overlay settings panel', () => {
       acceleratorFromKey({ key: '', code: '', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...over });
     expect(k({ code: 'KeyO', key: 'O', altKey: true, shiftKey: true })).toBe('Alt+Shift+O');
     expect(k({ code: 'KeyO', key: 'o' })).toBeNull();
+    expect(k({ code: 'KeyO', key: 'O', shiftKey: true })).toBeNull();
+    expect(k({ key: 'F9', code: 'F9', shiftKey: true })).toBe('Shift+F9');
     expect(k({ key: 'F9', code: 'F9' })).toBe('F9');
     expect(k({ key: 'Shift', code: 'ShiftLeft', shiftKey: true })).toBeNull();
   });
