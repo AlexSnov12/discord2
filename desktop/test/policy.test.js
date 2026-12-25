@@ -55,15 +55,23 @@ test('media permissions are granted only to the trusted server page', () => {
   assert.equal(isPermissionAllowed({ permission: 'media', topLevelUrl: 'https://evil.example/', serverOrigin: SERVER }), false);
 });
 
-test('checkJoinRoomUrl: wss only (ws to loopback), and flags another host', () => {
-  const { checkJoinRoomUrl } = require('../src/policy');
-  const server = 'https://disc2.duckdns.org:18178';
-  assert.deepEqual(checkJoinRoomUrl('wss://disc2.duckdns.org:18178/livekit', server), { ok: true, sameHost: true, host: 'disc2.duckdns.org' });
-  assert.deepEqual(checkJoinRoomUrl('wss://yo.example.com:18178/livekit', server), { ok: true, sameHost: false, host: 'yo.example.com' });
-  assert.equal(checkJoinRoomUrl('ws://evil.example/livekit', server).ok, false);
-  assert.equal(checkJoinRoomUrl('https://disc2.duckdns.org/livekit', server).ok, false);
-  assert.equal(checkJoinRoomUrl('ws://127.0.0.1:7880', server).ok, true);
-  assert.equal(checkJoinRoomUrl('not a url', server).ok, false);
-  assert.equal(checkJoinRoomUrl(undefined, server).ok, false);
-  assert.equal(checkJoinRoomUrl('wss://disc2.duckdns.org/livekit', null).sameHost, false);
+test('checkJoinRoomUrl: only the server\'s LiveKit hosts (ws only to loopback)', () => {
+  const { allowedLivekitHosts, checkJoinRoomUrl } = require('../src/policy');
+  const server = 'https://concord.example.com';
+  const hosts = allowedLivekitHosts(server, 'wss://yo.example.com:18178/livekit');
+  assert.deepEqual([...hosts].sort(), ['concord.example.com', 'yo.example.com']);
+  assert.deepEqual(checkJoinRoomUrl('wss://concord.example.com/livekit', hosts), { ok: true, host: 'concord.example.com' });
+  assert.deepEqual(checkJoinRoomUrl('wss://yo.example.com:18178/livekit', hosts), { ok: true, host: 'yo.example.com' });
+  assert.deepEqual(checkJoinRoomUrl('wss://evil.example/livekit', hosts), { ok: false, host: 'evil.example' });
+  assert.equal(checkJoinRoomUrl('wss://concord.example.com.evil.example/livekit', hosts).ok, false);
+  assert.equal(checkJoinRoomUrl('ws://concord.example.com/livekit', hosts).ok, false);
+  assert.equal(checkJoinRoomUrl('https://concord.example.com/livekit', hosts).ok, false);
+  assert.equal(checkJoinRoomUrl('ws://127.0.0.1:7880', hosts).ok, true);
+  assert.equal(checkJoinRoomUrl('not a url', hosts).ok, false);
+  assert.equal(checkJoinRoomUrl(undefined, hosts).ok, false);
+  // Without an announced LiveKit (older server, or it did not answer) only the server's own host.
+  const own = allowedLivekitHosts(server, null);
+  assert.equal(checkJoinRoomUrl('wss://concord.example.com/livekit', own).ok, true);
+  assert.equal(checkJoinRoomUrl('wss://yo.example.com:18178/livekit', own).ok, false);
+  assert.equal(checkJoinRoomUrl('wss://concord.example.com/livekit', null).ok, false);
 });

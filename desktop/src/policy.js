@@ -85,33 +85,53 @@ function isPermissionAllowed({ permission, topLevelUrl, serverOrigin }) {
   return ALLOWED_PERMISSIONS.has(permission) && isTrustedServerUrl(topLevelUrl, serverOrigin);
 }
 
+/** Host name (lower case, no port, no brackets) of a URL, or null. */
+function hostnameOf(url) {
+  try {
+    return new URL(String(url)).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Checks the LiveKit URL the page hands to the engine's `join_room`. Only `wss://` (or `ws://` to
- * this machine's loopback, for development) is accepted. A host other than the server's is let
- * through but flagged (`sameHost: false`): the server announces the LiveKit URL of its main
- * domain even when the page was opened through another of its domains (e.g. DuckDNS).
- * @returns {{ ok: boolean, sameHost: boolean, host: string | null }}
+ * LiveKit hosts the engine may join for this server: the server's own host and the host of the
+ * LiveKit URL the server announces in `GET /api/server` (`livekitUrl`), which may be another of
+ * its domains (e.g. the direct address while the public one is behind a CDN).
+ * @returns {Set<string>}
  */
-function checkJoinRoomUrl(url, serverOrigin) {
+function allowedLivekitHosts(serverOrigin, announcedLivekitUrl) {
+  const hosts = new Set();
+  for (const url of [serverOrigin, announcedLivekitUrl]) {
+    const host = typeof url === 'string' && url ? hostnameOf(url) : null;
+    if (host) hosts.add(host);
+  }
+  return hosts;
+}
+
+/**
+ * Checks the LiveKit URL the page hands to the engine's `join_room`: `wss://` to one of
+ * `allowedHosts` (allowedLivekitHosts), or `ws://` to this machine's loopback for development.
+ * Anything else is refused, so a script in the page cannot send the microphone or the screen to
+ * someone else's LiveKit.
+ * @returns {{ ok: boolean, host: string | null }}
+ */
+function checkJoinRoomUrl(url, allowedHosts) {
   let u;
   try {
     u = new URL(String(url));
   } catch {
-    return { ok: false, sameHost: false, host: null };
+    return { ok: false, host: null };
   }
-  const host = u.hostname.toLowerCase();
-  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
-  const ok = u.protocol === 'wss:' || (u.protocol === 'ws:' && loopback);
-  let serverHost = null;
-  try {
-    serverHost = serverOrigin ? new URL(serverOrigin).hostname.toLowerCase() : null;
-  } catch {
-    serverHost = null;
-  }
-  return { ok, sameHost: Boolean(serverHost) && host === serverHost, host };
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  if (u.protocol === 'ws:') return { ok: loopback, host };
+  const allowed = allowedHosts instanceof Set ? allowedHosts : new Set();
+  return { ok: u.protocol === 'wss:' && (allowed.has(host) || loopback), host };
 }
 
 module.exports = {
+  allowedLivekitHosts,
   checkJoinRoomUrl,
   originOf,
   isSetupPage,
