@@ -184,7 +184,7 @@ describe('UploadSpace and the sweep', () => {
     space.wrote('a', 300);
     // 300 bytes are on disk already (the fake disk does not shrink, so the room grows back): only 200 are pending.
     expect(space.room(2, '/x')).toBe(700);
-    expect(() => space.room(2, '/x', 701)).toThrow(/free space/);
+    expect(() => space.room(2, '/x', 701)).toThrow(/espacio libre/);
     space.release('a');
     expect(space.room(2, '/x')).toBe(900);
     db.close();

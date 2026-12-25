@@ -54,12 +54,12 @@ export class UploadSpace {
       let pending = 0;
       for (const r of this.reservations.values()) if (r.userId === userId) pending += r.size;
       quotaLeft = this.config.userFilesQuotaBytes - stored - pending;
-      if (quotaLeft < atLeast) throw new FileHttpError(413, 'Your file storage quota is full');
+      if (quotaLeft < atLeast) throw new FileHttpError(413, 'Has llenado tu cuota de archivos: borra alguno antes de subir más');
     }
     let stillToWrite = 0;
     for (const r of this.reservations.values()) stillToWrite += Math.max(0, r.size - r.written);
     const diskLeft = this.freeBytes(root) - stillToWrite - this.config.filesMinFreeBytes;
-    if (diskLeft < atLeast) throw new FileHttpError(507, 'Not enough free space on the server');
+    if (diskLeft < atLeast) throw new FileHttpError(507, 'El servidor no tiene espacio libre suficiente para este archivo');
     return Math.min(quotaLeft, diskLeft);
   }
 
