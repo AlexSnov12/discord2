@@ -19,7 +19,7 @@ import {
   REACTION_COOLDOWN_MS,
 } from '../chatExtras.js';
 import { deleteAttachmentFile } from '../routes/files.js';
-import { validateMediaUrl, validateSharedMediaUrl } from '../urls.js';
+import { checkSharedMediaUrl, checkSharedMediaUrls, validateMediaUrl } from '../urls.js';
 import { stickerExists } from '../routes/stickers.js';
 import { MAX_ELEMENTS_PER_UPDATE, Whiteboard } from '../whiteboard.js';
 import { getBrand } from '../brand.js';
@@ -727,7 +727,7 @@ export function attachWebSocketHub(
   };
 
   // ---- message handlers ----------------------------------------------------
-  const handlers: Record<string, (client: Client, msg: Record<string, unknown>) => void> = {
+  const handlers: Record<string, (client: Client, msg: Record<string, unknown>) => void | Promise<void>> = {
     ping: (client) => send(client, { type: 'pong', serverNowMs: Date.now() }),
 
     'chat:send': (client, msg) => {
@@ -1058,8 +1058,8 @@ export function attachWebSocketHub(
       sendPlaylistState(client);
     },
 
-    'playlist:add': (client, msg) => {
-      const url = validateSharedMediaUrl(msg.url);
+    'playlist:add': async (client, msg) => {
+      const url = await checkSharedMediaUrl(msg.url);
       if (!url) throw new HubError('INVALID_URL', 'Solo se aceptan enlaces https a sitios públicos (no IPs ni nombres de la red local)');
       if (playlist.queue.length >= MAX_QUEUE_LENGTH) throw new HubError('QUEUE_FULL', 'Playlist is full');
       const rawTitle = typeof msg.title === 'string' ? msg.title.trim() : '';
@@ -1076,15 +1076,19 @@ export function attachWebSocketHub(
     },
 
     /** Adds several tracks in one message (imported playlists), up to the queue capacity; `play` starts the first added one. */
-    'playlist:addMany': (client, msg) => {
+    'playlist:addMany': async (client, msg) => {
       if (!Array.isArray(msg.items) || msg.items.length === 0 || msg.items.length > MAX_QUEUE_LENGTH) {
         throw new HubError('INVALID_ACTION', 'items must be a non-empty list');
       }
+      if (MAX_QUEUE_LENGTH - playlist.queue.length <= 0) throw new HubError('QUEUE_FULL', 'Playlist is full');
+      const items = msg.items as Array<{ url?: unknown; title?: unknown }>;
+      const checked = await checkSharedMediaUrls(items.map((raw) => raw?.url));
+      // The queue may have changed while the names were resolved.
       const room = MAX_QUEUE_LENGTH - playlist.queue.length;
       if (room <= 0) throw new HubError('QUEUE_FULL', 'Playlist is full');
       const valid: Array<{ url: string; title: string }> = [];
-      for (const raw of msg.items as Array<{ url?: unknown; title?: unknown }>) {
-        const url = validateSharedMediaUrl(raw?.url);
+      for (const [i, raw] of items.entries()) {
+        const url = checked[i];
         if (!url) continue;
         const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
         valid.push({ url: url.href, title: (rawTitle || url.href).slice(0, MAX_TITLE_LENGTH) });
@@ -1363,15 +1367,20 @@ export function attachWebSocketHub(
       sendError(client, 'UNKNOWN_TYPE', `Unknown message type "${type}"`, type);
       return;
     }
-    try {
-      handler(client, msg as Record<string, unknown>);
-    } catch (err) {
+    const fail = (err: unknown) => {
       if (err instanceof HubError) {
         sendError(client, err.code, err.message, type, err.extra);
       } else {
         server.log.error({ err, type }, 'ws handler failed');
         sendError(client, 'BAD_REQUEST', 'Internal error', type);
       }
+    };
+    try {
+      // A few handlers (links that need a DNS check) finish later: their errors are answered the same way.
+      const pending = handler(client, msg as Record<string, unknown>) as unknown;
+      if (pending instanceof Promise) pending.catch(fail);
+    } catch (err) {
+      fail(err);
     }
   };
 

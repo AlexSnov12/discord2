@@ -284,7 +284,7 @@ describe('WebSocket hub', () => {
     const beto = await connectReady(betoCookie);
     const betoMark = beto.messages.length;
 
-    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'ftp://x.com/a.mp3', 'no es url']) {
+    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'ftp://x.com/a.mp3', 'no es url', 'https://router.lan.test/a.mp3']) {
       const err = await ana.request({ type: 'playlist:add', url }, (m) => m.type === 'error');
       expect(err.code).toBe('INVALID_URL');
     }
@@ -405,6 +405,7 @@ describe('WebSocket hub', () => {
     const items = [
       { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', title: 'Uno' },
       { url: 'javascript:alert(1)', title: 'Malo' },
+      { url: 'https://nas.lan.test/a.mp3', title: 'Red local' },
       { url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' },
     ];
     await ana.request({ type: 'playlist:add', url: 'https://example.com/previa.mp3', title: 'Previa' }, (m) => m.type === 'playlist:state');

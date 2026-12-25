@@ -146,6 +146,75 @@ export function validateSharedMediaUrl(rawUrl: unknown): URL | null {
   return null;
 }
 
+/** How long a host's verdict for shared links is reused, and how long its lookup may take. */
+export const SHARED_HOST_TTL_MS = 60_000;
+const SHARED_HOST_TIMEOUT_MS = 3000;
+/** Lookups in flight at once while checking a batch of links. */
+const SHARED_HOST_CONCURRENCY = 8;
+const sharedHostVerdicts = new Map<string, { ok: boolean; at: number }>();
+
+/** Forgets the cached verdicts (tests). */
+export function clearSharedHostCache(): void {
+  sharedHostVerdicts.clear();
+}
+
+async function sharedHostIsPublic(host: string, now: number): Promise<boolean> {
+  const cached = sharedHostVerdicts.get(host);
+  if (cached && now - cached.at < SHARED_HOST_TTL_MS) return cached.ok;
+  let timer: NodeJS.Timeout | undefined;
+  let ok: boolean;
+  try {
+    const addresses = await Promise.race([
+      dnsResolver.lookup(host),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS timeout')), SHARED_HOST_TIMEOUT_MS);
+      }),
+    ]);
+    ok = addresses.length > 0 && addresses.every(isPublicIp);
+  } catch {
+    ok = false;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (sharedHostVerdicts.size > 1000) sharedHostVerdicts.clear();
+  sharedHostVerdicts.set(host, { ok, at: now });
+  return ok;
+}
+
+/**
+ * `validateSharedMediaUrl` for a batch of links, plus DNS at the moment they are added: a name that resolves to a
+ * private, loopback, link-local… address (`192-168-1-1.nip.io`, `localtest.me`, a domain with an A record to the
+ * LAN) or does not resolve is refused, as `isSafeServerFetchUrl` does for server-side fetches. IP literals were
+ * already checked and the known media sites skip it. Same order as `raws`; null for each refused link.
+ *
+ * Limit: it is the server's resolution. A name whose DNS changes afterwards (rebinding) or that resolves
+ * differently for a listener can still point their browser elsewhere; the `https:` requirement makes a LAN device
+ * without a valid certificate fail in the TLS handshake.
+ */
+export async function checkSharedMediaUrls(raws: unknown[], now = Date.now()): Promise<Array<URL | null>> {
+  const urls = raws.map((raw) => validateSharedMediaUrl(raw));
+  const hosts = [
+    ...new Set(
+      urls
+        .filter((u): u is URL => u !== null)
+        .map(normalizedHost)
+        .filter((h) => isIP(h) === 0 && !isTrustedMediaHost(h)),
+    ),
+  ];
+  const verdicts = new Map<string, boolean>();
+  for (let i = 0; i < hosts.length; i += SHARED_HOST_CONCURRENCY) {
+    const batch = hosts.slice(i, i + SHARED_HOST_CONCURRENCY);
+    const results = await Promise.all(batch.map((h) => sharedHostIsPublic(h, now)));
+    batch.forEach((h, j) => verdicts.set(h, results[j]!));
+  }
+  return urls.map((u) => (u && verdicts.get(normalizedHost(u)) !== false ? u : null));
+}
+
+/** One link: see `checkSharedMediaUrls`. */
+export async function checkSharedMediaUrl(raw: unknown): Promise<URL | null> {
+  return (await checkSharedMediaUrls([raw]))[0] ?? null;
+}
+
 /** A thumbnail other browsers will load: https and a public host (see `validateSharedMediaUrl`). */
 export function isSafeThumbnailUrl(raw: unknown): boolean {
   const url = validateMediaUrl(raw);
