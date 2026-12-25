@@ -35,5 +35,8 @@ Windows y Linux (AppImage) y una app Android, todos con actualización automáti
 **Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** desplegado el
 24/12/2026 en `https://concord.jsnov.com` (web y servidor). Las apps instaladas muestran el nombre nuevo desde la 2.13.
 
+**Llamadas sin micrófono (solo escuchando):** la web desplegada el 24/12/2026 ya avisa en vez de cortar; el motor de
+escritorio que entra sin micro está en `main` y llega a las apps instaladas con la próxima versión (pendiente).
+
 El stack es LiveKit para voz, vídeo y pantalla, con un backend Node y una web React, todo detrás de gluetun (AirVPN) y Caddy.
 Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md). Seguridad del despliegue: [docs/seguridad.md](docs/seguridad.md).
