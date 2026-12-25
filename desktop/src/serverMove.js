@@ -32,4 +32,15 @@ function movedServerOrigin({ moveFrom, configuredOrigin, landedUrl }) {
   return landed;
 }
 
-module.exports = { MOVE_PATH, isServerMoveUrl, movedServerOrigin };
+/**
+ * Origin the main window may trust after landing on `landedUrl` (native bridge, permissions), or
+ * null: only the configured server over https. A redirect elsewhere (other than the deliberate move,
+ * which updates `configuredOrigin` first) leaves the page without native features.
+ */
+function trustedLandingOrigin({ landedUrl, configuredOrigin }) {
+  const landed = originOf(landedUrl);
+  if (!landed || !landed.startsWith('https://') || landed !== configuredOrigin) return null;
+  return landed;
+}
+
+module.exports = { MOVE_PATH, isServerMoveUrl, movedServerOrigin, trustedLandingOrigin };

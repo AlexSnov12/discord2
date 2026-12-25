@@ -21,13 +21,18 @@ export interface UploadQuery {
   channelId?: string;
 }
 
-/** A file being received: its row id, the files root, and its final and temporary (`.part`) paths. */
+/**
+ * A file being received: its row id, the files root, where it will go and its temporary (`.part`) path in the
+ * staging folder. The destination folder is only created when the upload completes.
+ */
 export interface UploadTarget {
   id: string;
   root: string;
   originalName: string;
   folder: string;
-  finalPath: string;
+  folderSegments: string[];
+  /** File name on disk inside the destination folder. */
+  diskName: string;
   partPath: string;
 }
 

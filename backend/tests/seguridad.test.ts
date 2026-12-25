@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import { buildApp } from '../src/index.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { isAllowedStateChange } from '../src/csrf.js';
-import { isSafeThumbnailUrl, validateSharedMediaUrl } from '../src/urls.js';
+import { SHARED_HOST_TTL_MS, checkSharedMediaUrls, dnsResolver, isSafeThumbnailUrl, validateSharedMediaUrl } from '../src/urls.js';
 import { verifyToken } from '../src/auth.js';
 import type { DB } from '../src/db.js';
 import { INVITE, registerAndGetCookie, testConfig } from './helpers.js';
@@ -197,6 +197,45 @@ describe('playlist: solo enlaces que puedan cargar los navegadores de todos', ()
     expect(validateSharedMediaUrl('https://localhost/x.mp4')).toBeNull();
     expect(validateSharedMediaUrl('https://router/x.mp4')).toBeNull();
     expect(validateSharedMediaUrl('https://[::1]/x.mp4')).toBeNull();
+  });
+  it('resuelve el nombre al añadir: fuera los que apuntan a la red local o no resuelven', async () => {
+    const table: Record<string, string[]> = {
+      '192-168-1-1.nip.io': ['192.168.1.1'],
+      'localtest.me': ['127.0.0.1'],
+      'mixto.example.com': ['93.184.216.34', '10.0.0.1'],
+      'cdn.example.com': ['93.184.216.34'],
+      'v6.example.com': ['fe80::1'],
+    };
+    const lookup = vi.spyOn(dnsResolver, 'lookup').mockImplementation(async (host: string) => {
+      const hit = table[host];
+      if (!hit) throw new Error(`ENOTFOUND ${host}`);
+      return hit;
+    });
+    try {
+      const raws = [
+        'https://192-168-1-1.nip.io/x.mp3',
+        'https://localtest.me/x.mp3',
+        'https://mixto.example.com/x.mp3',
+        'https://v6.example.com/x.mp3',
+        'https://no-existe.example.com/x.mp3',
+        'https://cdn.example.com/a.mp3',
+        'https://cdn.example.com/b.mp3',
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        'https://192.168.1.1/x.mp3',
+      ];
+      const out = (await checkSharedMediaUrls(raws, 1_000)).map((u) => u?.href ?? null);
+      expect(out).toEqual([null, null, null, null, null, raws[5], raws[6], raws[7], null]);
+      // One lookup per host, and the known media sites never need one.
+      expect(lookup.mock.calls.map((c) => c[0]).sort()).toEqual(
+        ['192-168-1-1.nip.io', 'cdn.example.com', 'localtest.me', 'mixto.example.com', 'no-existe.example.com', 'v6.example.com'],
+      );
+      // The verdict is reused for a short while, then asked again (a name may be repointed).
+      table['cdn.example.com'] = ['10.0.0.9'];
+      expect((await checkSharedMediaUrls([raws[5]], 1_000 + SHARED_HOST_TTL_MS - 1))[0]).not.toBeNull();
+      expect((await checkSharedMediaUrls([raws[5]], 1_000 + SHARED_HOST_TTL_MS + 1))[0]).toBeNull();
+    } finally {
+      lookup.mockRestore();
+    }
   });
   it('isSafeThumbnailUrl', () => {
     expect(isSafeThumbnailUrl('https://i.ytimg.com/vi/x/mqdefault.jpg')).toBe(true);

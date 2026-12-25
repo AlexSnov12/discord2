@@ -3,7 +3,9 @@ package com.yoylosx.discord2;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Qué servidor carga la app: normaliza lo que escribe la persona y comprueba que responde como un servidor de
@@ -123,6 +125,19 @@ final class ServerCheck {
         if (next == null || !next.startsWith(HANDOFF_PREFIX)) return null;
         String code = next.substring(HANDOFF_PREFIX.length());
         return code.matches("[A-Za-z0-9_-]{16,64}") ? next : null;
+    }
+
+    /** Cabecera con la que el cascarón se identifica al backend (`X-Discord2-Client: android/<versión>`). */
+    static final String CLIENT_HEADER = "X-Discord2-Client";
+
+    /**
+     * Cabeceras para abrir la ruta de mudanza con `WebView.loadUrl`: el backend acepta el código desde una carga
+     * del propio cascarón (`Sec-Fetch-Site: none`) y así lo distingue de un enlace abierto desde otra app.
+     */
+    static Map<String, String> handoffHeaders(String version) {
+        String v = version == null ? "" : version.replaceAll("[^\\w.+-]", "");
+        if (v.isEmpty()) v = "0";
+        return Collections.singletonMap(CLIENT_HEADER, "android/" + (v.length() > 32 ? v.substring(0, 32) : v));
     }
 
     static boolean isRedirect(int code) {

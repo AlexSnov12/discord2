@@ -53,9 +53,10 @@ const MODIFIERS = new Set([
 const KEY_RE = /^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|[`~!@#$%^&*()\-_=+[\]{}\\|;:'",.<>/?]|Plus|Space|Tab|Backspace|Delete|Insert|Return|Enter|Up|Down|Left|Right|Home|End|PageUp|PageDown|Escape|Esc|num[0-9]|numadd|numsub|nummult|numdiv|numdec)$/;
 
 /**
- * Normalizes an Electron accelerator. A global shortcut needs at least one modifier (so it
- * cannot swallow a plain key in games) unless it is a function key. Returns `null` if invalid;
- * an empty string means "no shortcut".
+ * Normalizes an Electron accelerator. A global shortcut needs at least one modifier other than
+ * Shift (Ctrl, Alt, Super…) unless it is a function key: a plain key or `Shift+<key>` would take
+ * an ordinary key (a capital letter) from every other app, and let the page learn when it is
+ * pressed. Returns `null` if invalid; an empty string means "no shortcut".
  */
 function normalizeAccelerator(value) {
   if (value === '' || value === null) return '';
@@ -67,7 +68,7 @@ function normalizeAccelerator(value) {
   if (!KEY_RE.test(normalizedKey)) return null;
   if (!parts.every((p) => MODIFIERS.has(p))) return null;
   if (new Set(parts).size !== parts.length) return null;
-  if (parts.length === 0 && !/^F\d+$/.test(normalizedKey)) return null;
+  if (!parts.some((p) => p !== 'Shift') && !/^F\d+$/.test(normalizedKey)) return null;
   return [...parts, normalizedKey].join('+');
 }
 

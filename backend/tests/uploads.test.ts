@@ -65,6 +65,7 @@ describe('Chat image uploads (permanent)', () => {
     expect(fetched.statusCode).toBe(200);
     expect(fetched.headers['content-type']).toBe('image/png');
     expect(fetched.headers['x-content-type-options']).toBe('nosniff');
+    expect(fetched.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
   });
 
   it('never deletes images: no expiry column is consulted and old rows stay readable', async () => {

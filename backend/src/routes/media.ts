@@ -92,7 +92,8 @@ export function registerMediaRoutes(
         ttl: config.livekitTokenTtlSec,
         metadata: JSON.stringify({ userId: user.id, role: user.role }),
       });
-      at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
+      // No data channels: chat, playlist, whiteboard and stickers go through the WebSocket (least privilege).
+      at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: false });
 
       let viewerToken: string | undefined;
       if (request.body.includeViewer) {

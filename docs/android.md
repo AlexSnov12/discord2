@@ -8,7 +8,10 @@ avisos push, la auto-actualización y la mudanza de dirección.
 **Mudanza de dirección:** si el servidor declara `PUBLIC_ORIGIN` y la app tiene guardada otra de sus direcciones,
 la web llama a `Shell.setServer({url, next})`: la app comprueba la dirección nueva, la guarda y se recrea. Desde la
 2.13, `next` (solo la ruta exacta `/api/auth/handoff?token=…`) se abre una vez para conservar la sesión; las
-versiones anteriores ignoran `next` y piden entrar otra vez.
+versiones anteriores ignoran `next` y piden entrar otra vez. El backend ata el código a la WebView con una
+cookie y solo da el código en JSON (`POST /api/server/handoff`) al cascarón (marca `Discord2Android/` del
+User-Agent); desde la 2.14 la carga lleva además la cabecera `X-Discord2-Client: android/<versión>` (ver
+[seguridad.md](seguridad.md#mudanza-de-dirección-public_origin)).
 
 ## Avisos push por ntfy (sin Google)
 

@@ -10,8 +10,10 @@
  * nothing is shared unnoticed. The engine's capture is unchanged: on Windows WGC still draws its
  * yellow border when the session starts.
  *
- * Linux needs no check: the engine always goes through the xdg-desktop-portal picker (no restore
- * token), which is already an explicit choice made by the user.
+ * Linux: since 2.12 the engine keeps the portal's `restore_token` and shares the remembered screen
+ * without any dialog. An order without a click is sent with `choose_source: true` instead, which
+ * makes the engine forget the token so the xdg-desktop-portal picker opens: the user confirms there,
+ * once (a native dialog of the shell on top would ask twice). With a click it goes through as is.
  */
 
 /** Under the page's 65 s timeout for `start_screen_share`, so an unanswered dialog cancels first. */
@@ -20,10 +22,15 @@ const CONSENT_TIMEOUT_MS = 55_000;
 /** JSON-RPC error code returned to the page when the share is not confirmed. */
 const CONSENT_DENIED_CODE = -32010;
 
-function needsConsent({ request, userGesture, platform }) {
+function needsConsent({ request, userGesture }) {
   if (!request || request.method !== 'start_screen_share') return false;
-  if (platform === 'linux') return false;
   return userGesture !== true;
+}
+
+/** The same order, asking the engine to open the portal picker (Linux, see above). Pure. */
+function withPortalPicker(request) {
+  const params = request.params && typeof request.params === 'object' ? request.params : {};
+  return { ...request, params: { ...params, choose_source: true } };
 }
 
 /** Human label for the source the order asks for (`list_capture_sources` entries). Pure. */
@@ -47,17 +54,22 @@ function deniedResponse(request, message) {
 }
 
 /**
- * Returns `check(request, userGesture)` → `null` to go ahead, or a JSON-RPC error response to send
- * back instead of forwarding the order. Only one confirmation is open at a time: further orders
- * without a click while it is open are refused, so a script cannot pile up dialogs.
+ * Returns `check(request, userGesture)` → `{ request }`, the order to forward (on Linux it may be
+ * rewritten to open the portal picker), or `{ denied }`, a JSON-RPC error response to send back
+ * instead. Only one confirmation is open at a time: further orders without a click while it is
+ * open are refused, so a script cannot pile up dialogs.
  * - `ask(label)` resolves true only when the user accepted (dialog, timeout → false).
  * - `listSources()` resolves the engine's capture sources (for the label; failures are ignored).
  */
 function createScreenShareConsent({ platform = process.platform, ask, listSources, log = () => undefined }) {
   let asking = false;
   return async function check(request, userGesture) {
-    if (!needsConsent({ request, userGesture, platform })) return null;
-    if (asking) return deniedResponse(request, 'Ya hay una confirmación para compartir pantalla abierta');
+    if (!needsConsent({ request, userGesture })) return { request };
+    if (platform === 'linux') {
+      log('[desktop] start_screen_share without a user gesture: opening the portal picker');
+      return { request: withPortalPicker(request) };
+    }
+    if (asking) return { denied: deniedResponse(request, 'Ya hay una confirmación para compartir pantalla abierta') };
     asking = true;
     try {
       let sources = [];
@@ -76,7 +88,7 @@ function createScreenShareConsent({ platform = process.platform, ask, listSource
         accepted = false;
       }
       log(`[desktop] screen share ${accepted ? 'confirmed' : 'not confirmed'} by the user`);
-      return accepted ? null : deniedResponse(request, 'Compartir pantalla cancelado');
+      return accepted ? { request } : { denied: deniedResponse(request, 'Compartir pantalla cancelado') };
     } finally {
       asking = false;
     }
@@ -89,4 +101,5 @@ module.exports = {
   createScreenShareConsent,
   describeSource,
   needsConsent,
+  withPortalPicker,
 };

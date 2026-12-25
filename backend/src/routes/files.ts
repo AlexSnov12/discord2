@@ -7,8 +7,9 @@ import type { AppConfig } from '../config.js';
 import type { DB } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { SAFE_INPUT_ARGS, runProcess } from '../stickerVideo.js';
-import { registerChunkedUploadRoutes } from './fileUploads.js';
+import { UPLOAD_IDLE_MS, registerChunkedUploadRoutes } from './fileUploads.js';
 import { FileHttpError, sendUploadError, writeLimited, type StoredUpload, type UploadQuery, type UploadTarget } from './uploadIo.js';
+import { STAGING_DIR, UploadSpace, stagingDir, sweepStaleParts } from './uploadSpace.js';
 
 export { FileHttpError } from './uploadIo.js';
 
@@ -156,10 +157,13 @@ function listFolders(root: string): string[] {
 }
 
 /** Authenticated generic file upload (streamed) and download (always as attachment). */
-export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConfig): void {
+export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConfig, space = new UploadSpace(db, config)): void {
   const auth = requireAuth(db, config);
   const filesRoot = resolveFilesDir(config);
   mkdirSync(filesRoot, { recursive: true });
+  // Uploads cut by a crash or a power cut leave `.part` files no request will finish: gone on start.
+  const swept = sweepStaleParts(filesRoot, UPLOAD_IDLE_MS);
+  if (swept > 0) app.log.warn(`deleted ${swept} unfinished upload(s) left in ${filesRoot}`);
 
   const insertFile = db.prepare(
     'INSERT INTO chat_files (id, original_name, stored_path, folder, size, mime_type, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -211,19 +215,29 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       folderSegments = [channel ? channelFolderName(channel.name) : DEFAULT_FOLDER];
     }
     const root = realRoot();
-    const dir = ensureFolder(root, folderSegments);
     const id = randomUUID();
-    const finalPath = join(dir, `${id}-${sanitizeDiskName(originalName)}`);
-    return { id, root, originalName, folder: folderSegments.join('/'), finalPath, partPath: `${finalPath}.part` };
+    return {
+      id,
+      root,
+      originalName,
+      folder: folderSegments.join('/'),
+      folderSegments,
+      diskName: `${id}-${sanitizeDiskName(originalName)}`,
+      partPath: join(stagingDir(root), `${id}.part`),
+    };
   };
 
-  /** Moves a complete `.part` into place and records it; returns the body of the 201 answer. */
+  /**
+   * Creates the destination folder (only now: an abandoned upload leaves no folders behind), moves the complete
+   * `.part` into it and records it; returns the body of the 201 answer.
+   */
   const finishUpload = (target: UploadTarget, size: number, mimeType: string, userId: number): StoredUpload => {
-    renameSync(target.partPath, target.finalPath);
+    const finalPath = join(ensureFolder(target.root, target.folderSegments), target.diskName);
+    renameSync(target.partPath, finalPath);
     insertFile.run(
       target.id,
       target.originalName,
-      relative(target.root, target.finalPath),
+      relative(target.root, finalPath),
       target.folder,
       size,
       mimeType.slice(0, 200) || 'application/octet-stream',
@@ -253,6 +267,7 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
       { onRequest: auth, schema: { querystring: uploadQuerySchema } },
       async (request, reply) => {
         let partPath: string | null = null;
+        let reserved: string | null = null;
         try {
           const declared = Number(request.headers['content-length']);
           if (Number.isFinite(declared) && declared > config.maxFileBytes) {
@@ -263,21 +278,31 @@ export function registerFileRoutes(app: FastifyInstance, db: DB, config: AppConf
           if (!body || typeof (body as { pipe?: unknown }).pipe !== 'function') {
             throw new FileHttpError(415, 'Send the file as a raw request body');
           }
+          const userId = request.user!.id;
           const target = planUpload(request.query);
+          // Quota and free space: the declared size must fit, and the body is cut where the room ends.
+          const room = space.room(userId, target.root, Number.isFinite(declared) && declared > 0 ? declared : 1);
+          space.reserve(target.id, userId, Number.isFinite(declared) && declared > 0 ? declared : 0);
+          reserved = target.id;
           partPath = target.partPath;
-          const size = await writeLimited(body, target.partPath, 'wx', config.maxFileBytes);
+          const size = await writeLimited(body, target.partPath, 'wx', Math.min(config.maxFileBytes, room));
           if (size === 0) throw new FileHttpError(400, 'Empty files are not allowed');
-          const stored = finishUpload(target, size, String(request.headers['content-type'] ?? ''), request.user!.id);
+          const stored = finishUpload(target, size, String(request.headers['content-type'] ?? ''), userId);
           partPath = null;
           return reply.code(201).send(stored);
         } catch (err) {
           if (partPath) rmSync(partPath, { force: true });
           return sendUploadError(request, reply, err);
+        } finally {
+          if (reserved) space.release(reserved);
         }
       },
     );
 
-    registerChunkedUploadRoutes(scope, config, auth, { planUpload, finishUpload, querySchema: uploadQuerySchema });
+    registerChunkedUploadRoutes(scope, config, auth, { planUpload, finishUpload, querySchema: uploadQuerySchema,
+      space,
+      sweepOrphans: () => void sweepStaleParts(join(realRoot(), STAGING_DIR), UPLOAD_IDLE_MS, Date.now(), 0),
+    });
   });
 
   app.get('/api/files/folders', { onRequest: auth }, async () => {

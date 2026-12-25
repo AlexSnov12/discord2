@@ -193,6 +193,9 @@ services:
       # Dirección pública de la app (p. ej. https://concord.example.com tras Cloudflare). Vacía: la de SITE_DOMAIN.
       # Con ella, quien abra otra dirección del servidor se muda a esta sin volver a entrar (docs/autoalojar.md).
       - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-}
+      # La mudanza ata el código al navegador con una cookie del dominio padre común; false solo si ese padre es
+      # un sufijo público (dos subdominios de un DNS dinámico).
+      - HANDOFF_BIND_COOKIE=${HANDOFF_BIND_COOKIE:-true}
       # Enlace de invitación; vacío = PUBLIC_ORIGIN o, sin ella, la dirección de SITE_DOMAIN.
       - INVITE_BASE_URL=${INVITE_BASE_URL:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
@@ -212,6 +215,9 @@ services:
       - YTDLP_COOKIES_PATH=/cookies/youtube-cookies.txt
       - FILES_DIR=/media/Discord2
       - MAX_FILE_BYTES=${MAX_FILE_BYTES:-2147483648}
+      # Cuota de archivos por usuario (0 = sin cuota) y espacio libre que debe quedar en el disco de archivos.
+      - USER_FILES_QUOTA_MB=${USER_FILES_QUOTA_MB:-0}
+      - FILES_MIN_FREE_MB=${FILES_MIN_FREE_MB:-1024}
       - STICKER_MAX_ZIP_BYTES=${STICKER_MAX_ZIP_BYTES:-10485760}
       - STICKER_MAX_COUNT=${STICKER_MAX_COUNT:-60}
       - STICKER_MAX_IMAGE_BYTES=${STICKER_MAX_IMAGE_BYTES:-512000}

@@ -30,6 +30,9 @@ test('voice hotkeys: registers valid ones, reports the taken ones and clears the
   // A plain letter would swallow keys in games: refused.
   assert.deepEqual(hk.set({ mute: 'M', deafen: '' }), { mute: false, deafen: false });
   assert.equal(gs.active.size, 0);
+  // So would Shift+letter (a capital letter in any app).
+  assert.deepEqual(hk.set({ mute: 'Shift+M', deafen: '' }), { mute: false, deafen: false });
+  assert.equal(gs.active.size, 0);
   hk.set({ mute: 'Alt+M', deafen: 'Alt+M' });
   assert.deepEqual([...gs.active.keys()], ['Alt+M']);
   assert.equal(hk.inCall, true);
