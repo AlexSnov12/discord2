@@ -37,7 +37,8 @@ Windows y Linux (AppImage) y una app Android, todos con actualización automáti
 
 **Arreglos de la auditoría de seguridad del 24/12/2026 (tarde):** el servidor está desplegado el 25/12/2026 (mudanza
 atada al navegador, cuota y limpieza de subidas, filtro DNS de la playlist, CSP de archivos, LiveKit sin datos). La
-parte de escritorio (confirmación de pantalla en Linux, LiveKit solo del servidor) llega con la próxima versión.
+parte de escritorio y Android (confirmación de pantalla en Linux, LiveKit solo del servidor) va en la 2.14.0,
+publicada el 25/12/2026.
 
 **Llamadas sin micrófono (solo escuchando):** la web desplegada el 24/12/2026 ya avisa en vez de cortar; el motor de
 escritorio que entra sin micro va en la 2.13.1 (publicada el 24/12/2026 para Windows, Linux y Android).
