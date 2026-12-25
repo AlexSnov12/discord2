@@ -184,6 +184,8 @@ describe('channel & media routes', () => {
     const claims = await new TokenVerifier(config.livekitApiKey, config.livekitApiSecret).verify(body.token);
     expect(claims.name).toBe('member1');
     expect(claims.video).toMatchObject({ roomJoin: true, room: body.room, canPublish: true, canSubscribe: true });
+    // Least privilege: nothing uses LiveKit data channels (everything else goes through the WebSocket).
+    expect(claims.video?.canPublishData).toBe(false);
   });
 
   it('POST /api/media/livekit-token issues viewerToken when includeViewer is true', async () => {

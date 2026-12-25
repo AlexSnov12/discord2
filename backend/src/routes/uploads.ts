@@ -102,6 +102,8 @@ export function registerUploadRoutes(app: FastifyInstance, db: DB, config: AppCo
       return reply
         .header('content-type', mimeType)
         .header('x-content-type-options', 'nosniff')
+        // The type comes from the uploader: even if the bytes are not an image, they can never run as a page.
+        .header('content-security-policy', "default-src 'none'; sandbox")
         .header('cache-control', 'private, max-age=3600')
         .send(createReadStream(path));
     },
