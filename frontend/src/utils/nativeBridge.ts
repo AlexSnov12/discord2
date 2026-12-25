@@ -143,19 +143,24 @@ export interface NativeStatus {
   screen_sharing?: boolean;
   local_identity?: string | null;
   participants?: NativeParticipant[];
+  /** Protocol 2: `false` while no microphone opens (listen-only, the engine keeps retrying). */
+  mic_available?: boolean;
+  /** Protocol 2: `false` while no speaker opens (the engine keeps retrying). */
+  output_available?: boolean;
 }
 
 /**
  * IPC protocol this UI is written for: `IPC_PROTOCOL_VERSION` in
  * `native-client/src/livekit_client.rs`. Bump both together.
  */
-export const NATIVE_PROTOCOL_CURRENT = 1;
+export const NATIVE_PROTOCOL_CURRENT = 2;
 /**
  * Oldest engine protocol this UI can still drive. The UI comes from the server and the
  * engine from the installed desktop app, so an older engine is the normal case after a
  * server update: raise this only when the UI starts *depending* on something older
- * engines lack (a new required method or a changed parameter). Protocol 1 only added
- * fields and events, so engines without the field (0) still work.
+ * engines lack (a new required method or a changed parameter). Protocols 1 and 2 only
+ * added fields and events (2: `mic_available`/`output_available` and the device states
+ * `opened`/`unavailable`), so engines without the field (0) still work.
  */
 export const NATIVE_PROTOCOL_MIN = 0;
 

@@ -55,6 +55,15 @@ import { useElementSize } from '../utils/useElementSize.js';
 import { LOCAL_NATIVE_STREAM_KEY, isFullscreenSideStrip, isStreamAutoMuted } from '../utils/fullscreenStage.js';
 import { streamIdFor, stripViewerSuffix } from '../utils/streamId.js';
 import { encoderFallbackNotice, type EncoderFallbackNotice } from '../utils/encoderFallback.js';
+import {
+  applyNativeDeviceEvent,
+  applyNativeDeviceStatus,
+  nativeDeviceNotices,
+  nativeDeviceStatusLabel,
+  NATIVE_DEVICES_OK,
+  type NativeAudioDevices,
+} from '../utils/nativeAudioDevices.js';
+import { micStartFailureMessage } from '../utils/micUnavailable.js';
 import { useStageFullscreen } from '../utils/useStageFullscreen.js';
 import { useScreenShareSuggestion } from '../utils/useScreenShareSuggestion.js';
 import { useScreenShareReception } from '../utils/useScreenShareReception.js';
@@ -822,7 +831,7 @@ export function VoiceStage({
   const [micWarning, setMicWarning] = useState<string | null>(null);
   const [settingsFailed, setSettingsFailed] = useState(false);
   const [gainFailed, setGainFailed] = useState(false);
-  const [waitingForMic, setWaitingForMic] = useState(false);
+  const [nativeDevices, setNativeDevices] = useState<NativeAudioDevices>(NATIVE_DEVICES_OK);
 
   const [micEnabled, setMicEnabled] = useState(true);
   const [deafened, setDeafened] = useState(false);
@@ -1148,6 +1157,7 @@ export function VoiceStage({
       }
       if (typeof status.mic_muted === 'boolean') setMicEnabled(!status.mic_muted);
       if (typeof status.deafened === 'boolean') setDeafened(status.deafened);
+      setNativeDevices((prev) => applyNativeDeviceStatus(prev, status));
       if (typeof status.screen_sharing === 'boolean') {
         setScreenSharing(status.screen_sharing);
         if (resync && !status.screen_sharing) {
@@ -1173,10 +1183,9 @@ export function VoiceStage({
       const data = ev.data ?? {};
       switch (ev.event) {
         case 'audio_device_changed':
-          if (data.kind === 'input') {
-            if (data.state === 'lost') setWaitingForMic(true);
-            if (data.state === 'reopened' || data.state === 'switched') setWaitingForMic(false);
-          }
+          // No microphone (or speaker) never drops the call: the engine joins listen-only,
+          // keeps retrying and reports `reopened` once a device appears.
+          setNativeDevices((prev) => applyNativeDeviceEvent(prev, data));
           break;
         case 'mic_muted_changed':
           if (typeof data.muted === 'boolean') setMicEnabled(!data.muted);
@@ -1343,7 +1352,7 @@ export function VoiceStage({
         setMicWarning(null);
         setSettingsFailed(false);
         setGainFailed(false);
-        setWaitingForMic(false);
+        setNativeDevices(NATIVE_DEVICES_OK);
         updateSpeakerIds([]);
         setConnState(retryState(ConnectionState.Connecting));
 
@@ -1463,9 +1472,10 @@ export function VoiceStage({
           refreshCallService();
           const micPub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
           await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current);
-        } catch {
+        } catch (micErr) {
+          // No microphone or no permission: stay in the room listen-only (never «Sin señal»).
           setMicEnabled(false);
-          setMicWarning('No se pudo activar el micrófono; estás conectado en modo escucha.');
+          setMicWarning(micStartFailureMessage(micErr));
         }
 
         syncRoomSnapshot(room);
@@ -1704,8 +1714,8 @@ export function VoiceStage({
       }
       setMicWarning(null);
       syncRoomSnapshot(room);
-    } catch {
-      setMicWarning('Permiso de micrófono denegado o dispositivo no disponible.');
+    } catch (micErr) {
+      setMicWarning(micStartFailureMessage(micErr));
     }
   };
 
@@ -2252,7 +2262,7 @@ export function VoiceStage({
   const statusLabel = useMemo(() => {
     switch (connState) {
       case ConnectionState.Connected:
-        if (nativeMode && waitingForMic) return 'Esperando el micrófono';
+        if (nativeMode && nativeDeviceStatusLabel(nativeDevices)) return nativeDeviceStatusLabel(nativeDevices) as string;
         if (nativeMode && (settingsFailed || gainFailed)) return 'Revisa Ajustes › Audio';
         return nativeMode ? 'Motor nativo · Opus HQ' : 'Opus HQ · Simulcast + Dynacast';
       case ConnectionState.Reconnecting:
@@ -2262,7 +2272,7 @@ export function VoiceStage({
       default:
         return 'Conectando a LiveKit...';
     }
-  }, [connState, nativeMode, waitingForMic, settingsFailed, gainFailed, reconnect.suspended]);
+  }, [connState, nativeMode, nativeDevices, settingsFailed, gainFailed, reconnect.suspended]);
 
   const isLinking =
     connState === ConnectionState.Connecting || connState === ConnectionState.Reconnecting;
@@ -2444,9 +2454,13 @@ export function VoiceStage({
               {errorMsg}
             </div>
           )}
-          {nativeMode && connState === ConnectionState.Connected && (waitingForMic || settingsFailed || gainFailed) && (
+          {nativeMode && connState === ConnectionState.Connected && nativeDeviceNotices(nativeDevices).length > 0 && (
+            <div className="warn-banner" role="status">
+              {nativeDeviceNotices(nativeDevices).join(' ')}
+            </div>
+          )}
+          {nativeMode && connState === ConnectionState.Connected && (settingsFailed || gainFailed) && (
             <div className="warn-banner" role="alert">
-              {waitingForMic && 'Micrófono sin conexión. Vuelve a conectarlo o elige otro en Ajustes › Audio. '}
               {settingsFailed && 'No se pudieron aplicar los cambios de audio. Revisa el micrófono activo en Ajustes › Audio. '}
               {gainFailed && 'No se pudo ajustar la ganancia del micrófono. Vuelve a mover el control de ganancia.'}
             </div>

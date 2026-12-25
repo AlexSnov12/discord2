@@ -6,7 +6,7 @@
 //!
 //! Every client must first pass the launch-time challenge/response of [`crate::ipc_auth`].
 //!
-//! Methods: `get_status` (participant roster, `engine_version` and IPC `protocol`), `join_room`, `leave_room`, `set_mic_muted`,
+//! Methods: `get_status` (participant roster, `mic_available`/`output_available`, `engine_version` and IPC `protocol`), `join_room`, `leave_room`, `set_mic_muted`,
 //! `set_deafened`, `set_participant_volume`, `set_participant_muted`,
 //! `set_stream_volume`, `set_hidden_screen_shares`, `set_voice_volume`, `set_voice_leveling`,
 //! `set_input_gain`, `get_input_level`,
@@ -922,7 +922,9 @@ mod tests {
                 "deafened": true,
                 "screen_sharing": false,
                 "local_identity": null,
-                "participants": []
+                "participants": [],
+                "mic_available": true,
+                "output_available": true
             })
         );
     }

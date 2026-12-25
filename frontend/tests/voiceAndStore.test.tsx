@@ -1091,10 +1091,64 @@ describe('VoiceStage and useRoomStore integration', () => {
     const notify = bridgeMocks.onEvent.mock.calls[0]![0];
     act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'lost' } }));
     act(() => notify({ event: 'audio_device_changed', data: { kind: 'output', state: 'reopened' } }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Micrófono sin conexión');
+    expect(screen.getByText(/Micrófono sin conexión/)).toBeInTheDocument();
     act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'reopened' } }));
     expect(screen.queryByText(/Micrófono sin conexión/)).toBeNull();
     expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('VoiceStage stays in the call listen-only when the engine has no microphone', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    // The engine reports the missing input while it joins (PipeWire without sources).
+    bridgeMocks.joinRoom.mockImplementation(async () => {
+      const notify = bridgeMocks.onEvent.mock.calls[0]![0];
+      notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'unavailable' } });
+      return { ok: true };
+    });
+    bridgeMocks.getStatus.mockResolvedValue({
+      connected: true, mic_muted: false, deafened: false, mic_available: false, output_available: true,
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    expect(await screen.findByText(/No hay micrófono: estás solo escuchando/)).toBeInTheDocument();
+    expect(screen.getByText('Solo escuchando: sin micrófono')).toBeInTheDocument();
+    expect(screen.queryByText('Sin señal')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mockRoomConnect).toHaveBeenCalledTimes(1);
+
+    // A microphone appears: the notice goes away without rejoining.
+    const notify = bridgeMocks.onEvent.mock.calls[0]![0];
+    act(() => notify({ event: 'audio_device_changed', data: { kind: 'input', state: 'reopened' } }));
+    expect(screen.queryByText(/No hay micrófono/)).toBeNull();
+    expect(bridgeMocks.joinRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('VoiceStage warns about missing speakers without leaving the call', async () => {
+    resetBridgeMocks(true);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({
+      token: 'lk-main', url: '/livekit', viewerToken: 'lk-viewer',
+    });
+    bridgeMocks.getStatus.mockResolvedValue({
+      connected: true, mic_muted: false, deafened: false, mic_available: true, output_available: false,
+    });
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    expect(await screen.findByText(/No hay salida de audio/)).toBeInTheDocument();
+    expect(screen.queryByText('Sin señal')).toBeNull();
+  });
+
+  it('VoiceStage (browser) stays connected listen-only when getUserMedia finds no microphone', async () => {
+    resetBridgeMocks(false);
+    vi.spyOn(api, 'getLiveKitToken').mockResolvedValue({ token: 'lk-main', url: '/livekit' });
+    mockSetMicEnabled.mockRejectedValueOnce(Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' }));
+    const channel = { id: 2, name: 'Sala Principal', type: 'voice' as const };
+    render(<VoiceStage channel={channel} compact={false} onExpand={vi.fn()} onLeave={vi.fn()} />);
+    expect(await screen.findByText(/No hay micrófono: estás solo escuchando/)).toBeInTheDocument();
+    expect(screen.queryByText('Sin señal')).toBeNull();
+    expect(mockRoomDisconnect).not.toHaveBeenCalled();
   });
 
   it('VoiceStage reports a failed live microphone change until the next successful change', async () => {

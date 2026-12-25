@@ -17,6 +17,10 @@
 //!   back-off. Windows waits for a named microphone and follows the system default
 //!   only for an automatic input selection. The UI is
 //!   told through [`set_device_event_sink`] (see [`EndpointMonitor`]).
+//! * No device: a microphone or speaker that cannot be opened at start (none
+//!   plugged in, PipeWire without sources, ALSA errors) does not stop the
+//!   pipeline: the call goes on listen-only (or mute) and the monitor keeps
+//!   retrying until one appears (see [`open_initial`]).
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
@@ -269,6 +273,8 @@ struct ThreadParams {
     ai_model: Arc<AtomicU8>,
     running: Arc<AtomicBool>,
     meter: Arc<MicMeter>,
+    /// Fail the start when the microphone does not open (see [`AudioPipeline::start`]).
+    require_input: bool,
 }
 
 /// Microphone measurements, written by the input callback and logged every
@@ -406,6 +412,11 @@ impl AudioPipeline {
     /// When `settings.stereo_music_mode` is set the capture is forced to two
     /// channels; query [`AudioPipeline::config`] for the effective format.
     ///
+    /// A microphone that cannot be opened only fails the start when `require_input`
+    /// is set (a device the user just picked, which the caller can revert); otherwise
+    /// the pipeline runs without capture, reports the input as `"unavailable"` and
+    /// keeps retrying in the background.
+    ///
     /// Note: `cpal::Stream` is `!Send` on Windows WASAPI, so the streams are
     /// constructed and owned exclusively by the spawned audio thread.
     pub fn start(
@@ -413,6 +424,7 @@ impl AudioPipeline {
         settings: RuntimeAudioSettings,
         pcm_tx: mpsc::Sender<Vec<i16>>,
         mixer: Arc<AudioMixer>,
+        require_input: bool,
     ) -> Result<Self> {
         let config = effective_config(config, &settings);
         let muted = Arc::new(AtomicBool::new(false));
@@ -430,6 +442,7 @@ impl AudioPipeline {
             ai_model: Arc::clone(&ai_model),
             running: Arc::clone(&running),
             meter: Arc::default(),
+            require_input,
         };
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -576,31 +589,12 @@ fn run_audio_thread(params: ThreadParams, ready_tx: std::sync::mpsc::Sender<Resu
     let now = std::time::Instant::now();
     let mut input = EndpointMonitor::new(Direction::Input, now);
     let mut output = EndpointMonitor::new(Direction::Output, now);
-    // A named Windows input can be unplugged at startup. Keep playback alive while
-    // the monitor retries that same endpoint, including after a settings change.
-    match env.open(Direction::Input) {
-        Ok(opened) => {
-            #[cfg(target_os = "windows")]
-            emit_device_event(input.event("switched", opened.device_id.clone()));
-            input.attach(opened, now);
-        }
-        #[cfg(target_os = "windows")]
-        Err(err) if params.settings.input_device_id.is_some() => {
-            warn!(error = %err, "Selected microphone unavailable; waiting for it to return");
-            emit_device_event(input.fail_initial(now));
-        }
+    match open_initial(&mut env, &mut input, &mut output, params.require_input, now) {
+        Ok(events) => events.into_iter().for_each(emit_device_event),
         Err(err) => {
             error!(error = %format!("{err:#}"), "Failed to open audio input");
             let _ = ready_tx.send(Err(err));
             return;
-        }
-    }
-    // Playback failures no longer degrade to capture-only for good: the monitor retries.
-    match env.open(Direction::Output) {
-        Ok(opened) => output.attach(opened, now),
-        Err(err) => {
-            warn!(error = %format!("{err:#}"), "Audio output unavailable; retrying in the background");
-            emit_device_event(output.fail_initial(now));
         }
     }
     let _ = ready_tx.send(Ok(()));
@@ -689,7 +683,9 @@ const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
 pub struct AudioDeviceEvent {
     /// `"input"` or `"output"`.
     pub kind: &'static str,
-    /// `"lost"` (stream died, re-opening), `"reopened"` (back after a loss) or
+    /// `"opened"` (open at start), `"unavailable"` (no device opens at start: listen-only
+    /// or no playback, retrying), `"lost"` (stream died or the picked device is missing,
+    /// re-opening), `"reopened"` (back after a loss or an unavailable start) or
     /// `"switched"` (followed the system default or got the preferred device back).
     pub state: &'static str,
     /// UI device id in use (`None` = system default). Unset for `"lost"`.
@@ -820,6 +816,54 @@ struct Opened<S> {
     device_id: Option<String>,
 }
 
+/// Opens the microphone and the speakers when the pipeline starts.
+///
+/// Neither failure stops the call any more: a computer without a microphone (or with
+/// PipeWire/ALSA refusing the capture) joins listen-only, and one without speakers
+/// still speaks; both monitors keep retrying and report `"reopened"` once a device
+/// appears. Only `require_input` (a microphone the user just picked) turns a failed
+/// input into an error, so the caller can go back to the previous one.
+fn open_initial<S>(
+    env: &mut impl DeviceEnv<S>,
+    input: &mut EndpointMonitor<S>,
+    output: &mut EndpointMonitor<S>,
+    require_input: bool,
+    now: Instant,
+) -> Result<Vec<AudioDeviceEvent>> {
+    let mut events = Vec::new();
+    match env.open(Direction::Input) {
+        Ok(opened) => {
+            events.push(input.event("opened", opened.device_id.clone()));
+            input.attach(opened, now);
+        }
+        Err(err) if require_input => return Err(err),
+        Err(err) => {
+            let state = missing_state(env, Direction::Input);
+            warn!(error = %format!("{err:#}"), state, "Microphone unavailable; joining listen-only and retrying in the background");
+            events.push(input.fail_initial(now, state));
+        }
+    }
+    match env.open(Direction::Output) {
+        Ok(opened) => output.attach(opened, now),
+        Err(err) => {
+            let state = missing_state(env, Direction::Output);
+            warn!(error = %format!("{err:#}"), state, "Audio output unavailable; retrying in the background");
+            events.push(output.fail_initial(now, state));
+        }
+    }
+    Ok(events)
+}
+
+/// `"lost"`: the device the user picked is missing (it may come back);
+/// `"unavailable"`: not even the system default opens (no device at all).
+fn missing_state<S>(env: &impl DeviceEnv<S>, dir: Direction) -> &'static str {
+    if env.wants_default(dir) {
+        "unavailable"
+    } else {
+        "lost"
+    }
+}
+
 /// What the monitor needs from the platform (cpal in production, a fake in tests).
 trait DeviceEnv<S> {
     fn open(&mut self, dir: Direction) -> Result<Opened<S>>;
@@ -882,10 +926,11 @@ impl<S> EndpointMonitor<S> {
         self.last_preferred_poll = now;
     }
 
-    /// The first open failed: retry in the background.
-    fn fail_initial(&mut self, now: Instant) -> AudioDeviceEvent {
+    /// The first open failed: retry in the background. `state` is `"lost"` while a
+    /// device the user picked is missing, `"unavailable"` when there is none at all.
+    fn fail_initial(&mut self, now: Instant, state: &'static str) -> AudioDeviceEvent {
         self.retry_at = Some(now + self.backoff);
-        self.event("lost", None)
+        self.event(state, None)
     }
 
     fn event(&self, state: &'static str, device_id: Option<String>) -> AudioDeviceEvent {
@@ -3021,13 +3066,96 @@ mod tests {
         env.wants_default = false;
         let mut now = Instant::now();
         let mut mic = EndpointMonitor::new(Direction::Input, now);
-        assert_eq!(mic.fail_initial(now).state, "lost");
+        assert_eq!(mic.fail_initial(now, "lost").state, "lost");
         assert!(tick_for(&mut mic, &mut env, &mut now, 500, false).is_empty());
         assert!(!mic.is_open());
         env.script.push_back(Some(("USB".into(), true)));
         let events = tick_for(&mut mic, &mut env, &mut now, 500, false);
         assert_eq!(states(&events), ["reopened"]);
         assert_eq!(events[0].device_id.as_deref(), Some("id:USB"));
+    }
+
+    /// Start with no microphone at all (PipeWire without sources, e.g. playing over
+    /// Moonlight): the pipeline keeps playback, reports "unavailable" and opens the
+    /// microphone as soon as one appears.
+    #[test]
+    fn start_without_any_input_goes_listen_only_and_retries() {
+        let mut env = FakeEnv::new();
+        env.follows = false; // PipeWire: the stream follows the default by itself
+        let mut now = Instant::now();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        let mut out = EndpointMonitor::new(Direction::Output, now);
+        env.script.push_back(None); // input: no device
+        env.script.push_back(Some(("Altavoces".into(), true))); // output opens
+        let events = open_initial(&mut env, &mut mic, &mut out, false, now).expect("start must not fail");
+        assert_eq!(states(&events), ["unavailable"]);
+        assert_eq!(events[0].kind, "input");
+        assert!(!mic.is_open());
+        assert!(out.is_open());
+
+        // Still nothing for a while: retries quietly, no new events.
+        assert!(tick_for(&mut mic, &mut env, &mut now, 2_000, false).is_empty());
+        assert!(!mic.is_open());
+        let tries = env.opens;
+        assert!(tries >= 5, "the monitor must keep retrying ({tries} opens)");
+
+        // A microphone appears: opened and reported.
+        env.script.push_back(Some(("Micrófono USB".into(), true)));
+        let events = tick_for(&mut mic, &mut env, &mut now, 5_000, false);
+        assert_eq!(states(&events), ["reopened"]);
+        assert!(mic.is_open());
+    }
+
+    /// The default microphone exists but fails to open (ALSA `snd_pcm_hw_params`
+    /// error): same listen-only start; with `require_input` it is an error instead.
+    #[test]
+    fn input_that_fails_to_open_only_errors_when_required() {
+        let mut env = FakeEnv::new();
+        let now = Instant::now();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        let mut out = EndpointMonitor::new(Direction::Output, now);
+        env.script.push_back(None);
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        assert!(open_initial(&mut env, &mut mic, &mut out, false, now).is_ok());
+        assert!(out.is_open());
+
+        let mut env = FakeEnv::new();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        let mut out = EndpointMonitor::new(Direction::Output, now);
+        env.script.push_back(None);
+        let err = open_initial(&mut env, &mut mic, &mut out, true, now).unwrap_err();
+        assert_eq!(err.to_string(), "device busy");
+        assert_eq!(env.opens, 1, "output is not opened when the start fails");
+    }
+
+    /// A picked microphone that is missing is "lost" (waiting for it), not "unavailable".
+    #[test]
+    fn missing_picked_input_is_reported_as_lost() {
+        let mut env = FakeEnv::new();
+        env.wants_default = false;
+        let now = Instant::now();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        let mut out = EndpointMonitor::new(Direction::Output, now);
+        env.script.push_back(None);
+        env.script.push_back(Some(("Altavoces".into(), true)));
+        let events = open_initial(&mut env, &mut mic, &mut out, false, now).unwrap();
+        assert_eq!(states(&events), ["lost"]);
+    }
+
+    /// No speakers either: the call still starts (microphone open), playback retries.
+    #[test]
+    fn start_without_output_keeps_the_microphone() {
+        let mut env = FakeEnv::new();
+        let now = Instant::now();
+        let mut mic = EndpointMonitor::new(Direction::Input, now);
+        let mut out = EndpointMonitor::new(Direction::Output, now);
+        env.script.push_back(Some(("Micrófono".into(), true)));
+        env.script.push_back(None);
+        let events = open_initial(&mut env, &mut mic, &mut out, false, now).unwrap();
+        assert_eq!(states(&events), ["opened", "unavailable"]);
+        assert_eq!(events[1].kind, "output");
+        assert!(mic.is_open());
+        assert!(!out.is_open());
     }
 
     fn attached(env: &mut FakeEnv, t: Instant) -> EndpointMonitor<()> {
