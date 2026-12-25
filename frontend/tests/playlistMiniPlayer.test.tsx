@@ -407,7 +407,14 @@ describe('Mini reproductor de la playlist', () => {
       hidePopover?: (this: HTMLElement) => void;
     };
 
+    // jsdom 27+ oculta en su hoja por defecto todo [popover] que no esté en :popover-open, y la Popover API
+    // simulada no puede abrirlo: esta regla de autor lo deja visible, como lo vería el navegador ya abierto.
+    let popoverStyle: HTMLStyleElement | null = null;
+
     beforeEach(() => {
+      popoverStyle = document.createElement('style');
+      popoverStyle.textContent = '[popover] { display: block; }';
+      document.head.append(popoverStyle);
       fsElement = null;
       topLayer = [];
       Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fsElement });
@@ -424,6 +431,7 @@ describe('Mini reproductor de la playlist', () => {
     });
 
     afterEach(() => {
+      popoverStyle?.remove();
       delete (document as { fullscreenElement?: unknown }).fullscreenElement;
       delete proto.showPopover;
       delete proto.hidePopover;

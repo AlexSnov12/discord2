@@ -170,7 +170,9 @@ describe('Ventana de playlists guardadas', () => {
     vi.spyOn(api, 'listSavedPlaylists').mockResolvedValue([summary()]);
     await openWindow();
     const first = screen.getByRole('button', { name: 'Pegar lista' });
-    const last = screen.getByRole('button', { name: 'Borrar Mi lista' });
+    // En orden del documento el buscador va tras las tarjetas (jsdom 26 devolvía las coincidencias agrupadas
+    // por selector, no en orden del documento, y daba por último el botón de borrar).
+    const last = screen.getByRole('searchbox', { name: /buscar en las playlists guardadas/i });
     last.focus();
     fireEvent.keyDown(document, { key: 'Tab' });
     expect(document.activeElement).toBe(first);
