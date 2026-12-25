@@ -82,6 +82,16 @@
 		respond "Not found" 404
 	}
 
+	# Rutas que solo piden los escáneres (/.env, /.git/config, /.aws/credentials, phpinfo.php…): 404 en vez de la
+	# página de la web, que las responde todas con 200 y confunde los registros y a CrowdSec. /.well-known/ sigue.
+	@sondeos {
+		path_regexp (^|/)\.[^/]|\.php$
+		not path /.well-known/*
+	}
+	handle @sondeos {
+		respond "Not found" 404
+	}
+
 	handle {
 		reverse_proxy 127.0.0.1:80
 	}
