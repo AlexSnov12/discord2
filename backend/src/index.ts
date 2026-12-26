@@ -30,6 +30,7 @@ import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 import { RingTone } from './ringTone.js';
 import { registerRingSoundRoutes } from './routes/ringSound.js';
 import { registerClientLogRoutes } from './routes/clientLogs.js';
+import { ClientLogStore } from './clientLogs.js';
 import { PushNotifier } from './push.js';
 import { registerPushRoutes } from './routes/push.js';
 import { registerVoiceRoutes } from './routes/voice.js';
@@ -101,7 +102,9 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   const ring = new RingTone(config, app.log);
   registerMediaRoutes(app, db, config, ring);
   registerRingSoundRoutes(app, db, config, ring);
-  registerClientLogRoutes(app, db, config);
+  // One store for every writer (apps and LiveKit), so the day's size cap and the per-user limit hold.
+  const clientLogs = new ClientLogStore(config.clientLogs);
+  registerClientLogRoutes(app, db, config, clientLogs);
   registerPlaylistRoutes(app, db, config);
   registerUploadRoutes(app, db, config);
   registerFileRoutes(app, db, config);
