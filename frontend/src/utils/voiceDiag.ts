@@ -31,15 +31,12 @@ export function logNativeEvent(event: string, data: Record<string, unknown>): vo
     case 'application_audio_unavailable':
       diag('pantalla', 'app_audio_unavailable', { reason: str(data.reason) }, 'warn');
       break;
-    case 'audio_device_changed':
-      // Solo el tipo y si funciona: los nombres de los dispositivos no hacen falta.
-      diag('audio', 'native_device', {
-        kind: str(data.kind),
-        available: bool(data.available),
-        reopened: bool(data.reopened),
-        error: str(data.error),
-      });
+    case 'audio_device_changed': {
+      // Solo el tipo y el estado (opened, reopened, switched, unavailable, lost): los nombres no hacen falta.
+      const state = str(data.state);
+      diag('audio', 'native_device', { kind: str(data.kind), state }, state === 'lost' || state === 'unavailable' ? 'warn' : 'info');
       break;
+    }
     case 'bridge_disconnected':
       diag('voz', 'native_engine_lost', undefined, 'error');
       break;

@@ -154,11 +154,11 @@ describe('voiceDiag', () => {
 
   it('solo apunta los eventos del motor nativo que interesan, sin nombres de dispositivo', () => {
     const spy = vi.spyOn(diagModule.diagLogger, 'log');
-    logNativeEvent('audio_device_changed', { kind: 'input', available: false, name: 'Micrófono de Ana' });
+    logNativeEvent('audio_device_changed', { kind: 'input', state: 'lost', name: 'Micrófono de Ana' });
     logNativeEvent('screen_preview_frame', { data_url: 'data:image/png;base64,xxx' });
     logNativeEvent('error', { message: 'capture failed' });
     expect(spy.mock.calls).toEqual([
-      ['audio', 'native_device', { kind: 'input', available: false, reopened: undefined, error: undefined }, 'info'],
+      ['audio', 'native_device', { kind: 'input', state: 'lost' }, 'warn'],
       ['voz', 'native_error', { msg: 'capture failed' }, 'error'],
     ]);
     spy.mockRestore();
