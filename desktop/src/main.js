@@ -57,6 +57,7 @@ const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { CONSENT_TIMEOUT_MS, createScreenShareConsent } = require('./screenShareConsent');
 const { createLivekitHosts } = require('./livekitHosts');
 const { createUpdater } = require('./updater');
+const { createDiagEvents } = require('./diagEvents');
 const { relaunchAppImage } = require('./relaunch');
 const { getDeviceInfo } = require('./deviceInfo');
 const {
@@ -364,6 +365,9 @@ const desktopIntegration = createDesktopIntegration({
   log: (msg) => console.log(msg),
 });
 
+// Shell events for the server's diagnostic logs, sent by the page (diagEvents.js).
+const diagEvents = createDiagEvents({ send: (event) => sendToRenderer(IPC.diagEvent, event) });
+
 const updater = createUpdater({
   app,
   dialog,
@@ -373,6 +377,7 @@ const updater = createUpdater({
   // process is gone; `quitAndInstall` quits right after.
   relaunch: ({ appImage }) => relaunchApp(undefined, { appImage }),
   isInCall: () => voiceHotkeys.inCall,
+  report: (ev, fields, level) => diagEvents.report('actualizacion', ev, fields, level),
   onStatus: (text) => {
     updaterStatusText = text;
     refreshTrayTooltip();
@@ -504,6 +509,8 @@ function createWindow() {
     voiceHotkeys.clear();
     mentionBadge.set(0);
     keepAwake.set(false);
+    // Its diagnostic events wait until the new page subscribes again.
+    diagEvents.pageLoading();
   });
   mainWindow.on('focus', () => mainWindow && !mainWindow.isDestroyed() && mainWindow.flashFrame(false));
 
@@ -910,6 +917,7 @@ function setupIpc() {
     if (isTrustedSender(event)) openServerSetup();
   });
   ipcMain.handle(IPC.deviceInfo, (event) => (isTrustedSender(event) ? getDeviceInfo() : null));
+  ipcMain.handle(IPC.diagPending, (event) => (isTrustedSender(event) ? diagEvents.drain() : []));
   ipcMain.handle(IPC.getWindowVisibility, (event) => {
     if (!isTrustedSender(event) || !mainWindow || mainWindow.isDestroyed()) return null;
     return { visible: mainWindow.isVisible() && !mainWindow.isMinimized() };
