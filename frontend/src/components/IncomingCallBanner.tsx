@@ -3,6 +3,12 @@ import { PhoneCall, PhoneOff, Volume2 } from 'lucide-react';
 import type { IncomingRing } from '../state/useRoomStore.js';
 import { feedback } from '../utils/feedback.js';
 
+/**
+ * How long a «Llamar a todos» rings (same as the Android notification, PushNotifications.RING_TIMEOUT_MS, and the
+ * backend's RING_CALL_SEC). A short sound loops until then; a longer one is cut there. The banner stays.
+ */
+export const RING_CALL_MS = 45_000;
+
 interface IncomingCallBannerProps {
   ring: IncomingRing;
   onAccept: () => void;
@@ -23,10 +29,17 @@ export function IncomingCallBanner({ ring, onAccept, onDismiss }: IncomingCallBa
     }
     if (!el) return;
     el.volume = 0.85;
+    el.currentTime = 0;
     void el.play().catch(() => {
       setAutoplayBlocked(true);
     });
+    // The call is over: silence, but the banner stays so it can still be accepted.
+    const stop = window.setTimeout(() => {
+      el.pause();
+      setAutoplayBlocked(false);
+    }, RING_CALL_MS);
     return () => {
+      window.clearTimeout(stop);
       el.pause();
       el.currentTime = 0;
     };

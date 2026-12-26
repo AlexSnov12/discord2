@@ -1220,6 +1220,54 @@ input[type='checkbox']:not(.ui-switch) {
   font-size: var(--mx-text-sm);
   color: var(--mx-en-linea);
 }
+/* --- Sonido de «Llamar a todos» (pestaña Servidor) --- */
+.ring-sound {
+  margin-top: var(--mx-space-5);
+  padding-top: var(--mx-space-4);
+  border-top: 1px solid var(--mx-linea);
+}
+.ring-sound .section-label {
+  margin: 0;
+  padding: 0;
+}
+.ring-sound-current {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-space-3);
+  padding: 0.75rem;
+  background: var(--mx-persiana);
+  border: var(--mx-border);
+  box-shadow: var(--mx-shadow-sm);
+  min-width: 0;
+}
+.ring-sound-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: var(--mx-text-sm);
+  color: var(--mx-tiza);
+}
+.ring-sound-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ring-sound-meta {
+  font: 400 var(--mx-text-xs) / 1 var(--mx-font-mono);
+  color: var(--mx-polvo);
+}
+.ring-sound-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--mx-space-2);
+}
+.file-upload-btn.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
 /* --- Palabras para mencionar a todos (pestaña Servidor) --- */
 .mention-words {
   margin-top: var(--mx-space-5);

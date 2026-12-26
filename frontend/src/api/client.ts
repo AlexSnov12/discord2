@@ -228,6 +228,16 @@ async function uploadInParts(file: File, query: URLSearchParams): Promise<Stored
   }
 }
 
+export interface RingSoundStatus {
+  custom: { name: string; mime: string; size: number; durationMs: number; uploadedAt: number } | null;
+  /** Where the ring plays from now (preview). */
+  url: string;
+  maxBytes: number;
+  maxSeconds: number;
+  /** How long a ring sounds on the clients. */
+  callSeconds: number;
+}
+
 export function buildWebSocketUrl(
   loc: Pick<Location, 'protocol' | 'host'> = window.location,
 ): string {
@@ -587,6 +597,25 @@ export const api = {
       body: JSON.stringify({ everyone }),
     });
     return Array.isArray(data.everyone) ? data.everyone.filter((w): w is string => typeof w === 'string') : everyone;
+  },
+
+  /** «Llamar a todos» sound (admin): the uploaded one, or `custom: null` for the default ring. */
+  async getRingSound(): Promise<RingSoundStatus> {
+    return requestJson<RingSoundStatus>('/api/ring-sound');
+  },
+
+  /** Replaces the «Llamar a todos» sound; the server checks the real type, size and duration. */
+  async uploadRingSound(file: File): Promise<RingSoundStatus> {
+    return requestJson<RingSoundStatus>(`/api/ring-sound?name=${encodeURIComponent(file.name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  },
+
+  /** Back to the default ring (the uploaded file is deleted from the server). */
+  async resetRingSound(): Promise<RingSoundStatus> {
+    return requestJson<RingSoundStatus>('/api/ring-sound', { method: 'DELETE' });
   },
 
   async updateBrand(input: { tagline: string }): Promise<{ name: string; tagline: string }> {

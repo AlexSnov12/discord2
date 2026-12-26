@@ -16,6 +16,7 @@ import { useModalDialog } from '../utils/useModalDialog.js';
 import { feedback } from '../utils/feedback.js';
 import { SoundSettingsPanel } from './SoundSettingsPanel.js';
 import { BrandSettingsPanel } from './BrandSettingsPanel.js';
+import { RingSoundPanel } from './RingSoundPanel.js';
 import { MentionWordsPanel } from './MentionWordsPanel.js';
 import { OverlaySettingsPanel, hasOverlayTab } from './OverlaySettingsPanel.js';
 import { VoiceHotkeysSettings } from './VoiceHotkeysSettings.js';
@@ -397,6 +398,7 @@ export function ProfileSettingsModal({
           <>
             <BrandSettingsPanel />
             <MentionWordsPanel />
+            <RingSoundPanel />
           </>
         ) : (
           <form className="modal-form" onSubmit={handleSaveAudio}>

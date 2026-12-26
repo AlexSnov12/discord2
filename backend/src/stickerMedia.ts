@@ -50,7 +50,7 @@ const MP3_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 2
 const MP3_BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
 const MP3_RATES: Record<number, number[]> = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
 
-function mp3Duration(buf: Buffer): number | null {
+export function mp3Duration(buf: Buffer): number | null {
   let pos = 0;
   if (buf.toString('latin1', 0, 3) === 'ID3' && buf.length >= 10) {
     pos = 10 + ((buf[6]! & 0x7f) << 21 | (buf[7]! & 0x7f) << 14 | (buf[8]! & 0x7f) << 7 | (buf[9]! & 0x7f));
@@ -78,7 +78,7 @@ function mp3Duration(buf: Buffer): number | null {
   return null;
 }
 
-function oggDuration(buf: Buffer): number | null {
+export function oggDuration(buf: Buffer): number | null {
   if (buf.length < 64) return null;
   const firstLen = 27 + buf[26]!;
   const first = buf.subarray(firstLen, firstLen + (buf.length > 300 ? 300 : buf.length));
@@ -101,7 +101,7 @@ function oggDuration(buf: Buffer): number | null {
   return Math.round((Number(granule - BigInt(preSkip)) * 1000) / sampleRate);
 }
 
-function mp4Duration(buf: Buffer): number | null {
+export function mp4Duration(buf: Buffer): number | null {
   const find = (start: number, end: number, type: string): [number, number] | null => {
     let p = start;
     while (p + 8 <= end) {
