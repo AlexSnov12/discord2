@@ -165,6 +165,8 @@ import {
   setDesktopVoiceHotkeys,
   subscribeVoiceHotkeys,
 } from '../utils/desktopShell.js';
+import { diag, errorFields } from '../utils/diagLog.js';
+import { logNativeEvent, startCallStats } from '../utils/voiceDiag.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -1144,6 +1146,7 @@ export function VoiceStage({
         reconnectRef.current.dropped();
       } else {
         setConnState(ConnectionState.Disconnected);
+        diag('voz', 'native_session_ended', { previous: nativeLastState }, 'warn');
         setErrorMsg('El cliente nativo se desconectó de la sala de voz.');
       }
     };
@@ -1181,6 +1184,7 @@ export function VoiceStage({
     const handleBridgeEvent = (ev: NativeBridgeEvent) => {
       if (cancelled) return;
       const data = ev.data ?? {};
+      logNativeEvent(ev.event, data as Record<string, unknown>);
       switch (ev.event) {
         case 'audio_device_changed':
           // No microphone (or speaker) never drops the call: the engine joins listen-only,
@@ -1282,7 +1286,9 @@ export function VoiceStage({
 
     room
       .on(RoomEvent.ConnectionStateChanged, (state) => {
-        if (!cancelled) setConnState(retryState(state));
+        if (cancelled) return;
+        diag('voz', 'room_state', { state, viewer: nativeModeRef.current });
+        setConnState(retryState(state));
       })
       .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
         if (!cancelled && !shouldIgnorePeer(p)) playVoiceCue('peerJoin');
@@ -1317,6 +1323,7 @@ export function VoiceStage({
         // The hidden viewer of native mode shares your network; the native participant reports it.
         if (cancelled || isViewerParticipant(p)) return;
         const identity = p.identity;
+        if (p === room.localParticipant) diag('voz', 'local_quality', { quality: String(quality) }, quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost ? 'warn' : 'info');
         const weak = quality === ConnectionQuality.Poor ? 'poor' : quality === ConnectionQuality.Lost ? 'lost' : undefined;
         setWeakConnection((prev) => {
           if (prev[identity] === weak) return prev;
@@ -1332,6 +1339,16 @@ export function VoiceStage({
       .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         viewerLive = false;
         if (cancelled) return;
+        diag(
+          'voz',
+          'room_disconnected',
+          {
+            reason: reason === undefined ? 'desconocido' : (DisconnectReason[reason] ?? String(reason)),
+            viewer: nativeModeRef.current,
+            autoReconnect: shouldAutoReconnect(reason),
+          },
+          'warn',
+        );
         setViewerConnected(false);
         // In native mode the voice session lives in the native engine; only the
         // viewer room dropped.
@@ -1346,6 +1363,8 @@ export function VoiceStage({
         }
       });
 
+    const joinStartedAt = Date.now();
+    let stopCallStats: (() => void) | null = null;
     (async () => {
       try {
         setErrorMsg(null);
@@ -1355,6 +1374,7 @@ export function VoiceStage({
         setNativeDevices(NATIVE_DEVICES_OK);
         updateSpeakerIds([]);
         setConnState(retryState(ConnectionState.Connecting));
+        diag('voz', 'join_start', { retry: isRetry });
 
         let bridgeAvailable = await nativeBridge.connect();
         if (cancelled) return;
@@ -1366,6 +1386,7 @@ export function VoiceStage({
             // Too old for this UI: keep the voice in the browser room instead.
             bridgeAvailable = false;
             setMicWarning(NATIVE_ENGINE_OUTDATED_MESSAGE);
+            diag('voz', 'native_outdated', { protocol: String(engineStatus?.protocol ?? '') }, 'warn');
           } else if (compatibility === 'newer') {
             console.info('El motor nativo usa un protocolo más nuevo que esta interfaz', engineStatus?.protocol);
           }
@@ -1404,6 +1425,7 @@ export function VoiceStage({
             }
             nativeJoined = true;
             nativeLastState = 'connected';
+            diag('voz', 'joined', { mode: 'nativo', retry: isRetry, ms: Date.now() - joinStartedAt });
             if (cancelled) return;
             if (isRetry) {
               // A fresh engine session starts unmuted: put back what the user had.
@@ -1436,7 +1458,8 @@ export function VoiceStage({
               viewerLive = true;
               setViewerConnected(true);
               syncRoomSnapshot(room);
-            } catch {
+            } catch (viewerErr) {
+              diag('voz', 'viewer_failed', errorFields(viewerErr), 'warn');
               if (!cancelled) {
                 setMicWarning(
                   'Modo solo-audio/emisión nativo: el WebView no soporta WebRTC para ver pantallas remotas.',
@@ -1458,6 +1481,8 @@ export function VoiceStage({
           await room.disconnect();
           return;
         }
+        diag('voz', 'joined', { mode: 'navegador', retry: isRetry, ms: Date.now() - joinStartedAt });
+        stopCallStats = startCallStats(room);
         reconnectRef.current.connected();
         if (!isRetry) playVoiceCue('join');
 
@@ -1474,12 +1499,16 @@ export function VoiceStage({
           await syncMicProcessor(micPub?.track as MicTrack | undefined, audioSettingsRef.current);
         } catch (micErr) {
           // No microphone or no permission: stay in the room listen-only (never «Sin señal»).
+          diag('audio', 'mic_start_failed', errorFields(micErr), 'warn');
           setMicEnabled(false);
           setMicWarning(micStartFailureMessage(micErr));
         }
 
         syncRoomSnapshot(room);
       } catch (err) {
+        if (!cancelled) {
+          diag('voz', 'join_failed', { ...errorFields(err), retry: isRetry, ms: Date.now() - joinStartedAt }, isRetry ? 'warn' : 'error');
+        }
         if (!cancelled && isRetry) {
           // Still no network or server: wait a bit longer and try again.
           setConnState(ConnectionState.Reconnecting);
@@ -1499,6 +1528,8 @@ export function VoiceStage({
 
     return () => {
       cancelled = true;
+      stopCallStats?.();
+      diag('voz', 'leave', { native: nativeModeRef.current, secs: Math.round((Date.now() - joinStartedAt) / 1000) });
       roomRef.current = null;
       pausedVideoRef.current.clear();
       // Torn down for a rejoin or a sleep (not hanging up or switching channel): no cue.
@@ -1806,8 +1837,10 @@ export function VoiceStage({
     if (!room) return;
     try {
       await room.localParticipant.setCameraEnabled(!cameraEnabled);
+      diag('camara', cameraEnabled ? 'camera_off' : 'camera_on');
       syncRoomSnapshot(room);
-    } catch {
+    } catch (err) {
+      diag('camara', 'camera_failed', errorFields(err), 'error');
       setErrorMsg('No se pudo activar la cámara.');
     }
   };
@@ -1846,7 +1879,19 @@ export function VoiceStage({
       }
       setScreenSharing(true);
       setSourcePickerOpen(false);
+      diag('pantalla', 'share_started', {
+        mode: 'nativo',
+        quality: screenQuality,
+        width: profile.width,
+        height: profile.height,
+        fps: profile.frameRate,
+        kbps: Math.round(profile.maxBitrate / 1000),
+        audio: audioScope,
+        audioActive: result?.audio_active === true,
+        gameMode,
+      });
     } catch (err) {
+      diag('pantalla', 'share_failed', { mode: 'nativo', quality: screenQuality, audio: audioScope, ...errorFields(err) }, 'error');
       setActiveShare(null);
       const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       if (source && isCaptureSourceGone(msg)) {
@@ -1897,9 +1942,11 @@ export function VoiceStage({
         setActiveShare(null);
         setNativePreviewUrl(null);
         setStoppingNativeShare(true);
+        diag('pantalla', 'share_stopped', { mode: 'nativo' });
         try {
           await nativeBridge.stopScreenShare();
         } catch (err) {
+          diag('pantalla', 'stop_failed', { mode: 'nativo', ...errorFields(err) }, 'error');
           const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
           setErrorMsg(
             msg
@@ -1923,9 +1970,11 @@ export function VoiceStage({
     const room = roomRef.current;
     if (!room) return;
     if (screenSharing) {
+      diag('pantalla', 'share_stopped', { mode: 'navegador' });
       try {
         await room.localParticipant.setScreenShareEnabled(false);
       } catch (err) {
+        diag('pantalla', 'stop_failed', { mode: 'navegador', ...errorFields(err) }, 'error');
         console.error('[screen-share] no se pudo dejar de compartir', err);
         setErrorMsg(`No se pudo dejar de compartir pantalla: ${describeScreenShareError(err)}`);
       }
@@ -1944,6 +1993,12 @@ export function VoiceStage({
           );
         },
       );
+      diag(
+        'pantalla',
+        'share_started',
+        { mode: 'navegador', quality: screenQuality, audio: shareSystemAudio, audioLost: result.audioLost, gameMode },
+        result.audioLost ? 'warn' : 'info',
+      );
       if (result.audioLost) {
         setErrorMsg(
           `Compartiendo solo vídeo: no se pudo capturar el audio (${result.failures[result.failures.length - 1] ?? 'error desconocido'}).${screenShareBrowserHint()}`,
@@ -1951,8 +2006,10 @@ export function VoiceStage({
       }
     } catch (err) {
       if (isScreenShareCancel(err)) {
+        diag('pantalla', 'share_cancelled', { mode: 'navegador' });
         setErrorMsg('Se canceló la compartición de pantalla.');
       } else {
+        diag('pantalla', 'share_failed', { mode: 'navegador', quality: screenQuality, ...errorFields(err) }, 'error');
         console.error('[screen-share] falló', err);
         setErrorMsg(`La compartición de pantalla falló: ${describeScreenShareError(err)}.${screenShareBrowserHint()}`);
       }

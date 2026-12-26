@@ -240,6 +240,8 @@ export interface DesktopShellApi {
   platform?: string;
   nativeRequest?: (request: unknown) => Promise<unknown>;
   onNativeEvent?: (cb: (payload: unknown) => void) => () => void;
+  /** Diagnostic events of the shell (updater…) for the server's logs (desktop/src/diagEvents.js). */
+  onDiagEvent?: (cb: (event: unknown) => void) => () => void;
   getCaptureThumbnails?: () => Promise<DesktopCaptureThumbnail[]>;
   openServerSetup?: () => void;
   getDeviceInfo?: () => Promise<DesktopDeviceInfo | null>;
