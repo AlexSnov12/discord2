@@ -33,6 +33,7 @@ import { clearChatDrafts, newClientId } from './chatDrafts.js';
 import { SESSION_CLOSE_CODES, sessionCloseMessage } from '../utils/sessionClose.js';
 import { createExternalStore, type ExternalStore } from './externalStore.js';
 import { emptyChatHistoryCache, forgetChatChannels, limitChatHistory } from './chatHistoryCache.js';
+import { diag, installDiagLogging } from '../utils/diagLog.js';
 export type { ChannelHistory } from './chatHistoryCache.js';
 
 /** Who is writing, per text channel; entries expire at `until`. */
@@ -594,6 +595,7 @@ export function useRoomStore() {
     let reconnectTimer: number | undefined;
     // Set when an open connection drops, so the next successful open plays "señal recuperada".
     let dropped = false;
+    let droppedAt = 0;
 
     const connect = () => {
       if (disposed) return;
@@ -607,6 +609,13 @@ export function useRoomStore() {
           socket.close();
           return;
         }
+        // The socket only opens with a valid session: from here the diagnostic logs can be sent.
+        installDiagLogging();
+        diag('conexion', dropped ? 'ws_reconnected' : 'ws_connected', {
+          attempts: attempt,
+          offlineMs: droppedAt ? Date.now() - droppedAt : undefined,
+        });
+        droppedAt = 0;
         attempt = 0;
         opened = true;
         setWsStatus('connected');
@@ -988,6 +997,12 @@ export function useRoomStore() {
           'Se perdió la conexión antes de que el servidor confirmara el envío. Tu mensaje sigue aquí: pulsa enviar para reintentar.',
         );
 
+        diag(
+          'conexion',
+          'ws_closed',
+          { code: event.code, wasOpen: opened, attempt, online: typeof navigator !== 'undefined' ? navigator.onLine : undefined },
+          opened ? 'warn' : 'info',
+        );
         if (SESSION_CLOSE_CODES.has(event.code)) {
           // The server ended this session (expired, revoked or closed from another device).
           setWsStatus('unauthorized');
@@ -1000,6 +1015,7 @@ export function useRoomStore() {
         setWsStatus('disconnected');
         if (opened && !dropped) {
           dropped = true;
+          droppedAt = Date.now();
           feedback('disconnect');
         }
         const delayMs = Math.min(10000, 1000 * 2 ** attempt);

@@ -47,6 +47,9 @@ const IPC = Object.freeze({
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   // A voice shortcut was pressed (`'mute' | 'deafen'`).
   voiceHotkey: 'discord2:voice-hotkey',
+  // Diagnostic events of the shell for the server's logs (diagEvents.js): the waiting ones, then live.
+  diagPending: 'discord2:diag-pending',
+  diagEvent: 'discord2:diag-event',
   // Overlay (docs/overlay.md). Main window ⇄ shell:
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',

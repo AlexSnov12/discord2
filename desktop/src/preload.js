@@ -23,6 +23,8 @@ const IPC = Object.freeze({
   setAutostart: 'discord2:set-autostart',
   setVoiceHotkeys: 'discord2:set-voice-hotkeys',
   voiceHotkey: 'discord2:voice-hotkey',
+  diagPending: 'discord2:diag-pending',
+  diagEvent: 'discord2:diag-event',
   overlayGetState: 'discord2:overlay-get-state',
   overlaySetEnabled: 'discord2:overlay-set-enabled',
   overlaySetDisplay: 'discord2:overlay-set-display',
@@ -113,6 +115,20 @@ contextBridge.exposeInMainWorld(
     setVoiceHotkeys: (hotkeys) => ipcRenderer.invoke(IPC.setVoiceHotkeys, hotkeys ?? null),
     /** `'mute'` or `'deafen'` when one of those shortcuts is pressed. Returns an unsubscribe function. */
     onVoiceHotkey: (callback) => subscribe(IPC.voiceHotkey, callback),
+    /**
+     * Diagnostic events of the shell (updater…) for the server's logs: `callback(event)` for each, first the ones
+     * that were waiting. Returns an unsubscribe function.
+     */
+    onDiagEvent: (callback) => {
+      const off = subscribe(IPC.diagEvent, callback);
+      if (typeof callback === 'function') {
+        void ipcRenderer
+          .invoke(IPC.diagPending)
+          .then((events) => (Array.isArray(events) ? events : []).forEach((e) => callback(e)))
+          .catch(() => undefined);
+      }
+      return off;
+    },
     /**
      * In-game overlay controls (docs/overlay.md). The shell only hosts an empty window that
      * loads `<server>/overlay`; widgets are web code, messages are opaque JSON objects.

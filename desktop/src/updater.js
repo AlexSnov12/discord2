@@ -94,11 +94,16 @@ function clampPercent(p) {
   return Math.min(100, Math.max(0, n));
 }
 
-/** Adapter for `autoUpdater.logger`: debug is dropped, the rest goes to `log` with a prefix. */
-function updaterLibLogger(log) {
+/**
+ * Adapter for `autoUpdater.logger`: debug is dropped, the rest goes to `log` with a prefix. `onLine` sees
+ * each line too (the updater uses it to tell a differential download from a full one).
+ */
+function updaterLibLogger(log, onLine = () => {}) {
   const write = (level) => (msg) => {
+    const text = `${msg && msg.stack ? msg.stack : msg}`;
     try {
-      log(`[updater:lib] ${level ? `${level}: ` : ''}${msg && msg.stack ? msg.stack : msg}`);
+      log(`[updater:lib] ${level ? `${level}: ` : ''}${text}`);
+      onLine(text);
     } catch {
       // a broken log must never break the update
     }
@@ -127,6 +132,8 @@ function createUpdater({
   relaunch = () => {},
   /** True while the page is in a voice call: no «Reiniciar ahora» dialog then, only a notice. */
   isInCall = () => false,
+  /** `(event, fields, level)`: diagnostic events for the server's logs (diagEvents.js). */
+  report = () => {},
 }) {
   let initialized = false;
   let lastCheckAt = 0;
@@ -146,6 +153,27 @@ function createUpdater({
   /** Linux: new file name after an install (`appimage-filename-updated`). */
   let installedAppImage = null;
   let installing = false;
+  /** Current download: when it started, whether it went differential and why it fell back. */
+  let download = null;
+
+  function emit(ev, fields, level = 'info') {
+    try {
+      report(ev, fields, level);
+    } catch {
+      // diagnostics never break the update
+    }
+  }
+
+  function onLibLine(text) {
+    if (!download) return;
+    if (/Download block maps/i.test(text)) download.differential = true;
+    const fallback = /Cannot download differentially[^:]*:\s*(.*)/i.exec(text);
+    if (fallback) {
+      download.differential = false;
+      download.fallback = fallback[1].split('\n')[0].slice(0, 200);
+      emit('differential_failed', { to: download.version, reason: download.fallback }, 'warn');
+    }
+  }
 
   function isLinuxAppImage() {
     return platform === 'linux' && Boolean(env && env.APPIMAGE);
@@ -191,6 +219,7 @@ function createUpdater({
 
   function blockUpdate(version, reason) {
     autoUpdater.autoInstallOnAppQuit = false;
+    emit('update_blocked', { to: version, reason: String(reason).slice(0, 200) }, 'error');
     log(`[updater] update ${version || '?'} BLOCKED: ${reason}`);
     if (blockedVersion === version) return;
     blockedVersion = version;
@@ -240,7 +269,7 @@ function createUpdater({
     autoUpdater.disableDifferentialDownload = ['1', 'true'].includes(String(env.DISCORD2_UPDATE_FULL_DOWNLOAD || '').toLowerCase());
     // electron-updater's own messages («Download block maps…», «fallback to full download») go to
     // our log, so it is visible whether an update was differential and why not.
-    autoUpdater.logger = updaterLibLogger(log);
+    autoUpdater.logger = updaterLibLogger(log, onLibLine);
     if (isLinuxAppImage()) {
       // A running «Discord2-2.6.0.AppImage» is replaced by «Discord2-2.6.1.AppImage» (versioned
       // names follow the version); an unversioned «discord2.AppImage» keeps its name.
@@ -273,6 +302,14 @@ function createUpdater({
       }
       setState({ phase: 'downloading', version, percent: null });
       log(`[updater] update available: ${version || '?'} — downloading`);
+      if (!download || download.version !== version) {
+        download = { version, startedAt: now(), differential: null, fallback: null };
+        emit('update_available', {
+          from: app && typeof app.getVersion === 'function' ? app.getVersion() : undefined,
+          to: version,
+          fullOnly: Boolean(autoUpdater.disableDifferentialDownload),
+        });
+      }
       if (notifiedVersion !== version) {
         notifiedVersion = version;
         safe(
@@ -305,6 +342,8 @@ function createUpdater({
       setState(null);
       const msg = err && err.message ? err.message : String(err);
       log(`[updater] ${msg}`);
+      emit('update_error', { msg: msg.slice(0, 200), downloading: Boolean(download) }, 'error');
+      download = null;
       if (interactiveCheck) {
         interactiveCheck = false;
         void showInfo('Error al buscar actualizaciones', msg);
@@ -318,6 +357,15 @@ function createUpdater({
       const version = info && info.version ? String(info.version) : 'nueva';
       // The bar and the «Descargando…» tooltip go away; the dialog takes over.
       setState(null);
+      if (download) {
+        emit('update_downloaded', {
+          to: version,
+          secs: Math.round((now() - download.startedAt) / 1000),
+          differential: download.differential === true,
+          fallback: download.fallback || undefined,
+        });
+        download = null;
+      }
       void verifyDownloaded(info && info.downloadedFile, info).then((reason) => {
         if (reason) {
           blockUpdate(version, reason);

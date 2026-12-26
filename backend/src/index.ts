@@ -29,6 +29,7 @@ import { resolveFilesDir } from './routes/files.js';
 import { attachWebSocketHub, type RoomHub } from './ws/roomHub.js';
 import { RingTone } from './ringTone.js';
 import { registerRingSoundRoutes } from './routes/ringSound.js';
+import { registerClientLogRoutes } from './routes/clientLogs.js';
 import { PushNotifier } from './push.js';
 import { registerPushRoutes } from './routes/push.js';
 import { registerVoiceRoutes } from './routes/voice.js';
@@ -100,6 +101,7 @@ export function buildApp(config: AppConfig, dbPath: string = config.dbPath): Fas
   const ring = new RingTone(config, app.log);
   registerMediaRoutes(app, db, config, ring);
   registerRingSoundRoutes(app, db, config, ring);
+  registerClientLogRoutes(app, db, config);
   registerPlaylistRoutes(app, db, config);
   registerUploadRoutes(app, db, config);
   registerFileRoutes(app, db, config);

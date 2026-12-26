@@ -81,6 +81,20 @@ export interface AppConfig {
   callRingUrl: string | null;
   /** Where the ring song is cached (RING_CACHE_DIR, else `ring/` next to the database). */
   ringCacheDir: string;
+  /**
+   * Technical logs the apps send to diagnose failures (calls, screen share, connection, updates): no messages,
+   * media, passwords or IP addresses (clientLogs.ts, docs/registros-diagnostico.md).
+   */
+  clientLogs: {
+    /** CLIENT_LOGS_ENABLED (default on). */
+    enabled: boolean;
+    /** CLIENT_LOGS_DIR, else `client-logs/` next to the database. One JSON-lines file per day. */
+    dir: string;
+    /** CLIENT_LOGS_RETENTION_DAYS: older day files are deleted. */
+    retentionDays: number;
+    /** CLIENT_LOGS_MAX_MB_PER_DAY: past this, the day's file takes nothing more. */
+    maxBytesPerDay: number;
+  };
   /** Minimum pause between YouTube searches made while resolving Spotify/pasted tracks. */
   ytSearchGapMs: number;
   /** Directory where generic chat files (documents, archives, executables…) are stored permanently. */
@@ -174,7 +188,12 @@ export const DEFAULT_CALL_RING_URL = 'https://www.youtube.com/watch?v=Oul16InkxW
 
 /** `ring/` next to the database file (the data volume in Docker); a temp folder for in-memory DBs. */
 function ringDirFor(dbPath: string): string {
-  return dbPath === ':memory:' || dbPath.startsWith('file:') ? join(tmpdir(), 'discord2-ring') : join(dirname(dbPath), 'ring');
+  return dataDirFor(dbPath, 'ring');
+}
+
+/** `<name>/` next to the database file (the data volume in Docker); a temp folder for in-memory DBs. */
+function dataDirFor(dbPath: string, name: string): string {
+  return dbPath === ':memory:' || dbPath.startsWith('file:') ? join(tmpdir(), `discord2-${name}`) : join(dirname(dbPath), name);
 }
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
@@ -390,6 +409,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // Unset = the ring chosen for this server; set but empty = only the built-in ring tone.
     callRingUrl: env.CALL_RING_URL === undefined ? DEFAULT_CALL_RING_URL : nonEmpty(env.CALL_RING_URL),
     ringCacheDir: nonEmpty(env.RING_CACHE_DIR) ?? ringDirFor(nonEmpty(env.DB_PATH) ?? './data/discord2.db'),
+    clientLogs: {
+      enabled: parseBool(env.CLIENT_LOGS_ENABLED, true),
+      dir: nonEmpty(env.CLIENT_LOGS_DIR) ?? dataDirFor(nonEmpty(env.DB_PATH) ?? './data/discord2.db', 'client-logs'),
+      retentionDays: parseIntInRange('CLIENT_LOGS_RETENTION_DAYS', env.CLIENT_LOGS_RETENTION_DAYS, 14, 1, 365, errors),
+      maxBytesPerDay:
+        parseIntInRange('CLIENT_LOGS_MAX_MB_PER_DAY', env.CLIENT_LOGS_MAX_MB_PER_DAY, 50, 1, 10_000, errors) * 1024 * 1024,
+    },
     ytdlpCookiesPath: nonEmpty(env.YTDLP_COOKIES_PATH),
     filesDir: nonEmpty(env.FILES_DIR) ?? '/data/files',
     maxFileBytes,
