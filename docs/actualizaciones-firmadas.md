@@ -57,9 +57,37 @@ Todo se sirve desde `<servidor>/download/` (Caddy, carpeta `/mnt/media/Discord2`
      electron-updater compara el mapa de la AppImage que corre con el de la nueva y pide por rangos HTTP solo
      los bloques que cambian; el archivo reconstruido pasa la misma comprobación de sha512 y firma. Desde una
      AppImage sin mapa (≤ 2.11) o si algo falla, baja el archivo entero (~140 MB). `DISCORD2_APPIMAGE_BLOCKMAP=0`
-     al empaquetar o `DISCORD2_UPDATE_FULL_DOWNLOAD=1` en la app lo desactivan. Cuánto se ahorra de verdad
-     depende de cuántos bloques del squashfs cambian entre versiones: medirlo en la primera actualización
-     (el log de la app dice cuánto bajó).
+     al empaquetar o `DISCORD2_UPDATE_FULL_DOWNLOAD=1` en la app lo desactivan.
+
+## Descarga por diferencias (Windows y Linux)
+
+Las apps de escritorio bajan solo los bloques que cambiaron entre su versión y la nueva; si algo falla, bajan
+el archivo entero, y en ambos casos el resultado pasa la comprobación de sha512 y firma de arriba.
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Mapa de la versión instalada | `Discord2 Setup <instalada>.exe.blockmap` **en la misma carpeta que el instalador nuevo** (o el que guardó la actualización anterior) | Dentro de la AppImage que corre (2.12+) |
+| Archivo base | El instalador que NSIS guarda en `%LOCALAPPDATA%\discord2-desktop-updater\installer.exe` | La AppImage que corre |
+| Sin mapa o sin base | Instalador entero (~137 MB) | AppImage entera (~140 MB) |
+
+Medido con los mapas publicados (lo que se bajaría):
+
+| Salto | Windows | Linux |
+| --- | --- | --- |
+| 2.12.0 → 2.13.0 | — | 0,8 MB de 140 |
+| 2.13.0 → 2.13.1 | 21 MB de 137 | 18 MB de 140 |
+| 2.13.1 → 2.14.0 | 2,7 MB de 137 | 0,7 MB de 140 |
+
+- **Windows necesita los mapas viejos en `/download`.** Hasta la 2.14 `lanzar-windows.sh` los movía a
+  `old-releases/` con su instalador, y electron-updater (que busca el de la versión instalada junto al nuevo)
+  acababa bajando el instalador entero. Ahora `scripts/conservar-blockmaps.sh` deja en la carpeta los de las
+  últimas 6 versiones (`WINDOWS_BLOCKMAPS_CONSERVAR`; ~150 KB cada uno) y archiva los más viejos sin borrar
+  nunca la única copia. Se puede ejecutar a mano en el Servidor y repetir sin efectos.
+- **Registro.** Los mensajes de electron-updater van al log de la app con el prefijo `[updater:lib]`:
+  «Download block maps…» si fue por diferencias, «Cannot download differentially, fallback to full download»
+  con el motivo si no.
+- **Android** no lo necesita: el APK pesa ~1 MB porque la interfaz se carga del servidor, igual que en
+  escritorio. Los cambios de la web (`frontend/`) llegan sin descargar ninguna app.
 
 ## Dónde vive la clave
 

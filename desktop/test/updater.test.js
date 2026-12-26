@@ -564,3 +564,44 @@ test('periodic checks do nothing when updates are inactive (unpackaged)', () => 
   updater.startPeriodicChecks({ setIntervalFn: () => (started = true) });
   assert.equal(started, false);
 });
+
+function windowsUpdater({ env = {}, log = () => {} } = {}) {
+  const autoUpdater = makeFakeAutoUpdater();
+  const updater = createUpdater({
+    app: { isPackaged: true },
+    platform: 'win32',
+    env,
+    log,
+    verifyInstaller: async () => null,
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    getMainWindow: () => null,
+    autoUpdater,
+  });
+  return { autoUpdater, updater };
+}
+
+test('Windows: differential download is on by default, off with DISCORD2_UPDATE_FULL_DOWNLOAD=1', () => {
+  const on = windowsUpdater();
+  on.updater.init();
+  assert.equal(on.autoUpdater.disableDifferentialDownload, false);
+
+  const off = windowsUpdater({ env: { DISCORD2_UPDATE_FULL_DOWNLOAD: 'true' } });
+  off.updater.init();
+  assert.equal(off.autoUpdater.disableDifferentialDownload, true);
+});
+
+test('electron-updater messages reach our log (debug dropped, a broken log never throws)', () => {
+  const lines = [];
+  const { autoUpdater, updater } = windowsUpdater({ log: (m) => lines.push(m) });
+  updater.init();
+  autoUpdater.logger.info('Download block maps (old: a, new: b)');
+  autoUpdater.logger.error(new Error('Cannot download differentially, fallback to full download'));
+  autoUpdater.logger.debug('noise');
+  assert.equal(lines[0], '[updater:lib] Download block maps (old: a, new: b)');
+  assert.match(lines[1], /^\[updater:lib\] error: Error: Cannot download differentially/);
+  assert.equal(lines.length, 2);
+
+  const broken = windowsUpdater({ log: () => { throw new Error('disk full'); } });
+  broken.updater.init();
+  assert.doesNotThrow(() => broken.autoUpdater.logger.warn('x'));
+});

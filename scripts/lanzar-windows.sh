@@ -4,7 +4,8 @@
 #   2. Lanza el workflow «build-native-client» sobre main y espera a que acabe.
 #   3. Descarga el artefacto en una carpeta temporal.
 #   4. Lo firma y publica con scripts/publicar-windows.sh.
-#   5. Mueve los instaladores anteriores a $RELEASES_DIR/old-releases y verifica firmas.
+#   5. Mueve los instaladores anteriores a $RELEASES_DIR/old-releases (sus blockmaps recientes se quedan, para
+#      las actualizaciones por diferencias: scripts/conservar-blockmaps.sh) y verifica firmas.
 # Cuesta minutos de Actions (Windows cuenta x2): lánzalo solo cuando se acuerde.
 #
 #   scripts/lanzar-windows.sh [--run ID]   (--run reutiliza una ejecución ya terminada)
@@ -72,11 +73,14 @@ NUEVA="$(sed -n 's/^version: //p' "${RELEASES_DIR}/latest.yml")"
 
 paso "Moviendo instaladores anteriores a old-releases"
 mkdir -p "${RELEASES_DIR}/old-releases"
-for f in "${RELEASES_DIR}"/Discord2\ Setup\ *.exe "${RELEASES_DIR}"/Discord2\ Setup\ *.exe.blockmap; do
+for f in "${RELEASES_DIR}"/Discord2\ Setup\ *.exe; do
   [ -e "$f" ] || continue
-  case "$(basename "$f")" in "Discord2 Setup ${NUEVA}.exe"|"Discord2 Setup ${NUEVA}.exe.blockmap") continue ;; esac
+  case "$(basename "$f")" in "Discord2 Setup ${NUEVA}.exe") continue ;; esac
   mv -v "$f" "${RELEASES_DIR}/old-releases/"
 done
+# Los blockmaps de las últimas versiones se quedan junto al instalador nuevo: con ellos las apps instaladas
+# descargan solo los bloques que cambiaron (docs/actualizaciones-firmadas.md).
+scripts/conservar-blockmaps.sh "${RELEASES_DIR}"
 
 paso "Verificando firmas"
 node scripts/firmar-actualizacion.js --verificar "${RELEASES_DIR}"
