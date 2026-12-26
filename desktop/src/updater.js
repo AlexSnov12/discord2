@@ -94,6 +94,18 @@ function clampPercent(p) {
   return Math.min(100, Math.max(0, n));
 }
 
+/** Adapter for `autoUpdater.logger`: debug is dropped, the rest goes to `log` with a prefix. */
+function updaterLibLogger(log) {
+  const write = (level) => (msg) => {
+    try {
+      log(`[updater:lib] ${level ? `${level}: ` : ''}${msg && msg.stack ? msg.stack : msg}`);
+    } catch {
+      // a broken log must never break the update
+    }
+  };
+  return { info: write(''), warn: write('warn'), error: write('error'), debug: () => {} };
+}
+
 function createUpdater({
   app,
   dialog,
@@ -218,12 +230,18 @@ function createUpdater({
     autoUpdater.autoDownload = true;
     // Turned on only after the downloaded installer passed our signature check.
     autoUpdater.autoInstallOnAppQuit = false;
+    // Differential download (only the changed blocks), on both platforms:
+    //  - Linux: the AppImage carries its blockmap (scripts/generar-latest-linux.js); an old AppImage
+    //    without one (≤ 2.11) falls back to the whole file.
+    //  - Windows: the old installer kept by NSIS in the updater cache plus the blockmap of the
+    //    installed version, which the server keeps next to the new installer (lanzar-windows.sh).
+    // Any failure falls back to the whole file, and the result is checked against the signed sha512
+    // like a full download. DISCORD2_UPDATE_FULL_DOWNLOAD=1 always downloads the whole file.
+    autoUpdater.disableDifferentialDownload = ['1', 'true'].includes(String(env.DISCORD2_UPDATE_FULL_DOWNLOAD || '').toLowerCase());
+    // electron-updater's own messages («Download block maps…», «fallback to full download») go to
+    // our log, so it is visible whether an update was differential and why not.
+    autoUpdater.logger = updaterLibLogger(log);
     if (isLinuxAppImage()) {
-      // Differential download: the AppImage carries its blockmap (scripts/generar-latest-linux.js), so
-      // only changed blocks are fetched; an old AppImage without one (≤ 2.11) falls back to the whole
-      // file. The rebuilt file is checked against the signed sha512 like a full download.
-      // DISCORD2_UPDATE_FULL_DOWNLOAD=1 always downloads the whole file.
-      autoUpdater.disableDifferentialDownload = ['1', 'true'].includes(String(env.DISCORD2_UPDATE_FULL_DOWNLOAD || '').toLowerCase());
       // A running «Discord2-2.6.0.AppImage» is replaced by «Discord2-2.6.1.AppImage» (versioned
       // names follow the version); an unversioned «discord2.AppImage» keeps its name.
       autoUpdater.on('appimage-filename-updated', (file) => {
