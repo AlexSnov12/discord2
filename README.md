@@ -44,4 +44,4 @@ publicada el 25/12/2026.
 escritorio que entra sin micro va en la 2.13.1 (publicada el 24/12/2026 para Windows, Linux y Android).
 
 El stack es LiveKit para voz, vídeo y pantalla, con un backend Node y una web React, todo detrás de gluetun (AirVPN) y Caddy.
-Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md). Seguridad del despliegue: [docs/seguridad.md](docs/seguridad.md).
+Cómo está hecho: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Android: [docs/android.md](docs/android.md). Seguridad del despliegue: [docs/seguridad.md](docs/seguridad.md). Registros técnicos de las apps: [docs/registros-diagnostico.md](docs/registros-diagnostico.md).
