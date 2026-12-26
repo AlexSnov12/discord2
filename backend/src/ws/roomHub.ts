@@ -1020,7 +1020,7 @@ export function attachWebSocketHub(
         channelName: channel.name,
         fromUserId: client.user.id,
         fromUsername: visibleName(client.user),
-        // The cached song (downloaded once), or the built-in ring while it is not there.
+        // The admin's sound, else the cached song (downloaded once), else the built-in ring.
         audioUrl: ring.audioUrl(),
       };
       for (const peer of clients) {
