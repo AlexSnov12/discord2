@@ -212,6 +212,15 @@ de intermediario de todo el audio.
 - `/api/uploads/:id` sirve las imágenes con `nosniff` y `Content-Security-Policy: default-src 'none'; sandbox`:
   aunque los bytes no fueran una imagen, nunca se ejecutan como página.
 
+### Sonido de «Llamar a todos»
+
+- Solo el admin lo sube o lo quita (`/api/ring-sound`, 401/403 al resto).
+- El tipo se decide por los bytes (`backend/src/ringAudio.ts`), no por la extensión ni el `Content-Type`: un
+  `.mp3` que es HTML o PHP se rechaza (400). Como mucho 5 MB (413) y 60 s (400); el MP4 debe traer pista de
+  audio. WebM se mide con `ffprobe` y la lista blanca de entradas de siempre (`SAFE_INPUT_ARGS`).
+- Se guarda en el volumen de datos (`RING_CACHE_DIR`), nunca en la imagen, y solo el último: el anterior se borra.
+  `/api/media/ring` lo sirve con sesión, `nosniff` y el tipo detectado.
+
 ## Escritorio (Electron)
 
 - **Compartir pantalla sin clic.** Con clic (el gesto lo lee el preload en su mundo aislado) la orden pasa tal

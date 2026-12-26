@@ -47,7 +47,8 @@ Cómo se ven (cascarón 2.12+, `push/PushNotifications.java`):
 - **«Llamar a todos»:** suena con el tono de llamada (canal «Llamadas», id `llamadas2`; el antiguo `llamadas`, que
   sonaba como un mensaje, se borra: un canal creado no cambia de sonido), trae **Unirme** (abre la app y entra en la
   sala de voz) e **Ignorar**, y caduca sola a los 45 s. Sin `fullScreenIntent` (desde Android 14 es un permiso
-  especial).
+  especial). El sonido que el admin sube en Configuración → «Servidor» suena dentro de la app (el aviso de la web, que
+  la WebView descarga del servidor en cada llamada); el aviso push en segundo plano sigue con el tono del sistema.
 - **Llamada en curso** (`CallService`): notificación con estilo de llamada (`CallStyle`: en Android 12+ la pastilla
   de la barra de estado con el tiempo y Colgar en rojo), con cronómetro desde que se entró y un solo botón más,
   Silenciar / Activar micro. Si el sistema rechaza el estilo, queda una notificación normal con los dos botones.
