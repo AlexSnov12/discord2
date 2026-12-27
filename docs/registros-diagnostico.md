@@ -68,3 +68,20 @@ Para leerlos en el servidor:
 docker exec discord2-backend sh -c 'cat /data/client-logs/$(date -u +%F).jsonl' | jq -c 'select(.lvl != "info")'
 docker exec discord2-backend sh -c 'cat /data/client-logs/*.jsonl' | jq -c 'select(.area == "voz" and .u == 5)'
 ```
+
+## Resumen rápido
+
+`scripts/resumen-diagnostico.js` resume los archivos `.jsonl` (o la entrada estándar) por usuario, calidad de
+llamada, audio del equipo, pantalla compartida, actualizaciones, reportes de usuarios, eventos del servidor,
+peores momentos y errores de la app:
+
+```bash
+ssh servidor 'docker exec discord2-backend sh -c "cat /data/client-logs/*.jsonl"' | node scripts/resumen-diagnostico.js --desde 2026-12-26
+```
+
+Opciones disponibles: `--desde AAAA-MM-DD[THH:MM]`, `--hasta AAAA-MM-DD[THH:MM]`, `--usuario N`, `--area X` y
+`--json` (salida estructurada). También acepta rutas locales:
+
+```bash
+node scripts/resumen-diagnostico.js --usuario 5 --area voz /ruta/a/2026-12-26.jsonl
+```
