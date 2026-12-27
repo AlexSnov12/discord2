@@ -98,6 +98,8 @@ pub enum MediaEvent {
     /// Full state (same as `get_status`), sent only to an IPC client that fell behind
     /// and lost events, so it can replace whatever state it missed (audit N2).
     StatusResync(ClientStatus),
+    /// Diagnostic figures for the server's logs ([`crate::diag_events`]): the UI forwards them as is.
+    Diagnostics { area: String, ev: String, level: String, fields: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +407,7 @@ impl LiveKitClient {
     /// along with a broadcast receiver for UI events.
     pub fn new(mixer: Arc<AudioMixer>) -> (Arc<Self>, broadcast::Receiver<MediaEvent>) {
         let (events_tx, events_rx) = broadcast::channel(128);
+        crate::diag_events::set_sender(events_tx.clone());
         let client = Arc::new_cyclic(|weak_self| Self {
             state: Mutex::new(None),
             mixer,
@@ -519,7 +522,7 @@ impl LiveKitClient {
         info!(room = %room_name, "Connected to LiveKit room");
 
         let alive = Arc::new(AtomicBool::new(true));
-        let room_events_task = tokio::spawn(run_room_events(
+        let room_events = run_room_events(
             room_events,
             Arc::clone(&room),
             room_name,
@@ -529,7 +532,15 @@ impl LiveKitClient {
             Arc::clone(&alive),
             self.weak_self.clone(),
             self.hidden_screen_audio.clone(),
-        ));
+        );
+        // Transport/mic figures for the server's logs live as long as the session's events.
+        let session_stats = crate::session_stats::run_session_stats(Arc::clone(&room));
+        let room_events_task = tokio::spawn(async move {
+            tokio::select! {
+                _ = room_events => {}
+                _ = session_stats => {}
+            }
+        });
 
         let settings = self.audio_settings();
         // No microphone (or one that fails to open) must not cost the call: join

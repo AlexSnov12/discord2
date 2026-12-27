@@ -178,6 +178,17 @@ impl IoStats {
 pub fn log_report(r: &IoReport, underruns: Option<u64>) {
     let underruns = underruns.unwrap_or(0);
     let troubled = r.xruns > 0 || underruns > 0 || r.max_gap_ms as u128 >= LONG_GAP.as_millis();
+    {
+        use crate::diag_events::{emit, Level};
+        let mut f = serde_json::Map::new();
+        f.insert("kind".into(), r.kind.into());
+        f.insert("xruns".into(), r.xruns.into());
+        f.insert("lostMs".into(), r.lost_ms.into());
+        f.insert("maxGapMs".into(), r.max_gap_ms.into());
+        f.insert("underruns".into(), underruns.into());
+        f.insert("rate".into(), r.rate.into());
+        emit("audio", "native_audio_io", if troubled { Level::Warn } else { Level::Info }, f);
+    }
     let period_ms = r.frames_max as f64 * 1000.0 / r.rate as f64;
     macro_rules! emit {
         ($lvl:ident) => {
@@ -330,9 +341,28 @@ pub async fn run_inbound_audio_stats(track: RemoteAudioTrack, key: String) {
         };
         if let Some(r) = prev.as_ref().and_then(|p| NetEqReport::between(p, &cur)) {
             log_neteq(&key, &r);
+            emit_neteq(&key, &r);
         }
         prev = Some(cur);
     }
+}
+
+/// The same figures for the server's logs (`native_audio_in`, one per peer and track).
+fn emit_neteq(key: &str, r: &NetEqReport) {
+    use crate::diag_events::{emit, num, peer_of, Level};
+    let lost = r.lost.max(0) as f64;
+    let mut f = serde_json::Map::new();
+    f.insert("peer".into(), peer_of(key).into());
+    f.insert("src".into(), (if key.contains('#') { "pantalla" } else { "mic" }).into());
+    f.insert("lossPct".into(), num(lost * 100.0 / (r.packets as f64 + lost), 1));
+    f.insert("jitterMs".into(), num(r.jitter_ms, 0));
+    f.insert("concealedPct".into(), num(r.concealed_pct, 2));
+    f.insert("concealEvents".into(), r.concealment_events.into());
+    f.insert("bufferMs".into(), num(r.buffer_delay_ms, 0));
+    f.insert("targetMs".into(), num(r.target_delay_ms, 0));
+    f.insert("accelPct".into(), num(r.accelerated_pct, 2));
+    f.insert("decelPct".into(), num(r.decelerated_pct, 2));
+    emit("voz", "native_audio_in", if r.troubled() { Level::Warn } else { Level::Info }, f);
 }
 
 fn log_neteq(key: &str, r: &NetEqReport) {
