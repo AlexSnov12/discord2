@@ -201,6 +201,8 @@ function hasExecutable(name) {
 }
 
 let mainWindow = null;
+/** System tray icon, or null when the desktop has no tray (closing the window then quits). */
+let tray = null;
 /** Origin of the server loaded in the main window: the configured one, or null (`https://host[:port]`). */
 let quitting = false;
 /** Origin of the Discord 2 server currently loaded in the main window (`https://host[:port]`). */
