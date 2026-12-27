@@ -32,6 +32,10 @@ Luego genera la configuración y arranca todo. Guía completa en [docs/autoaloja
 En uso. La versión publicada es la de `desktop/package.json` (etiquetas `vX.Y.Z` en GitHub). Hay clientes de escritorio para
 Windows y Linux (AppImage) y una app Android, todos con actualización automática firmada.
 
+**Diagnóstico de calidad (2.15.0, publicada el 26/12/2026 para Windows, Linux y Android):** registros de llamadas y
+transmisión con las cifras del motor nativo, botón «Reportar problema», eventos de LiveKit (activos en el servidor
+desde el 26/12/2026) y actualizaciones de escritorio por diferencias. Ver [docs/registros-diagnostico.md](docs/registros-diagnostico.md).
+
 **Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** desplegado el
 24/12/2026 en `https://concord.jsnov.com` (web y servidor). Las apps instaladas muestran el nombre nuevo desde la 2.13.
 
