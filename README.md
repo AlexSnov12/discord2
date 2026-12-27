@@ -40,6 +40,9 @@ desde el 26/12/2026) y actualizaciones de escritorio por diferencias. Ver [docs/
 reinicie y vuelve al modo nativo; el registro de cómo termina el motor (`native_exit`) va en la 2.15.1, publicada el
 26/12/2026 para Windows, Linux y Android.
 
+**Bandeja del sistema (escritorio):** la 2.14.0 perdió por error la variable de la bandeja (icono sin menú y error
+«tray is not defined» al cerrar la ventana); arreglado en la 2.15.2, publicada el 26/12/2026.
+
 **Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** desplegado el
 24/12/2026 en `https://concord.jsnov.com` (web y servidor). Las apps instaladas muestran el nombre nuevo desde la 2.13.
 
