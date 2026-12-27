@@ -29,19 +29,63 @@ cortos y como mucho 24 campos simples por evento, y descarta los campos cuyo nom
 
 | Área | Eventos |
 | --- | --- |
-| `voz` | `join_start`, `joined` (modo nativo/navegador, ms), `join_failed`, `room_state`, `room_disconnected` (motivo), `local_quality`, `ice_route`, `call_stats`, `leave`; del motor nativo: `native_state`, `native_error`, `native_engine_lost`, `native_resync`, `native_session_ended` |
-| `pantalla` | `share_started`, `share_failed`, `share_cancelled`, `share_stopped`, `stop_failed`, `encoder_fallback`, `app_audio_unavailable`, `native_share_state` |
-| `audio` | `mic_start_failed`, `native_device` |
+| `voz` | `join_start`, `joined` (modo nativo/navegador, ms), `join_failed`, `room_state`, `room_disconnected` (motivo), `local_quality`, `ice_route`, `call_stats`, `leave`, `user_report` (botón «Reportar problema»); del motor nativo: `native_state`, `native_error`, `native_engine_lost`, `native_resync`, `native_session_ended`, `native_audio_in`, `native_transport` |
+| `pantalla` | `share_started`, `share_failed`, `share_cancelled`, `share_stopped`, `stop_failed`, `encoder_fallback`, `app_audio_unavailable`, `native_share_state`, `native_share_stats`, `watch_stats` |
+| `audio` | `mic_start_failed`, `native_device`, `mic_level`, `native_audio_io` |
 | `camara` | `camera_on`, `camera_off`, `camera_failed` |
 | `conexion` | `ws_connected`, `ws_reconnected` (intentos, tiempo sin conexión), `ws_closed` (código), `browser_online`, `browser_offline` |
 | `actualizacion` | (escritorio) `update_available`, `update_downloaded` (segundos, `differential`), `differential_failed`, `update_error`, `update_blocked` |
 | `app` | `session_start`, `js_error`, `unhandled_rejection`, `diag_dropped` |
 
-En escritorio la voz va por el motor nativo: sus eventos llegan a la interfaz y se apuntan desde ahí. Las
-estadísticas de red detalladas del motor (NetEq) siguen solo en su archivo local
-(`~/.config/discord2-desktop/logs/native-client.log`); las de `call_stats` son de la sala del navegador (web y
-Android). Lo que apunta el cascarón (actualizaciones) pasa a la página por `desktop/src/diagEvents.js` y sale
-con la sesión de la página.
+### Calidad de la llamada y la transmisión
+
+Cada 30 s, mientras se está en una llamada:
+
+| Evento | Dónde | Qué mide |
+| --- | --- | --- |
+| `call_stats` | web, Android | pérdida y jitter de lo que llega, audio ocultado, retardo, bitrate de entrada y salida, códecs, vídeo enviado y recibido |
+| `mic_level` | web, Android | nivel medio del micrófono (dBFS) y el procesado que de verdad aplica el navegador (supresión de ruido, eco, ganancia) |
+| `mic_level` | escritorio | pico y saturación del micrófono, ganancia y suelo de ruido del AGC, supresión de ruido (y modelo IA), cancelación de eco (retardo, reducción) |
+| `native_audio_in` | escritorio | por cada persona que se oye (`peer` = `user-N`): pérdida, jitter, audio ocultado, búfer y estiramientos de NetEq |
+| `native_transport` | escritorio | retardo, ruta ICE, ancho de subida estimado, bitrate del micrófono y la pérdida que el servidor ve en él |
+| `native_audio_io` | escritorio | huecos del micrófono y del altavoz (xruns, ms perdidos) |
+| `native_share_stats` | escritorio | quien comparte: resolución, fps capturados/codificados/enviados, bitrate y objetivo, qué lo limita (CPU, red), codificador, pérdida en el servidor |
+| `watch_stats` | escritorio | quien mira: fps, resolución, bitrate, pérdida y congelones del vídeo recibido |
+
+Los valores malos (pérdida ≥ 5 %, retardo ≥ 400 ms, audio ocultado ≥ 10 %, transmisión limitada por CPU o
+red…) se guardan como `warn`. El motor nativo calcula sus cifras en sus bucles de estadísticas y las manda a
+la interfaz con el evento `diagnostics` (`native-client/src/diag_events.rs`); también siguen en su archivo
+local (`~/.config/discord2-desktop/logs/native-client.log`).
+
+### «Reportar problema»
+
+En la barra de la llamada, un botón con bandera deja marcar qué falló (voz cortada, robótica, eco, no me oyen,
+no oigo, retraso, ruido; pantalla congelada, borrosa o en negro; otra cosa). Solo categorías, sin texto libre.
+Se guarda como `user_report` junto con las últimas cifras de la llamada (de web o del motor nativo, la persona
+que peor se oía) y se envía al momento. Así un «se escuchaba mal» queda unido a lo que medía la app en ese
+instante.
+
+Lo que apunta el cascarón (actualizaciones) pasa a la página por `desktop/src/diagEvents.js` y sale con la
+sesión de la página.
+
+## Eventos del servidor (LiveKit)
+
+Además de lo que envían las apps, LiveKit puede notificar al backend (`POST /api/livekit/webhook`, firmado con
+`LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`) lo que ve la SFU en las salas de voz. Se guardan en el mismo archivo diario
+con `area: "servidor"` y `cli.platform: "servidor"`, sin IPs ni nombres visibles (`u` sale de `user-<id>`, o `0` en
+eventos de sala; si es la conexión `-viewer`, `d.viewer: true`):
+
+| Evento (`ev`) | Nivel | Campos en `d` |
+| --- | --- | --- |
+| `room_started` | `info` | `room` |
+| `room_finished` | `info` | `room`, `secs` (duración, si consta la creación) |
+| `participant_joined` | `info` | `room`, `viewer` (si aplica) |
+| `participant_left` | `info` (`CLIENT_INITIATED`) / `warn` (otro motivo) | `room`, `viewer`, `reason` (`DisconnectReason`), `secs` conectado |
+| `participant_connection_aborted` | `warn` | `room`, `viewer` |
+| `track_published`, `track_unpublished` | `info` | `room`, `viewer`, `source` (`MICROPHONE`, `CAMERA`, `SCREEN_SHARE`…), `type`, `mime`, `simulcast`, `width`, `height` |
+
+El resto de eventos (`egress`, `ingress`…) se ignoran. Con `CLIENT_LOGS_ENABLED=false` la ruta responde 404 y no guarda
+nada.
 
 ## Cómo se envían
 
@@ -67,4 +111,21 @@ Para leerlos en el servidor:
 ```bash
 docker exec discord2-backend sh -c 'cat /data/client-logs/$(date -u +%F).jsonl' | jq -c 'select(.lvl != "info")'
 docker exec discord2-backend sh -c 'cat /data/client-logs/*.jsonl' | jq -c 'select(.area == "voz" and .u == 5)'
+```
+
+## Resumen rápido
+
+`scripts/resumen-diagnostico.js` resume los archivos `.jsonl` (o la entrada estándar) por usuario, calidad de
+llamada, audio del equipo, pantalla compartida, actualizaciones, reportes de usuarios, eventos del servidor,
+peores momentos y errores de la app:
+
+```bash
+ssh servidor 'docker exec discord2-backend sh -c "cat /data/client-logs/*.jsonl"' | node scripts/resumen-diagnostico.js --desde 2026-12-26
+```
+
+Opciones disponibles: `--desde AAAA-MM-DD[THH:MM]`, `--hasta AAAA-MM-DD[THH:MM]`, `--usuario N`, `--area X` y
+`--json` (salida estructurada). También acepta rutas locales:
+
+```bash
+node scripts/resumen-diagnostico.js --usuario 5 --area voz /ruta/a/2026-12-26.jsonl
 ```

@@ -15,6 +15,7 @@ mod audio_rt;
 mod audio_stats;
 mod capture;
 mod devices;
+mod diag_events;
 mod encoder_fallback;
 mod encoder_stats;
 mod gpu;
@@ -25,6 +26,7 @@ mod mixer;
 mod resampler;
 mod resolution_adapt;
 mod screen_stats;
+mod session_stats;
 mod system_audio;
 #[cfg(target_os = "linux")]
 mod system_audio_pipewire;
@@ -108,7 +110,12 @@ async fn main() -> Result<()> {
         loop {
             match events_rx.recv().await {
                 Ok(MediaEvent::Error { message }) => warn!(%message, "Media engine error"),
-                Ok(MediaEvent::ActiveSpeakersChanged { .. } | MediaEvent::ScreenPreviewFrame { .. }) => {}
+                // Diagnostics repeat what the stats loops already logged.
+                Ok(
+                    MediaEvent::ActiveSpeakersChanged { .. }
+                    | MediaEvent::ScreenPreviewFrame { .. }
+                    | MediaEvent::Diagnostics { .. },
+                ) => {}
                 Ok(event) => info!(?event, "Media event"),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

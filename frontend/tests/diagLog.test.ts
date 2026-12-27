@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DiagLogger, QUEUE_MAX, errorFields, scrubText } from '../src/utils/diagLog';
-import { describeRoute, logNativeEvent, summarizeStats } from '../src/utils/voiceDiag';
+import { describeRoute, logNativeEvent, micLevelDb, recentCallStats, summarizeStats } from '../src/utils/voiceDiag';
 import * as diagModule from '../src/utils/diagLog';
 
 type Call = { url: string; init: RequestInit };
@@ -163,4 +163,39 @@ describe('voiceDiag', () => {
     ]);
     spy.mockRestore();
   });
+
+  it('reenvía tal cual las cifras del motor nativo y descarta áreas que no le tocan', () => {
+    const spy = vi.spyOn(diagModule.diagLogger, 'log');
+    logNativeEvent('diagnostics', { area: 'voz', ev: 'native_audio_in', level: 'warn', fields: { peer: 'user-2', lossPct: 6.1 } });
+    logNativeEvent('diagnostics', { area: 'conexion', ev: 'x', fields: {} });
+    logNativeEvent('diagnostics', { area: 'audio' });
+    expect(spy.mock.calls).toEqual([['voz', 'native_audio_in', { peer: 'user-2', lossPct: 6.1 }, 'warn']]);
+    spy.mockRestore();
+  });
+
+  it('calcula el nivel medio del micrófono entre dos muestras', () => {
+    const prev = { value: null as { energy: number; duration: number } | null };
+    const ms = (energy: number, duration: number) => report([{ id: 'S1', type: 'media-source', kind: 'audio', totalAudioEnergy: energy, totalSamplesDuration: duration }]);
+    expect(micLevelDb([ms(0, 0)], prev)).toBeNull();
+    // energía 0.03 en 30 s → media 0.001 → −30 dBFS
+    expect(micLevelDb([ms(0.03, 30)], prev)).toBe(-30);
+    expect(micLevelDb([ms(0.03, 60)], prev)).toBeNull();
+  });
+
+  it('mide la pérdida del vídeo recibido', () => {
+    const prev = new Map();
+    const v = (packets: number, lost: number, bytes: number) =>
+      report([{ id: 'V1', type: 'inbound-rtp', kind: 'video', bytesReceived: bytes, packetsReceived: packets, packetsLost: lost, framesPerSecond: 30, frameHeight: 1080, freezeCount: 0 }]);
+    summarizeStats([v(0, 0, 0)], prev, 0);
+    expect(summarizeStats([v(900, 100, 7_500_000)], prev, 30_000)).toMatchObject({ inVideoLossPct: 10, inVideoKbps: 2000, inVideoFps: 30, inVideoHeight: 1080 });
+  });
+
+  it('el reporte lleva las últimas cifras del motor nativo (la peor persona del intervalo)', () => {
+    logNativeEvent('diagnostics', { area: 'voz', ev: 'native_transport', fields: { rttMs: 80, localType: 'srflx' } });
+    logNativeEvent('diagnostics', { area: 'voz', ev: 'native_audio_in', fields: { peer: 'user-2', lossPct: 7, concealedPct: 4 } });
+    logNativeEvent('diagnostics', { area: 'voz', ev: 'native_audio_in', fields: { peer: 'user-3', lossPct: 0, concealedPct: 0 } });
+    expect(recentCallStats()).toMatchObject({ rttMs: 80, localType: 'srflx', worstPeer: 'user-2', inLossPct: 7, concealedPct: 4 });
+    expect(recentCallStats(Date.now() + 10 * 60_000)).toBeNull();
+  });
 });
+

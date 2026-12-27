@@ -366,6 +366,28 @@ impl MicMeter {
         };
         let gain_avg = if frames > 0 { gain_sum as f64 / frames as f64 / 1000.0 } else { 0.0 };
         let troubled = raw_clipped > 0 || soft_clipped > 0 || dfn_dropped > 0;
+        {
+            // The same for the server's logs (`mic_level`): is the mic too low, clipping, echoing?
+            use crate::diag_events::{num, Level};
+            let to_db = |x: f32| if x > 0.0 && x.is_finite() { num(20.0 * f64::from(x).log10(), 1) } else { serde_json::Value::Null };
+            let pct = |n: u64, d: u64| if d > 0 { num(n as f64 * 100.0 / d as f64, 3) } else { serde_json::Value::Null };
+            let mut f = serde_json::Map::new();
+            f.insert("peakDb".into(), to_db(raw_peak as f32 / 32768.0));
+            f.insert("clipPct".into(), pct(raw_clipped, raw_samples));
+            f.insert("softClipPct".into(), pct(soft_clipped, frames * RNNOISE_FRAME_SIZE as u64));
+            f.insert("noiseFloorDb".into(), to_db(floor));
+            f.insert("inputGain".into(), num(f64::from(input_gain), 2));
+            f.insert("agc".into(), agc.into());
+            f.insert("agcGainAvg".into(), num(gain_avg, 2));
+            f.insert("ns".into(), (denoise || filters.noise_suppression).into());
+            f.insert("aiModel".into(), format!("{model:?}").into());
+            f.insert("dfnDropped".into(), dfn_dropped.into());
+            f.insert("aec".into(), aec.into());
+            f.insert("aecDelayMs".into(), aec_delay_ms.into());
+            f.insert("echoReductionDb".into(), echo_reduction.map(|d| num(f64::from(d), 1)).unwrap_or(serde_json::Value::Null));
+            f.insert("gate".into(), filters.gate.into());
+            crate::diag_events::emit("audio", "mic_level", if troubled { Level::Warn } else { Level::Info }, f);
+        }
         macro_rules! emit {
             ($lvl:ident) => {
                 $lvl!(

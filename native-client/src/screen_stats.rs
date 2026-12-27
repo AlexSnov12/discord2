@@ -551,6 +551,51 @@ impl CpuFpsGovernor {
 
 /// Logs sender stats for `track` every [`STATS_INTERVAL`] until aborted and, for motion
 /// shares, feeds the bandwidth estimate to the resolution adapter.
+/// How often the screen-share figures go to the server's logs (the loop ticks every [`STATS_INTERVAL`]).
+const DIAG_EVERY: Duration = Duration::from_secs(30);
+
+/// The top active layer for the server's logs (`native_share_stats`): what is encoded and sent, what
+/// limits it and how the network takes it. A CPU/bandwidth limit or SFU loss goes out at once as a warning.
+fn emit_share_stats(rates: &[LayerRates], snap: &Snapshot, capture_fps: f64, encoder: &EncoderChoice) {
+    use crate::diag_events::{emit_every, num, Level};
+    let Some(top) = rates.iter().filter(|l| l.active).max_by_key(|l| l.height) else {
+        return;
+    };
+    let lossy = top.sfu_loss_pct.is_some_and(|p| p >= 5.0);
+    let limited = top.quality_limitation == "cpu" || top.quality_limitation == "bandwidth";
+    let mut f = serde_json::Map::new();
+    f.insert("res".into(), format!("{}x{}", top.width, top.height).into());
+    f.insert("layers".into(), rates.iter().filter(|l| l.active).count().into());
+    f.insert("captureFps".into(), num(capture_fps, 1));
+    f.insert("encodedFps".into(), num(top.encoded_fps, 1));
+    f.insert("sentFps".into(), num(top.sent_fps, 1));
+    f.insert("kbps".into(), num(top.kbps, 0));
+    f.insert("targetKbps".into(), num(top.target_kbps, 0));
+    f.insert("retransKbps".into(), num(top.retrans_kbps, 0));
+    f.insert("bweKbps".into(), num(snap.available_outgoing_bitrate / 1000.0, 0));
+    f.insert("rttMs".into(), num(snap.rtt_ms, 0));
+    f.insert("sfuLossPct".into(), top.sfu_loss_pct.map(|p| num(p, 1)).unwrap_or(serde_json::Value::Null));
+    f.insert("sfuJitterMs".into(), top.sfu_jitter_ms.map(|j| num(j, 1)).unwrap_or(serde_json::Value::Null));
+    f.insert("qp".into(), top.avg_qp.map(|q| num(q, 1)).unwrap_or(serde_json::Value::Null));
+    f.insert("encodeMs".into(), top.avg_encode_ms.map(|t| num(t, 1)).unwrap_or(serde_json::Value::Null));
+    f.insert("nacks".into(), top.nacks.into());
+    f.insert("plis".into(), top.plis.into());
+    f.insert("keyframes".into(), top.key_frames.into());
+    f.insert("limitedBy".into(), top.quality_limitation.clone().into());
+    f.insert("encoder".into(), top.encoder.clone().into());
+    f.insert("codec".into(), encoder.codec.clone().into());
+    f.insert("hardware".into(), encoder.hardware.into());
+    if let Some(t) = snap.transport.as_ref() {
+        f.insert("proto".into(), t.protocol.clone().into());
+        f.insert("route".into(), t.route.clone().into());
+    }
+    f.insert("backend".into(), encoder.backend.clone().into());
+    let level = if lossy || limited { Level::Warn } else { Level::Info };
+    // Its own key for warnings, so a quiet interval just before does not hide one.
+    let key = if level == Level::Warn { "native_share_stats_warn" } else { "native_share_stats" };
+    emit_every(key, DIAG_EVERY, "pantalla", "native_share_stats", level, f);
+}
+
 pub async fn run_screen_share_stats(
     track: LocalVideoTrack,
     mut adapt: Option<(ResolutionAdapter, ResolutionCap)>,
@@ -626,6 +671,7 @@ pub async fn run_screen_share_stats(
             let elapsed = now - *prev_at;
             let capture_fps = capture_fps(prev_snap, &snap, elapsed);
             let rates = layer_rates(prev_snap, &snap, elapsed);
+            emit_share_stats(&rates, &snap, capture_fps, &encoder);
             let transport_proto = snap
                 .transport
                 .as_ref()

@@ -23,6 +23,8 @@ export const AREAS = [
   'cine',
   'neko',
   'chat',
+  /** Events LiveKit reports about the calls (routes/livekitWebhook.ts), not sent by an app. */
+  'servidor',
 ] as const;
 export type Area = (typeof AREAS)[number];
 export const LEVELS = ['info', 'warn', 'error'] as const;
@@ -43,7 +45,7 @@ const SENSITIVE_FIELD = /pass|secret|token|cookie|auth|session|email|mail|phone|
 /** `ip`, `relay_ip`, `remoteIp`, `ipv4`… (case-sensitive so `skip` or `zip` stay). */
 const IP_FIELD = /^(ip|IP)(addr|Addr|v4|V4|v6|V6)?$|_(ip|IP)(addr|v4|v6)?$|[a-z0-9](Ip|IP)(Addr|V4|V6)?$/;
 /** Short codes kept as they are (fields named like these never need scrubbing). */
-const PLATFORMS = new Set(['web', 'desktop-windows', 'desktop-linux', 'desktop-mac', 'android', 'desconocido']);
+const PLATFORMS = new Set(['web', 'desktop-windows', 'desktop-linux', 'desktop-mac', 'android', 'servidor', 'desconocido']);
 
 export interface ClientInfo {
   platform: string;

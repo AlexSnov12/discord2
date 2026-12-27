@@ -58,3 +58,16 @@ room:
 
 logging:
   level: info
+
+# Webhooks hacia el backend para los registros de diagnóstico (backend/src/routes/livekitWebhook.ts).
+# URL: tanto `livekit` como `backend` usan `network_mode: "service:gluetun"` en docker-compose.yml,
+# así que comparten loopback y el backend escucha en 127.0.0.1:3000 (`http://127.0.0.1:3000/api/livekit/webhook`).
+# Queda comentado porque este archivo no define `keys:` (se inyectan por `LIVEKIT_KEYS` en docker-compose.yml)
+# y el contenedor `livekit` no recibe hoy `LIVEKIT_API_KEY` en su `environment:` para expandir `${LIVEKIT_API_KEY}`
+# (LiveKit rechaza arrancar si `webhook.urls` está activo con un `api_key` que no coincida con `LIVEKIT_KEYS`).
+# Para activarlo: añadir `- LIVEKIT_API_KEY=${LIVEKIT_API_KEY}` a `services.livekit.environment` en
+# docker-compose.yml y descomentar este bloque.
+# webhook:
+#   api_key: ${LIVEKIT_API_KEY}
+#   urls:
+#     - http://127.0.0.1:3000/api/livekit/webhook
