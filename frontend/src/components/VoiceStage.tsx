@@ -165,8 +165,9 @@ import {
   setDesktopVoiceHotkeys,
   subscribeVoiceHotkeys,
 } from '../utils/desktopShell.js';
-import { diag, errorFields } from '../utils/diagLog.js';
-import { logNativeEvent, startCallStats } from '../utils/voiceDiag.js';
+import { diag, diagLogger, errorFields } from '../utils/diagLog.js';
+import { logNativeEvent, recentCallStats, startCallStats } from '../utils/voiceDiag.js';
+import { ReportProblemButton, type ProblemCategory } from './ReportProblemButton.js';
 
 interface VoiceStageProps {
   channel: Channel;
@@ -1458,6 +1459,8 @@ export function VoiceStage({
               viewerLive = true;
               setViewerConnected(true);
               syncRoomSnapshot(room);
+              // Lo que llega a quien mira las pantallas compartidas (la voz la mide el motor nativo).
+              stopCallStats = startCallStats(room, { watchOnly: true });
             } catch (viewerErr) {
               diag('voz', 'viewer_failed', errorFields(viewerErr), 'warn');
               if (!cancelled) {
@@ -1830,6 +1833,25 @@ export function VoiceStage({
       void setDesktopVoiceHotkeys(null);
     };
   }, [callLive]);
+
+  // «Reportar problema»: las categorías elegidas y lo último que se midió, enviado enseguida.
+  const reportProblem = (cats: ProblemCategory[]) => {
+    const stats = recentCallStats();
+    diag(
+      'voz',
+      'user_report',
+      {
+        cats: cats.join(','),
+        native: nativeModeRef.current,
+        state: connState,
+        sharing: screenSharing,
+        peers: nativeModeRef.current ? nativeParticipants.length : roomRef.current?.remoteParticipants.size,
+        ...(stats ?? {}),
+      },
+      'warn',
+    );
+    void diagLogger.flush();
+  };
 
   const toggleCamera = async () => {
     if (nativeModeRef.current) return;
@@ -2872,6 +2894,8 @@ export function VoiceStage({
             <MixerMenu />
 
             {stickers && <StickerSoundControl />}
+
+            <ReportProblemButton onSubmit={reportProblem} />
 
             <button type="button" className="control-btn danger" aria-label="Colgar" title="Colgar" onClick={onLeave}>
               <PhoneOff size={18} />

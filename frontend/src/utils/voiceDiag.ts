@@ -1,5 +1,8 @@
 import type { Room } from 'livekit-client';
-import { diag, type DiagFields } from './diagLog.js';
+import { diag, type DiagArea, type DiagFields } from './diagLog.js';
+
+/** Áreas que el motor nativo puede usar en sus eventos `diagnostics`. */
+const DIAG_AREAS = ['voz', 'pantalla', 'audio'] as const;
 
 /**
  * Diagnóstico de las llamadas (utils/diagLog.ts): eventos del motor nativo y, en la sala del navegador (web y
@@ -43,6 +46,16 @@ export function logNativeEvent(event: string, data: Record<string, unknown>): vo
     case 'status_resync':
       diag('voz', 'native_resync', { connected: bool(data.connected) }, 'warn');
       break;
+    case 'diagnostics': {
+      // Cifras que el motor ya calcula (audio recibido, micrófono, transporte, transmisión): se envían tal cual.
+      const area = str(data.area);
+      const ev = str(data.ev);
+      if (!area || !ev || !(DIAG_AREAS as readonly string[]).includes(area)) break;
+      const fields = data.fields && typeof data.fields === 'object' ? (data.fields as DiagFields) : undefined;
+      diag(area as DiagArea, ev, fields, data.level === 'warn' ? 'warn' : 'info');
+      if (fields && (ev === 'native_transport' || ev === 'native_audio_in')) rememberNative(ev, fields);
+      break;
+    }
     default:
       break;
   }
@@ -119,6 +132,8 @@ export function summarizeStats(reports: ReportLike[], prev: Map<string, Prev>, n
   let inVideoFps: number | undefined;
   let inVideoHeight: number | undefined;
   let freezes = 0;
+  let inVideoPackets = 0;
+  let inVideoLost = 0;
   let audioCodec: string | undefined;
   let videoCodec: string | undefined;
   const seen = new Set<string>();
@@ -188,7 +203,11 @@ export function summarizeStats(reports: ReportLike[], prev: Map<string, Prev>, n
           }
         } else if (kind === 'video') {
           videoCodec ??= codec;
-          if (r) inVideoKbps += r.kbps;
+          if (r) {
+            inVideoKbps += r.kbps;
+            inVideoPackets += r.packets;
+            inVideoLost += r.lost;
+          }
           inVideoFps = Math.max(inVideoFps ?? 0, num(s.framesPerSecond) ?? 0) || undefined;
           inVideoHeight = Math.max(inVideoHeight ?? 0, num(s.frameHeight) ?? 0) || undefined;
           freezes += num(s.freezeCount) ?? 0;
@@ -200,6 +219,7 @@ export function summarizeStats(reports: ReportLike[], prev: Map<string, Prev>, n
     });
   }
   const total = inPackets + inLost;
+  const videoTotal = inVideoPackets + inVideoLost;
   return {
     outAudioKbps: round(outAudioKbps) || undefined,
     inAudioKbps: round(inAudioKbps) || undefined,
@@ -215,6 +235,7 @@ export function summarizeStats(reports: ReportLike[], prev: Map<string, Prev>, n
     ...outVideo,
     inVideoFps: round(inVideoFps),
     inVideoHeight,
+    inVideoLossPct: videoTotal > 0 ? round((inVideoLost / videoTotal) * 100, 1) : undefined,
     freezes: freezes || undefined,
   };
 }
@@ -235,12 +256,103 @@ async function collectReports(room: Room): Promise<ReportLike[]> {
   return reports.filter((r): r is RTCStatsReport => Boolean(r)) as unknown as ReportLike[];
 }
 
+/** Lo último que se midió en la llamada (lo adjunta «Reportar problema»). */
+let lastSummary: DiagFields | null = null;
+let lastSummaryAt = 0;
+
+/** Últimas cifras del motor nativo: el transporte y, del audio recibido, la persona que peor se oía. */
+const lastNative = new Map<string, { at: number; fields: DiagFields }>();
+
+function rememberNative(ev: string, fields: DiagFields, nowMs = Date.now()): void {
+  if (ev === 'native_audio_in') {
+    const prev = lastNative.get(ev);
+    const worse = (f: DiagFields) => (num(f.lossPct) ?? 0) + (num(f.concealedPct) ?? 0);
+    // Dentro del mismo intervalo se queda la peor; en uno nuevo, la nueva.
+    if (prev && nowMs - prev.at < STATS_INTERVAL_MS && worse(prev.fields) >= worse(fields)) return;
+  }
+  lastNative.set(ev, { at: nowMs, fields });
+}
+
+/** Las cifras más recientes de la llamada (navegador o motor nativo), si son de hace menos de dos intervalos. */
+export function recentCallStats(nowMs = Date.now()): DiagFields | null {
+  const fresh = (at: number) => nowMs - at <= 2 * STATS_INTERVAL_MS;
+  if (lastSummary && fresh(lastSummaryAt)) return lastSummary;
+  const transport = lastNative.get('native_transport');
+  const audio = lastNative.get('native_audio_in');
+  const out: DiagFields = {};
+  if (transport && fresh(transport.at)) Object.assign(out, transport.fields);
+  if (audio && fresh(audio.at)) {
+    const { peer, lossPct, jitterMs, concealedPct, bufferMs } = audio.fields;
+    Object.assign(out, { worstPeer: peer, inLossPct: lossPct, jitterMs, concealedPct, bufferMs });
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+interface EnergyPrev {
+  energy: number;
+  duration: number;
+}
+
 /**
- * Apunta la ruta de conexión una vez y luego un resumen cada `intervalMs` mientras la sala esté conectada.
+ * Nivel medio del micrófono en el intervalo (`media-source` de audio: energía total / duración), en dBFS.
+ * `null` si no hubo audio o es la primera muestra.
+ */
+export function micLevelDb(reports: ReportLike[], prev: { value: EnergyPrev | null }): number | null {
+  let energy: number | undefined;
+  let duration: number | undefined;
+  for (const report of reports) {
+    report.forEach((s) => {
+      if (s.type === 'media-source' && s.kind === 'audio' && energy === undefined) {
+        energy = num(s.totalAudioEnergy);
+        duration = num(s.totalSamplesDuration);
+      }
+    });
+  }
+  if (energy === undefined || duration === undefined) return null;
+  const before = prev.value;
+  prev.value = { energy, duration };
+  if (!before) return null;
+  const dE = energy - before.energy;
+  const dT = duration - before.duration;
+  if (!(dT > 0) || !(dE > 0)) return null;
+  return Math.round(10 * Math.log10(dE / dT) * 10) / 10;
+}
+
+/** Qué procesado aplica el navegador al micrófono (los flags de getUserMedia que de verdad quedaron). */
+function micSettings(room: Room): DiagFields {
+  const pub = [...room.localParticipant.trackPublications.values()].find((p) => p.source === 'microphone');
+  const track = pub?.track?.mediaStreamTrack;
+  if (!track || typeof track.getSettings !== 'function') return {};
+  const st = track.getSettings() as MediaTrackSettings & { voiceIsolation?: boolean };
+  return {
+    ns: typeof st.noiseSuppression === 'boolean' ? st.noiseSuppression : undefined,
+    aec: typeof st.echoCancellation === 'boolean' ? st.echoCancellation : undefined,
+    agc: typeof st.autoGainControl === 'boolean' ? st.autoGainControl : undefined,
+    voiceIsolation: typeof st.voiceIsolation === 'boolean' ? st.voiceIsolation : undefined,
+    sampleRate: st.sampleRate,
+    channels: st.channelCount,
+    muted: pub?.isMuted,
+  };
+}
+
+export interface CallStatsOptions {
+  intervalMs?: number;
+  /**
+   * Escritorio: la voz va por el motor nativo y esta sala solo recibe las pantallas compartidas. Entonces se
+   * apunta `watch_stats` (lo que llega a quien mira) y solo cuando llega vídeo.
+   */
+  watchOnly?: boolean;
+}
+
+/**
+ * Apunta la ruta de conexión una vez y luego, cada `intervalMs` mientras la sala esté conectada, un resumen de
+ * la llamada (`call_stats`) y del micrófono (`mic_level`), o solo lo recibido (`watch_stats`) con `watchOnly`.
  * Devuelve la función que lo para.
  */
-export function startCallStats(room: Room, intervalMs = STATS_INTERVAL_MS): () => void {
+export function startCallStats(room: Room, opts: CallStatsOptions = {}): () => void {
+  const intervalMs = opts.intervalMs ?? STATS_INTERVAL_MS;
   const prev = new Map<string, Prev>();
+  const energy = { value: null as EnergyPrev | null };
   let routeLogged = false;
   let stopped = false;
   const tick = async () => {
@@ -248,6 +360,26 @@ export function startCallStats(room: Room, intervalMs = STATS_INTERVAL_MS): () =
     try {
       const reports = await collectReports(room);
       if (stopped || reports.length === 0) return;
+      const summary = summarizeStats(reports, prev, Date.now());
+      if (opts.watchOnly) {
+        if (!summary.inVideoKbps && !summary.inVideoFps) return;
+        const bad = (num(summary.inVideoLossPct) ?? 0) >= 5 || (num(summary.freezes) ?? 0) > 0;
+        diag(
+          'pantalla',
+          'watch_stats',
+          {
+            inVideoFps: summary.inVideoFps,
+            inVideoHeight: summary.inVideoHeight,
+            inVideoKbps: summary.inVideoKbps,
+            inVideoLossPct: summary.inVideoLossPct,
+            freezes: summary.freezes,
+            jitterMaxMs: summary.jitterMaxMs,
+            videoCodec: summary.videoCodec,
+          },
+          bad ? 'warn' : 'info',
+        );
+        return;
+      }
       if (!routeLogged) {
         const route = reports.map(describeRoute).find((r) => Object.keys(r).length > 0);
         if (route) {
@@ -255,10 +387,18 @@ export function startCallStats(room: Room, intervalMs = STATS_INTERVAL_MS): () =
           diag('voz', 'ice_route', route);
         }
       }
-      const summary = summarizeStats(reports, prev, Date.now());
       const peers = room.remoteParticipants.size;
       const bad = (num(summary.inLossPct) ?? 0) >= 5 || (num(summary.rttMs) ?? 0) >= 400 || (num(summary.concealedPct) ?? 0) >= 10;
-      diag('voz', 'call_stats', { ...summary, peers }, bad ? 'warn' : 'info');
+      lastSummary = { ...summary, peers };
+      lastSummaryAt = Date.now();
+      diag('voz', 'call_stats', lastSummary, bad ? 'warn' : 'info');
+      const avgDb = micLevelDb(reports, energy);
+      const settings = micSettings(room);
+      if (avgDb !== null || Object.keys(settings).length > 0) {
+        // Muy bajo (< −50 dBFS de media mientras está abierto) suele ser el micrófono equivocado o sin ganancia.
+        const quiet = avgDb !== null && avgDb < -50 && settings.muted === false;
+        diag('audio', 'mic_level', { avgDb: avgDb ?? undefined, ...settings }, quiet ? 'warn' : 'info');
+      }
     } catch {
       // las estadísticas nunca pueden romper la llamada
     }
