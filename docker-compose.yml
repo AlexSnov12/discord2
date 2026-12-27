@@ -122,6 +122,9 @@ services:
       gluetun:
         condition: service_healthy
         restart: true
+    # infra/livekit/arrancar.sh añade a una copia de la configuración el webhook hacia el backend (registros
+    # de diagnóstico) con el nombre de la clave, que LiveKit no sabe leer de una variable; luego arranca LiveKit.
+    entrypoint: ["/bin/sh", "/etc/livekit-arrancar.sh"]
     command:
       - --config
       - /etc/livekit.yaml
@@ -132,8 +135,13 @@ services:
     environment:
       - "LIVEKIT_KEYS=${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
       - "LIVEKIT_RTC_TCP_PORT=${AIRVPN_PORT_LIVEKIT}"
+      # Webhook (backend/src/routes/livekitWebhook.ts): comparten red con gluetun, así que el backend está en
+      # 127.0.0.1:3000. LIVEKIT_WEBHOOK_URL vacía lo desactiva.
+      - "LIVEKIT_WEBHOOK_KEY=${LIVEKIT_API_KEY}"
+      - "LIVEKIT_WEBHOOK_URL=${LIVEKIT_WEBHOOK_URL-http://127.0.0.1:3000/api/livekit/webhook}"
     volumes:
       - ./infra/livekit/livekit.yaml:/etc/livekit.yaml:ro
+      - ./infra/livekit/arrancar.sh:/etc/livekit-arrancar.sh:ro
 
   # Opcional: solo arranca con el perfil «neko» (COMPOSE_PROFILES=neko). Con el perfil activo deben ir
   # NEKO_ENABLED=true (valor por defecto); sin él, NEKO_ENABLED=false y NEKO_FIREWALL= (vacía).

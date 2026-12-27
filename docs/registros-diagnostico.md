@@ -87,6 +87,12 @@ eventos de sala; si es la conexión `-viewer`, `d.viewer: true`):
 El resto de eventos (`egress`, `ingress`…) se ignoran. Con `CLIENT_LOGS_ENABLED=false` la ruta responde 404 y no guarda
 nada.
 
+LiveKit los envía porque `infra/livekit/arrancar.sh` (el arranque del contenedor) añade el bloque `webhook` a una
+copia de su configuración con `LIVEKIT_WEBHOOK_KEY` (el nombre de la clave) y `LIVEKIT_WEBHOOK_URL` (por defecto
+`http://127.0.0.1:3000/api/livekit/webhook`, porque LiveKit y el backend comparten la red de gluetun). LiveKit no
+sustituye variables en su YAML, por eso no van en `livekit.yaml`. `LIVEKIT_WEBHOOK_URL=` (vacía) los desactiva; si
+algo no cuadra, LiveKit arranca igual, sin webhooks.
+
 ## Cómo se envían
 
 - La app guarda los eventos en una cola (500 como mucho) y los envía cada 30 s (`flushSec` de
