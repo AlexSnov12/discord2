@@ -104,6 +104,7 @@ import {
 import { playVoiceCue } from '../utils/soundEffects.js';
 import { feedback } from '../utils/feedback.js';
 import { DEFAULT_AUDIO_SETTINGS, browserNoiseSuppression, voiceCleanerOptions, type AudioSettings } from '../utils/audioSettings.js';
+import { NATIVE_ENGINE_LOST_MESSAGE, engineLostRecently, waitForNativeEngine } from '../utils/nativeRestart.js';
 import {
   MIC_PROCESSOR_NAMES,
   createMicProcessor,
@@ -925,6 +926,8 @@ export function VoiceStage({
   // only joins with a subscribe-only viewer token to render remote video.
   const [nativeMode, setNativeMode] = useState(false);
   const nativeModeRef = useRef(false);
+  /** Cuándo se perdió el motor nativo a mitad de llamada (0 = no se perdió): el reintento le espera. */
+  const engineLostAtRef = useRef(0);
   const [selfIdentity, setSelfIdentity] = useState<string | null>(null);
   // Roster reported by the native engine; used for cards when the WebView viewer room is
   // unavailable (e.g. WebKitGTK without WebRTC).
@@ -1267,7 +1270,8 @@ export function VoiceStage({
           );
           break;
         case 'bridge_disconnected':
-          // The engine died; the shell restarts it, so join again once it is back.
+          // The engine died; the shell restarts it, so join again once it is back (the retry waits for it).
+          engineLostAtRef.current = Date.now();
           nativeJoined = false;
           setNativeParticipants([]);
           updateSpeakerIds([]);
@@ -1379,6 +1383,15 @@ export function VoiceStage({
 
         let bridgeAvailable = await nativeBridge.connect();
         if (cancelled) return;
+        if (!bridgeAvailable && engineLostRecently(engineLostAtRef.current, Date.now())) {
+          // The engine fell mid-call and the shell is restarting it: give it time instead of going on in the
+          // browser (that loses the shared screen and changes how the microphone is processed).
+          const waited = await waitForNativeEngine(() => nativeBridge.connect(), { isCancelled: () => cancelled });
+          if (cancelled) return;
+          diag('voz', 'native_wait', { ok: waited.ok, ms: waited.ms }, waited.ok ? 'info' : 'warn');
+          bridgeAvailable = waited.ok;
+          if (!waited.ok) setMicWarning(NATIVE_ENGINE_LOST_MESSAGE);
+        }
         if (bridgeAvailable) {
           const engineStatus = await nativeBridge.getStatus().catch(() => null);
           if (cancelled) return;
@@ -1427,6 +1440,7 @@ export function VoiceStage({
             nativeJoined = true;
             nativeLastState = 'connected';
             diag('voz', 'joined', { mode: 'nativo', retry: isRetry, ms: Date.now() - joinStartedAt });
+            engineLostAtRef.current = 0;
             if (cancelled) return;
             if (isRetry) {
               // A fresh engine session starts unmuted: put back what the user had.
@@ -1485,7 +1499,12 @@ export function VoiceStage({
           return;
         }
         diag('voz', 'joined', { mode: 'navegador', retry: isRetry, ms: Date.now() - joinStartedAt });
-        stopCallStats = startCallStats(room);
+        stopCallStats = startCallStats(room, {
+          micInfo: () => {
+            const a = audioSettingsRef.current;
+            return { stereo: a.stereoMusicMode, aiCleaner: a.rnnoiseEnabled && !a.stereoMusicMode, nsWanted: browserNoiseSuppression(a) };
+          },
+        });
         reconnectRef.current.connected();
         if (!isRetry) playVoiceCue('join');
 

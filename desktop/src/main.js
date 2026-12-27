@@ -57,7 +57,7 @@ const { collectCaptureThumbnails } = require('./captureThumbnails');
 const { CONSENT_TIMEOUT_MS, createScreenShareConsent } = require('./screenShareConsent');
 const { createLivekitHosts } = require('./livekitHosts');
 const { createUpdater } = require('./updater');
-const { createDiagEvents } = require('./diagEvents');
+const { createDiagEvents, nativeExitFields } = require('./diagEvents');
 const { relaunchAppImage } = require('./relaunch');
 const { getDeviceInfo } = require('./deviceInfo');
 const {
@@ -316,6 +316,7 @@ const sidecar = new SidecarManager({
     rawConsole.error(msg);
     nativeLogFile(msg);
   },
+  onExit: (info) => diagEvents.report('voz', 'native_exit', nativeExitFields(info), 'error'),
   onGiveUp: () =>
     sendToRenderer(IPC.nativeEvent, {
       event: 'error',

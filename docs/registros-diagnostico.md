@@ -29,7 +29,7 @@ cortos y como mucho 24 campos simples por evento, y descarta los campos cuyo nom
 
 | Área | Eventos |
 | --- | --- |
-| `voz` | `join_start`, `joined` (modo nativo/navegador, ms), `join_failed`, `room_state`, `room_disconnected` (motivo), `local_quality`, `ice_route`, `call_stats`, `leave`, `user_report` (botón «Reportar problema»); del motor nativo: `native_state`, `native_error`, `native_engine_lost`, `native_resync`, `native_session_ended`, `native_audio_in`, `native_transport` |
+| `voz` | `join_start`, `joined` (modo nativo/navegador, ms), `join_failed`, `room_state`, `room_disconnected` (motivo), `local_quality`, `ice_route`, `call_stats`, `leave`, `user_report` (botón «Reportar problema»); del motor nativo: `native_state`, `native_error`, `native_engine_lost`, `native_wait`, `native_resync`, `native_session_ended`, `native_audio_in`, `native_transport` |
 | `pantalla` | `share_started`, `share_failed`, `share_cancelled`, `share_stopped`, `stop_failed`, `encoder_fallback`, `app_audio_unavailable`, `native_share_state`, `native_share_stats`, `watch_stats` |
 | `audio` | `mic_start_failed`, `native_device`, `mic_level`, `native_audio_io` |
 | `camara` | `camera_on`, `camera_off`, `camera_failed` |
@@ -44,8 +44,10 @@ Cada 30 s, mientras se está en una llamada:
 | Evento | Dónde | Qué mide |
 | --- | --- | --- |
 | `call_stats` | web, Android | pérdida y jitter de lo que llega, audio ocultado, retardo, bitrate de entrada y salida, códecs, vídeo enviado y recibido |
-| `mic_level` | web, Android | nivel medio del micrófono (dBFS) y el procesado que de verdad aplica el navegador (supresión de ruido, eco, ganancia) |
+| `mic_level` | web, Android | nivel medio del micrófono (dBFS) y el procesado que de verdad aplica el navegador (supresión de ruido, eco, ganancia), y si va en estéreo (`stereo`), con el limpiador con IA (`aiCleaner`) o con la supresión del navegador pedida (`nsWanted`) |
 | `mic_level` | escritorio | pico y saturación del micrófono, ganancia y suelo de ruido del AGC, supresión de ruido (y modelo IA), cancelación de eco (retardo, reducción) |
+| `native_exit` | escritorio | cómo terminó el motor nativo: `code` (y `codeHex` para los códigos de fallo de Windows, p. ej. `0xC0000005`), `signal`, `uptimeS`, `restarts` y si se reinicia (`restart`). Lo envía el cascarón, que es quien lo arranca |
+| `native_wait` | escritorio | tras perder el motor a mitad de llamada, el reintento le espera hasta 20 s a que el cascarón lo reinicie (`ok`, `ms`); si no vuelve, sigue por el navegador y avisa |
 | `native_audio_in` | escritorio | por cada persona que se oye (`peer` = `user-N`): pérdida, jitter, audio ocultado, búfer y estiramientos de NetEq |
 | `native_transport` | escritorio | retardo, ruta ICE, ancho de subida estimado, bitrate del micrófono y la pérdida que el servidor ve en él |
 | `native_audio_io` | escritorio | huecos del micrófono y del altavoz (xruns, ms perdidos) |

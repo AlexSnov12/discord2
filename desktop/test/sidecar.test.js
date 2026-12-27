@@ -35,6 +35,7 @@ function harness({ portInUse = false, verdict = 'foreign' } = {}) {
   const logs = [];
   let clock = 0;
   let gaveUp = 0;
+  const exits = [];
   const mgr = new SidecarManager({
     binaryPath: '/bin/discord2-native-client',
     spawn: (bin, args, opts) => {
@@ -50,6 +51,7 @@ function harness({ portInUse = false, verdict = 'foreign' } = {}) {
     secret: 'f'.repeat(64),
     log: (m) => logs.push(m),
     onGiveUp: () => gaveUp++,
+    onExit: (info) => exits.push(info),
     env: { PATH: '/usr/bin' },
     setTimer: (fn, ms) => {
       const t = { fn, ms, cleared: false };
@@ -68,6 +70,7 @@ function harness({ portInUse = false, verdict = 'foreign' } = {}) {
     logs,
     advance: (ms) => (clock += ms),
     gaveUp: () => gaveUp,
+    exits,
     foreign: () => foreign,
   };
 }
@@ -172,4 +175,25 @@ test('stop cancels a pending restart', async () => {
   h.children[0].emit('exit', 1, null);
   h.mgr.stop();
   assert.equal(h.timers[0].cleared, true);
+});
+
+test('reports how the engine ended (code, signal, time alive) before restarting it', async () => {
+  const h = harness();
+  await h.mgr.start();
+  h.advance(300_000);
+  h.children[0].emit('exit', 3221225477, null);
+  assert.deepEqual(h.exits[0], { code: 3221225477, signal: null, uptimeMs: 300_000, restarts: 0, willRestart: true, delayMs: 1000 });
+  h.mgr.stop();
+  h.children[0].emit('exit', null, 'SIGTERM');
+  assert.equal(h.exits.length, 1, 'quitting is not a crash');
+});
+
+test('a failing onExit never stops the restart', async () => {
+  const h = harness();
+  h.mgr.onExit = () => {
+    throw new Error('boom');
+  };
+  await h.mgr.start();
+  h.children[0].emit('exit', 1, null);
+  assert.equal(h.timers.length, 1);
 });

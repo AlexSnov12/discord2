@@ -66,6 +66,7 @@ class SidecarManager {
     isPortInUse = isNativePortInUse,
     log = (msg) => console.error(msg),
     onGiveUp = () => undefined,
+    onExit = () => undefined,
     onForeignEngine = () => undefined,
     probeEngine = async () => 'foreign',
     secret,
@@ -79,6 +80,7 @@ class SidecarManager {
     this.isPortInUse = isPortInUse;
     this.log = log;
     this.onGiveUp = onGiveUp;
+    this.onExit = onExit;
     this.onForeignEngine = onForeignEngine;
     this.probeEngine = probeEngine;
     this.secret = secret;
@@ -161,14 +163,20 @@ class SidecarManager {
       if (this.child === child) this.child = null;
       if (spawnFailed) return;
       this.log(`[desktop] ${SIDECAR_NAME} exited (code ${code}, signal ${signal})`);
-      this.handleExit(this.now() - startedAt);
+      this.handleExit(this.now() - startedAt, { code, signal });
     });
     return true;
   }
 
-  handleExit(uptimeMs) {
+  handleExit(uptimeMs, { code = null, signal = null } = {}) {
     if (this.quitting) return;
     const next = nextRestart({ restarts: this.restarts, uptimeMs });
+    try {
+      // How it ended, for the diagnostic logs (a crash code on Windows tells why it died).
+      this.onExit({ code, signal, uptimeMs, restarts: this.restarts, willRestart: Boolean(next), delayMs: next ? next.delayMs : 0 });
+    } catch {
+      // Reporting must never stop the restart.
+    }
     if (!next) {
       this.log(`[desktop] ${SIDECAR_NAME} keeps crashing; giving up after ${MAX_SIDECAR_RESTARTS} restarts`);
       this.onGiveUp();

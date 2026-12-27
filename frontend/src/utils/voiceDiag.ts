@@ -342,6 +342,8 @@ export interface CallStatsOptions {
    * apunta `watch_stats` (lo que llega a quien mira) y solo cuando llega vídeo.
    */
   watchOnly?: boolean;
+  /** Ajustes del micrófono que la pista no dice (estéreo, limpiador con IA): se añaden a `mic_level`. */
+  micInfo?: () => DiagFields;
 }
 
 /**
@@ -397,7 +399,7 @@ export function startCallStats(room: Room, opts: CallStatsOptions = {}): () => v
       if (avgDb !== null || Object.keys(settings).length > 0) {
         // Muy bajo (< −50 dBFS de media mientras está abierto) suele ser el micrófono equivocado o sin ganancia.
         const quiet = avgDb !== null && avgDb < -50 && settings.muted === false;
-        diag('audio', 'mic_level', { avgDb: avgDb ?? undefined, ...settings }, quiet ? 'warn' : 'info');
+        diag('audio', 'mic_level', { avgDb: avgDb ?? undefined, ...settings, ...(opts.micInfo?.() ?? {}) }, quiet ? 'warn' : 'info');
       }
     } catch {
       // las estadísticas nunca pueden romper la llamada
