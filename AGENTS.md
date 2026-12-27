@@ -65,4 +65,5 @@ bash scripts/tests/autoalojado.test.sh
 sh scripts/tests/vigilante-preferido.test.sh
 sh scripts/tests/conservar-blockmaps.test.sh
 node --test scripts/tests/resumen-diagnostico.test.js
+sh scripts/tests/livekit-arrancar.test.sh
 ```
