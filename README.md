@@ -36,6 +36,10 @@ Windows y Linux (AppImage) y una app Android, todos con actualización automáti
 transmisión con las cifras del motor nativo, botón «Reportar problema», eventos de LiveKit (activos en el servidor
 desde el 26/12/2026) y actualizaciones de escritorio por diferencias. Ver [docs/registros-diagnostico.md](docs/registros-diagnostico.md).
 
+**Caída del motor nativo a mitad de llamada:** la web desplegada el 26/12/2026 espera hasta 20 s a que el motor se
+reinicie y vuelve al modo nativo; el registro de cómo termina el motor (`native_exit`) va en la 2.15.1, publicada el
+26/12/2026 para Windows, Linux y Android.
+
 **Nombre Concord y dirección pública sin puerto (`PUBLIC_ORIGIN`, p. ej. tras Cloudflare):** desplegado el
 24/12/2026 en `https://concord.jsnov.com` (web y servidor). Las apps instaladas muestran el nombre nuevo desde la 2.13.
 
