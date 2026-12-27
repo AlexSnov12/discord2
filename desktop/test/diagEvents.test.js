@@ -73,3 +73,23 @@ test('updater reports a differential download, a fallback and errors', async () 
   autoUpdater.emit('error', new Error('net::ERR_INTERNET_DISCONNECTED'));
   assert.deepEqual(events.at(-1), ['update_error', { msg: 'net::ERR_INTERNET_DISCONNECTED', downloading: false }, 'error']);
 });
+
+test('nativeExitFields: seconds alive, restart flag and Windows crash codes in hex', () => {
+  const { nativeExitFields } = require('../src/diagEvents');
+  assert.deepEqual(nativeExitFields({ code: 3221225477, signal: null, uptimeMs: 299_600, restarts: 0, willRestart: true }), {
+    code: 3221225477,
+    signal: null,
+    uptimeS: 300,
+    restarts: 0,
+    restart: true,
+    codeHex: '0xC0000005',
+  });
+  assert.deepEqual(nativeExitFields({ code: null, signal: 'SIGSEGV', uptimeMs: 4000, restarts: 2, willRestart: false }), {
+    code: null,
+    signal: 'SIGSEGV',
+    uptimeS: 4,
+    restarts: 2,
+    restart: false,
+  });
+  assert.equal(nativeExitFields({ code: 1 }).codeHex, undefined);
+});

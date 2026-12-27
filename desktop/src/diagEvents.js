@@ -49,4 +49,23 @@ function createDiagEvents({ send, max = 50, now = () => Date.now() }) {
   };
 }
 
-module.exports = { createDiagEvents };
+/**
+ * Fields of `native_exit` from the sidecar's exit: code, signal, seconds alive and whether it restarts. Windows
+ * crash codes (NTSTATUS, e.g. 3221225477) also go as hex (`0xC0000005` = access violation), which is how they
+ * are looked up.
+ */
+function nativeExitFields({ code, signal, uptimeMs, restarts, willRestart } = {}) {
+  const fields = {
+    code: typeof code === 'number' ? code : null,
+    signal: typeof signal === 'string' ? signal : null,
+    uptimeS: typeof uptimeMs === 'number' ? Math.round(uptimeMs / 1000) : null,
+    restarts: typeof restarts === 'number' ? restarts : 0,
+    restart: Boolean(willRestart),
+  };
+  if (typeof code === 'number' && (code < 0 || code > 0xffff)) {
+    fields.codeHex = `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+  }
+  return fields;
+}
+
+module.exports = { createDiagEvents, nativeExitFields };
