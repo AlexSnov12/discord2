@@ -68,6 +68,25 @@ instante.
 Lo que apunta el cascarón (actualizaciones) pasa a la página por `desktop/src/diagEvents.js` y sale con la
 sesión de la página.
 
+## Eventos del servidor (LiveKit)
+
+Además de lo que envían las apps, LiveKit puede notificar al backend (`POST /api/livekit/webhook`, firmado con
+`LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`) lo que ve la SFU en las salas de voz. Se guardan en el mismo archivo diario
+con `area: "servidor"` y `cli.platform: "servidor"`, sin IPs ni nombres visibles (`u` sale de `user-<id>`, o `0` en
+eventos de sala; si es la conexión `-viewer`, `d.viewer: true`):
+
+| Evento (`ev`) | Nivel | Campos en `d` |
+| --- | --- | --- |
+| `room_started` | `info` | `room` |
+| `room_finished` | `info` | `room`, `secs` (duración, si consta la creación) |
+| `participant_joined` | `info` | `room`, `viewer` (si aplica) |
+| `participant_left` | `info` (`CLIENT_INITIATED`) / `warn` (otro motivo) | `room`, `viewer`, `reason` (`DisconnectReason`), `secs` conectado |
+| `participant_connection_aborted` | `warn` | `room`, `viewer` |
+| `track_published`, `track_unpublished` | `info` | `room`, `viewer`, `source` (`MICROPHONE`, `CAMERA`, `SCREEN_SHARE`…), `type`, `mime`, `simulcast`, `width`, `height` |
+
+El resto de eventos (`egress`, `ingress`…) se ignoran. Con `CLIENT_LOGS_ENABLED=false` la ruta responde 404 y no guarda
+nada.
+
 ## Cómo se envían
 
 - La app guarda los eventos en una cola (500 como mucho) y los envía cada 30 s (`flushSec` de
