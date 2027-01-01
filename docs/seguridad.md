@@ -181,6 +181,8 @@ accesos de HomeServer tapa `token` y la cabecera `Location`.
 
 - Máximo `WS_MAX_CONNECTIONS_PER_USER` sockets abiertos por usuario (16); el siguiente se cierra con 4008.
 - Solo se autentica con la cookie: `/ws?token=` ya no se acepta (el token acabaría en los registros de acceso).
+- El control de errores de cada socket se pone antes de decidir si se acepta: una conexión rechazada también puede
+  recibir datos no válidos.
 
 ### Playlist común
 

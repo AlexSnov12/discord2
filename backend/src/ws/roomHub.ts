@@ -1386,6 +1386,14 @@ export function attachWebSocketHub(
 
   // ---- connection lifecycle ------------------------------------------------
   const onConnection = (ws: WebSocket, req: IncomingMessage) => {
+    // First of all, before any early return: a socket being refused can still receive a bad frame, and
+    // an 'error' event without a listener ends the process.
+    let username: string | undefined;
+    ws.on('error', (err) => {
+      // Anyone can cause these without an account: keep them out of the normal log.
+      server.log[username ? 'warn' : 'debug']({ err, user: username }, 'ws client error');
+    });
+
     const origin = req.headers.origin;
     if (origin && config.allowedOrigins.length > 0 && !config.allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
       ws.close(CLOSE_FORBIDDEN_ORIGIN, 'Forbidden origin');
@@ -1400,6 +1408,7 @@ export function attachWebSocketHub(
       return;
     }
     const { user } = session;
+    username = user.username;
     let open = 0;
     for (const c of clients) if (c.user.id === user.id) open++;
     if (open >= config.wsMaxConnectionsPerUser) {
@@ -1429,7 +1438,6 @@ export function attachWebSocketHub(
       client.alive = true;
     });
     ws.on('message', (data) => handleMessage(client, data));
-    ws.on('error', (err) => server.log.warn({ err, user: user.username }, 'ws client error'));
     ws.on('close', () => {
       staleClients.delete(client);
       if (!clients.delete(client)) return;
@@ -1458,7 +1466,8 @@ export function attachWebSocketHub(
   wss.on('connection', onConnection);
 
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    // Compared as text: `new URL()` throws on request targets such as `//`.
+    const pathname = (req.url ?? '').split('?', 1)[0];
     if (pathname !== WS_PATH) {
       socket.destroy();
       return;
