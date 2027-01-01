@@ -32,6 +32,9 @@ Luego genera la configuración y arranca todo. Guía completa en [docs/autoaloja
 En uso. La versión publicada es la de `desktop/package.json` (etiquetas `vX.Y.Z` en GitHub). Hay clientes de escritorio para
 Windows y Linux (AppImage) y una app Android, todos con actualización automática firmada.
 
+**Corrección de seguridad del servidor (2.15.3, 01/01/2027):** si tienes tu propio servidor, actualízalo cuanto antes con
+`git pull && ./instalar.sh --solo-arrancar --compilar`. Las apps de escritorio y Android no cambian: siguen en la 2.15.2.
+
 **Diagnóstico de calidad (2.15.0, publicada el 26/12/2026 para Windows, Linux y Android):** registros de llamadas y
 transmisión con las cifras del motor nativo, botón «Reportar problema», eventos de LiveKit (activos en el servidor
 desde el 26/12/2026) y actualizaciones de escritorio por diferencias. Ver [docs/registros-diagnostico.md](docs/registros-diagnostico.md).
